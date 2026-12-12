@@ -1,0 +1,700 @@
+LANGUAGE SPEC (working draft)
+Last updated: 2026-12-10
+
+Status: items 1 to 15 are decided. Amendments made after testing, provisional
+syntax, reserved extensions and what this spec does not cover are listed at the
+end. Reference implementation and tests: core.py.
+
+
+1. COST PROGRAM REQUIREMENT
+
+1.1 Compiling a program yields two artifacts: the program, and a cost program.
+1.2 The cost program takes (state, input) and returns a sound upper bound on the
+    time and space the program's step uses on that (state, input). It is emitted
+    against a named cost model (item 7), by default the target backend's.
+1.3 The spec requires soundness only. There is no tightness guarantee.
+1.4 Exact cost is defined per cost model and is obtained by running the program
+    under that model. It is not a separate compiler output. The reference model
+    is item 6.
+1.5 Program meaning is portable across backends. Cost is not.
+
+
+2. DATA MODEL
+
+2.1 Values are finite binary trees:  v ::= 0 | (v, v).  There are no other values.
+2.2 The natural number N is the spine of N zeros:
+        nat(0)   = 0
+        nat(N+1) = (0, nat(N))
+2.3 Lists:  [] = 0,  x : xs = (x, xs).
+    Consequence: the list of N zeros and the natural N are the same value.
+2.4 Equality of values is structural.
+2.5 An implementation may store any zero-spine as an integer. The representation
+    is not observable by programs. The cost semantics (item 6) charges
+    zero-spines by a dedicated rule, not per node.
+
+
+3. TERM GRAMMAR
+
+3.1 The core is point-free. Every term denotes a total function from values to
+    values. There are no variables, no definitions and no multi-argument
+    functions. The environment is an ordinary value.
+
+3.2 Forms (f ; g means f then g):
+
+        t ::= id                    x -> x
+            | t ; t                 x -> t2 (t1 x)
+            | zero                  x -> 0
+            | <t, t>                x -> (t1 x, t2 x)
+            | fst                   (a, b) -> a ;  0 -> 0
+            | snd                   (a, b) -> b ;  0 -> 0
+            | iter(t, t)
+
+3.3 iter(z, h) x, where n = fst x and s = snd x:
+
+        n = 0       ->  z s
+        n = (a, b)  ->  let r = h (n, s), c = fst r, s' = snd r
+                        if c = 0 then s'
+                        else iter(z, h) (b, s')
+
+    iter is the only form that inspects data. It walks the right spine of n,
+    threading a state, and stops early when h returns a zero flag.
+
+3.4 Totality. Every term terminates on every value: by induction on the term,
+    and for iter by induction on the right spine of n.
+
+3.5 Names are abbreviations for terms. They are not part of the core.
+
+3.6 Derived forms (not normative):
+
+        one           = <zero, zero>
+        succ          = <zero, id>
+        cond(p, f, g) = <p, id> ; iter(f, <zero, snd ; g>)
+        sum           = iter(id, <one, <fst ; fst, snd> ; add>)     -- input (xs, acc)
+        rev           = iter(id, <one, <fst ; fst, snd>>)           -- input (xs, acc)
+
+3.7 Consequences.
+    a. The core computes exactly the primitive recursive functions.
+    b. There is no non-tail recursion. Non-tail and tree recursion are
+       elaborated to iter with an explicit stack held in the state.
+    c. No term can compute the node count of an arbitrary tree, because fuel is
+       the right spine only. Sizes of state and input are therefore supplied as
+       numerals at the program boundary (8.4).
+    d. <fst, snd> is not id on 0. The laws for projecting out of a pair hold;
+       the law for rebuilding a pair from its projections does not.
+
+(Item 4, rec, is folded into item 3: iter replaces it.)
+
+
+5. OBLIGATIONS
+
+5.1 The core has no notion of error, assertion or unreachable code. A core term
+    means exactly the function it denotes.
+5.2 Branches the elaborator has proven dead hold zero. Proofs are discharged
+    during elaboration and leave no trace in the core term.
+5.3 Reserved for later, if auditability is wanted: a form `never` denoting the
+    same function as zero. Adding it would not change the meaning of any
+    existing term.
+
+
+6. COST SEMANTICS (THE REFERENCE COST MODEL)
+
+6.1 Reference machine. The state is a heap of cells, a current value, and a
+    stack of frames. The heap holds two kinds of cell:
+
+        pair cell       size 1
+        numeral cell    size digits(N), for a zero-spine of length N >= 1,
+                        where digits(N) is the number of binary digits of N
+
+    The value 0 occupies no cell. Values are kept canonical: a zero-spine is
+    always one numeral cell, never a chain of pair cells.
+
+6.2 Cell creation.
+    a. A pair construction whose result is a zero-spine of length N >= 1
+       creates a numeral cell. Any other pair construction creates a pair cell.
+    b. snd applied to a zero-spine of length N >= 2 creates a numeral cell for
+       N - 1.
+    c. Nothing else creates a cell. Passing an existing value by reference
+       creates nothing.
+
+6.3 Time.
+        id, ;           0
+        zero, fst       1
+        <f, g>          time of f, plus time of g, plus the size of the cell created
+        snd             the size of the cell created, or 1 if none is created
+        iter(z, h)      1 per spine node tested, including the final 0;
+                        plus the time of each run of h and of z if it runs;
+                        plus, for each continuation, the cost of taking the
+                        tail of n (as snd) and of building (b, s') (as a pair
+                        construction)
+
+    In short: every operation costs 1, except that creating a cell costs the
+    cell's size.
+
+    Clarification (added after testing). When iter splits x into n and s, and
+    splits h's result into c and s', the split itself is free, except that a
+    numeral cell it creates (6.2b) costs its size.
+
+6.4 Space. The space of a state is the total size of the cells reachable from
+    the current value and the frames, each cell counted once. The space of an
+    evaluation is the maximum over its states. The initial state holds the
+    input value.
+
+6.5 Frames and order.
+        f ; g           while f runs, a frame holds g
+        <f, g>          f runs first, with a frame holding g and the input;
+                        then g runs, with a frame holding f's result
+        iter(z, h)      while h runs, a frame holds z, h and n
+    Frames are not charged. Their number never exceeds the nesting depth of
+    the term, because iter is a loop and no other form repeats.
+
+6.6 Consequences.
+    a. Terms equal by the laws of composition (associativity, identity) have
+       equal cost.
+    b. A loop over numeral fuel N costs about N * digits(N), since each
+       iteration takes the tail.
+    c. The model is sound on any machine and has no word-size parameter.
+    d. Implementations owe memory reuse within a step; allocating without
+       reclaiming does not meet 6.4.
+
+6.7 Reserved for later: per-class event counts (pair operations, numeral
+    creations, numeral digits) from which the scalar time of 6.3 is computable,
+    so that backends can price classes separately.
+
+6.8 The reference model has no intrinsics. It charges every term in full.
+
+
+7. INTRINSICS AND COST MODELS
+
+7.1 An intrinsic is a core term that a backend replaces with native code
+    computing the same function on every input. Intrinsics are identified by
+    their defining term. The grammar gains nothing.
+
+7.2 The core spec contains no cost table. It includes a library of defining
+    terms, initially: add, monus, mul, divmod, lt, eq. The library fixes which
+    terms are worth recognizing and says nothing about cost.
+    (Appendix A gives the defining terms.)
+
+7.3 A cost model is an interpretation of core terms that follows the structural
+    rules of item 6: how costs combine through ; and <,> and iter. The
+    reference model is item 6 as written. A backend publishes its own model:
+    the terms it recognizes and what it charges for them.
+
+7.4 A backend owes two things:
+    a. each of its intrinsics equals its defining term on every input;
+    b. real execution stays within its published cost model.
+
+7.5 Interpretations. A core term has several meanings, each defined form by
+    form: its value (item 3), its cost under a model (items 6 and 7), its
+    effect on sizes, and its cost program (item 14, a translation from core
+    terms to core terms). Code generation is one more interpretation.
+
+
+8. PROGRAM INTERFACE
+
+8.1 A program is one core term, step.
+
+8.2     step ((|s|, |i|), (s, i)) = (s', o)
+
+        s     previous state
+        i     input
+        |v|   node count of v:  |0| = 0,  |(a, b)| = 1 + |a| + |b|
+        s'    next state
+        o     output
+
+8.3 On the first call s = 0. A program that returns state 0 has reset itself.
+
+8.4 Sizes. The host supplies |s| and |i| as numerals. A numeral N has node
+    count N. Computing sizes is the host's work and is not charged to the step.
+    The host owes correct sizes: if they are too small, fuel can run out and
+    the step returns a wrong answer, though it still terminates.
+
+8.5 Every value is a valid input. There is no boundary check. Validating input
+    happens inside the program.
+
+8.6 The spec defines no halting. The host decides when to stop supplying
+    inputs.
+
+8.7 How external data becomes a tree is the host's business.
+
+8.8 The cost of a step is the cost of the step term on the boundary value
+    under the cost model in use. Per 6.4, space includes the boundary value.
+
+
+9. TYPES (SURFACE)
+
+9.1 The surface has no type system. It has one construct:
+
+        e : p
+
+    where p is any one-argument function. It means p e is nonzero, and the
+    compiler must prove it.
+
+9.2 Contracts. A function may state a precondition over its arguments and a
+    postcondition over its arguments and result:
+
+        mod a b requires b > 0
+                ensures \r -> r < b
+
+        map f xs ensures \r -> length r == length xs
+
+    Callers must prove the precondition; the body may assume it; the body must
+    prove the postcondition; callers may assume it.
+
+    f : A -> B  is sugar for the simple case: the precondition is A of the
+    argument and the postcondition is B of the result alone. The arrow is
+    contract syntax only, since functions are not values.
+    (The requires/ensures syntax is provisional.)
+
+9.3 A data declaration generates constructors and a predicate.
+
+        data Shape = Circle Nat | Rect Nat Nat
+
+    a. A constructor is a numeral tag paired with the list of its fields.
+       (Provisional layout: (tag, [f1, ..., fn]). To be fixed with the surface
+       grammar.)
+    b. A type whose constructors all have no fields is a bare numeral:
+       False = 0, True = 1.
+    c. The generated predicate Shape returns nonzero exactly on well-formed
+       Shapes.
+
+9.4 Static only. An obligation the compiler cannot prove is a compile error.
+    No runtime checks are inserted.
+
+9.5 Partial matches. A match need not be exhaustive. "The scrutinee matches one
+    of these patterns" is an implicit obligation on the scrutinee. When nothing
+    local proves it and the scrutinee comes from a parameter, it becomes an
+    implicit precondition of the function and passes to each caller, until
+    something proves it. At the top it meets the step's input, which can be any
+    tree (8.5), so the program must handle bad input explicitly there.
+
+9.6 No type variables and no inference. Polymorphic code is unannotated code.
+    List Shape is ordinary application of one predicate to another, removed by
+    specialization (item 10).
+
+9.7 Quotients. A quotient is given by a normalizer n, an ordinary function.
+        n x                     the canonical representative of x
+        x : fixedBy n           x is canonical, where
+        fixedBy t = \x -> t x == x
+    Equality on the quotient is structural equality of canonical forms (2.4).
+    Only quotients with a computable canonical form are expressible.
+
+9.8 Consequence of 9.6: a polymorphic library function cannot state its own
+    contract. Such facts are proven at each use, by the analysis looking
+    through the call.
+
+
+10. HIGHER-ORDER FUNCTIONS (SURFACE)
+
+10.1 The surface has lambdas, currying, partial application, and functions as
+     arguments and results.
+
+10.2 Function values exist only at compile time and are removed by
+     specialization. The rule: every application must resolve at compile time
+     to a known function body. Variables a lambda captures are ordinary runtime
+     values; only the code has to be known.
+
+10.3 Guaranteed accepted: function values that never sit inside runtime data,
+     and function arguments that pass unchanged through recursive calls.
+
+        map f (x : xs) = f x : map f xs
+        addAll n xs    = map (\x -> x + n) xs
+        pick c         = if c then inc else dec
+                         -- becomes \x -> if c then inc x else dec x
+
+10.4 Rejected, as a compile error:
+     a. functions in runtime data structures     handlers = [inc, dec, double]
+     b. functions in state or output             state' = (count, callback)
+     c. closures that grow through recursion     go k (x : xs) = go (\r -> k (x : r)) xs
+     For (c), write the function in direct style; the elaborator builds the
+     stack (3.7b).
+
+10.5 Each distinct function argument produces its own specialized copy of the
+     function it is passed to.
+
+10.6 Reserved for later: defunctionalization (function values as runtime data
+     with a generated apply). It would be a surface-only change.
+
+
+11. RECURSION (SURFACE)
+
+11.1 The surface allows self and mutual recursion, tail or not, with any number
+     of recursive calls. The elaborator turns each recursive function into an
+     iter with fuel, plus an explicit stack when the recursion is not a tail
+     call (3.7b).
+
+11.2 Guaranteed class 1: structural recursion. There is an argument position
+     where, in every recursive call, the argument is a variable bound by a
+     pattern strictly inside that parameter's pattern.
+
+        sum (x : xs) = x + sum xs
+        size (Node l _ r) = 1 + size l + size r
+
+     Fuel is linear in the argument's node count. When the recursion follows
+     only the right spine, the argument itself is the fuel.
+
+11.3 Guaranteed class 2: a stated measure.
+
+        gcd a b decreasing b
+        gcd a 0 = a
+        gcd a b = gcd b (a mod b)
+
+     The measure is a numeral-valued expression over the arguments. The
+     compiler must prove it strictly decreases at every recursive call (9.4).
+     With m the measure and B the largest number of recursive calls in one
+     clause:
+     a. if the measures of the calls made by one invocation provably sum to at
+        most m, the total number of calls is linear in m;
+     b. otherwise the total is at most B^(m+1).
+     The compiler tries (a) automatically.
+     (The `decreasing` syntax is provisional.)
+
+11.4 Loose fuel costs nothing at runtime, because the loop exits when the
+     recursion finishes. It only loosens the cost program's bound.
+
+11.5 Beyond the guaranteed classes, the compiler may infer a measure. What it
+     infers is implementation-defined. When inference fails, the error asks for
+     a decreasing clause.
+
+11.6 Not provided:
+     a. lexicographic measures;
+     b. any escape hatch for unproven recursion. The idiom is an explicit fuel
+        parameter, which makes the function structural on the fuel.
+
+11.7 Threaded size bounds. The elaborator carries an upper bound on node count
+     alongside any value that a non-spine recursion will consume. Bounds start
+     from the boundary sizes (8.4) and are updated by numeral arithmetic as
+     values are built. This is the size interpretation of 7.5: it produces fuel
+     at runtime and the cost bound at compile time.
+
+11.8 Sufficiency of fuel is a property of rules 11.2 and 11.3, established once
+     for the rules. It is not a per-program obligation.
+
+
+12. DISCHARGING OBLIGATIONS (SURFACE)
+
+12.1 Every obligation has one shape: given some facts, show that an expression
+     is nonzero. This covers e : p, contracts, match coverage and measure
+     decrease.
+
+12.2 The floor. Every compiler must accept any obligation derivable by these
+     rules. Anything beyond them is implementation-defined.
+
+     1. Compute. Evaluate the expression where its inputs are known. A
+        recursive function is unfolded only when the constructor it matches on
+        is known.
+     2. Split. Case-split on matches and conditionals. Each branch adds a fact.
+     3. Assume. Use the facts in scope: branch conditions, pattern shapes,
+        preconditions.
+     4. Summarize. At a call to a recursive function, use its contract instead
+        of unfolding it. Inside the function's own body, recursive calls may
+        use the contract (induction).
+     5. Arithmetic. Linear arithmetic over numerals, plus the contracts of the
+        library arithmetic.
+     6. Induction on demand. To prove P of f a, where f is recursive and no
+        contract gives it: take the facts in scope about a as the precondition
+        and P as the postcondition, and try once to verify f's body against
+        that contract. There is no search for a stronger invariant.
+
+12.3 When the floor is not enough, the programmer either states a contract
+     (for rule 4) or tests at runtime:  if p x then ... else ...  Inside the
+     first branch, p x is a fact by rule 3. This is how input validation works
+     at the top (8.5).
+
+12.4 The compiler has two cooperating pieces: this prover, which discharges
+     obligations, and the size interpretation (7.5, 11.7), which turns accepted
+     recursion into fuel and cost bounds.
+
+
+13. NAMES, LET, MODULES (SURFACE)
+
+13.1 Name binders. A binder supplies a static store of names and definitions,
+     and binds the free identifiers in the term beneath it. A term with free
+     identifiers implicitly requires them, and requirements propagate through
+     definitions.
+
+13.2 Resolution is purely lexical and happens right after parsing.
+
+13.3 Names and lambda variables are separate namespaces.
+
+13.4 All shadowing warns. There are diagnostics for unbound requirements and
+     for unused keys.
+
+13.5 let is sugar for a binder. A module is a store. An import is a binder.
+
+13.6 Stores are compile-time only, like function values (10.2). Passing a store
+     of functions gives rudimentary type classes through specialization.
+
+13.7 Recursive stores. The definitions in one store are mutually visible,
+     including to themselves. Recursion among them is handled by item 11.
+
+13.8 Sharing. A definition with no parameters of its own is evaluated at most
+     once per entry to its binder's scope. Resolution is a name-level matter;
+     this rule only fixes how often the work happens.
+
+        f x = let y = expensive x in (y, y)      -- expensive x runs once
+
+13.9 Contracts on required names. A term may state a contract for a name it
+     requires. The binder that supplies the definition must prove it meets the
+     contract; uses of the name rely on the contract through rule 4 of 12.2.
+     (Syntax to be fixed.)
+
+13.10 Entry point. The program is the definition that the outermost store
+      gives for the name `step` (8.1).
+
+13.11 Not provided for now: an algebra of stores (merging, renaming,
+      restriction). Stores are literal.
+
+
+14. THE COST PROGRAM
+
+14.1 The cost program is a core term. It takes the same boundary value as step
+     (8.2) and returns (time, space) as numerals, for a named cost model.
+
+14.2 Requirement: soundness. For every boundary value, the returned numbers are
+     at least what step uses under that model. There is no tightness
+     requirement (1.3).
+
+14.3 Own cost. The cost program must run within a constant factor of
+     (B + 1) * digits(B + |s| + |i|), where B is the time bound it returns.
+     This is required under cost models that price the library arithmetic
+     (add, monus, lt) in proportion to the digits of its arguments. Under the
+     bare reference model that arithmetic is unary, the counters are slow to
+     maintain, and no such requirement is made.
+     (Amended after testing; it was B * digits(B). See B.5.)
+
+14.4 Reference translation. A sound cost program exists for every core term:
+     step itself, run on the actual input, with every value carrying a size
+     bound, plus a clock and a peak-space counter. One rule per form:
+     a. ; and id thread the counters through.
+     b. zero, fst, snd and <,> do their work, add their cost to the clock, and
+        update the size bound of the result.
+     c. iter runs the real loop, so early exit is exact and loose fuel does no
+        harm.
+     d. Peak space is the largest total of the size bounds held by the current
+        value and the frames. The frames are fixed by the term's syntax (6.5).
+     The time bound over-approximates in one place: cell creation is charged
+     by the digits of the size bound, since a term cannot cheaply tell whether
+     a value is a numeral. The space bound counts tree nodes, so it is loose
+     wherever cells are shared. It meets 14.3.
+     (Amended after testing. Appendix B gives the rules and the results.)
+
+14.5 Compilers may do better. Where control flow depends only on sizes, the
+     instrumented loop may be replaced by a recurrence over sizes or a closed
+     form.
+
+14.6 Relation between the two programs. Under a cost model as in 14.3, the
+     cost program is never more expensive than the program, up to a constant
+     and a logarithmic factor for counter arithmetic. It is the same order when control flow depends on
+     values. It is cheaper when control flow depends only on sizes and the
+     compiler finds a closed form.
+
+14.7 Reserved for later: a second entry point taking only (|s|, |i|) and
+     returning a bound valid for every state and input of those sizes.
+
+
+15. RUNTIME AND BACKEND OBLIGATIONS
+
+15.1 Conformance. A backend conforms if it meets four obligations:
+     1. Value. It computes exactly the function the core term denotes.
+     2. Intrinsics. Each one equals its defining term on every input (7.4a).
+     3. Cost. It publishes its cost model and four constants such that
+            real time    <=  c1 * model time  + c2
+            real memory  <=  c3 * model space + c4
+        The constants must exist and be published. Their physical unit is not
+        fixed by the spec.
+     4. Boundary. The host supplies exact node counts for state and input
+        (8.4). Upper bounds are not enough: a program can read the sizes, so
+        rounding up would change its output, and program meaning is portable
+        (1.5).
+
+15.2 Memory management is not mandated. Any technique that keeps real memory
+     within the model is acceptable. Values are immutable and built bottom-up,
+     so they are acyclic, and reference counting reclaims them exactly. Reusing
+     a cell in place when nothing else refers to it is allowed.
+
+15.3 Timing is per step. There is no per-operation latency promise.
+
+15.4 Between steps the only thing that persists is the state. The new state
+     may share cells with the old one.
+
+15.5 Budget check. A host with a time budget X can decide whether a step fits
+     before running it:
+     a. run the cost program with the cutoff given by 14.3 for a bound of X;
+     b. if it finishes, compare the bound it returned with X;
+     c. if it hits the cutoff, the bound exceeds X, so reject.
+     A step that passes cannot run out of time or memory on a conforming
+     backend.
+
+15.6 Finite machines. If a step's bound exceeds what the machine has, what
+     happens is the host's policy. The spec only requires that a step whose
+     bound fits does not fail.
+
+15.7 Not specified: evaluation strategy beyond staying within the model (the
+     two halves of <f, g> may run in parallel if the bounds still hold), and
+     how the host measures sizes. A backend may cache each cell's node count
+     when the cell is built.
+
+
+APPENDIX A. LIBRARY OF DEFINING TERMS
+
+A.1 Helpers.
+
+        one           = <zero, zero>
+        succ          = <zero, id>
+        swap          = <snd, fst>
+        cond(p, f, g) = <p, id> ; iter(f, <zero, snd ; g>)   -- f if p x = 0, else g
+        go(f)         = <one, f>                             -- continue with state f
+        stop(f)       = <zero, f>                            -- stop with result f
+        bool          = cond(id, zero, one)                  -- 0 -> 0, else 1
+
+A.2 The library. Each term takes a pair (a, b).
+
+        add    = swap ; iter(id, go(snd ; succ))
+        monus  = swap ; iter(id, go(snd ; snd))
+        mul    = <snd, <fst, zero>> ; iter(snd, go(snd ; <fst, swap ; add>))
+        lt     = swap ; monus ; bool
+        eq     = <monus, swap ; monus> ; cond(fst, cond(snd, one, zero), zero)
+        divmod = cond(snd,
+                      <zero, fst>,
+                      <fst, <zero, id>> ; iter(id, dmstep) ; <fst, snd ; fst>)
+        dmstep = snd ; cond(snd ; lt,
+                            go(<fst ; succ, snd ; <monus, snd>>),
+                            stop(id))
+
+A.3 Meaning on numerals.
+        add (a, b)     a + b
+        monus (a, b)   a - b, floored at 0
+        mul (a, b)     a * b
+        lt (a, b)      1 if a < b, else 0
+        eq (a, b)      1 if a = b, else 0
+        divmod (a, b)  (a div b, a mod b);  divmod (a, 0) = (0, a)
+
+A.4 On other values each term means whatever its definition computes. For
+    example, add (a, b) conses one zero onto a for each spine node of b.
+
+
+APPENDIX B. REFERENCE COST TRANSLATION
+
+B.1 Data.
+
+        sized value   sv   = (tag, (meta, payload))
+                      meta = (sigma, (delta, T))
+                             node count of the value <= sigma < T = 2^delta
+                      tag 0  payload is the actual value, treated as opaque
+                      tag 1  payload is (sv_a, sv_b); the value is a pair
+
+        context       ctx  = (base, (t, p))
+                      base   total sigma of the values held by enclosing frames
+                      t      clock
+                      p      peak space so far
+
+    C(term) maps (sv, ctx) to (sv', ctx').
+
+B.2 Helpers on sized values.
+
+        fst sv, snd sv    tag 1: the component.
+                          tag 0: a tag 0 value holding the actual projection,
+                                 with sigma reduced by 1.
+        pair(a, b)        tag 1, sigma = 1 + sigma_a + sigma_b. delta and T
+                          come from the operand with the larger T, doubled
+                          once if sigma has reached T.
+        nonzero(sv)       tag 1: yes.  tag 0: test the actual value.
+        spine2(sv)        "may be a zero-spine of length >= 2".
+                          tag 0: fst is 0 and snd is nonzero.
+                          tag 1: left is zero and right is nonzero.
+        created(sv, r)    charge when snd of sv yields r:
+                          0 if not spine2(sv), else max(1, delta of r).
+        cell(a, m)        charge for building a pair with left a and meta m:
+                          1 if nonzero(a), else max(1, delta of m).
+
+B.3 Rules.
+
+        C(id)     = id
+        C(f ; g)  = C(f) ; C(g)
+
+        C(zero)   result: the zero sized value.  t + 1.
+        C(fst)    result: fst sv.                t + 1.
+        C(snd)    r = snd sv;  k = created(sv, r)
+                  t + max(1, k);  if k > 0, p = max(p, base + sigma r).
+
+        C(<f, g>) a from C(f) on sv, with base + sigma sv
+                  b from C(g) on sv, with base + sigma a, continuing clock and peak
+                  r = pair(a, b)
+                  t + cell(a, meta r);  p = max(p, base + sigma r).
+
+        C(iter(z, h))
+                  A real iter, with fuel 1 + sigma(fst sv) and state (cur, ctx),
+                  where cur starts as sv. Each iteration:
+                    n = fst cur;  t + 1
+                    if n is zero:
+                        s = snd cur;  k = created(cur, s)
+                        t + k;  if k > 0, p = max(p, base + sigma s)
+                        run C(z) on s;  stop
+                    otherwise:
+                        r from C(h) on cur, with base + sigma n
+                        c = fst r;  s' = snd r;  k = created(r, s')
+                        t + k;  if k > 0, p = max(p, base + sigma s')
+                        if c is zero: stop with s'
+                        b = snd n;  k = created(n, b)
+                        t + max(1, k)
+                        if k > 0, p = max(p, base + sigma b + sigma s')
+                        cur = pair(b, s')
+                        t + cell(b, meta cur);  p = max(p, base + sigma cur)
+                        continue
+
+B.4 Wrapper. The cost program builds a sized value for the boundary value
+    ((|s|, |i|), (s, i)): tag 0 leaves for |s|, |i|, s and i, using the
+    supplied sizes, and tag 1 for the three pairs. It starts with base 0,
+    clock 0 and peak equal to the sigma of the boundary value, runs C(step),
+    and returns (t, p).
+
+B.5 Test results (core.py). These are tests, not proofs.
+    a. Library. The Appendix A terms agree with ordinary arithmetic for every
+       argument pair below 9, and the intrinsic versions agree with the
+       defining terms.
+    b. Soundness. 1,419 cases on named terms (succ, swap, bool, sum, rev and
+       the library) and 4,000 randomly generated terms on random inputs. No
+       bound was below the measured cost under the reference model.
+    c. Tightness, for information only.
+       Time bound over measured time: median 1.5, maximum 4.7.
+       Space bound over measured space: median 2.0; at most about 10 on the
+       named terms; up to 3 * 10^5 on random terms, in loops that duplicate a
+       value on every iteration, where shared cells are counted as tree nodes.
+    d. Own cost, with the library priced by digits: at most
+       91 * (B + 1) * digits(B + size) in these tests, median 22. With the
+       earlier formula B * digits(B) there is no constant: a step that does
+       one operation on a huge state has B near 1 while the cost program
+       still handles numerals as long as digits(|s|).
+    e. Size. The cost program for sum is 770 term nodes; sum itself is 16.
+
+
+STATUS OF THIS DRAFT
+
+Amended after testing, and confirmed:
+    6.3    last paragraph: the split inside iter is free except for a created cell
+    14.3   own-cost formula and the condition on the cost model
+    14.4   last paragraph: where the reference bounds are loose
+    14.6   the condition on the cost model
+
+Provisional syntax:
+    9.2    requires / ensures
+    9.3a   constructor layout
+    11.3   decreasing
+    13.9   contracts on required names
+
+Reserved extensions:
+    5.3    never
+    6.7    per-class event counts
+    10.6   defunctionalization
+    13.11  an algebra of stores
+    14.7   a size-only entry point for the cost program
+
+Not covered by this spec:
+    a. The concrete surface grammar: lexical syntax, layout, operators.
+    b. The elaboration algorithms in detail: specialization order, building the
+       stack for non-tail recursion (3.7b), threading size bounds (11.7), and
+       sharing (13.8). The spec says what they must achieve, not how.
+    c. Proofs. That fuel suffices under 11.2 and 11.3 (claimed in 11.8), that
+       the six rules of 12.2 are sound, and that the cost translation is sound
+       (tested in B.5, not proven).
+    d. Any backend.

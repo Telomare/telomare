@@ -1,0 +1,571 @@
+-- | From first-order IR to one core term.
+--
+-- Each group of mutually recursive instances becomes an @iter@ running a
+-- small machine: one transition per iteration, with an explicit stack when
+-- some recursive call is not a tail call (spec 3.7b, 11.1). Fuel comes from
+-- the rule that accepted the recursion (11.2, 11.3); where that rule needs
+-- a node count, bounds are threaded alongside the values (11.7).
+module Surface.Lower (lower, checkTermination) where
+
+import Control.Monad (forM, unless)
+import Control.Monad.State.Strict
+import Data.Graph (SCC (..), stronglyConnComp)
+import qualified Data.IntMap as IM
+import qualified Data.IntSet as IS
+import Data.List (elemIndex, isPrefixOf)
+import qualified Data.Map as M
+import Data.Maybe (fromMaybe, mapMaybe)
+import qualified Data.Set as S
+import Numeric.Natural (Natural)
+
+import Core.Build
+import Core.Library
+import Core.Opt (simplify)
+import Core.Term
+import Surface.IR
+
+-- | How a recursive group's number of calls is bounded.
+data Kind
+  = KStruct (IM.IntMap Int) Bool Bool
+    -- ^ structural (11.2): the argument position per member; whether the
+    -- recursion follows only the right spine; whether calls made by one
+    -- invocation go to disjoint parts
+  | KMeasure Bool
+    -- ^ stated measure (11.3); whether the calls' measures provably sum to
+    -- at most the caller's (11.3a)
+
+data Group = Group
+  { grMembers :: [Int]
+  , grKind :: Kind
+  }
+
+-- | @lower linear program@: @linear@ holds the instances for which the
+-- prover established 11.3a. The program must already be erased.
+lower :: IS.IntSet -> Program -> Either String (Term, [String])
+lower linear prog0 = do
+  let reach = reachable prog0
+      insts0 = IM.restrictKeys (progInsts prog0) reach
+      sccs = stronglyConnComp
+               [ (i, i, IS.toList (instCalls inst)) | (i, inst) <- IM.toList insts0 ]
+      cyclic = [ ms | CyclicSCC ms <- sccs ]
+            ++ [ [i] | AcyclicSCC i <- sccs, i `IS.member` instCalls (insts0 IM.! i) ]
+  groups <- forM cyclic $ \ms -> do
+    k <- classify linear insts0 ms
+    pure (Group ms k)
+  let groupOf = IM.fromList [ (i, g) | g <- groups, i <- grMembers g ]
+      prog1 = sizePass groupOf prog0 { progInsts = insts0 }
+      (term, warns) = codegen groupOf prog1
+  pure (simplify term, warns)
+
+-- | Every recursive group must be accepted by 11.2 or 11.3, including
+-- functions that only contracts mention: induction over a function that
+-- does not terminate would prove anything.
+checkTermination :: IS.IntSet -> Program -> Either String ()
+checkTermination linear prog = do
+  let insts = progInsts prog
+      sccs = stronglyConnComp
+               [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
+      cyclic = [ ms | CyclicSCC ms <- sccs ]
+            ++ [ [i] | AcyclicSCC i <- sccs, i `IS.member` blockCalls (instBody (insts IM.! i)) ]
+  mapM_ (classify linear insts) cyclic
+
+instCalls :: Inst -> IS.IntSet
+instCalls i = IS.union (blockCalls (instBody i)) (maybe IS.empty blockCalls (instMeasure i))
+
+reachable :: Program -> IS.IntSet
+reachable p = go IS.empty (IS.toList (blockCalls (progMain p)))
+  where
+    go seen [] = seen
+    go seen (i : rest)
+      | i `IS.member` seen = go seen rest
+      | otherwise = case IM.lookup i (progInsts p) of
+          Just inst -> go (IS.insert i seen) (IS.toList (instCalls inst) ++ rest)
+          Nothing -> go seen rest
+
+-- Classification (11.2, 11.3) ------------------------------------------------
+
+-- | Calls into the group made by a block, with the origins of their
+-- arguments.
+groupCalls :: IS.IntSet -> Block -> [(Int, [Maybe Origin])]
+groupCalls grp (Block ss _) = concatMap stmt ss
+  where
+    stmt s = case s of
+      SLet _ (RCall g _ orgs _) | g `IS.member` grp -> [(g, orgs)]
+      SLet _ (RIf _ a b) -> groupCalls grp a ++ groupCalls grp b
+      _ -> []
+
+classify :: IS.IntSet -> IM.IntMap Inst -> [Int] -> Either String Kind
+classify linear insts ms =
+  case [ k | k@(KStruct _ True True) <- structural ] of
+    k : _ -> Right k
+    [] | all hasMeasure ms -> Right (KMeasure (all (`IS.member` linear) ms))
+       | k : _ <- structural -> Right k
+       | otherwise -> Left (show (instPos first) ++ ": cannot bound the recursion of "
+            ++ instName first ++ ": no argument gets structurally smaller in every \
+               \recursive call (spec 11.2). State a measure with a `decreasing` clause \
+               \(11.3), or pass an explicit fuel argument (11.6b).")
+  where
+    first = insts IM.! head ms
+    grp = IS.fromList ms
+    hasMeasure i = maybe False (const True) (instMeasure (insts IM.! i))
+    calls = [ (f, g, orgs) | f <- ms, (g, orgs) <- groupCalls grp (instBody (insts IM.! f)) ]
+    candidates = take 4096 (mapM (\f -> [ (f, k) | k <- [0 .. length (instParams (insts IM.! f)) - 1] ]) ms)
+    structural = sortBest (mapMaybe try candidates)
+    sortBest ks = [ k | k@(KStruct _ True True) <- ks ] ++ [ k | k@(KStruct _ False True) <- ks ]
+               ++ [ k | k@(KStruct _ _ False) <- ks ]
+    try assignment =
+      let pos = IM.fromList assignment
+          path (f, g, orgs) = case drop (pos IM.! g) orgs of
+            Just (k, p) : _ | k == pos IM.! f, not (null p) -> Just p
+            _ -> Nothing
+          paths = map path calls
+      in if all (maybe False (const True)) paths
+           then Just (KStruct pos (all and (mapMaybe id paths))
+                              (all (disjoint pos) ms))
+           else Nothing
+    disjoint pos f =
+      let u = usage pos (instBody (insts IM.! f))
+          keys = M.keys u
+      in all (<= 1) (M.elems u)
+         && and [ not (a `isPrefixOf` b) | a <- keys, b <- keys, a /= b ]
+    -- how often each part of the argument is passed on, along any one path
+    usage :: IM.IntMap Int -> Block -> M.Map Path Int
+    usage pos (Block ss _) = M.unionsWith (+) (map stmt ss)
+      where
+        stmt s = case s of
+          SLet _ (RCall g _ orgs _) | g `IS.member` grp -> case drop (pos IM.! g) orgs of
+            Just (_, p) : _ -> M.singleton p (1 :: Int)
+            _ -> M.empty
+          SLet _ (RIf _ a b) -> M.unionWith max (usage pos a) (usage pos b)
+          _ -> M.empty
+
+-- Size bounds (11.7) ---------------------------------------------------------
+
+-- | The argument position whose node count fuels calls into this group
+-- from outside, if the group needs one.
+needsBound :: Group -> Int -> Maybe Int
+needsBound g i = case grKind g of
+  KStruct pos False _ -> IM.lookup i pos
+  _ -> Nothing
+
+data Demand = Demand { dVars :: S.Set Name, dRes :: IS.IntSet }
+
+sizePass :: IM.IntMap Group -> Program -> Program
+sizePass groupOf prog
+  | S.null (dVars demand) && IS.null (dRes demand) && not anyFuel = prog
+  | otherwise = prog { progInsts = IM.map trInst insts, progMain = trBlock Nothing False (progMain prog) }
+  where
+    insts = progInsts prog
+    (ins, ini, iss, ii) = progInputs prog
+    inputBound = M.fromList [(ins, ins), (ini, ini), (iss, ins), (ii, ini)]
+
+    -- every block with the instance it belongs to
+    contexts :: [(Maybe Int, Block)]
+    contexts = (Nothing, progMain prog)
+      : concat [ (Just i, instBody inst) : [ (Just i, m) | Just m <- [instMeasure inst] ]
+               | (i, inst) <- IM.toList insts ]
+
+    sameGroup ctx g = case (ctx >>= (`IM.lookup` groupOf), IM.lookup g groupOf) of
+      (Just a, Just b) -> grMembers a == grMembers b
+      _ -> False
+
+    -- the argument that must come with a bound at this call, if any
+    fuelArg ctx g args
+      | sameGroup ctx g = Nothing
+      | otherwise = do
+          grp <- IM.lookup g groupOf
+          k <- needsBound grp g
+          pure (args !! k)
+
+    allStmts :: [(Maybe Int, Stmt)]
+    allStmts = concat [ map ((,) ctx) (stmts b) | (ctx, b) <- contexts ]
+      where stmts (Block ss _) = concatMap (\s -> s : sub s) ss
+            sub s = case s of
+              SLet _ (RIf _ a b) -> stmts a ++ stmts b
+              _ -> []
+
+    anyFuel = not (null [ () | (ctx, SLet _ (RCall g as _ _)) <- allStmts, Just _ <- [fuelArg ctx g as] ])
+
+    defs :: M.Map Name Rhs
+    defs = M.fromList [ (x, rhs) | (_, SLet x rhs) <- allStmts ]
+    paramOf :: M.Map Name (Int, Int)
+    paramOf = M.fromList [ (p, (i, k)) | (i, inst) <- IM.toList insts, (k, p) <- zip [0 ..] (instParams inst) ]
+    callSites :: IM.IntMap [[Atom]]
+    callSites = IM.fromListWith (++) [ (g, [as]) | (_, SLet _ (RCall g as _ _)) <- allStmts ]
+
+    demand :: Demand
+    demand = execState (mapM_ seed allStmts) (Demand S.empty IS.empty)
+      where
+        seed (ctx, s) = case s of
+          SLet _ (RCall g as _ _) -> mapM_ need (fuelArg ctx g as)
+          _ -> pure ()
+        need a = case a of
+          ANat _ -> pure ()
+          AVar x
+            | x `M.member` inputBound -> pure ()
+            | otherwise -> do
+                seen <- gets (S.member x . dVars)
+                unless seen $ do
+                  modify (\d -> d { dVars = S.insert x (dVars d) })
+                  case (M.lookup x defs, M.lookup x paramOf) of
+                    (Just rhs, _) -> needRhs rhs
+                    (_, Just (i, k)) ->
+                      mapM_ (\as -> need (as !! k)) (IM.findWithDefault [] i callSites)
+                    _ -> pure ()
+        needRhs rhs = case rhs of
+          RAtom a -> need a
+          RPair a b -> need a >> need b
+          RFst a -> need a
+          RSnd a -> need a
+          RPrim p a b -> case p of
+            PAdd -> need a >> need b
+            PMonus -> need a
+            PDivmod -> need a
+            _ -> pure ()
+          RIf _ (Block _ a) (Block _ b) -> need a >> need b
+          RCall g _ _ _ -> do
+            seen <- gets (IS.member g . dRes)
+            unless seen $ do
+              modify (\d -> d { dRes = IS.insert g (dRes d) })
+              case IM.lookup g insts of
+                Just inst -> let Block _ r = instBody inst in need r
+                Nothing -> pure ()
+
+    wanted x = x `S.member` dVars demand
+    sizedRes g = g `IS.member` dRes demand
+    extraParams i = [ k | (k, p) <- zip [0 ..] (instParams (insts IM.! i)), wanted p ]
+
+    bnd a = case a of
+      ANat n -> ANat n
+      AVar x -> AVar (fromMaybe (x ++ "#") (M.lookup x inputBound))
+
+    trInst inst = inst
+      { instParams = instParams inst ++ [ p ++ "#" | p <- instParams inst, wanted p ]
+      , instBody = trBlock (Just (instId inst)) (sizedRes (instId inst)) (instBody inst)
+      , instMeasure = trBlock (Just (instId inst)) False <$> instMeasure inst }
+
+    -- with sized = True the block returns (bound, value)
+    trBlock ctx sized (Block ss r)
+      | not sized = Block (concatMap (tr ctx) ss) r
+      | otherwise = case (reverse ss, r) of
+          (SLet x rhs : before, AVar x') | x == x', passes rhs ->
+            let stmts' = concatMap (tr ctx) (reverse before)
+            in Block (stmts' ++ [SLet (x ++ "#p") (trCall ctx True rhs)]) (AVar (x ++ "#p"))
+          _ -> let rp = "ret#" ++ show (length ss) ++ atomName r
+               in Block (concatMap (tr ctx) ss ++ [SLet rp (RPair (bnd r) r)]) (AVar rp)
+    atomName (AVar x) = x
+    atomName (ANat n) = show n
+    -- right-hand sides that can produce the (bound, value) pair themselves
+    passes rhs = case rhs of
+      RCall g _ _ _ -> sizedRes g
+      RIf {} -> True
+      _ -> False
+
+    trCall ctx sized rhs = case rhs of
+      RCall g as orgs _ ->
+        let ks = extraParams g
+        in RCall g (as ++ [ bnd (as !! k) | k <- ks ]) (orgs ++ map (const Nothing) ks)
+                 (bnd <$> fuelArg ctx g as)
+      RIf c a b -> RIf c (trBlock ctx sized a) (trBlock ctx sized b)
+      _ -> rhs
+
+    tr ctx s = case s of
+      SLet x rhs@(RCall g _ _ _)
+        | sizedRes g -> [SLet (x ++ "#p") (trCall ctx True rhs)]
+                        ++ [ SLet (x ++ "#") (RFst (AVar (x ++ "#p"))) | wanted x ]
+                        ++ [SLet x (RSnd (AVar (x ++ "#p")))]
+        | otherwise -> [SLet x (trCall ctx False rhs)]
+      SLet x rhs@(RIf {})
+        | wanted x -> [ SLet (x ++ "#p") (trCall ctx True rhs)
+                      , SLet (x ++ "#") (RFst (AVar (x ++ "#p")))
+                      , SLet x (RSnd (AVar (x ++ "#p"))) ]
+        | otherwise -> [SLet x (trCall ctx False rhs)]
+      SLet x rhs
+        | wanted x -> s : companion x rhs
+        | otherwise -> [s]
+      _ -> [s]
+
+    companion x rhs =
+      let xb = x ++ "#"
+          t = x ++ "#t"
+          q = x ++ "#q"
+      in case rhs of
+        RAtom a -> [SLet xb (RAtom (bnd a))]
+        RPair a b -> [SLet t (RPrim PAdd (bnd a) (bnd b)), SLet xb (RPair (ANat 0) (AVar t))]
+        RFst a -> [SLet xb (RSnd (bnd a))]
+        RSnd a -> [SLet xb (RSnd (bnd a))]
+        RPrim p a b -> case p of
+          PAdd -> [SLet xb (RPrim PAdd (bnd a) (bnd b))]
+          PMonus -> [SLet xb (RAtom (bnd a))]
+          PMul -> [SLet xb (RAtom (AVar x))]
+          PLt -> [SLet xb (RAtom (ANat 1))]
+          PEq -> [SLet xb (RAtom (ANat 1))]
+          PDivmod -> [ SLet q (RFst (AVar x)), SLet t (RPrim PAdd (AVar q) (bnd a))
+                     , SLet xb (RPair (ANat 0) (AVar t)) ]
+        _ -> []
+
+-- Machines -------------------------------------------------------------------
+
+-- | A function body in tail form with respect to its recursive group.
+data Tail
+  = TRet Atom
+  | TLet Name Rhs Tail
+  | TIf Atom Tail Tail
+  | TCall Int [Atom] (Maybe Kont)       -- ^ Nothing: a tail call
+  | TPush Kont Tail                     -- ^ the tail returns into the frame
+
+data Kont = Kont { kId :: Int, kVar :: Name, kSaved :: [Name], kBody :: Tail }
+
+hasRec :: IS.IntSet -> Block -> Bool
+hasRec grp b = not (null (groupCalls grp b))
+
+toTail :: IS.IntSet -> Block -> State Int Tail
+toTail grp (Block ss0 r) = go ss0
+  where
+    go ss = case ss of
+      [] -> pure (TRet r)
+      SLet x (RCall g as _ _) : rest | g `IS.member` grp ->
+        if null rest && r == AVar x then pure (TCall g as Nothing)
+        else TCall g as . Just <$> kont x rest
+      SLet x (RIf c a b) : rest | hasRec grp a || hasRec grp b -> do
+        ta <- toTail grp a
+        tb <- toTail grp b
+        if null rest && r == AVar x then pure (TIf c ta tb)
+        else (\k -> TPush k (TIf c ta tb)) <$> kont x rest
+      SLet x rhs : rest -> TLet x rhs <$> go rest
+      _ : rest -> go rest
+    kont x rest = do
+      n <- state (\k -> (k, k + 1))
+      body <- go rest
+      pure (Kont n x (S.toList (S.delete x (freeVarsStmts rest r))) body)
+
+konts :: Tail -> [Kont]
+konts t = case t of
+  TRet _ -> []
+  TLet _ _ k -> konts k
+  TIf _ a b -> konts a ++ konts b
+  TCall _ _ k -> maybe [] (\kk -> kk : konts (kBody kk)) k
+  TPush k b -> k : konts (kBody k) ++ konts b
+
+-- | Largest number of recursive calls one invocation makes on any path (B
+-- of 11.3), and of join frames it pushes.
+countCalls, countJoins :: Tail -> Natural
+countCalls t = case t of
+  TRet _ -> 0
+  TLet _ _ k -> countCalls k
+  TIf _ a b -> max (countCalls a) (countCalls b)
+  TCall _ _ k -> 1 + maybe 0 (countCalls . kBody) k
+  TPush k b -> countCalls b + countCalls (kBody k)
+countJoins t = case t of
+  TRet _ -> 0
+  TLet _ _ k -> countJoins k
+  TIf _ a b -> max (countJoins a) (countJoins b)
+  TCall _ _ k -> maybe 0 (countJoins . kBody) k
+  TPush k b -> 1 + countJoins b + countJoins (kBody k)
+
+data CG = CG
+  { cgMachines :: IM.IntMap (Term, Natural, Bool, Natural)
+    -- ^ per entry instance: loop term, B, stackless?, transitions per call
+  , cgPlain :: IM.IntMap Term
+  , cgMeasure :: IM.IntMap Term
+  , cgWarn :: [String]
+  , cgNext :: Int
+  }
+
+type C = State CG
+
+tupleE :: [E] -> E
+tupleE [] = Z
+tupleE [a] = a
+tupleE (a : as) = a :& tupleE as
+
+-- | Bind names to the components of a tuple built by 'tupleE'.
+untuple :: [Name] -> E -> E -> E
+untuple names t body = foldr bind body (zip [0 :: Int ..] names)
+  where
+    n = length names
+    bind (k, x) b = Let x (proj k) b
+    proj k | k == n - 1 = iterate Sn t !! k
+           | otherwise = Fs (iterate Sn t !! k)
+
+-- | A numeral constant. Large ones are computed, so that terms stay small.
+natLit :: Natural -> E
+natLit n | n <= 32 = natE n
+         | otherwise = ap2 addT (ap2 mulT (natLit (n `div` 16)) (natE 16)) (natE (n `mod` 16))
+
+atomE :: Atom -> E
+atomE (AVar x) = V x
+atomE (ANat n) = natLit n
+
+powT :: Natural -> Term
+powT b = lam $ \e ->
+  pure (Loop e oneE ("s", V "s") ("k", "s", oneE :& ap2 mulT (V "s") (natE b)))
+
+codegen :: IM.IntMap Group -> Program -> (Term, [String])
+codegen groupOf prog =
+  let (ins, ini, iss, ii) = progInputs prog
+      env = [ (ins, Fst >>> Fst), (ini, Fst >>> Snd), (iss, Snd >>> Fst), (ii, Snd >>> Snd) ]
+      (e, st) = runState (blockE (progMain prog)) (CG IM.empty IM.empty IM.empty [] 0)
+  in (compileE env (optE e), reverse (cgWarn st))
+  where
+    insts = progInsts prog
+
+    blockE :: Block -> C E
+    blockE (Block ss r) = go ss
+      where
+        go [] = pure (atomE r)
+        go (SLet x rhs : rest) = Let x <$> rhsE rhs <*> go rest
+        go (_ : rest) = go rest
+
+    rhsE :: Rhs -> C E
+    rhsE rhs = case rhs of
+      RAtom a -> pure (atomE a)
+      RPair a b -> pure (atomE a :& atomE b)
+      RFst a -> pure (Fs (atomE a))
+      RSnd a -> pure (Sn (atomE a))
+      RPrim p a b -> pure (ap2 (primTerm p) (atomE a) (atomE b))
+      RIf c a b -> IfZ (atomE c) <$> blockE b <*> blockE a
+      RCall g as _ fb -> case IM.lookup g groupOf of
+        Nothing -> do
+          t <- plainTerm g
+          pure (Ap t (tupleE (map atomE as)))
+        Just grp -> do
+          (loop, b, stackless, perCall) <- machine grp g
+          fuel <- fuelE grp g b stackless perCall as fb
+          let ms = grMembers grp
+              idx = fromMaybe 0 (elemIndex g ms)
+              args = tupleE (map atomE as)
+              ini | stackless = if length ms == 1 then args else natE (fromIntegral idx) :& args
+                  | otherwise = natE (fromIntegral idx + 1) :& (args :& Z)
+          pure (Ap loop (fuel :& ini))
+
+    -- an instance outside any recursive group, as a closed term over its arguments
+    plainTerm :: Int -> C Term
+    plainTerm g = do
+      memo <- gets cgPlain
+      case IM.lookup g memo of
+        Just t -> pure t
+        Nothing -> do
+          let inst = insts IM.! g
+          body <- blockE (instBody inst)
+          let t = compileE [("%a", Id)] (optE (untuple (instParams inst) (V "%a") body))
+          modify (\s -> s { cgPlain = IM.insert g t (cgPlain s) })
+          pure t
+
+    measureTerm :: Int -> C Term
+    measureTerm g = do
+      memo <- gets cgMeasure
+      case IM.lookup g memo of
+        Just t -> pure t
+        Nothing -> do
+          let inst = insts IM.! g
+          body <- maybe (pure Z) blockE (instMeasure inst)
+          let t = compileE [("%a", Id)] (optE (untuple (instParams inst) (V "%a") body))
+          modify (\s -> s { cgMeasure = IM.insert g t (cgMeasure s) })
+          pure t
+
+    -- Fuel for a call from outside the group. The loop can make one more
+    -- transition than the fuel is long, and needs c * N - 1 of them when
+    -- the group makes at most N calls.
+    fuelE :: Group -> Int -> Natural -> Bool -> Natural -> [Atom] -> Maybe Atom -> C E
+    fuelE grp g b stackless c as fb = do
+      let inst = insts IM.! g
+          scale k e | k == 1 = e
+                    | otherwise = ap2 mulT e (natLit k)
+          -- c * (a * d + 1) - 1  =  (c * a) * d + (c - 1)
+          linearIn a d | c * a == 1 = d
+                       | otherwise = ap2 addT (scale (c * a) d) (natLit (c - 1))
+          expo d = do
+            modify (\s -> s { cgWarn = (show (instPos inst) ++ ": warning: the fuel for "
+              ++ instName inst ++ " is exponential (" ++ show b ++ " recursive calls that are \
+                 \not proven to share out their argument); the cost bound will be very loose")
+              : cgWarn s })
+            pure (scale c (Ap (powT b) (sucE d)))
+      _ <- pure stackless
+      case grKind grp of
+        KStruct pos spine disjoint -> do
+          let d | spine = atomE (as !! (pos IM.! g))
+                | otherwise = maybe Z atomE fb
+          if disjoint || b <= 1
+            then pure (linearIn (if spine then 1 else 2) d)
+            else expo d
+        KMeasure lin -> do
+          mt <- measureTerm g
+          let m = Ap mt (tupleE (map atomE as))
+          if b <= 1 then pure (linearIn 1 m)
+          else if lin then pure (linearIn (2 * b) m)
+          else expo m
+
+    machine :: Group -> Int -> C (Term, Natural, Bool, Natural)
+    machine grp g = do
+      memo <- gets cgMachines
+      case IM.lookup g memo of
+        Just r -> pure r
+        Nothing -> do
+          r <- build grp
+          modify (\s -> s { cgMachines = IM.insert g r (cgMachines s) })
+          pure r
+
+    build :: Group -> C (Term, Natural, Bool, Natural)
+    build grp = do
+      let ms = grMembers grp
+          gset = IS.fromList ms
+          tails = evalState (mapM (\m -> toTail gset (instBody (insts IM.! m))) ms) 0
+          ks = concatMap konts tails
+          stackless = null ks
+          b = maximum (map countCalls tails)
+          joins = maximum (map countJoins tails)
+          perCall = if stackless then 1 else 2 + joins
+          index m = fromIntegral (fromMaybe 0 (elemIndex m ms)) :: Natural
+          single = length ms == 1
+
+          freshStk = state (\s -> ("%stk" ++ show (cgNext s), s { cgNext = cgNext s + 1 }))
+
+          tailE :: E -> Tail -> C E
+          tailE stk t = case t of
+            TRet a | stackless -> pure (Z :& atomE a)
+                   | otherwise -> pure (oneE :& (Z :& (atomE a :& stk)))
+            TLet x rhs k -> Let x <$> rhsE rhs <*> tailE stk k
+            TIf c a e -> IfZ (atomE c) <$> tailE stk e <*> tailE stk a
+            TCall m as Nothing
+              | stackless -> pure (oneE :& (if single then args else natE (index m) :& args))
+              | otherwise -> pure (oneE :& (natE (index m + 1) :& (args :& stk)))
+              where args = tupleE (map atomE as)
+            TCall m as (Just k) ->
+              pure (oneE :& (natE (index m + 1) :& (tupleE (map atomE as) :& (frame k :& stk))))
+            TPush k body -> do
+              s <- freshStk
+              Let s (frame k :& stk) <$> tailE (V s) body
+          frame k = natE (fromIntegral (kId k)) :& tupleE (map V (kSaved k))
+
+          -- choose among alternatives by a numeral tag
+          dispatch :: E -> [C E] -> C E
+          dispatch _ [] = pure Z
+          dispatch _ [x] = x
+          dispatch tag (x : xs) = IfZ tag <$> x <*> dispatch (Sn tag) xs
+
+          member stk payload (m, tl) = do
+            body <- tailE stk tl
+            pure (untuple (instParams (insts IM.! m)) payload body)
+
+          trans :: E -> C E
+          trans st
+            | stackless =
+                if single then member Z st (head ms, head tails)
+                else dispatch (Fs st) (map (member Z (Sn st)) (zip ms tails))
+            | otherwise = do
+                let mode = Fs st
+                    payload = Fs (Sn st)
+                    stk = Sn (Sn st)
+                calls <- dispatch (Sn mode) (map (member stk payload) (zip ms tails))
+                pops <- dispatch (Fs (Fs stk))
+                  [ do body <- tailE (Sn stk) (kBody k)
+                       pure (Let (kVar k) payload (untuple (kSaved k) (Sn (Fs stk)) body))
+                  | k <- ks ]
+                pure (IfZ mode (IfZ stk (Z :& payload) pops) calls)
+
+      step <- trans (V "%st")
+      let step' = optE step
+          h = compileE [("%st", Snd)] step'
+          z = compileE [("%st", Id)] step' >>> Snd
+      pure (Iter z h, b, stackless, perCall)

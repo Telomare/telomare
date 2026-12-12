@@ -1,0 +1,781 @@
+-- | Elaboration of the surface language to first-order IR.
+--
+-- This is specialization (spec item 10) done as partial evaluation: function
+-- values exist only here, at compile time. Non-recursive definitions are
+-- unfolded; each recursive definition becomes one instance per distinct
+-- shape of its function-valued arguments (10.5). Pattern matching becomes
+-- zero tests, and contracts become proof obligations in the IR (item 9).
+module Surface.Elab (elaborate) where
+
+import Control.Monad
+import Control.Monad.State.Strict
+import Data.List (findIndex, sort)
+import qualified Data.IntMap as IM
+import qualified Data.IntSet as IS
+import qualified Data.Map as M
+import Data.Maybe (catMaybes, fromMaybe, isJust)
+import qualified Data.Set as S
+import Numeric.Natural (Natural)
+
+import Core.Library (Prim (..), primVal)
+import Core.Value
+import Surface.IR
+import Surface.Resolve
+import Surface.Syntax
+
+-- Compile-time values --------------------------------------------------------
+
+data V
+  = VAtom Atom (Maybe Origin)
+  | VPair V V (Maybe Name) (Maybe Origin)
+    -- ^ a pair whose parts are known; perhaps already built in a variable
+  | VFun Code [V]                 -- ^ a function with some arguments applied
+  | VUnset String                 -- ^ a definition not evaluated yet
+
+data Code
+  = CDef DefRef
+  | CLam Pos Env [Pat] Expr
+  | COp String
+  | CProj Bool
+  | CCon String Natural Int Bool
+  | CSusp Pos Env Expr            -- ^ a conditional whose branches are functions
+
+data DefRef = DefRef { drDef :: Def, drEnv :: Env, drRec :: Bool, drIsNat :: Bool }
+
+data Binding
+  = BVal Int V
+  | BDef DefRef
+  | BCon String Natural Int Bool  -- ^ name, tag, arity, bare numeral (9.3b)
+
+type Env = M.Map String Binding
+
+data Shape = SDyn | SConst Natural | SSeen Int | SFun CodeKey [Shape] [Shape]
+  deriving (Eq, Ord)
+
+data CodeKey = KDef Pos | KLam Pos | KOp String | KProj Bool | KCon String | KSusp Pos
+  deriving (Eq, Ord)
+
+-- Monad ----------------------------------------------------------------------
+
+data Err = Err String | FunBranch
+
+data ES = ES
+  { esNext :: !Int
+  , esBlock :: [Stmt]                    -- ^ current block, reversed
+  , esInsts :: IM.IntMap Inst
+  , esKeys :: M.Map Shape Int
+  , esOverride :: IM.IntMap V
+  , esCur :: Maybe (Int, Maybe Atom)     -- ^ instance being built, its measure
+  , esDepth :: !Int
+  , esPos :: Pos
+  , esFv :: M.Map Pos (S.Set String)
+  , esRec :: S.Set Pos
+  , esModules :: M.Map String Module
+  , esModEnvs :: M.Map String (Maybe Env)
+  , esPrelude :: Env
+  }
+
+type M = StateT ES (Either Err)
+
+err :: String -> M a
+err msg = do
+  p <- gets esPos
+  lift (Left (Err (show p ++ ": " ++ msg)))
+
+errAt :: Pos -> String -> M a
+errAt p msg = lift (Left (Err (show p ++ ": " ++ msg)))
+
+freshInt :: M Int
+freshInt = state (\s -> (esNext s, s { esNext = esNext s + 1 }))
+
+freshName :: String -> M Name
+freshName base = do
+  n <- freshInt
+  pure (base ++ "_" ++ show n)
+
+emit :: Stmt -> M ()
+emit s = modify (\st -> st { esBlock = s : esBlock st })
+
+emitLet :: Rhs -> M Atom
+emitLet rhs = do
+  x <- freshName "v"
+  emit (SLet x rhs)
+  pure (AVar x)
+
+-- | Run a computation with the alternative taken if it turns out to branch
+-- on a runtime value between functions.
+tryFun :: M a -> M a -> M a
+tryFun m alt = StateT $ \s -> case runStateT m s of
+  Left FunBranch -> runStateT alt s
+  r -> r
+
+natV' :: Natural -> V
+natV' n = VAtom (ANat n) Nothing
+
+isFun :: V -> Bool
+isFun (VFun _ _) = True
+isFun _ = False
+
+originOf :: V -> Maybe Origin
+originOf v = case v of
+  VAtom _ o -> o
+  VPair _ _ _ o -> o
+  _ -> Nothing
+
+toAtom :: V -> M Atom
+toAtom v = case v of
+  VAtom a _ -> pure a
+  VPair _ _ (Just n) _ -> pure (AVar n)
+  VPair a b Nothing _ -> do
+    a' <- toAtom a
+    b' <- toAtom b
+    case (a', b') of
+      (ANat 0, ANat k) -> pure (ANat (k + 1))
+      _ -> emitLet (RPair a' b')
+  VFun _ _ -> err "a function is used where a runtime value is needed (spec 10.4: \
+                  \functions cannot be stored in data, state or output)"
+  VUnset n -> err ("definition " ++ n ++ " depends on itself")
+
+containsFun :: V -> Bool
+containsFun v = case v of
+  VFun _ _ -> True
+  VPair a b _ _ -> containsFun a || containsFun b
+  _ -> False
+
+-- | Prepare a value for binding to a variable: build known pairs once, so
+-- that every use shares the cell (13.8). Unused ones are removed later.
+bindVal :: V -> M V
+bindVal v = case v of
+  VPair a b Nothing o | not (containsFun v) -> do
+    at <- toAtom v
+    pure (case at of
+      AVar n -> VPair a b (Just n) o
+      _ -> VAtom at o)
+  _ -> pure v
+
+freshBinding :: V -> M Binding
+freshBinding v = do
+  i <- freshInt
+  v' <- bindVal v
+  pure (BVal i v')
+
+-- | Run a computation in a block of its own.
+inBlock :: M V -> M ([Stmt], Either () Atom)
+inBlock m = do
+  saved <- gets esBlock
+  modify (\s -> s { esBlock = [] })
+  v <- m
+  r <- if isFun v then pure (Left ()) else Right <$> toAtom v
+  stmts <- gets (reverse . esBlock)
+  modify (\s -> s { esBlock = saved })
+  pure (stmts, r)
+
+-- | Branch on a runtime value: first computation if it is nonzero.
+branchIf :: Atom -> M V -> M V -> M V
+branchIf c mt me = do
+  (st, vt) <- inBlock mt
+  (se, ve) <- inBlock me
+  case (vt, ve) of
+    (Right at, Right ae)
+      | null st && null se && at == ae -> pure (VAtom at Nothing)
+      | otherwise -> do
+          a <- emitLet (RIf c (Block st at) (Block se ae))
+          pure (VAtom a Nothing)
+    _ -> lift (Left FunBranch)
+
+-- Evaluation -----------------------------------------------------------------
+
+lookupVar :: Env -> Pos -> String -> M V
+lookupVar env p x = case M.lookup x env of
+  Just (BVal i v) -> do
+    ov <- gets (IM.lookup i . esOverride)
+    case fromMaybe v ov of
+      VUnset n -> errAt p ("definition " ++ n ++ " is used before it has a value (cyclic definitions)")
+      v' -> pure v'
+  Just (BDef r) -> pure (VFun (CDef r) [])
+  Just (BCon n tag ar bare)
+    | ar == 0 -> pure (conValue tag bare [])
+    | otherwise -> pure (VFun (CCon n tag ar bare) [])
+  Nothing
+    | x `elem` ["fst", "snd"] -> pure (VFun (CProj (x == "snd")) [])
+    | x `elem` builtinNames -> pure (VFun (COp x) [])
+    | otherwise -> errAt p ("unbound name " ++ x)
+
+conValue :: Natural -> Bool -> [V] -> V
+conValue tag bare args
+  | bare = natV' tag
+  | otherwise = VPair (natV' tag) (foldr (\a b -> VPair a b Nothing Nothing) (natV' 0) args) Nothing Nothing
+
+arity :: Code -> Int
+arity c = case c of
+  CDef r -> defArity (drDef r)
+  CLam _ _ ps _ -> length ps
+  COp _ -> 2
+  CProj _ -> 1
+  CCon _ _ n _ -> n
+  CSusp {} -> 1
+
+eval :: Env -> Expr -> [V] -> M V
+eval env e args = case e of
+  EVar p x -> do
+    modify (\s -> s { esPos = p })
+    v <- lookupVar env p x
+    apply v args
+  ENat n -> apply (natV' n) args
+  EApp f a -> do
+    av <- eval env a []
+    eval env f (av : args)
+  ELam p ps b -> apply (VFun (CLam p env ps b) []) args
+  ELet _ ds b -> do
+    env' <- bindStore env [] ds
+    eval env' b args
+  EPair a b -> do
+    av <- eval env a []
+    bv <- eval env b []
+    apply (VPair av bv Nothing Nothing) args
+  EAnn p x pr -> do
+    v <- eval env x [] >>= bindVal
+    condition True p "the value must satisfy its annotation" (eval env pr [v])
+    apply v args
+  EIf p c t el -> do
+    cv <- eval env c []
+    case cv of
+      VFun _ _ -> errAt p "the condition is a function"
+      VUnset _ -> errAt p "cyclic definition"
+      VPair {} -> eval env t args
+      VAtom (ANat n) _ -> eval env (if n > 0 then t else el) args
+      VAtom a _ -> do
+        let normal = branchIf a (eval env t args) (eval env el args)
+            suspended = do
+              i <- freshInt
+              pure (VFun (CSusp p (M.insert "%c" (BVal i cv) env) (EIf p (EVar p "%c") t el)) [])
+        if null args then tryFun normal suspended else normal
+  ECase p s alts -> do
+    sv <- eval env s [] >>= bindVal
+    let rows = [ Row [pt] env (\env' as -> eval env' b as) | (pt, b) <- alts ]
+        failK = do
+          emit (SFail (Oblig p "no alternative of this case matches"))
+          pure (natV' 0)
+        normal = matchRows p [sv] rows failK args
+        suspended = do
+          i <- freshInt
+          pure (VFun (CSusp p (M.insert "%s" (BVal i sv) env) (ECase p (EVar p "%s") alts)) [])
+    if null args then tryFun normal suspended else normal
+
+apply :: V -> [V] -> M V
+apply v [] = pure v
+apply v args = case v of
+  VFun code have ->
+    let allArgs = have ++ args
+        n = arity code
+    in if length allArgs < n then pure (VFun code allArgs)
+       else let (now, later) = splitAt n allArgs in reduce code now later
+  _ -> err "a value that is not a function is applied to an argument"
+
+deeper :: M a -> M a
+deeper m = do
+  d <- gets esDepth
+  when (d > 300) $
+    err "specialization does not terminate here: a function keeps unfolding into itself \
+        \without going through a named recursive definition"
+  modify (\s -> s { esDepth = d + 1 })
+  r <- m
+  modify (\s -> s { esDepth = d })
+  pure r
+
+reduce :: Code -> [V] -> [V] -> M V
+reduce code now later = case code of
+  CLam p env ps body -> deeper $
+    matchRows p now [Row ps env (\env' as -> eval env' body as)]
+      (do emit (SFail (Oblig p "the argument does not match the lambda's pattern"))
+          pure (natV' 0))
+      later
+  CDef r -> callDef r now later
+  COp op -> do
+    r <- case now of
+      [a, b] -> binop op a b
+      _ -> err "operator arity"
+    apply r later
+  CProj second -> do
+    r <- case now of
+      [VPair a b _ _] -> pure (if second then b else a)
+      [VAtom (ANat n) _] -> pure (natV' (if second && n > 0 then n - 1 else 0))
+      [x] -> do
+        a <- toAtom x
+        r <- emitLet (if second then RSnd a else RFst a)
+        pure (VAtom r Nothing)
+      _ -> err "projection arity"
+    apply r later
+  CCon _ tag _ bare -> apply (conValue tag bare now) later
+  CSusp _ env e -> eval env e (now ++ later)
+
+binop :: String -> V -> V -> M V
+binop op a b = do
+  x <- toAtom a
+  y <- toAtom b
+  let prim p u w = case (u, w) of
+        (ANat m, ANat n) -> pure (fromVal (primVal p (pairV (natV m) (natV n))))
+        _ -> (\r -> VAtom r Nothing) <$> emitLet (RPrim p u w)
+      fromVal val = case val of
+        N n -> natV' n
+        P l r -> VPair (fromVal l) (fromVal r) Nothing Nothing
+      notV v = do
+        u <- toAtom v
+        prim PEq u (ANat 0)
+      proj second v = case v of
+        VPair l r _ _ -> pure (if second then r else l)
+        _ -> do
+          u <- toAtom v
+          (\r -> VAtom r Nothing) <$> emitLet (if second then RSnd u else RFst u)
+  case op of
+    "+" -> prim PAdd x y
+    "-" -> prim PMonus x y
+    "*" -> prim PMul x y
+    "<" -> prim PLt x y
+    ">" -> prim PLt y x
+    "<=" -> prim PLt y x >>= notV
+    ">=" -> prim PLt x y >>= notV
+    "==" -> prim PEq x y
+    "/=" -> prim PEq x y >>= notV
+    "/" -> prim PDivmod x y >>= proj False
+    "%" -> prim PDivmod x y >>= proj True
+    _ -> err ("unknown operator " ++ op)
+
+-- | Emit a condition as an obligation (True) or an assumption (False).
+-- The code that computes it stays in a block of its own: it exists only
+-- for the proof.
+condition :: Bool -> Pos -> String -> M V -> M ()
+condition prove p what m = do
+  (stmts, r) <- inBlock m
+  case r of
+    Left () -> errAt p "a contract evaluates to a function; it should be a condition"
+    Right (ANat n) | n > 0 -> pure ()
+    Right a -> emit (if prove then SOblig (Oblig p what) (Block stmts a) else SAssume (Block stmts a))
+
+-- Pattern matching -----------------------------------------------------------
+
+data Row = Row [Pat] Env (Env -> [V] -> M V)
+
+-- | Head-normal form of a pattern: variable, wildcard, zero or pair.
+headPat :: Env -> Pat -> M Pat
+headPat env p = case p of
+  PNat n | n > 0 -> pure (PPair (PNat 0) (PNat (n - 1)))
+  PCon q c ps -> case M.lookup c env of
+    Just (BCon _ tag ar bare)
+      | length ps /= ar ->
+          errAt q ("constructor " ++ c ++ " takes " ++ show ar ++ " arguments")
+      | bare -> headPat env (PNat tag)
+      | otherwise -> pure (PPair (PNat tag) (foldr PPair (PNat 0) ps))
+    _ -> errAt q (c ++ " is not a constructor")
+  _ -> pure p
+
+refutable :: Pat -> Bool
+refutable p = case p of
+  PVar _ _ -> False
+  PWild -> False
+  _ -> True
+
+setAt :: Int -> a -> [a] -> [a]
+setAt i x xs = take i xs ++ [x] ++ drop (i + 1) xs
+
+matchRows :: Pos -> [V] -> [Row] -> M V -> [V] -> M V
+matchRows p vs rows failK args = case rows of
+  [] -> failK
+  Row pats env body : _ -> do
+    pats' <- mapM (headPat env) pats
+    case findIndex refutable pats' of
+      Nothing -> do
+        env' <- foldM bindPat env (zip pats' vs)
+        body env' args
+      Just c -> case vs !! c of
+        VFun _ _ -> errAt p "a function cannot be matched against a pattern"
+        VUnset _ -> errAt p "cyclic definition"
+        VAtom (ANat 0) _ -> do
+          rows' <- catMaybes <$> mapM (specZero c) rows
+          matchRows p vs rows' failK args
+        VAtom (ANat n) _ -> pairCase c (natV' 0) (natV' (n - 1))
+        VPair a b _ _ -> pairCase c a b
+        VAtom a org -> do
+          let whole = case a of
+                AVar n -> Just n
+              ext b = fmap (\(i, path) -> (i, path ++ [b])) org
+          branchIf a
+            (do x1 <- emitLet (RFst a)
+                x2 <- emitLet (RSnd a)
+                let v' = VPair (VAtom x1 (ext False)) (VAtom x2 (ext True)) whole org
+                matchRows p (setAt c v' vs) rows failK args)
+            (matchRows p (setAt c (natV' 0) vs) rows failK args)
+  where
+    pairCase c a b = do
+      rows' <- catMaybes <$> mapM (specPair c) rows
+      matchRows p (vs ++ [a, b]) rows' failK args
+    specZero c (Row pats env body) = do
+      pt <- headPat env (pats !! c)
+      pure (case pt of
+        PVar _ _ -> Just (Row pats env body)
+        PWild -> Just (Row pats env body)
+        PNat 0 -> Just (Row (setAt c PWild pats) env body)
+        _ -> Nothing)
+    specPair c (Row pats env body) = do
+      pt <- headPat env (pats !! c)
+      pure (case pt of
+        PVar _ _ -> Just (Row (pats ++ [PWild, PWild]) env body)
+        PWild -> Just (Row (pats ++ [PWild, PWild]) env body)
+        PPair l r -> Just (Row (setAt c PWild pats ++ [l, r]) env body)
+        PNat _ -> Nothing
+        PCon {} -> Nothing)
+
+bindPat :: Env -> (Pat, V) -> M Env
+bindPat env (pt, v) = case pt of
+  PVar _ x -> do
+    b <- freshBinding v
+    pure (M.insert x b env)
+  _ -> pure env
+
+-- Stores (item 13) -----------------------------------------------------------
+
+-- | Bind the definitions of a store. Functions see each other (13.7);
+-- definitions without parameters are evaluated once, here (13.8).
+bindStore :: Env -> [DataDecl] -> [Def] -> M Env
+bindStore outer datas defs0 = do
+  recs <- gets esRec
+  let defs = defs0 ++ map dataDefs datas
+      cons = [ (c, BCon c tag (length fields) bare)
+             | d <- datas
+             , let bare = all (null . snd) (ddCons d)
+             , (tag, (c, fields)) <- zip [0 ..] (ddCons d) ]
+      funs = [ d | d <- defs, defArity d > 0 ]
+      nulls = [ d | d <- defs, defArity d == 0 ]
+  ids <- mapM (const freshInt) nulls
+  let isNat d = defName d == "Nat" && posFile (defPos d) == "<prelude>"
+      env' = M.union
+               (M.fromList (cons
+                  ++ [ (defName d, BDef (DefRef d env' (defPos d `S.member` recs) (isNat d))) | d <- funs ]
+                  ++ [ (defName d, BVal i (VUnset (defName d))) | (d, i) <- zip nulls ids ]))
+               outer
+      -- order the nullary definitions by what they need
+      byName = M.fromList [ (defName d, d) | d <- defs ]
+      reach seen [] = seen
+      reach seen (n : ns)
+        | n `S.member` seen = reach seen ns
+        | otherwise = case M.lookup n byName of
+            Just d -> reach (S.insert n seen) (S.toList (fvDef d) ++ ns)
+            Nothing -> reach seen ns
+      needs d = S.delete (defName d) (reach S.empty (S.toList (fvDef d)))
+                  `S.intersection` S.fromList (map defName nulls)
+      order done pending
+        | null pending = pure []
+        | otherwise = case [ x | x@(d, _) <- pending, needs d `S.isSubsetOf` done ] of
+            x@(d, _) : _ -> (x :) <$> order (S.insert (defName d) done)
+                                        [ y | y@(d', _) <- pending, defName d' /= defName d ]
+            [] -> errAt (defPos (fst (head pending)))
+                    ("definitions without parameters depend on each other: "
+                     ++ unwords (map (defName . fst) pending))
+  ordered <- order S.empty (zip nulls ids)
+  forM_ ordered $ \(d, i) -> do
+    modify (\s -> s { esPos = defPos d })
+    v <- eval env' (clBody (head (defClauses d))) []
+    forM_ (defSig d) $ \sig -> case sig of
+      [pr] -> condition True (defPos d) (defName d ++ " must satisfy its signature") (eval env' pr [v])
+      _ -> pure ()
+    v' <- bindVal v
+    modify (\s -> s { esOverride = IM.insert i v' (esOverride s) })
+  pure env'
+
+-- Calls ----------------------------------------------------------------------
+
+fvOf :: Pos -> S.Set String -> M (S.Set String)
+fvOf p compute = do
+  cache <- gets esFv
+  case M.lookup p cache of
+    Just s -> pure s
+    Nothing -> do
+      modify (\st -> st { esFv = M.insert p compute (esFv st) })
+      pure compute
+
+-- | The runtime values a piece of code captures, by binding id, in a
+-- deterministic order.
+capturedOf :: Code -> M [(Int, V)]
+capturedOf code = do
+  r <- case code of
+    CDef r -> evalStateT (capDef r) S.empty
+    CLam p env ps b -> do
+      fv <- fvOf p (fvExpr (ELam p ps b))
+      evalStateT (capNames env fv) S.empty
+    CSusp p env e -> evalStateT (capNames env (fvExpr e)) (S.singleton p)
+    _ -> pure []
+  pure (dedup IS.empty r)
+  where
+    dedup _ [] = []
+    dedup seen ((i, v) : rest)
+      | IS.member i seen = dedup seen rest
+      | otherwise = (i, v) : dedup (IS.insert i seen) rest
+    capDef r = do
+      let p = defPos (drDef r)
+      seen <- get
+      if p `S.member` seen then pure [] else do
+        put (S.insert p seen)
+        fv <- lift (fvOf p (fvDef (drDef r)))
+        capNames (drEnv r) fv
+    capNames env names = fmap concat $ forM (sort (S.toList names)) $ \n ->
+      case M.lookup n env of
+        Just (BVal i v) -> do
+          ov <- lift (gets (IM.lookup i . esOverride))
+          pure (case fromMaybe v ov of
+            VUnset _ -> []
+            v' -> [(i, v')])
+        Just (BDef r) -> capDef r
+        _ -> pure []
+
+codeKey :: Code -> CodeKey
+codeKey c = case c of
+  CDef r -> KDef (defPos (drDef r))
+  CLam p _ _ _ -> KLam p
+  COp o -> KOp o
+  CProj b -> KProj b
+  CCon n _ _ _ -> KCon n
+  CSusp p _ _ -> KSusp p
+
+data FS = FS { fsSeen :: IM.IntMap Int, fsLeaves :: [(Atom, Maybe Origin)] }
+
+-- | The static shape of a value and its runtime leaves.
+flatV :: Bool -> Int -> V -> StateT FS M Shape
+flatV captured depth v = case v of
+  VFun code args -> do
+    when (depth > 12) $ lift $ err
+      "a function value grows without bound through recursion (spec 10.4c); \
+      \write the function in direct style"
+    as <- mapM (flatV False (depth + 1)) args
+    caps <- lift (capturedOf code)
+    cs <- forM caps $ \(i, cv) -> do
+      seen <- gets fsSeen
+      case IM.lookup i seen of
+        Just k -> pure (SSeen k)
+        Nothing -> do
+          modify (\s -> s { fsSeen = IM.insert i (IM.size seen) seen })
+          flatV True (depth + 1) cv
+    pure (SFun (codeKey code) as cs)
+  VAtom (ANat n) _ | captured -> pure (SConst n)
+  _ -> do
+    a <- lift (toAtom v)
+    modify (\s -> s { fsLeaves = (a, originOf v) : fsLeaves s })
+    pure SDyn
+
+data RB = RB { rbSeen :: IS.IntSet, rbParams :: [Name], rbOver :: IM.IntMap V }
+
+-- | Mirror of 'flatV': rebuild a value over fresh parameters.
+rebV :: Bool -> V -> StateT RB M V
+rebV captured v = case v of
+  VFun code args -> do
+    args' <- mapM (rebV False) args
+    caps <- lift (capturedOf code)
+    forM_ caps $ \(i, cv) -> do
+      seen <- gets rbSeen
+      unless (IS.member i seen) $ do
+        modify (\s -> s { rbSeen = IS.insert i seen })
+        cv' <- rebV True cv
+        modify (\s -> s { rbOver = IM.insert i cv' (rbOver s) })
+    pure (VFun code args')
+  VAtom (ANat _) _ | captured -> pure v
+  _ -> do
+    k <- gets (length . rbParams)
+    p <- lift (freshName "p")
+    modify (\s -> s { rbParams = rbParams s ++ [p] })
+    pure (VAtom (AVar p) (Just (k, [])))
+
+headerEnv :: DefRef -> [V] -> M Env
+headerEnv r args = case defHeader (drDef r) of
+  Nothing -> pure (drEnv r)
+  Just h -> foldM bind (drEnv r) (zip (hdParams h) args)
+  where
+    bind env (pt, v) = case pt of
+      PVar _ _ -> bindPat env (pt, v)
+      PWild -> pure env
+      _ -> errAt (defPos (drDef r)) "the parameters of a contract must be variables"
+
+contractPre :: Bool -> Pos -> DefRef -> [V] -> M ()
+contractPre prove p r args = do
+  let d = drDef r
+      name = defName d
+  forM_ (defSig d) $ \sig ->
+    forM_ (zip3 [1 :: Int ..] (init sig) args) $ \(k, pr, a) ->
+      condition prove p ("argument " ++ show k ++ " of " ++ name ++ " must satisfy its signature")
+        (eval (drEnv r) pr [a])
+  forM_ (defHeader d >>= hdRequires) $ \req -> do
+    env <- headerEnv r args
+    condition prove p ("the precondition of " ++ name ++ " must hold") (eval env req [])
+
+contractPost :: Bool -> Pos -> DefRef -> [V] -> V -> M ()
+contractPost prove p r args res = do
+  let d = drDef r
+      name = defName d
+  forM_ (defSig d) $ \sig ->
+    condition prove p ("the result of " ++ name ++ " must satisfy its signature")
+      (eval (drEnv r) (last sig) [res])
+  forM_ (defHeader d >>= hdEnsures) $ \ens -> do
+    env <- headerEnv r args
+    condition prove p ("the postcondition of " ++ name ++ " must hold") (eval env ens [res])
+
+hasExplicitPre :: Def -> Bool
+hasExplicitPre d = isJust (defSig d) || isJust (defHeader d >>= hdRequires)
+
+defRows :: DefRef -> (Env -> [V] -> M V) -> [Row]
+defRows r body = [ Row (clPats c) (drEnv r) (\env as -> body' c env as) | c <- defClauses (drDef r) ]
+  where body' c env as = do
+          _ <- pure c
+          body env as
+
+clauseRows :: DefRef -> [Row]
+clauseRows r = [ Row (clPats c) (drEnv r) (\env as -> eval env (clBody c) as) | c <- defClauses (drDef r) ]
+
+-- | 9.5: for a definition with no stated precondition, "the arguments match
+-- one of the clauses" is an implicit precondition.
+coverCond :: Bool -> Pos -> DefRef -> [V] -> M ()
+coverCond prove p r args = unless (hasExplicitPre (drDef r)) $ do
+  let d = drDef r
+  condition prove p ("the arguments must match a clause of " ++ defName d)
+    (matchRows (defPos d) args (defRows r (\_ _ -> pure (natV' 1))) (pure (natV' 0)) [])
+
+measureOf :: DefRef -> [V] -> M (Maybe Atom)
+measureOf r args = case defHeader (drDef r) >>= hdDecreasing of
+  Nothing -> pure Nothing
+  Just m -> do
+    env <- headerEnv r args
+    v <- eval env m []
+    Just <$> toAtom v
+
+callDef :: DefRef -> [V] -> [V] -> M V
+callDef r args later
+  | not (drRec r) = deeper $ do
+      p <- gets esPos
+      contractPre True p r args
+      res <- matchRows (defPos d) args (clauseRows r)
+               (do emit (SFail (Oblig p ("no clause of " ++ defName d ++ " matches its arguments")))
+                   pure (natV' 0))
+               later
+      unless (isFun res) $
+        contractPost True (defPos d) r (take (defArity d) args) res
+      pure res
+  | otherwise = do
+      p <- gets esPos
+      unless (null later) $
+        errAt p ("the recursive function " ++ defName d ++ " is applied to too many arguments \
+                 \(recursive functions cannot return functions)")
+      (shape, fs) <- runStateT (flatV False 0 (VFun (CDef r) args)) (FS IM.empty [])
+      let leaves = reverse (fsLeaves fs)
+      keys <- gets esKeys
+      iid <- case M.lookup shape keys of
+        Just i -> pure i
+        Nothing -> createInst r args shape
+      contractPre True p r args
+      coverCond True p r args
+      res <- emitLet (RCall iid (map fst leaves) (map snd leaves) Nothing)
+      let resV = VAtom res Nothing
+      contractPost False p r args resV
+      cur <- gets esCur
+      case cur of
+        Just (caller, callerM) -> do
+          m <- measureOf r args
+          case (m, callerM) of
+            (Just m', Just m0) -> emit (SDecr p caller iid m' m0)
+            _ -> pure ()
+        Nothing -> pure ()
+      pure resV
+  where d = drDef r
+
+createInst :: DefRef -> [V] -> Shape -> M Int
+createInst r args shape = do
+  let d = drDef r
+  iid <- freshInt
+  n <- gets (M.size . esKeys)
+  when (n > 2000) $ errAt (defPos d) "too many specialized copies of recursive functions"
+  modify (\s -> s { esKeys = M.insert shape iid (esKeys s) })
+  (fn', rb) <- runStateT (rebV False (VFun (CDef r) args)) (RB IS.empty [] IM.empty)
+  args' <- case fn' of
+    VFun _ as -> pure as
+    _ -> err "internal: rebuild"
+  saved <- get
+  put saved { esBlock = [], esOverride = IM.union (rbOver rb) (esOverride saved)
+            , esCur = Nothing, esPos = defPos d }
+  -- the measure on its own, for fuel at calls from outside (11.3)
+  (mstmts, mres) <- inBlock (maybe (natV' 0) (\a -> VAtom a Nothing) <$> measureOf r args')
+  let measureBlock = case (defHeader d >>= hdDecreasing, mres) of
+        (Just _, Right a) -> Just (Block mstmts a)
+        _ -> Nothing
+  -- the body
+  contractPre False (defPos d) r args'
+  coverCond False (defPos d) r args'
+  m0 <- measureOf r args'
+  modify (\s -> s { esCur = Just (iid, m0) })
+  res <- matchRows (defPos d) args' (clauseRows r)
+           (do emit (SFail (Oblig (defPos d) ("no clause of " ++ defName d ++ " matches its arguments")))
+               pure (natV' 0))
+           []
+  when (isFun res) $
+    errAt (defPos d) ("the recursive function " ++ defName d ++ " returns a function")
+  ra <- toAtom res
+  modify (\s -> s { esPos = defPos d })
+  contractPost True (defPos d) r args' res
+  body <- gets (reverse . esBlock)
+  let inst = Inst iid (defName d) (defPos d) (rbParams rb) (Block body ra) measureBlock (drIsNat r)
+               (defName d == "same" && posFile (defPos d) == "<prelude>")
+               (isJust (defSig d) || isJust (defHeader d >>= hdRequires) || isJust (defHeader d >>= hdEnsures))
+  modify (\s -> s { esBlock = esBlock saved, esOverride = esOverride saved
+                  , esCur = esCur saved, esPos = esPos saved
+                  , esInsts = IM.insert iid inst (esInsts s) })
+  pure iid
+
+-- Modules --------------------------------------------------------------------
+
+moduleEnv :: Pos -> String -> M Env
+moduleEnv p name = do
+  envs <- gets esModEnvs
+  case M.lookup name envs of
+    Just (Just env) -> pure env
+    Just Nothing -> errAt p ("modules import each other in a cycle through " ++ name)
+    Nothing -> do
+      mods <- gets esModules
+      m <- maybe (errAt p ("unknown module " ++ name)) pure (M.lookup name mods)
+      modify (\s -> s { esModEnvs = M.insert name Nothing (esModEnvs s) })
+      pre <- gets esPrelude
+      imported <- forM (modImports m) $ \(ip, i) -> do
+        ienv <- moduleEnv ip i
+        im <- maybe (errAt ip ("unknown module " ++ i)) pure (M.lookup i mods)
+        let own = S.fromList (map defName (modDefs im) ++ map ddName (modData im)
+                              ++ [ c | dd <- modData im, (c, _) <- ddCons dd ])
+        pure (M.restrictKeys ienv own)
+      env <- bindStore (M.unions (imported ++ [pre])) (modData m) (modDefs m)
+      modify (\s -> s { esModEnvs = M.insert name (Just env) (esModEnvs s) })
+      pure env
+
+-- | Elaborate a program: the prelude, all modules by name, and the name of
+-- the main module, whose @step@ is the entry point (13.10).
+elaborate :: Module -> M.Map String Module -> String -> Either String (Program, [String])
+elaborate prelude mods mainName = do
+  let res = resolveProgram prelude mods mainName
+  unless (null (resErrors res)) $ Left (unlines (resErrors res))
+  let stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == "step" ] of
+        p : _ -> p
+        [] -> noPos
+      st0 = ES 0 [] IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
+               mods M.empty M.empty
+      run = do
+        penv <- bindStore M.empty (modData prelude) (modDefs prelude)
+        modify (\s -> s { esPrelude = penv })
+        env <- moduleEnv noPos mainName
+        stepV <- case M.lookup "step" env of
+          Just _ -> lookupVar env noPos "step"
+          Nothing -> lift (Left (Err (mainName ++ ": the program does not define step (spec 13.10)")))
+        let inp n = VAtom (AVar n) Nothing
+            pr a b = VPair a b Nothing Nothing
+            boundary = pr (pr (inp "in_ns") (inp "in_ni")) (pr (inp "in_s") (inp "in_i"))
+        unless (isFun stepV) $ lift (Left (Err "step must be a function of the boundary value (spec 8.2)"))
+        modify (\s -> s { esPos = stepPos })
+        r <- apply stepV [boundary]
+        toAtom r
+  case runStateT run st0 of
+    Left (Err e) -> Left e
+    Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
+    Right (a, st) ->
+      Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i")
+            , resWarnings res )

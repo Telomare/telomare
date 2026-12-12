@@ -1,0 +1,70 @@
+-- | Surface syntax. The concrete grammar is not fixed by the spec (see
+-- "Not covered", a); this is a small Haskell-like one.
+module Surface.Syntax where
+
+import Numeric.Natural (Natural)
+
+data Pos = Pos { posFile :: String, posLine :: !Int, posCol :: !Int }
+  deriving (Eq, Ord)
+
+instance Show Pos where
+  show (Pos f l c) = f ++ ":" ++ show l ++ ":" ++ show c
+
+noPos :: Pos
+noPos = Pos "<builtin>" 0 0
+
+data Expr
+  = EVar Pos String
+  | ENat Natural
+  | EApp Expr Expr
+  | ELam Pos [Pat] Expr
+  | ELet Pos [Def] Expr
+  | EIf Pos Expr Expr Expr
+  | ECase Pos Expr [(Pat, Expr)]
+  | EPair Expr Expr
+  | EAnn Pos Expr Expr            -- ^ @e :: p@ (spec 9.1; written @e : p@ there)
+  deriving Show
+
+data Pat
+  = PVar Pos String
+  | PWild
+  | PNat Natural
+  | PPair Pat Pat
+  | PCon Pos String [Pat]
+  deriving Show
+
+data Clause = Clause { clPos :: Pos, clPats :: [Pat], clBody :: Expr }
+  deriving Show
+
+-- | A contract header (9.2, 11.3):
+-- @name params [requires e] [ensures e] [decreasing e]@.
+data Header = Header
+  { hdPos :: Pos
+  , hdParams :: [Pat]
+  , hdRequires :: Maybe Expr
+  , hdEnsures :: Maybe Expr
+  , hdDecreasing :: Maybe Expr
+  } deriving Show
+
+-- | One named definition of a store: its clauses and any contract.
+data Def = Def
+  { defName :: String
+  , defPos :: Pos
+  , defClauses :: [Clause]
+  , defHeader :: Maybe Header
+  , defSig :: Maybe [Expr]          -- ^ @f :: A -> B@: predicates, result last
+  } deriving Show
+
+defArity :: Def -> Int
+defArity d = case defClauses d of
+  c : _ -> length (clPats c)
+  [] -> 0
+
+data DataDecl = DataDecl { ddPos :: Pos, ddName :: String, ddCons :: [(String, [Expr])] }
+  deriving Show
+
+data Module = Module
+  { modImports :: [(Pos, String)]
+  , modData :: [DataDecl]
+  , modDefs :: [Def]
+  } deriving Show

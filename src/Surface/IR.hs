@@ -1,0 +1,200 @@
+-- | First-order intermediate form: what is left of a surface program after
+-- specialization (item 10) and match compilation. Function values are gone;
+-- recursive functions survive as instances that call each other.
+module Surface.IR
+  ( Name, Path, Origin, Atom (..), Rhs (..), Stmt (..), Block (..), Oblig (..)
+  , Inst (..), Program (..)
+  , erase, eraseProgram, dce
+  , blockCalls, rhsCalls, freeVarsBlock, freeVarsStmts
+  , ppProgram, ppBlock
+  ) where
+
+import qualified Data.IntMap as IM
+import qualified Data.IntSet as IS
+import qualified Data.Set as S
+import Numeric.Natural (Natural)
+
+import Core.Library (Prim, primName)
+import Surface.Syntax (Pos)
+
+type Name = String
+
+-- | A projection path: False is fst, True is snd.
+type Path = [Bool]
+
+-- | Where an argument came from: a parameter of the enclosing instance and
+-- the path to a part bound strictly inside its pattern (11.2).
+type Origin = (Int, Path)
+
+data Atom = AVar Name | ANat Natural
+  deriving (Eq, Ord, Show)
+
+data Rhs
+  = RAtom Atom
+  | RPair Atom Atom
+  | RFst Atom
+  | RSnd Atom
+  | RPrim Prim Atom Atom
+  | RIf Atom Block Block                    -- ^ nonzero: first block
+  | RCall Int [Atom] [Maybe Origin] (Maybe Atom)
+    -- ^ instance, arguments, their origins, and (after the size pass) a
+    -- node-count bound for the argument that fuels the callee
+  deriving Show
+
+data Oblig = Oblig { obPos :: Pos, obWhat :: String }
+  deriving (Eq, Ord, Show)
+
+data Stmt
+  = SLet Name Rhs
+  | SOblig Oblig Block                      -- ^ the block's value must be proven nonzero (12.1)
+  | SAssume Block                           -- ^ the block's value may be assumed nonzero
+  | SFail Oblig                             -- ^ must be proven unreachable
+  | SDecr Pos Int Int Atom Atom
+    -- ^ caller, callee, callee's measure at the call, caller's measure:
+    -- must strictly decrease when both are in one recursive group (11.3)
+  deriving Show
+
+data Block = Block [Stmt] Atom
+  deriving Show
+
+data Inst = Inst
+  { instId :: Int
+  , instName :: String
+  , instPos :: Pos
+  , instParams :: [Name]
+  , instBody :: Block
+  , instMeasure :: Maybe Block              -- ^ over the parameters
+  , instIsNat :: Bool                       -- ^ the prelude's Nat predicate
+  , instIsSame :: Bool                      -- ^ the prelude's structural equality
+  , instContract :: Bool                    -- ^ the definition states a contract
+  } deriving Show
+
+data Program = Program
+  { progInsts :: IM.IntMap Inst
+  , progMain :: Block
+    -- ^ free variables: the four parts of the boundary value (8.2)
+  , progInputs :: (Name, Name, Name, Name)  -- ^ |s|, |i|, s, i
+  }
+
+-- | Remove everything that exists only for proofs (5.2: no trace is left).
+erase :: Block -> Block
+erase (Block ss r) = dce (Block (concatMap stmt ss) r)
+  where
+    stmt s = case s of
+      SLet x (RIf c a b) -> [SLet x (RIf c (er a) (er b))]
+      SLet _ _ -> [s]
+      _ -> []
+    er (Block ss' r') = Block (concatMap stmt ss') r'
+
+eraseProgram :: Program -> Program
+eraseProgram p = p
+  { progInsts = IM.map (\i -> i { instBody = erase (instBody i)
+                                , instMeasure = erase <$> instMeasure i }) (progInsts p)
+  , progMain = erase (progMain p) }
+
+-- | Dead code elimination. Everything is pure and total, so any unused
+-- binding can go.
+dce :: Block -> Block
+dce b = fst (go b S.empty)
+  where
+    go (Block ss r) live0 =
+      let (ss', live) = foldr step ([], addAtom r live0) ss
+      in (Block ss' r, live)
+    step s (acc, live) = case s of
+      SLet x rhs
+        | x `S.member` live ->
+            let (rhs', live') = goRhs rhs (S.delete x live)
+            in (SLet x rhs' : acc, live')
+        | otherwise -> (acc, live)
+      SOblig _ b -> (s : acc, S.union (freeVarsBlock b) live)
+      SAssume b -> (s : acc, S.union (freeVarsBlock b) live)
+      SFail _ -> (s : acc, live)
+      SDecr _ _ _ a b -> (s : acc, addAtom a (addAtom b live))
+    goRhs rhs live = case rhs of
+      RIf c a b ->
+        let (a', la) = go a live
+            (b', lb) = go b live
+        in (RIf c a' b', addAtom c (S.union la lb))
+      _ -> (rhs, foldr addAtom live (rhsAtoms rhs))
+    addAtom (AVar x) s = S.insert x s
+    addAtom _ s = s
+
+rhsAtoms :: Rhs -> [Atom]
+rhsAtoms rhs = case rhs of
+  RAtom a -> [a]
+  RPair a b -> [a, b]
+  RFst a -> [a]
+  RSnd a -> [a]
+  RPrim _ a b -> [a, b]
+  RIf c _ _ -> [c]
+  RCall _ as _ fb -> as ++ maybe [] pure fb
+
+freeVarsBlock :: Block -> S.Set Name
+freeVarsBlock (Block ss r) = freeVarsStmts ss r
+
+-- | Free variables of statements followed by a result atom.
+freeVarsStmts :: [Stmt] -> Atom -> S.Set Name
+freeVarsStmts ss r = foldr step (atomS r) ss
+  where
+    atomS (AVar x) = S.singleton x
+    atomS _ = S.empty
+    atoms = S.unions . map atomS
+    step s live = case s of
+      SLet x rhs -> S.union (rhsFree rhs) (S.delete x live)
+      SOblig _ b -> S.union (freeVarsBlock b) live
+      SAssume b -> S.union (freeVarsBlock b) live
+      SFail _ -> live
+      SDecr _ _ _ a b -> S.union (atoms [a, b]) live
+    rhsFree rhs = case rhs of
+      RIf c a b -> S.unions [atomS c, freeVarsBlock a, freeVarsBlock b]
+      _ -> atoms (rhsAtoms rhs)
+
+-- | Instances called from a block.
+blockCalls :: Block -> IS.IntSet
+blockCalls (Block ss _) = IS.unions [ rhsCalls rhs | SLet _ rhs <- ss ]
+
+rhsCalls :: Rhs -> IS.IntSet
+rhsCalls rhs = case rhs of
+  RCall i _ _ _ -> IS.singleton i
+  RIf _ a b -> IS.union (blockCalls a) (blockCalls b)
+  _ -> IS.empty
+
+-- Printing (for --dump-ir) --------------------------------------------------
+
+ppAtom :: Atom -> String
+ppAtom (AVar x) = x
+ppAtom (ANat n) = show n
+
+ppBlock :: Int -> Block -> String
+ppBlock ind (Block ss r) = concatMap stmt ss ++ pad ++ "=> " ++ ppAtom r ++ "\n"
+  where
+    pad = replicate ind ' '
+    stmt s = case s of
+      SLet x (RIf c a b) ->
+        pad ++ x ++ " = if " ++ ppAtom c ++ "\n" ++ ppBlock (ind + 4) a
+          ++ pad ++ "  else\n" ++ ppBlock (ind + 4) b
+      SLet x rhs -> pad ++ x ++ " = " ++ rhsS rhs ++ "\n"
+      SOblig o b -> pad ++ "prove   -- " ++ obWhat o ++ "\n" ++ ppBlock (ind + 4) b
+      SAssume b -> pad ++ "assume\n" ++ ppBlock (ind + 4) b
+      SFail o -> pad ++ "unreachable   -- " ++ obWhat o ++ "\n"
+      SDecr _ _ g a b -> pad ++ "decreases " ++ ppAtom a ++ " < " ++ ppAtom b
+                           ++ "   -- call to #" ++ show g ++ "\n"
+    rhsS rhs = case rhs of
+      RAtom a -> ppAtom a
+      RPair a b -> "(" ++ ppAtom a ++ ", " ++ ppAtom b ++ ")"
+      RFst a -> "fst " ++ ppAtom a
+      RSnd a -> "snd " ++ ppAtom a
+      RPrim p a b -> primName p ++ " " ++ ppAtom a ++ " " ++ ppAtom b
+      RCall i as _ fb -> "#" ++ show i ++ "(" ++ commas (map ppAtom as) ++ ")"
+                           ++ maybe "" (\a -> " fuel-bound " ++ ppAtom a) fb
+      RIf {} -> "if"
+    commas [] = ""
+    commas xs = foldr1 (\a b -> a ++ ", " ++ b) xs
+
+ppProgram :: Program -> String
+ppProgram p =
+  concat [ "#" ++ show (instId i) ++ " " ++ instName i ++ "(" ++ unwords (instParams i) ++ ")\n"
+           ++ maybe "" (\m -> "  measure:\n" ++ ppBlock 4 m) (instMeasure i)
+           ++ ppBlock 2 (instBody i) ++ "\n"
+         | i <- IM.elems (progInsts p) ]
+  ++ "main\n" ++ ppBlock 2 (progMain p)

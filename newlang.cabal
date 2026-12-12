@@ -1,0 +1,48 @@
+cabal-version:      2.4
+name:               newlang
+version:            0.1.0.0
+synopsis:           Compiler for a total, cost-aware language with a point-free core
+build-type:         Simple
+extra-source-files: lib/prelude.nl
+
+common shared
+    default-language: GHC2021
+    ghc-options:      -Wall -Wno-name-shadowing -Wno-unused-do-bind -Wno-x-partial -O1
+    build-depends:    base >=4.14 && <5, containers, mtl, directory, filepath, template-haskell
+
+library
+    import:           shared
+    hs-source-dirs:   src
+    exposed-modules:  Core.Term
+                      Core.Value
+                      Core.Library
+                      Core.Eval
+                      Core.Cost
+                      Core.Build
+                      Core.CostProgram
+                      Core.Opt
+                      Core.Text
+                      Surface.Syntax
+                      Surface.Lexer
+                      Surface.Parser
+                      Surface.IR
+                      Surface.Resolve
+                      Surface.Elab
+                      Surface.Prelude
+                      Surface.Compile
+                      Surface.Lower
+                      Surface.Prove
+                      Surface.Interp
+
+executable newlang
+    import:           shared
+    hs-source-dirs:   app
+    main-is:          Main.hs
+    build-depends:    newlang, directory, filepath
+
+test-suite newlang-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test
+    main-is:          Main.hs
+    build-depends:    newlang, directory
