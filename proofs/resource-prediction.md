@@ -5,6 +5,11 @@ machines. It also records how those rules correspond to the compiler. The
 implementation correspondence is an audit with executable checks. No proof
 assistant has verified the Haskell source.
 
+The [Bend model](bend/README.md) now checks the two-head pricing and
+additive time and allocation bounds under a local width invariant. It also
+checks the charge recurrence for loops. Width propagation in the generated
+predictor and the live-space arguments below remain paper proofs.
+
 ## 1. Claim and scope
 
 Fix a finite core step, the Reference or Digits model, and either published

@@ -1,3 +1,4 @@
+import ./Charges.bend as C
 import ./Budget.bend as B
 import ./Machine.bend as M
 import ./Spec.bend as S
@@ -53,3 +54,41 @@ law fuel_tests:
   for +c: S.Tree
   for +s: S.Tree
   {B.fits(B.tests(B.trace(n,h,c,s)), B.limit(n)) == B.Yes{} : B.Decision}
+
+law width_bound:
+  for +fuel: S.Tree
+  for +x: S.Tree
+  for +d: B.Count
+  for p: {C.below(x,C.threshold(d)) == B.Yes{} : B.Decision}
+  {B.fits(C.bits(fuel,x),d) == B.Yes{} : B.Decision}
+
+law price_bound:
+  for +x: S.Tree
+  for +w: S.Tree
+  for p: C.covers(x,w)
+  {B.fits(C.price(C.Measure{},x,S.Zero{}),C.price(C.Predict{},x,w)) == B.Yes{} : B.Decision}
+
+law reference_bound:
+  for +c: M.Code
+  for +x: S.Tree
+  for +k: C.Metric
+  for +w: S.Tree
+  for p: C.valid(C.events(c,S.left(x),x),w)
+  {B.fits(C.charge(c,x,k,C.Measure{},S.Zero{}),C.charge(c,x,k,C.Predict{},w)) == B.Yes{} : B.Decision}
+
+law schedule_valid:
+  for +e: C.Events
+  C.valid(e,C.schedule(e))
+
+law conservative_bound:
+  for +c: M.Code
+  for +x: S.Tree
+  for +k: C.Metric
+  {B.fits(C.charge(c,x,k,C.Measure{},S.Zero{}),C.bound(c,x,k)) == B.Yes{} : B.Decision}
+
+law loop_charges:
+  for +h: M.Code
+  for +n: S.Tree
+  for +s: S.Tree
+  for +k: C.Metric
+  {C.measured(M.Loop{h},S.Pair{n,s},k) == C.transition(h,n,s,k) : B.Count}

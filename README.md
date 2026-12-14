@@ -13,13 +13,13 @@ The pipeline has the three stages of `rough_design.txt`:
 The compiler is written in Haskell and built with nix.
 
 The [Bend proofs](proofs/bend/README.md) cover core iteration, branching,
-loop fusion, structural lowering and a fuel-test bound. A separate check
-compares the model with the Haskell compiler and arena.
+loop fusion, structural lowering and modeled Reference time and allocation.
+A separate check compares the model with the Haskell compiler and arena.
 
 ## Building and running
 
     nix build                 # builds the compiler and runs the test suite
-    nix flake check           # same, as a check
+    nix flake check           # compiler tests plus Bend proofs on x86_64 Linux
     nix develop               # shell with ghc, cabal and HLS; then `cabal build`, `cabal test`
 
     newlang build FILE.nl [-o DIR]   # writes FILE.core and FILE.cost.core
