@@ -5,7 +5,7 @@ import qualified Backend.Arena.Boundary as B
 import qualified Backend.Arena.Machine as M
 import qualified Backend.Arena.Session as S
 import BoundaryChecks (prepareTerm,sourceFor)
-import Control.Monad (forM_,unless)
+import Control.Monad (forM_,unless,when)
 import Core.Text (parseTerm,printTerm)
 import Data.IORef
 import Surface.Compile (compileFile,cStep)
@@ -14,7 +14,7 @@ import Surface.Compile (compileFile,cStep)
 -- executes the same tape without it. A matched map always enters a loop
 -- on the plain path, so activeFuel distinguishes successful fast paths.
 checks :: IO ()
-checks = forM_ ["add","less","square"] $ \name -> do
+checks = forM_ ["add","less","square","chain","composed","five","mixed","shared","reuse"] $ \name -> do
   term <- cStep <$> (compileFile ("test/cases/ok_map_" ++ name ++ ".nl") >>= either fail pure)
   saved <- either fail pure (parseTerm (printTerm "step" term))
   let tape = prepareTerm term
@@ -42,14 +42,22 @@ checks = forM_ ["add","less","square"] $ \name -> do
               _ -> False)) $
             fail (show (name,input,limits,hit,actual,expected))
       program = A.prepare term
-      small = "[0,1,7,8,9,0,0]"
-  run program normal [("0",True),("12",True),(small,True),("[1,2,(3,4)]",False),
-                      ("[1,2,18446744073709551616]",False),
-                      ("[1,2,9223372036854775807]",name == "less"),
-                      ("[2147483648]",name /= "square"),(small,True)]
-  run program normal [(show (take n (cycle [0,1,7,8,9,3,0::Int])),True) | n <- [1..64]]
-  run program normal{A.instructions=100} [("18446744073709551616",False)]
-  run (A.prepare saved) normal [(small,True)]
-  run program normal{A.instructions=1} [(small,False)]
-  run program normal{A.cells=64} [(small,False)]
-  run program normal{A.outputBytes=1} [(small,False),("0",True)]
+      values = if name == "five" then [0,1,2,1,0,2,1,0] else [0,1,7,8,9,3,0]
+      input n = show (take n (cycle (values :: [Int])))
+      small = input 7
+      eligible = name `notElem` ["shared","reuse"]
+  run (A.prepare saved) normal [(small,eligible)]
+  run program normal [(input n,eligible) | n <- [1..64]]
+  when eligible $ do
+    -- A late failing operation must leave the input intact for fallback,
+    -- even when a comparison would hide the overflow in the final output.
+    run program normal [("0",True),("12",True),(small,True),("[1,2,(3,4)]",False),
+                        ("[1,2,18446744073709551616]",False),
+                        ("[1,2,9223372036854775807]",name == "less"),
+                        ("[2147483648]",name `elem` ["add","less"]),(small,True)]
+    run program normal{A.instructions=100} [("18446744073709551616",False)]
+    run program normal{A.instructions=1} [(small,False)]
+    run program normal{A.cells=64} [(small,False)]
+    run program normal{A.outputBytes=1} [(small,False),("0",True)]
+    run program A.defaultLimits [(input 1024,True)]
+  when (name == "five") $ run program normal [("[1,2,4]",False),("[1,2,0]",True)]

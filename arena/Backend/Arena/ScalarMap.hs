@@ -1,4 +1,4 @@
--- Recognize the two loops of a whole-step map before SSA slot reuse.
+-- Recognize whole-step maps and chains of maps before SSA slot reuse.
 -- The original tape remains authoritative for all unsupported inputs.
 module Backend.Arena.ScalarMap (Plan, recognize, execute) where
 
@@ -11,32 +11,49 @@ import Control.Monad.Trans.Class (lift)
 import Core.Library (Prim(..))
 import Data.Array.ST (readArray, writeArray)
 import Data.Bits (bit)
+import qualified Data.IntMap.Strict as IM
+import Data.List (partition)
 
-data Element = Add !M.V | Less !M.V | SquareAdd !M.V
-data Plan = Plan !Element !Int !Int
+data Element = Add !M.V | Less !M.V | Square
+data Plan = Plan ![Element] !Int !Int
 
--- Match every edge, including the initial fuel, both continuation flags,
--- and the returned state. A changed lowering simply misses this optimization.
+-- State may be projected between stages. Remove only that definition,
+-- checking its source and the final pair. Every remaining instruction
+-- must belong to the input projection or to a complete map stage.
 recognize :: Graph -> M.Flat -> Maybe Plan
 recognize graph@(Block ops out) tape = do
-  [(values,Simple (RightOf 0)),(state,Simple l),(zero,Simple Const),
-   (input,Simple r),(fuel,Simple f),(start,Simple s),
-   (mapped,Loop n a param forward),(revFuel,Simple rf),
-   (reversed,Loop m b revParam backward),(result,Simple rr),(pair,Simple p)] <- pure ops
-  guard (l == LeftOf values && r == RightOf values &&
-         f == Cons zero input && s == Cons input zero && n == fuel && a == start &&
-         rf == LeftOf mapped && m == revFuel && b == mapped &&
-         rr == RightOf reversed && p == Cons state result && out == pair)
-  element <- matchForward zero param forward
-  matchReverse zero revParam backward
-  -- Each of the two disjoint loops visits any given instruction at most
-  -- once per element, plus one terminating pass. Only Cons can allocate
-  -- on guarded inputs (including the intermediate arithmetic arguments).
+  (pair,Simple (Cons state result)):body <- pure (reverse ops)
+  guard (pair == out)
+  ([(_,Simple (LeftOf values))],rest) <- pure (partition ((== state) . fst) body)
+  first:second:(input,Simple (RightOf source)):stages <- pure (reverse rest)
+  (z,v) <- case (first,second) of
+    ((r,Simple (RightOf 0)),(zero,Simple Const)) -> Just (zero,r)
+    ((zero,Simple Const),(r,Simple (RightOf 0))) -> Just (zero,r)
+    _ -> Nothing
+  guard (source == v && values == v)
+  pipeline <- matchStages z input result stages
+  -- Each disjoint loop visits a tape location at most n+1 times.
+  -- Only Cons can allocate on guarded inputs. Both loops per stage
+  -- construct their flag as (0,0), which is always immediate.
   [_,pairs,_,_,_] <- pure (G.counts graph)
-  pure (Plan element (M.instructionCount tape) pairs)
+  let allocating = pairs - 2 * length pipeline
+  guard (allocating > 0)
+  pure (Plan (concat pipeline) (M.instructionCount tape) allocating)
+
+matchStages :: Int -> Int -> Int -> [(Int,Instr)] -> Maybe [[Element]]
+matchStages z input result ops = do
+  (fuel,Simple f):(start,Simple s):(mapped,Loop n a param forward):
+    (revFuel,Simple rf):(reversed,Loop m b revParam backward):
+    (output,Simple rr):more <- pure ops
+  guard (f == Cons z input && s == Cons input z && n == fuel && a == start &&
+         rf == LeftOf mapped && m == revFuel && b == mapped && rr == RightOf reversed)
+  elements <- matchForward z param forward
+  matchReverse z revParam backward
+  if null more then guard (output == result) >> pure [elements]
+    else (elements:) <$> matchStages z output result more
 
 -- The forward loop consumes (remaining, reversed) and stops at zero.
-matchForward :: Int -> Int -> Block (Int,Int) -> Maybe Element
+matchForward :: Int -> Int -> Block (Int,Int) -> Maybe [Element]
 matchForward z arg (Block ops result) = do
   [(xs,Simple l),(choice,Choose test (Block stop done) (Block more next)),
    (flag,Simple fl),(value,Simple val)] <- pure ops
@@ -44,33 +61,42 @@ matchForward z arg (Block ops result) = do
          val == RightOf choice && result == (flag,value))
   [(acc,Simple r),(initial,Simple i),(halt,Simple h)] <- pure stop
   guard (r == RightOf arg && i == Cons acc z && h == Cons z initial && done == halt)
-  (one,Simple unit):(rest,Simple tailOp):(x,Simple headOp):body <- pure more
-  guard (unit == Cons z z && tailOp == RightOf xs && headOp == LeftOf xs)
-  (go,Simple g):(state,Simple s):(ys,Simple (Cons y prev)):(old,Simple oldOp):expr
-    <- pure (reverse body)
-  guard (g == Cons one state && s == Cons rest ys && oldOp == RightOf arg &&
+  (go,Simple (Cons one stateRef)):(state,Simple (Cons rest ysRef)):
+    (ys,Simple (Cons y prev)):(old,Simple oldOp):body <- pure (reverse more)
+  guard (stateRef == state && ysRef == ys && oldOp == RightOf arg &&
          prev == old && next == go)
-  matchElement z one x y expr
+  -- In a composed lambda the tail projection can follow arithmetic.
+  let projection (_,Simple op) = op == LeftOf xs || op == RightOf xs
+      projection _ = False
+      (projections,expr) = partition projection body
+  [(x,Simple (LeftOf _))] <- pure (filter ((/= rest) . fst) projections)
+  Just (Simple (RightOf _)) <- pure (lookup rest projections)
+  matchElements z one x y (reverse expr)
 
--- Expression instructions arrive in reverse definition order.
-matchElement :: Int -> Int -> Int -> Int -> [(Int,Instr)] -> Maybe Element
-matchElement z one x y expr = do
-  (out,Simple (Apply prim src)):(args,Simple (Cons lhs rhs)):defs <- pure expr
-  guard (out == y && src == args)
-  let literal ref [] | ref == z = Just 0
-                     | ref == one = Just 1
-      literal ref ((v,Simple (Cons a b)):more)
-        | ref == v && a == z = (1+) <$> literal b more
-      literal _ _ = Nothing
-  case prim of
-    PLt | lhs == x -> Less <$> literal rhs defs
-    PAdd | lhs == x -> Add <$> literal rhs defs
-    PAdd -> case reverse defs of
-      (xx,Simple (Cons a b)):(sq,Simple (Apply PMul t)):constants
-        | a == x && b == x && t == xx && lhs == sq ->
-            SquareAdd <$> literal rhs (reverse constants)
-      _ -> Nothing
-    _ -> Nothing
+-- Only accept a linear chain from head to result. Literal definitions
+-- can be shared across operations. No other consumers or captures are
+-- allowed, including dependencies on an earlier intermediate.
+matchElements :: Int -> Int -> Int -> Int -> [(Int,Instr)] -> Maybe [Element]
+matchElements z one x y = go (IM.singleton z 0) x []
+  where
+    go constants current acc [] = do
+      guard (current == y && not (null acc) && IM.lookup one constants == Just 1)
+      pure (reverse acc)
+    go constants current acc ((ref,Simple (Cons a b)):more)
+      | a == z = do
+          k <- IM.lookup b constants
+          guard (k < bit 31 - 1)
+          go (IM.insert ref (k+1) constants) current acc more
+      | a == current = do
+          (dst,Simple (Apply prim src)):rest <- pure more
+          guard (src == ref)
+          op <- case prim of
+            PMul | b == current -> Just Square
+            PAdd -> Add <$> IM.lookup b constants
+            PLt -> Less <$> IM.lookup b constants
+            _ -> Nothing
+          go constants dst (op:acc) rest
+    go _ _ _ _ = Nothing
 
 matchReverse :: Int -> Int -> Block (Int,Int) -> Maybe ()
 matchReverse z arg (Block ops result) = do
@@ -85,7 +111,7 @@ matchReverse z arg (Block ops result) = do
 -- stack is idle between boundary counting and output. No collection or
 -- allocation occurs during the scan and only immediate results are saved.
 execute :: Plan -> Int -> M.Arena s -> M.V -> M.V -> VM s (Maybe M.V)
-execute (Plan element ticks pairs) steps a state input = do
+execute (Plan elements ticks pairs) steps a state input = do
   used <- lift (M.occupancy a)
   let limit = min (steps `div` ticks) ((M.cap a - used) `div` pairs) - 1
       scan !n v
@@ -95,21 +121,21 @@ execute (Plan element ticks pairs) steps a state input = do
         | M.ordinary v = do
             x <- M.left a v
             t <- M.right a v
-            save n x t
+            apply n t elements x
         -- A numeral tail encodes a run of zeros. Reject wide tails
         -- before hostSplit could allocate a predecessor.
-        | v <= fromIntegral (limit-n) = save n 0 (v-1)
+        | v <= fromIntegral (limit-n) = apply n (v-1) elements 0
         | otherwise = pure Nothing
-      save !n x t
+      -- Check every intermediate before a later comparison can mask an
+      -- overflow. A miss leaves only scratch entries, never arena cells.
+      apply !n t ops !x
         | x >= bit 63 = pure Nothing
-        | otherwise = case element of
-            Add k -> put n (x+k) t
-            Less k -> put n (if x < k then 1 else 0) t
-            SquareAdd k | x < bit 31 -> put n (x*x+k) t
-                        | otherwise -> pure Nothing
-      put !n y t
-        | y >= bit 63 = pure Nothing
-        | otherwise = lift (writeArray (M.stack a) (n+1) y) >> scan (n+1) t
+        | otherwise = case ops of
+            [] -> lift (writeArray (M.stack a) (n+1) x) >> scan (n+1) t
+            Add k : rest -> apply n t rest (x+k)
+            Less k : rest -> apply n t rest (if x < k then 1 else 0)
+            Square : rest | x < bit 31 -> apply n t rest (x*x)
+                          | otherwise -> pure Nothing
       build 0 !xs = Just <$> M.hostPair a state xs
       build n !xs = do
         x <- lift (readArray (M.stack a) n)

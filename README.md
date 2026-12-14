@@ -120,25 +120,30 @@ can perform multi-word arithmetic. These limits give no elapsed-time or
 process-memory guarantee. The interpreter retains its own `--cost`,
 `--measure`, `--budget`, `--model` and `--schema` options.
 
-### Scalar map specialization
+### Scalar map specialization and fusion
 
-The unchecked arena recognizes whole steps that preserve state and return
-a map over the input. For example,
+The unchecked arena specializes whole steps that preserve state and
+return a map or a chain of maps over the input. For example,
 
 ~~~haskell
-step (_, (s, xs)) = (s, map (\x -> x * x + 3) xs)
+step (_, (s, xs)) =
+  (s, map (\x -> x < 8) (map (\x -> x * x + 1) (map (\x -> x + 1) xs)))
 ~~~
 
-The [matcher](arena/Backend/Arena/ScalarMap.hs) recognizes the two loops
-for `x + k`, `x < k` and `x * x + k` when the constant is built from
-zero and successive pairs. This works automatically for surface and
-saved core programs, including with `--jobs`. No native SIMD support
-is needed.
+The [matcher](arena/Backend/Arena/ScalarMap.hs) combines the arithmetic
+into one sequence per element, avoiding intermediate lists. It also
+recognizes the equivalent single lambda
+`\x -> let t = x + 1 in t * t + 1 < 8`. Each operation must use the
+current value to add a literal, compare against a literal with `<`, or
+square the value. Literals must lower to zero and successive pairs.
+Shared intermediate lists, extra dependencies and unsupported operations
+use ordinary dispatch.
 
-For immediate naturals the arena computes each result once and builds
-the output in order using its existing traversal stack. A tagged element,
-wide tail, possible arithmetic overflow or insufficient headroom for the
-original tape selects ordinary execution. Checked sessions and forecasts
+Fusion applies automatically to surface and saved core programs,
+including with `--jobs`. It uses the existing traversal stack and
+requires no SIMD support. Tagged elements, wide tails, unsafe intermediate
+arithmetic or insufficient headroom for the original tape trigger
+fallback before any output cells are built. Checked sessions and forecasts
 continue to use the original tape. A specialized step reports actual
 arena allocations and zero active loop fuel slots.
 

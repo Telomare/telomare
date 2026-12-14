@@ -35,7 +35,7 @@ measure n action = do
 main :: IO ()
 main = do
   putStrLn "map,elements,tape_ns,scalar_ns,tape_pairs,scalar_pairs"
-  forM_ ["add","less","square"] $ \name -> do
+  forM_ ["add","less","square","chain","composed","mixed","five"] $ \name -> do
     term <- cStep <$> (compileFile ("test/cases/ok_map_" ++ name ++ ".nl") >>= either fail pure)
     let tape = M.flatten (M.prepare (G.lower G.Branch (compile True term)))
         l = A.defaultLimits
@@ -43,7 +43,12 @@ main = do
     base <- S.openWith S.Deferred M.OnFull limits (A.instructions l) tape >>= either (fail . show) pure
     fast <- A.open l (A.prepare term) >>= either (fail . show) pure
     forM_ [8,128,1024] $ \n -> do
-      let raw = show (take n (cycle [0,1,7,8,9,19,3,0::Int]))
+      let values = case name of
+            "five" -> [0,1,2,1,0,2,1,0]
+            "chain" -> [0,1,2,3,9,19,7,0]
+            "composed" -> [0,1,2,3,9,19,7,0]
+            _ -> [0,1,7,8,9,19,3,0]
+          raw = show (take n (cycle (values :: [Int])))
           verify session = do
             buf <- newIORef []
             step <- run session raw (\c -> modifyIORef' buf (c:))

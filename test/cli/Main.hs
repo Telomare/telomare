@@ -122,6 +122,9 @@ main = withScratch $ \dir -> do
       ordered = concat (replicate 12 "14\n1\n2\n0\n")
   reject ["--jobs","0"] "--jobs"
   streaming (host ++ jobs)
+  check (["run","test/cases/ok_map_chain.nl"] ++ jobs ++ ["--state","[2,3]"])
+    (concat (replicate 16 "[0,1,2,3]\n2\n")) ExitSuccess
+    (concat (replicate 16 "(1, 1, 2)\n[1, 1]\n")) []
   check (["run","test/cases/ok_map_square.nl"] ++ jobs)
     (concat (replicate 16 "[1,2,3]\n2\n")) ExitSuccess
     (concat (replicate 16 "[4, 7, 12]\n[3, 3]\n")) []

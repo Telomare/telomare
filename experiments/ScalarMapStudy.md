@@ -1,4 +1,4 @@
-# Scalar map specialization
+# Scalar map specialization and fusion
 
 Run `experiments/run-scalar-map.sh` from the repository root. The
 [driver](ScalarMapStudy.hs) compares the public arena with a plain
@@ -11,39 +11,48 @@ and checks active fuel depth to ensure the specialized path ran.
 
 Median CPU time per record for 1,024 elements on a Ryzen 9 9950X,
 GHC 9.12.4 at -O1. Seven samples alternate execution order, with a GC
-before each sample. The input repeats 0, 1, 7, 8, 9, 19, 3, 0.
-Timing includes parsing, sizing, dispatch, formatting to a null sink
-and commit. Preparation, session creation and external I/O are excluded.
+before each sample. Timing includes parsing, sizing, dispatch, formatting
+to a null sink and commit. Preparation, session creation and external
+I/O are excluded.
 
 | Expression | Tape µs | Scalar µs | Speedup | Tape pairs | Scalar pairs |
 |---|---:|---:|---:|---:|---:|
-| x + 7 | 274.7 | 139.3 | 1.97× | 6,918 | 2,050 |
-| x < 8 | 275.1 | 127.0 | 2.17× | 6,918 | 2,050 |
-| x * x + 3 | 278.0 | 142.9 | 1.95× | 7,686 | 2,050 |
+| x + 7 | 274.2 | 141.9 | 1.93× | 6,918 | 2,050 |
+| x < 8 | 276.1 | 130.2 | 2.12× | 6,918 | 2,050 |
+| x * x + 3 | 279.9 | 147.2 | 1.90× | 7,686 | 2,050 |
+| [Three maps ending in a comparison](../test/cases/ok_map_chain.nl) | 527.6 | 132.0 | 4.00× | 20,238 | 2,050 |
+| [Same operations in one lambda](../test/cases/ok_map_composed.nl) | 323.0 | 133.6 | 2.42× | 9,990 | 2,050 |
+| [Three maps ending in addition](../test/cases/ok_map_mixed.nl) | 600.6 | 133.6 | 4.49× | 19,470 | 2,050 |
+| [Five maps of x² + 1](../test/cases/ok_map_five.nl) | 923.2 | 245.9 | 3.75× | 36,118 | 2,050 |
 
-Pair counts include staging. The scalar path avoids building the reversed
-list and the tape's intermediate argument and control pairs. At eight
-elements the measured speedups were 1.48–1.54×.
+Pair counts include staging. Speedups combine specialization and fusion.
+The three-map comparison and single lambda run the same scalar operations
+on a repeating input of 0, 1, 2, 3, 9, 19, 7, 0. Five maps use 0, 1, 2, 1,
+0, 2, 1, 0 to keep intermediate squares in range. Other inputs repeat
+0, 1, 7, 8, 9, 19, 3, 0.
 
 ## Eligibility and limits
 
-[ScalarMap](../arena/Backend/Arena/ScalarMap.hs) matches the full
-structured graph before register reuse. It checks the boundary projections,
-fuel, continuation flags, both branches of the forward loop, reverse loop
-and final pair. It accepts only the supported data dependencies. A change
-in lowering can disable specialization without changing program semantics.
+[ScalarMap](../arena/Backend/Arena/ScalarMap.hs) checks the complete
+structured graph before register reuse. Each output must feed only the
+following map or the final state/output pair. Within a map, arithmetic
+reads the preceding result and may reuse constant definitions. Fusion
+concatenates these operations in execution order. Each input head produces
+one final head, including when an intermediate list would have a compressed
+suffix of zeros.
 
-For a spine of length n, the forward loop consumes one element each
-iteration and stops on a final empty iteration. The reverse loop uses the
-reversed spine as fuel and takes n iterations. Each tape location therefore
-executes at most n + 1 times, including halt. Each pair constructor needs
-at most one cell under the guards. Both operands of every arithmetic
-operation and every arithmetic result are immediate. Projections and fuel
-decrements see pairs or immediate numerals. The original state passes
-through unchanged and need not be an immediate.
+Every map preserves the spine length n. Its forward loop consumes one
+element per iteration and stops on a final empty iteration. Its reverse
+loop runs n iterations. These loops are sequential, so each instruction
+executes at most n + 1 times across the entire chain. On guarded inputs
+all arithmetic operands and results are immediate. Only pair constructors
+can allocate and each needs at most one cell. Exclude two verified (0,0)
+flags per stage, which always produce the immediate numeral one. For the
+five-map case this reduces the conservative dispatch reservation from
+66 × 1,025 to 56 × 1,025 cells, allowing fusion at default capacity.
 
 The scan uses the smaller of the instruction limit divided by tape length
-and the available cells divided by the number of pair constructors, less
+and the available cells divided by the number of potentially allocating pair constructors, less
 one. This conservatively reserves enough capacity for ordinary execution
 without collection. Tight limits simply run the tape, which decides the
 actual outcome. The scan also rejects tagged heads, wide tails, results
