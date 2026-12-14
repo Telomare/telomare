@@ -1,0 +1,95 @@
+--- a/arena/Backend/Arena/Workspace.hs
++++ b/arena/Backend/Arena/Workspace.hs
+@@ -176,34 +176,65 @@
+   if nx == 0 || ny == 0 then setSize w C 0 else clear 0 >> row 0
+ 
+--- Binary long division. A and B survive, C receives the quotient and D
+--- the remainder. Each intermediate remainder fits the dividend prefix.
++-- The caller has checked A >= B > 0. Preserve both operands.
++-- Produce one base-2^32 quotient digit per iteration.
+ divide :: Work s -> VM s ()
+ divide w = do
+   n <- size w A
+-  setSize w D 0
+-  let shiftIn b = do
+-        m <- size w D
+-        let go i carry
+-              | i == m = when (carry /= 0) $ do
+-                  reserve w D (m+1)
+-                  store w D m carry
+-                  setSize w D (m+1)
+-              | otherwise = do
+-                  x <- digit w D i
+-                  store w D i (2*x+carry)
+-                  go (i+1) (shiftR x 31)
+-        go 0 b
+-      walk 0 = trim w C n
+-      walk i = do
+-        x <- digit w A (i-1)
+-        let step (-1) q = store w C (i-1) q >> walk (i-1)
+-            step j q = do
+-              shiftIn ((shiftR x j) .&. 1)
+-              cmp <- compareN w D B
+-              if cmp == LT then step (j-1) q else do
+-                subtractN w D B
+-                step (j-1) (setBit q j)
+-        step 31 0
+-  walk n
++  m <- size w B
++  top <- digit w B (m-1)
++  if m == 1 then do
++    let walk 0 r = store w D 0 r >> trim w D 1 >> trim w C n
++        walk i r = do
++          a <- digit w A (i-1)
++          let (q,t) = (shiftL r 32 + a) `quotRem` top
++          store w C (i-1) q
++          walk (i-1) t
++    walk n 0
++  else do
++    second <- digit w B (m-2)
++    -- Normalize only the leading digits for the estimate. This avoids
++    -- growing either bank even when the dividend fills the workspace.
++    let s = countLeadingZeros top - 32
++        leading x y = shiftL x s .|. shiftR y (32-s)
++        divisor = leading top second
++        copy i | i == n = pure ()
++               | otherwise = digit w A i >>= store w D i >> copy (i+1)
++        sub j q i carry
++          | i == m = pure carry
++          | otherwise = do
++              b <- digit w B i
++              a <- digit w D (j+i)
++              let z = b*q + carry
++                  lo = z .&. 0xffffffff
++              store w D (j+i) (a-lo)
++              sub j q (i+1) (shiftR z 32 + if a < lo then 1 else 0)
++        addBack j i carry
++          | i == m = pure carry
++          | otherwise = do
++              b <- digit w B i
++              a <- digit w D (j+i)
++              let z = a+b+carry
++              store w D (j+i) z
++              addBack j (i+1) (shiftR z 32)
++        correct j q 0 = store w C j q
++        correct j q debt = do
++          carry <- addBack j 0 0
++          correct j (q-1) (debt-carry)
++        walk j | j < 0 = trim w C (n-m+1) >> trim w D m
++               | otherwise = do
++                   -- Higher digits have already been consumed. The first
++                   -- window has a virtual zero digit beyond the dividend.
++                   hi <- at w D n (j+m)
++                   mid <- digit w D (j+m-1)
++                   lo <- digit w D (j+m-2)
++                   let prefix = leading (shiftL hi 32 .|. mid) lo
++                       q = min 0xffffffff (prefix `quot` divisor)
++                   -- The normalized estimate is exact or at most two
++                   -- too large. Add B back until the high borrow clears.
++                   borrow <- sub j q 0 0
++                   correct j q (borrow-hi)
++                   walk (j-1)
++    copy 0
++    walk (n-m)
+ 
+ -- Boundary conversion borrows A between loading and dispatch, or after

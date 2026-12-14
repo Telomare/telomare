@@ -39,7 +39,7 @@ data Rhs
   | RCall Int [Atom] [Maybe Origin] (Maybe Atom)
     -- ^ instance, arguments, their origins, and (after the size pass) a
     -- node-count bound for the argument that fuels the callee
-  deriving Show
+  deriving (Eq, Ord, Show)
 
 data Oblig = Oblig { obPos :: Pos, obWhat :: String }
   deriving (Eq, Ord, Show)
@@ -52,10 +52,10 @@ data Stmt
   | SDecr Pos Int Int Atom Atom
     -- ^ caller, callee, callee's measure at the call, caller's measure:
     -- must strictly decrease when both are in one recursive group (11.3)
-  deriving Show
+  deriving (Eq, Ord, Show)
 
 data Block = Block [Stmt] Atom
-  deriving Show
+  deriving (Eq, Ord, Show)
 
 data Inst = Inst
   { instId :: Int
@@ -74,6 +74,7 @@ data Program = Program
   , progMain :: Block
     -- ^ free variables: the four parts of the boundary value (8.2)
   , progInputs :: (Name, Name, Name, Name)  -- ^ |s|, |i|, s, i
+  , progStepPos :: Pos
   }
 
 -- | Remove everything that exists only for proofs (5.2: no trace is left).
@@ -149,9 +150,14 @@ freeVarsStmts ss r = foldr step (atomS r) ss
       RIf c a b -> S.unions [atomS c, freeVarsBlock a, freeVarsBlock b]
       _ -> atoms (rhsAtoms rhs)
 
--- | Instances called from a block.
+-- | Before erasure this includes calls used only to discharge obligations.
 blockCalls :: Block -> IS.IntSet
-blockCalls (Block ss _) = IS.unions [ rhsCalls rhs | SLet _ rhs <- ss ]
+blockCalls (Block ss _) = IS.unions (map calls ss)
+  where
+    calls (SLet _ rhs) = rhsCalls rhs
+    calls (SOblig _ b) = blockCalls b
+    calls (SAssume b) = blockCalls b
+    calls _ = IS.empty
 
 rhsCalls :: Rhs -> IS.IntSet
 rhsCalls rhs = case rhs of

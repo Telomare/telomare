@@ -349,7 +349,8 @@ condition prove p what m = do
   (stmts, r) <- inBlock m
   case r of
     Left () -> errAt p "a contract evaluates to a function; it should be a condition"
-    Right (ANat n) | n > 0 -> pure ()
+    -- A constant result can still have obligations in its computation.
+    Right (ANat n) | n > 0, null stmts -> pure ()
     Right a -> emit (if prove then SOblig (Oblig p what) (Block stmts a) else SAssume (Block stmts a))
 
 -- Pattern matching -----------------------------------------------------------
@@ -639,7 +640,7 @@ coverCond prove p r args = unless (hasExplicitPre (drDef r)) $ do
 measureOf :: DefRef -> [V] -> M (Maybe Atom)
 measureOf r args = case defHeader (drDef r) >>= hdDecreasing of
   Nothing -> pure Nothing
-  Just m -> do
+  Just m -> deeper $ do
     env <- headerEnv r args
     v <- eval env m []
     Just <$> toAtom v
@@ -669,9 +670,8 @@ callDef r args later
         Nothing -> createInst r args shape
       contractPre True p r args
       coverCond True p r args
-      res <- emitLet (RCall iid (map fst leaves) (map snd leaves) Nothing)
-      let resV = VAtom res Nothing
-      contractPost False p r args resV
+      -- Establish descent before unfolding the call or assuming its
+      -- postcondition. Both rely on the induction hypothesis.
       cur <- gets esCur
       case cur of
         Just (caller, callerM) -> do
@@ -680,6 +680,9 @@ callDef r args later
             (Just m', Just m0) -> emit (SDecr p caller iid m' m0)
             _ -> pure ()
         Nothing -> pure ()
+      res <- emitLet (RCall iid (map fst leaves) (map snd leaves) Nothing)
+      let resV = VAtom res Nothing
+      contractPost False p r args resV
       pure resV
   where d = drDef r
 
@@ -777,5 +780,5 @@ elaborate prelude mods mainName = do
     Left (Err e) -> Left e
     Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
     Right (a, st) ->
-      Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i")
+      Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i") stepPos
             , resWarnings res )

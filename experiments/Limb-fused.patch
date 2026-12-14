@@ -1,0 +1,109 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -363,10 +363,8 @@
+ tailV a ctx v
+   | ordinary v = right a v
+   | v < pairTag = pure (v-min 1 v)
+-  | otherwise = do
+-      loadBank a A v
+-      W.decrement (work a) A
+-      saveBank a ctx A
++  | otherwise = W.predecessor (work a) next (allocate a ctx limbTag) v
++  where next p = (,) <$> left a p <*> right a p
+ 
+ -- The ordinary prefix cannot exceed the cell capacity. Its length plus
+ -- an immediate always fits a Word64 under executeWithScratch's size guard.
+@@ -380,7 +378,7 @@
+ primitive a ctx op x = do
+   let w = work a
+       takeTail = not (ordinary x)
+-      fill r (k,t) = loadBank a r t >> W.increment w r k
++      fill r (k,t) = loadBank a r t >> when (k /= 0) (W.increment w r k)
+       prepend k v
+         | k > fromIntegral (cap a) = throwE Exhausted
+         | otherwise = go k v
+@@ -426,9 +424,12 @@
+             cmp <- W.compareN w A B
+             if cmp == LT then answer 0 l else do
+               W.divide w
+-              W.subtractN w A D
+-              k <- W.tiny w A
+-              r <- suffix l pa k (save D)
++              -- A positive quotient drops at least one element. A pure
++              -- numeral has no ordinary prefix that could survive the drop.
++              r <- if pa == 0 then save D else do
++                W.subtractN w A D
++                k <- W.tiny w A
++                suffix l pa k (save D)
+               q <- saveBank a (protect r ctx) C
+               answer q r
+   case op of
+--- a/arena/Backend/Arena/Workspace.hs
++++ b/arena/Backend/Arena/Workspace.hs
+@@ -2,7 +2,7 @@
+ -- base 2^32. A digit product, an accumulated digit and a carry fit Word64.
+ module Backend.Arena.Workspace
+   ( Failure(..), VM, Work, Bank(..), new, load, save, tiny, compareN
+-  , add, subtractN, multiply, divide, increment, decrement
++  , add, subtractN, multiply, divide, increment, decrement, predecessor
+   , appendDecimal, popDecimal, decimalBound
+   ) where
+ 
+@@ -55,6 +55,7 @@
+ 
+ -- The caller supplies the limb count and a traversal of the big-endian
+ -- arena chain. An immediate is represented as a single input limb.
++{-# INLINE load #-}
+ load :: Work s -> Bank -> Int -> (Word64 -> VM s (Word64,Word64)) -> Word64 -> VM s ()
+ load w r n next start = do
+   reserve w r (2*n)
+@@ -66,6 +67,7 @@
+         go (i-1) t
+   go n start
+ 
++{-# INLINE tiny #-}
+ tiny :: Work s -> Bank -> VM s (Maybe Word64)
+ tiny w r = do
+   n <- size w r
+@@ -74,6 +76,7 @@
+     hi <- at w r n 1
+     pure (Just (shiftL hi 32 .|. lo))
+ 
++{-# INLINE save #-}
+ save :: Work s -> Bank -> (Word64 -> Word64 -> VM s Word64) -> VM s Word64
+ save w r emit = do
+   small <- tiny w r
+@@ -122,6 +125,33 @@
+         if v == 0 then go (i+1) else trim w r n
+   when (n > 0) (go 0)
+ 
++-- Borrow A to reverse a nonempty big-endian chain of payloads. Check
++-- capacity before emitting anything. No arena pointer is kept in A.
++{-# INLINE predecessor #-}
++predecessor :: Work s -> (Word64 -> VM s (Word64,Word64))
++            -> (Word64 -> Word64 -> VM s Word64) -> Word64 -> VM s Word64
++predecessor w next emit = gather 0
++  where
++    gather !i 0 = setSize w A 0 >> build (i-2) 1 0
++    gather !i v = do
++      reserve w A (i+2)
++      (x,t) <- next v
++      store w A i x
++      store w A (i+1) (shiftR x 32)
++      gather (i+2) t
++    build !i !borrow !acc = do
++      lo <- digit w A i
++      hi <- digit w A (i+1)
++      let x = shiftL hi 32 .|. lo
++          y = x-borrow
++      if i == 0 then
++        if y == 0 then pure acc
++        else if acc == 0 && y < bit 63 then pure y
++        else emit y acc
++      else do
++        z <- emit y acc
++        build (i-2) (if x < borrow then 1 else 0) z
++
+ -- Binary sums and saturated differences replace the left operand.
+ add :: Work s -> Bank -> Bank -> VM s ()
+ add w x y = do

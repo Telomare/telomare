@@ -1,0 +1,222 @@
+--- a/app/Options.hs
++++ b/app/Options.hs
+@@ -1,6 +1,8 @@
+-module Options (Run(..), runOptions, buildOptions) where
++module Options (Run(..), Checked(..), runOptions, buildOptions) where
+ 
+ import qualified Backend.Arena as A
++import qualified Backend.Arena.Checked as C
++import Numeric.Natural (Natural)
+ import Core.Cost (Model(..))
+ import Core.Report (Schema(..), parseModel, parseSchema)
+ import Core.Value (Val, parseVal, zeroV)
+@@ -10,7 +12,9 @@
+ 
+ data Run
+   = Interpreter Model Schema Bool Bool (Maybe Integer) Val
+-  | Arena A.Limits (Maybe String)
++  | Arena A.Limits (Maybe String) (Maybe Checked)
++
++data Checked = Checked C.Scratch Natural C.Budget Bool
+ 
+ type Options = [(String,String)]
+ 
+@@ -49,20 +53,33 @@
+     Just n | n >= toInteger low && n <= toInteger high -> Right (fromInteger n)
+     _ -> Left (name ++ " requires an integer from " ++ show low ++ " to " ++ show high)
+ 
++-- Work and byte allowances are not machine indices.
++allowance :: Options -> String -> Either String Natural
++allowance opts name = case lookup name opts of
++  Nothing -> Left ("--checked requires " ++ name)
++  Just raw -> case readMaybe raw :: Maybe Integer of
++    Just n | n >= 0 -> Right (fromInteger n)
++    _ -> Left (name ++ " requires a nonnegative integer")
++
+ runOptions :: [String] -> Either String (FilePath,Run)
+ runOptions args = do
+   let switches = ["--cost","--measure"]
++      checks = ["--max-work","--max-space","--array-bytes","--prediction-fuel",
++                "--prediction-cells","--prediction-words"]
+       pricing = ["--model","--schema","--budget"]
+       resources = ["--cells","--bank-words","--input-bytes","--parse-slots","--output-bytes","--instructions"]
+-  (file,opts) <- options switches (["--backend","--state"] ++ pricing ++ resources) args
++  (file,opts) <- options ("--checked":"--show-demand":switches)
++    (["--backend","--state"] ++ pricing ++ resources ++ checks) args
+   let has name = any ((== name) . fst) opts
+       reject names backend = case filter has names of
+         [] -> Right ()
+         name:_ -> Left (name ++ " requires --backend " ++ backend)
+       seed = lookup "--state" opts
+-  run <- case fromMaybe "interpreter" (lookup "--backend" opts) of
++      -- Preserve existing cost commands without overriding an explicit backend.
++      defaultBackend = if any has (switches ++ pricing) then "interpreter" else "arena"
++  run <- case fromMaybe defaultBackend (lookup "--backend" opts) of
+     "interpreter" -> do
+-      reject resources "arena"
++      reject (resources ++ ["--checked","--show-demand"] ++ checks) "arena"
+       (m,s) <- modelOptions opts
+       state <- maybe (Right zeroV) parseVal seed
+       budget <- traverse (\v -> case readMaybe v of
+@@ -79,6 +96,18 @@
+                          <*> get "--parse-slots" 0 (maxBound `div` 8) A.parseSlots
+                          <*> get "--output-bytes" 0 maxBound A.outputBytes
+                          <*> get "--instructions" 0 maxBound A.instructions
+-      pure (Arena limits seed)
++      checked <- if has "--checked" then do
++          work <- allowance opts "--max-work"
++          space <- allowance opts "--max-space"
++          bytes <- allowance opts "--array-bytes"
++          fuel <- limit opts "--prediction-fuel" 0 maxBound 2000000
++          cells <- limit opts "--prediction-cells" 0 (maxBound `div` 8) (A.cells limits)
++          wordsPerBank <- limit opts "--prediction-words" 1 (maxBound `div` 32) (A.bankWords limits)
++          pure (Just (Checked (C.Scratch cells wordsPerBank) bytes (C.Budget work space fuel)
++                              (has "--show-demand")))
++        else case filter has ("--show-demand":checks) of
++          [] -> Right Nothing
++          name:_ -> Left (name ++ " requires --checked")
++      pure (Arena limits seed checked)
+     name -> Left ("unknown backend " ++ name)
+   pure (file,run)
+--- a/app/ArenaHost.hs
++++ b/app/ArenaHost.hs
+@@ -1,6 +1,8 @@
+ module ArenaHost (arenaHost) where
+ 
+ import qualified Backend.Arena as A
++import qualified Backend.Arena.Checked as C
++import Options (Checked(..))
+ import Control.Monad (when)
+ import Core.Term (Term)
+ import Data.IORef
+@@ -36,13 +38,55 @@
+     [] -> pure Nothing
+     c:cs -> writeIORef ref cs >> pure (Just c)
+ 
+-arenaHost :: A.Limits -> Maybe String -> Term -> IO ()
+-arenaHost limits seed step = do
++-- Both modes use the same reader, record boundaries and acknowledgement.
++type Advance = Integer -> IO (Maybe Char) -> (Char -> IO ()) -> IO () -> IO (Maybe String)
++
++initialization :: Show e => Either e a -> IO a
++initialization = either (\e -> die ("arena initialization failed (" ++ show e ++ ")")) pure
++
++openHost :: A.Limits -> Maybe String -> Maybe Checked -> Term -> IO Advance
++openHost limits seed Nothing step = do
+   let program = A.prepare step
+   initial <- case seed of
+     Nothing -> A.open limits program
+     Just raw -> newIORef raw >>= A.openSeeded limits program . pop
+-  session <- either (\e -> die ("arena initialization failed (" ++ show e ++ ")")) pure initial
++  session <- initialization initial
++  pure $ \line source sink finish -> do
++    result <- A.advance session source sink finish
++    case result of
++      Right _ -> pure Nothing
++      Left err -> failure line err
++openHost limits seed (Just (Checked scratch bytes budget verbose)) step = do
++  program <- initialization (C.prepare step)
++  initial <- case seed of
++    Nothing -> C.open program limits scratch bytes
++    Just raw -> newIORef raw >>= C.openSeeded program limits scratch bytes . pop
++  session <- initialization initial
++  pure $ \line source sink finish -> do
++    result <- C.advance session budget source sink finish
++    case result of
++      C.InvalidBudget -> die "invalid prediction budget"
++      C.StagingFailed A.InvalidSyntax -> failure line A.InvalidSyntax
++      C.StagingFailed err -> pure (Just ("staging failed " ++ show err))
++      C.Incomplete reason -> pure (Just ("prediction incomplete " ++ show reason))
++      C.Declined d reasons -> pure (Just ("declined " ++ show reasons ++ " " ++ demand d))
++      C.Admitted d (Left err) -> pure (Just ("execution failed " ++ show err ++ " " ++ demand d))
++      C.Admitted d (Right _) -> do
++        when verbose (hPutStrLn stderr ("arena line " ++ show line ++ " " ++ demand d))
++        pure Nothing
++
++failure :: Integer -> A.Failure -> IO (Maybe String)
++failure line A.InvalidSyntax = die ("arena refused line " ++ show line ++ " (InvalidSyntax)")
++failure _ err = pure (Just (show err))
++
++demand :: C.Demand -> String
++demand d = unwords [C.requirementsModel,"work=" ++ show (C.work d),"space=" ++ show (C.space d),
++                    "instructions=" ++ show (C.instructions d),"fresh-cells=" ++ show (C.fresh d),
++                    "capacity-cells=" ++ show (C.capacity d),"bank-words=" ++ show (C.width d)]
++
++arenaHost :: A.Limits -> Maybe String -> Maybe Checked -> Term -> IO ()
++arenaHost limits seed checked step = do
++  advance <- openHost limits seed checked step
+   hSetEncoding stdin utf8
+   hSetNewlineMode stdin noNewlineTranslation
+   hSetEncoding stdout utf8
+@@ -58,14 +102,14 @@
+           Just c | c == ' ' || c == '\t' ->
+                      scan line failed (if blanks < A.inputBytes limits then blanks+1 else blanks)
+                  | otherwise -> do
+-                     refused <- record readChar session line (replicate blanks ' ' ++ [c])
++                     refused <- record readChar advance line (replicate blanks ' ' ++ [c])
+                      scan (line+1) (failed || refused) 0
+   scan 1 False 0
+ 
+ -- The parser can refuse before or after consuming the record delimiter.
+ -- A drain after a late refusal must never consume the next line.
+-record :: IO (Maybe Char) -> A.Session -> Integer -> String -> IO Bool
+-record readChar session line start = do
++record :: IO (Maybe Char) -> Advance -> Integer -> String -> IO Bool
++record readChar advance line start = do
+   prefix <- newIORef start
+   ended <- newIORef False
+   let source = pop prefix >>= maybe readRest (pure . Just)
+@@ -80,11 +124,10 @@
+       stop = writeIORef ended True >> pure Nothing
+       drain = readRest >>= maybe (pure ()) (const drain)
+       finish = putChar '\n' >> hFlush stdout
+-  result <- A.advance session source putChar finish
++  result <- advance line source putChar finish
+   case result of
+-    Right _ -> pure False
+-    Left err -> do
+-      hPutStrLn stderr ("arena refused line " ++ show line ++ " (" ++ show err ++ ")")
+-      when (err == A.InvalidSyntax) exitFailure
++    Nothing -> pure False
++    Just reason -> do
++      hPutStrLn stderr ("arena refused line " ++ show line ++ " (" ++ reason ++ ")")
+       drain
+       pure True
+--- a/app/Main.hs
++++ b/app/Main.hs
+@@ -30,9 +30,9 @@
+   , "  newlang run FILE [options]       run a program (.nl or .core) as a host:"
+   , "                                   one input value per line on stdin,"
+   , "                                   one output per line on stdout"
+-  , "      --backend NAME     interpreter (default) or arena (experimental)"
++  , "      --backend NAME     arena (default) or interpreter"
+   , "      --state VALUE      initial state (default 0)"
+-  , "    Interpreter options"
++  , "    Interpreter options (select interpreter when --backend is omitted)"
+   , "      --cost             print model bounds before each step"
+   , "      --schema S         standard (default) or allocation for build and run"
+   , "      --measure          print the step's exact cost under the model"
+@@ -45,6 +45,14 @@
+   , "      --parse-slots N    pending values and delimiters (65536)"
+   , "      --output-bytes N   ASCII bytes per output (1048576)"
+   , "      --instructions N   flat instructions per step (2000000)"
++  , "    Checked arena options (experimental, --checked)"
++  , "      --max-work N         dispatch work units per record (required)"
++  , "      --max-space N        logical payload bytes per record (required)"
++  , "      --array-bytes N      combined session array cap (required)"
++  , "      --prediction-fuel N  simulation units per record (2000000)"
++  , "      --prediction-cells N scratch cells (defaults to --cells)"
++  , "      --prediction-words N scratch bank width (defaults to --bank-words)"
++  , "      --show-demand        report successful steps on stderr"
+   , "  newlang eval FILE.core VALUE     apply a core term to a value"
+   , "  newlang ir FILE.nl               show the first-order intermediate form"
+   , ""
+@@ -71,7 +79,7 @@
+       (file, opts) <- orDie (runOptions rest)
+       step <- loadStep file
+       case opts of
+-        Arena limits seed -> arenaHost limits seed step
++        Arena limits seed checked -> arenaHost limits seed checked step
+         Interpreter model schema costs measured budget seed ->
+           host step (predictorFor model schema step) costs measured budget seed
+     ["--help"] -> putStr usage

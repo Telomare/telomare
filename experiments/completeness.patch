@@ -1,0 +1,23 @@
+--- a/Surface/Linear.hs
++++ b/Surface/Linear.hs
+@@ -41,8 +41,19 @@
+ -- | Is the conjunction of @l >= 0@ unsatisfiable over the naturals?
+ -- Sound (True is always right) but not complete.
+ unsat :: [Lin] -> Bool
+-unsat cs0 = go (S.fromList (map tighten (cs0 ++ [ lvar v | v <- IS.toList vars0 ])))
++unsat cs0 = go initial || splitSmall
+   where
++    initial = S.fromList (map tighten (cs0 ++ [ lvar v | v <- IS.toList vars0 ]))
++    -- One bounded case split after the ordinary solver is inconclusive.
++    -- c - sum(k_i*x_i) >= 0 entails x_i <= c/k_i on naturals.
++    splitSmall = case [ (c `div` negate k,v) | Lin a c <- S.toList initial
++                     , c >= 0, all (< 0) (M.elems a), (v,k) <- M.toList a
++                     , c `div` negate k <= 16 ] of
++      [] -> False
++      bounds -> let (hi,v) = minimum bounds
++                    subst n (Lin a c) = tighten (Lin (M.delete v a) (c + n * M.findWithDefault 0 v a))
++                    check n = go (S.map (subst n) initial)
++                in all check [0..hi]
+     vars0 = IS.unions (map lvars cs0)
+     go cs
+       | any (\l -> maybe False (< 0) (isConst l)) (S.toList cs) = True

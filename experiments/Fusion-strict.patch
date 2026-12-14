@@ -1,0 +1,79 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -489,6 +489,10 @@
+   | Move !Int !Int !PC            -- destination, source, join
+   | Enter !Int !Int !Int !Int !Int !PC -- depth, fuel, state, parameter, destination, exit
+   | Back !Int !Int !Int !Int !Int !Int !PC -- depth, flag, state, parameter, destination, site, body
++  | Split !Int !Int !Int !Int !Int
++  | TestLeft !Int !Int !PC
++  | TestRight !Int !Int !Int !Int !PC
++  | PairTwice !Int !Int !Int !Int !Int !Int !Int !Int !Int !Int
+   | Halt !Int
+ data Flat = Flat !Plan !Int !(Arr.Array PC Jump)
+ 
+@@ -504,11 +508,24 @@
+ flatten p =
+   let b@(Block _ out) = code p
+       (end,depth,emit) = lowerBlock 0 0 b
+-      jumps = emit [Halt out]
++      jumps = fuse (emit [Halt out])
+       tape = Arr.listArray (0,end) jumps
+       metadata = p {code=Block [] out}
+   in foldl' (\() j -> j `seq` ()) () jumps `seq` Flat metadata depth tape
+ 
++-- Keep the original second jump for incoming edges and preserve all PCs.
++fuse :: [Jump] -> [Jump]
++fuse (GetLeft dst i : next@(GetRight d out j site) : rest)
++  | i == j && dst /= i = Split dst i d out site : next : fuse rest
++fuse (GetLeft dst i : next@(Test c target) : rest)
++  | dst == c = TestLeft dst i target : next : fuse rest
++fuse (GetRight d dst i site : next@(Test c target) : rest)
++  | dst == c = TestRight d dst i site target : next : fuse rest
++fuse (MakePair d dst i j site : next@(MakePair e out x y gc) : rest) =
++  PairTwice d dst i j site e out x y gc : next : fuse rest
++fuse (j:rest) = j : fuse rest
++fuse [] = []
++
+ lowerBlock :: Int -> PC -> Block a -> (PC,Int,[Jump] -> [Jump])
+ lowerBlock depth start (Block ops _) = foldl' step (start,depth,id) ops
+   where
+@@ -543,9 +560,37 @@
+     save d v = lift (writeArray (fuels a) d v)
+     -- Both clauses force the PC so the worker can pass it unboxed.
+     drive 0 !_ = throwE InstructionLimit
+-    drive !remaining !pc = step (drive (if remaining < 0 then remaining else remaining-1)) pc
++    drive !remaining !pc = step remaining (drive (if remaining < 0 then remaining else remaining-1)) pc
++    {-# INLINE advance2 #-}
++    advance2 1 !_ = throwE InstructionLimit
++    advance2 !n !target = drive (if n < 0 then n else n-2) target
+     {-# INLINE step #-}
+-    step go !pc = case tape Arr.! pc of
++    step remaining go !pc = case tape Arr.! pc of
++      Split dst i d out site -> do
++        v <- get i
++        if ordinary v then left a v >>= put dst else put dst 0
++        when (remaining == 1) (throwE InstructionLimit)
++        tailV a (At site d []) v >>= put out
++        advance2 remaining (pc+2)
++      TestLeft dst i target -> do
++        v <- get i
++        flag <- if ordinary v then left a v else pure 0
++        put dst flag
++        advance2 remaining (if flag == 0 then pc+2 else target)
++      TestRight d dst i site target -> do
++        flag <- get i >>= tailV a (At site d [])
++        put dst flag
++        advance2 remaining (if flag == 0 then pc+2 else target)
++      PairTwice d dst i j site e out x y gc -> do
++        u <- get i
++        v <- get j
++        cons a (At site d []) u v >>= put dst
++        when (remaining == 1) (throwE InstructionLimit)
++        -- Reload after the first write. A source may alias dst.
++        l <- get x
++        r <- get y
++        cons a (At gc e []) l r >>= put out
++        advance2 remaining (pc+2)
+       Halt r -> pure r
+       SetZero dst -> put dst 0 >> go (pc+1)
+       GetLeft dst i -> do

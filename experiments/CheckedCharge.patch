@@ -1,0 +1,45 @@
+--- a/Backend/Arena/Prediction.hs
++++ b/Backend/Arena/Prediction.hs
+@@ -125,15 +125,19 @@
+         if d == 0 then pure (n,c)
+           else lift (readArray (M.stack a) d) >>= visit (d-1) n c
+ 
+-data Totals = Totals !Natural !Natural !Natural !Natural
++-- Each instruction spends one unit of Int fuel before its single charge.
++-- Only the instruction count has this bound. Sum the other components
++-- exactly and add the instruction and cell contributions to work once.
++data Totals = Totals !Int !Natural !Natural !Natural
+ type Cost s = STRef s Totals
+ 
+ charge :: Cost s -> Natural -> Natural -> Natural -> Run s ()
+ charge ref fresh width extra = lift $ modifySTRef' ref $
+-  \(Totals k cells w t) -> Totals (k+1) (cells+fresh) (max w width) (t+1+fresh+extra)
++  \(Totals k cells w t) -> Totals (k+1) (cells+fresh) (max w width) (t+extra)
+ 
+ plain :: Cost s -> Run s ()
+-plain ref = charge ref 0 0 0
++plain ref = lift $ modifySTRef' ref $
++  \(Totals k cells w t) -> Totals (k+1) cells w t
+ 
+ tailStep :: Cost s -> M.Arena s -> M.V -> Run s M.V
+ tailStep ref a v
+@@ -237,7 +241,7 @@
+   rs <- root a sizes
+   rv <- root a values
+   (y,selected) <- dispatch ws meter ref boundary
+-  Totals k fresh bank work <- lift (readSTRef ref)
++  Totals steps fresh bank extra <- lift (readSTRef ref)
+   (ny,small,big) <- if M.ordinary y then do
+       l <- vm (M.left a y)
+       (nl,cl) <- measure meter a l
+@@ -246,7 +250,9 @@
+       pure (n,countCost l nl cl,(1+cl+cr)*limbs n)
+     else do n <- number a y
+             pure (n,limbs n,limbs n)
+-  let loaded = cs+limbs ns+ci
++  let k = fromIntegral steps
++      work = k + fresh + extra
++      loaded = cs+limbs ns+ci
+       entry = loaded+limbs ni+rs+rv+1
+       width = maximum [bank,limbs ns,limbs ni,rs,rv,limbs ny]
+       report stage =

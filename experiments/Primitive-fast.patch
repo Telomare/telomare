@@ -1,0 +1,41 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -464,6 +464,29 @@
+           answer k z
+ 
+ 
++-- Handle two immediate operands without building a collection context
++-- on the paths that only write a word into the destination slot.
++{-# NOINLINE compute #-}
++compute :: Arena s -> Int -> Int -> Int -> Prim -> V -> VM s ()
++compute a !site !depth !dst op !x = do
++  let ctx = At site depth []
++      put !v = lift (writeArray (frame a) dst v)
++      general = primitive a ctx op x >>= put
++      small !l !r = case op of
++        PAdd -> word a ctx (l+r) >>= put
++        PMonus -> put (l-min l r)
++        PMul | r /= 0 && l > maxBound `div` r -> general
++             | otherwise -> word a ctx (l*r) >>= put
++        PLt -> put (if l < r then 1 else 0)
++        PEq -> put (if l == r then 1 else 0)
++        PDivmod | r == 0 -> cons a ctx 0 l >>= put
++                | otherwise -> let (q,t) = l `quotRem` r in cons a ctx q t >>= put
++  if ordinary x then do
++    l <- left a x
++    r <- right a x
++    if l < pairTag && r < pairTag then small l r else general
++  else if x < pairTag then small 0 (x-min x 1) else general
++
+ {-# INLINE simple #-}
+ simple :: Arena s -> Context -> Op -> VM s V
+ simple a ctx op = case op of
+@@ -561,7 +584,7 @@
+         cons a (At site d []) x y >>= put dst
+         go (pc+1)
+       Compute d dst p i site -> do
+-        get i >>= primitive a (At site d []) p >>= put dst
++        get i >>= compute a site d dst p
+         go (pc+1)
+       Test c target -> do
+         v <- get c

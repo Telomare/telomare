@@ -2,7 +2,7 @@
 module Core.Term
   ( Term (..)
   , (>>>), comps, canon, chain, termSize
-  , one, suc, swap, cond, go, stop, bool
+  , one, suc, swap, cond, iter, go, stop, bool
   , natT
   ) where
 
@@ -16,7 +16,7 @@ data Term
   | Pair Term Term      -- ^ @\<f, g\>@
   | Fst
   | Snd
-  | Iter Term Term      -- ^ @iter(z, h)@
+  | Repeat Term         -- ^ @repeat(h)@
   deriving (Eq, Ord, Show)
 
 infixr 1 >>>
@@ -34,7 +34,7 @@ canon :: Term -> Term
 canon t = case t of
   Comp a b -> canon a >>> canon b
   Pair a b -> Pair (canon a) (canon b)
-  Iter a b -> Iter (canon a) (canon b)
+  Repeat h -> Repeat (canon h)
   _        -> t
 
 -- | The chain of a canonical composition.
@@ -50,7 +50,7 @@ termSize :: Term -> Integer
 termSize t = case t of
   Comp a b -> 1 + termSize a + termSize b
   Pair a b -> 1 + termSize a + termSize b
-  Iter a b -> 1 + termSize a + termSize b
+  Repeat h -> 1 + termSize h
   _        -> 1
 
 one, suc, swap, bool :: Term
@@ -61,7 +61,19 @@ bool = cond Id Zero one
 
 -- | @cond(p, f, g)@: f if @p x = 0@, else g.
 cond :: Term -> Term -> Term -> Term
-cond p f g = Pair p Id >>> Iter f (Pair Zero (Snd >>> g))
+-- The first loop leaves (1,x) or stops with (0,g x). Only the former runs f.
+cond p f g = Pair p (Pair one Id)
+          >>> Repeat (stop (Pair Zero (Snd >>> g)))
+          >>> Repeat (stop f)
+
+-- | Legacy iter as a derived term. Exhaustion leaves (0,s), early exit
+-- leaves (1,s'). Keep the unconsumed spine in the state for h.
+iter :: Term -> Term -> Term
+iter z h = Pair Fst Id >>> Repeat body >>> cond Fst (Snd >>> z) Snd
+  where
+    body = Pair h Fst >>> cond (Fst >>> Fst)
+             (stop (Pair one (Fst >>> Snd)))
+             (go (Pair (Snd >>> Snd) (Fst >>> Snd)))
 
 -- | Continue a loop with state f / stop it with result f.
 go, stop :: Term -> Term

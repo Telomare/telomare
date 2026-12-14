@@ -1,0 +1,78 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -10,6 +10,8 @@
+   ) where
+ 
+ import Control.Monad (forM_,when,unless)
++import System.Environment (lookupEnv)
++import System.IO.Unsafe (unsafePerformIO)
+ import Control.Monad.ST
+ import Control.Monad.Trans.Class (lift)
+ import Control.Monad.Trans.Except
+@@ -496,19 +498,27 @@
+ -- on the paths that only write a word into the destination slot.
+ {-# NOINLINE compute #-}
+ compute :: Arena s -> Int -> Int -> Int -> Prim -> Int -> VM s ()
+-compute = computeWith False
++compute = computeWith False False
+ 
+ {-# NOINLINE cached #-}
+ cached :: Arena s -> Int -> Int -> Int -> Prim -> Int -> VM s ()
+-cached = computeWith True
++cached = computeWith True True
++
++{-# NOINLINE clearOnly #-}
++clearOnly :: Arena s -> Int -> Int -> Int -> Prim -> Int -> VM s ()
++clearOnly = computeWith True False
++
++{-# NOINLINE policy #-}
++policy :: Maybe String
++policy = unsafePerformIO (lookupEnv "DIVISION_PATH")
+ 
+ {-# INLINE computeWith #-}
+-computeWith :: Bool -> Arena s -> Int -> Int -> Int -> Prim -> Int -> VM s ()
+-computeWith reuse a !site !depth !dst op !src = do
++computeWith :: Bool -> Bool -> Arena s -> Int -> Int -> Int -> Prim -> Int -> VM s ()
++computeWith clear reuse a !site !depth !dst op !src = do
+   x <- lift (readArray (frame a) src)
+   let ctx = At site depth []
+       put !v = lift (writeArray (frame a) dst v)
+-      general = when reuse (lift (setMeter a Divisor 0)) >> primitive a ctx op x >>= put
++      general = when clear (lift (setMeter a Divisor 0)) >> primitive a ctx op x >>= put
+       small !l !r = case op of
+         PAdd -> word a ctx (l+r) >>= put
+         PMonus -> put (l-min l r)
+@@ -553,6 +563,7 @@
+   | Enter !Int !Int !Int !Int !Int !PC -- depth, fuel, state, parameter, destination, exit
+   | Back !Int !Int !Int !Int !Int !Int !PC -- depth, flag, state, parameter, destination, site, body
+   | Halt !Int
++  | Clear !Int !Int !Prim !Int !Int
+   | Cached !Int !Int !Prim !Int !Int
+ data Flat = Flat !Plan !Int !(Arr.Array PC Jump)
+ 
+@@ -574,7 +585,14 @@
+       -- A tape must use one policy throughout, including untaken arms.
+       enable (Compute d dst op i site) = Cached d dst op i site
+       enable j = j
+-      jumps = if any divides raw then map enable raw else raw
++      invalidate (Compute d dst op i site) = Clear d dst op i site
++      invalidate j = j
++      jumps | any divides raw = map enable raw
++            | otherwise = case policy of
++                Just "clear" -> map invalidate raw
++                Just "reuse" -> map enable raw
++                Just "plain" -> raw
++                _ -> error "missing DIVISION_PATH"
+       tape = Arr.listArray (0,end) jumps
+       metadata = p {code=Block [] out}
+   in foldl' (\() j -> j `seq` ()) () jumps `seq` Flat metadata depth tape
+@@ -677,6 +695,9 @@
+       Compute d dst p i site -> do
+         compute a site d dst p i
+         go (pc+1)
++      Clear d dst p i site -> do
++        clearOnly a site d dst p i
++        go (pc+1)
+       Cached d dst p i site -> do
+         cached a site d dst p i
+         go (pc+1)

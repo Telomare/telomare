@@ -29,17 +29,17 @@ primTerm p = case p of
   PLt -> ltT; PEq -> eqT; PDivmod -> divmodT
 
 addT, monusT, mulT, ltT, eqT, divmodT, dmstep :: Term
-addT   = swap >>> Iter Id (go (Snd >>> suc))
-monusT = swap >>> Iter Id (go (Snd >>> Snd))
-mulT   = Pair Snd (Pair Fst Zero) >>> Iter Snd (go (Snd >>> Pair Fst (swap >>> addT)))
+addT   = swap >>> Repeat (go suc)
+monusT = swap >>> Repeat (go Snd)
+mulT   = Pair Snd (Pair Fst Zero) >>> Repeat (go (Pair Fst (swap >>> addT))) >>> Snd
 ltT    = swap >>> monusT >>> bool
 eqT    = Pair monusT (swap >>> monusT) >>> cond Fst (cond Snd one Zero) Zero
 divmodT =
   cond Snd
        (Pair Zero Fst)
-       (Pair Fst (Pair Zero Id) >>> Iter Id dmstep >>> Pair Fst (Snd >>> Fst))
+       (Pair Fst (Pair Zero Id) >>> Repeat dmstep >>> Pair Fst (Snd >>> Fst))
 dmstep =
-  Snd >>> cond (Snd >>> ltT)
+  cond (Snd >>> ltT)
                (go (Pair (Fst >>> suc) (Snd >>> Pair monusT Snd)))
                (stop Id)
 
@@ -48,7 +48,7 @@ dmstep =
 data Code
   = KZero | KFst | KSnd
   | KPair Code Code
-  | KIter Code Code
+  | KRepeat Code
   | KSeq [Code]
   | KPrim Prim
   deriving (Eq, Show)
@@ -70,7 +70,7 @@ compile intr = goT . canon
       Fst      -> KFst
       Snd      -> KSnd
       Pair a b -> KPair (goT a) (goT b)
-      Iter a b -> KIter (goT a) (goT b)
+      Repeat h -> KRepeat (goT h)
       Id       -> KSeq []
       Comp _ _ -> goT t
 

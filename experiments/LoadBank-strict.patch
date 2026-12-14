@@ -1,0 +1,13 @@
+--- a/arena/Backend/Arena/Workspace.hs
++++ b/arena/Backend/Arena/Workspace.hs
+@@ -59,8 +59,8 @@
+ load :: Work s -> Bank -> Int -> (Word64 -> VM s (Word64,Word64)) -> Word64 -> VM s ()
+ load w r n next start = do
+   reserve w r (2*n)
+-  let go 0 _ = trim w r (2*n)
+-      go i v = do
++  let go 0 !_ = trim w r (2*n)
++      go i !v = do
+         (x,t) <- next v
+         store w r (2*i-2) x
+         store w r (2*i-1) (shiftR x 32)

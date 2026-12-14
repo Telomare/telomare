@@ -1,0 +1,9 @@
+case,tokens,engine,ns_per_record,bytes_per_record,delta_pct,faster_rounds
+sum1024,32,base,475946.9,,0.0,0
+sum1024,32,rotate,485032.2,,1.91,2
+sum1024,32,baseStrict,476472.4,,0.11,3
+sum1024,32,rotateStrict,562892.6,,18.27,0
+sum1024,32,baseLib0,478169.2,,0.47,4
+sum1024,32,rotateLib0,484930.0,,1.89,1
+sum1024,32,baseStrictLib0,533327.7,,12.06,0
+sum1024,32,rotateStrictLib0,476041.0,,0.02,4

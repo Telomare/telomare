@@ -25,8 +25,8 @@ data E
   | Ap Term E                   -- ^ apply a closed core term
   | Let String E E
   | IfZ E E E                   -- ^ if the first is zero then .. else ..
-  | Loop E E (String, E) (String, String, E)
-    -- ^ @Loop fuel init (s, z) (n, s, h)@ is @iter(z, h) (fuel, init)@; the
+  | Loop E E (String, E)
+    -- ^ @Loop fuel init (s, h)@ is @repeat(h) (fuel, init)@; the
     -- body h returns @(flag, s')@ and stops when the flag is zero.
   deriving Show
 
@@ -86,17 +86,14 @@ compileE env e = case e of
   Let x a b ->
     Pair (compileE env a) Id >>> compileE ((x, Fst) : under Snd) b
   IfZ c a b ->
-    Pair (compileE env c) Id
-      >>> Iter (compileE env a) (Pair Zero (Snd >>> compileE env b))
-  Loop fuel ini (zs, zb) (hn, hs, hb) ->
+    cond (compileE env c) (compileE env a) (compileE env b)
+  Loop fuel ini (hs, hb) ->
     -- the loop state is (s, input), so bodies can see the environment
-    let zEnv = (zs, Fst) : under Snd
-        hEnv = (hn, Fst) : (hs, Snd >>> Fst) : under (Snd >>> Snd)
-        z' = Pair (compileE zEnv zb) Zero
-        h' = Pair (compileE hEnv hb) (Snd >>> Snd)
+    let hEnv = (hs, Fst) : under Snd
+        h' = Pair (compileE hEnv hb) Snd
                >>> Pair (Fst >>> Fst) (Pair (Fst >>> Snd) Snd)
     in Pair (compileE env fuel) (Pair (compileE env ini) Id)
-         >>> Iter z' h' >>> Fst
+         >>> Repeat h' >>> Fst
   where
     under p = [ (y, p >>> t) | (y, t) <- env ]
 
@@ -116,7 +113,7 @@ optE e = case e of
   Sn a -> Sn (optE a)
   Ap t a -> Ap t (optE a)
   IfZ c a b -> IfZ (optE c) (optE a) (optE b)
-  Loop f i (s, z) (n, s2, h) -> Loop (optE f) (optE i) (s, optE z) (n, s2, optE h)
+  Loop f i (s, h) -> Loop (optE f) (optE i) (s, optE h)
   _ -> e
   where
     trivialE x = case x of
@@ -137,7 +134,7 @@ count x e = case e of
   Let _ a b -> count x a + count x b
   IfZ c a b -> count x c + count x a + count x b
   -- a use inside a loop body runs many times: never inline into it
-  Loop f i (_, z) (_, _, h) -> count x f + count x i + 2 * (count x z + count x h)
+  Loop f i (_, h) -> count x f + count x i + 2 * count x h
 
 subst :: String -> E -> E -> E
 subst x r e = case e of
@@ -149,5 +146,5 @@ subst x r e = case e of
   Ap t a -> Ap t (subst x r a)
   Let y a b -> Let y (subst x r a) (subst x r b)
   IfZ c a b -> IfZ (subst x r c) (subst x r a) (subst x r b)
-  Loop f i (s, z) (n, s2, h) ->
-    Loop (subst x r f) (subst x r i) (s, subst x r z) (n, s2, subst x r h)
+  Loop f i (s, h) ->
+    Loop (subst x r f) (subst x r i) (s, subst x r h)

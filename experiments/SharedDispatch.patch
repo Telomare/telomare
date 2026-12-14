@@ -1,0 +1,318 @@
+--- a/Backend/Arena/Machine.hs
++++ b/Backend/Arena/Machine.hs
+@@ -1,7 +1,7 @@
+ -- Experimental fixed-size payload heap for the graph backend.
+ module Backend.Arena.Machine
+   ( Plan, prepare, prepareChecked, prepareScheduled, Layout(..), layout, Mode(..), Failure(..), Stats(..), execute, executeWithScratch, defaultWords
+-  , Flat(..), flatten, fuelSlots, instructionCount, executeFlat
++  , Actions(..), stepWith, Flat(..), flatten, fuelSlots, instructionCount, executeFlat
+   , Arena, V, Context(Loading,Staging), work, cap, stack, marks, ordinary, address, left, right
+   , inputCons, loadBank, saveBank, startBoundary, dispatchBoundary
+   , dispatchWithin, pinState, reclaim, beginStep, counters, hostPair, hostSplit, addSizes
+@@ -635,71 +635,90 @@
+                 build (k-1) link (max slot hi) (limbTag .|. fromIntegral slot)
+       build n free 0 0
+ 
++-- Each caller owns the instruction budget and the recursive driver.
++-- Inline the shared instruction semantics into each driver's worker.
++data Actions s e = Actions
++  { simpleTick :: ExceptT e (ST s) ()
++  , entering :: Int -> ExceptT e (ST s) ()
++  , readLeft :: V -> ExceptT e (ST s) V
++  , readRight :: Int -> Int -> V -> ExceptT e (ST s) V
++  , makePair :: Int -> Int -> V -> V -> ExceptT e (ST s) V
++  , intrinsic :: Int -> Int -> Int -> Prim -> Int -> ExceptT e (ST s) ()
++  , decrement :: Int -> Int -> V -> V -> ExceptT e (ST s) V
++  }
++
++{-# INLINE stepWith #-}
++stepWith :: Actions s e -> STUArray s Int V -> STUArray s Int V
++         -> Arr.Array PC Jump -> (PC -> ExceptT e (ST s) Int)
++         -> PC -> ExceptT e (ST s) Int
++stepWith ops registers drivers tape go !pc = case tape Arr.! pc of
++  Halt r -> simpleTick ops >> pure r
++  SetZero dst -> simpleTick ops >> put dst 0 >> next
++  GetLeft dst i -> do
++    simpleTick ops
++    v <- get i
++    if ordinary v then readLeft ops v >>= put dst else put dst 0
++    next
++  GetRight d dst i site -> get i >>= readRight ops site d >>= put dst >> next
++  MakePair d dst i j site -> do
++    x <- get i
++    y <- get j
++    makePair ops site d x y >>= put dst
++    next
++  Compute d dst p i site -> intrinsic ops site d dst p i >> next
++  Test c target -> do
++    simpleTick ops
++    v <- get c
++    go (if v == 0 then pc+1 else target)
++  Move dst src target -> simpleTick ops >> get src >>= put dst >> go target
++  Enter d n s arg dst exit -> do
++    simpleTick ops
++    -- Both operands may alias the physical parameter or result slot.
++    fuel <- get n
++    state <- get s
++    if fuel == 0 then put dst state >> go exit else do
++      entering ops d
++      save d fuel
++      put arg state
++      next
++  Back d k z arg dst site target -> do
++    flag <- get k
++    state <- get z
++    let leave = put dst state >> next
++    if flag == 0 then simpleTick ops >> leave else do
++      fuel <- lift (readArray drivers d)
++      let resume !f = if f == 0 then leave else do
++            save d f
++            put arg state
++            go target
++      -- The immediate case neither allocates nor adds a width charge.
++      if fuel < pairTag then simpleTick ops >> resume (fuel-1)
++        else decrement ops site (d+1) state fuel >>= resume
++  where
++    next = go (pc+1)
++    get = lift . readArray registers
++    put i = lift . writeArray registers i
++    save d v = lift (writeArray drivers d v)
++
+ dispatchWith :: Arena s -> Arr.Array PC Jump -> Maybe Int -> VM s Int
+ dispatchWith a tape limit = lift (setMeter a Divisor 0) >> drive (maybe (-1) id limit) 0
+   where
+-    get = lift . readArray (frame a)
+-    put i = lift . writeArray (frame a) i
+-    save d v = lift (writeArray (fuels a) d v)
+     bounded = maybe False (>= 0) limit
+     noIndex = case indexed a of
+       Nothing -> True
+       Just _ -> False
+-    -- Both clauses force the PC so the worker can pass it unboxed.
++    actions = Actions (pure ()) (\d -> lift (modifySTRef' (deepest a) (max (d+1))))
++      (left a) (\site d -> tailV a (At site d []))
++      (\site d -> cons a (At site d [])) (compute a) back
++    -- The old fuel and next state must survive a collecting decrement.
++    -- Enter and Back store only nonzero active fuel.
++    back site depth state fuel
++      | fuel >= limbTag && mode a == OnFull && noIndex && bounded =
++          bulkTail a (At site depth [state]) fuel
++      | otherwise = tailV a (At site depth [state]) fuel
+     drive 0 !_ = throwE InstructionLimit
+-    drive !remaining !pc = step (drive (if remaining < 0 then remaining else remaining-1)) pc
+-    {-# INLINE step #-}
+-    step go !pc = case tape Arr.! pc of
+-      Halt r -> pure r
+-      SetZero dst -> put dst 0 >> go (pc+1)
+-      GetLeft dst i -> do
+-        v <- get i
+-        if ordinary v then left a v >>= put dst else put dst 0
+-        go (pc+1)
+-      GetRight d dst i site -> do
+-        get i >>= tailV a (At site d []) >>= put dst
+-        go (pc+1)
+-      MakePair d dst i j site -> do
+-        x <- get i
+-        y <- get j
+-        cons a (At site d []) x y >>= put dst
+-        go (pc+1)
+-      Compute d dst p i site -> do
+-        compute a site d dst p i
+-        go (pc+1)
+-      Test c target -> do
+-        v <- get c
+-        go (if v == 0 then pc+1 else target)
+-      Move dst src target -> do
+-        get src >>= put dst
+-        go target
+-      Enter d n s arg dst exit -> do
+-        -- Both operands may alias the physical parameter or result slot.
+-        fuel <- get n
+-        state <- get s
+-        if fuel == 0 then put dst state >> go exit else do
+-          lift (modifySTRef' (deepest a) (max (d+1)))
+-          save d fuel
+-          put arg state
+-          go (pc+1)
+-      Back d k z arg dst site target -> do
+-        flag <- get k
+-        next <- get z
+-        let leave = put dst next >> go (pc+1)
+-        if flag == 0 then leave else do
+-          fuel <- lift (readArray (fuels a) d)
+-          -- Until decrement finishes both the current fuel and next state
+-          -- must survive any collections. Stale deeper slots are ignored.
+-          let resume !fuel' = if fuel' == 0 then leave else do
+-                save d fuel'
+-                put arg next
+-                go target
+-          -- Enter and Back save only nonzero fuel. A small numeral cannot
+-          -- collect, so only the general path needs the extra root.
+-          if fuel < pairTag then resume (fuel-1)
+-            else if fuel >= limbTag && mode a == OnFull && noIndex && bounded
+-              then bulkTail a (At site (d+1) [next]) fuel >>= resume
+-              else tailV a (At site (d+1) [next]) fuel >>= resume
++    drive !remaining !pc = stepWith actions (frame a) (fuels a) tape
++      (drive (if remaining < 0 then remaining else remaining-1)) pc
+ 
+ run :: Arena s -> [V] -> Block b -> VM s b
+ run a drivers (Block ops out) = mapM_ step ops >> pure out
+--- a/WorkspacePrediction.hs
++++ b/WorkspacePrediction.hs
+@@ -1,6 +1,6 @@
+ -- Interpret the step tape in the core predictor's reusable scratch arena.
+ -- The driver snapshots first. No pointer into the live session is followed.
+-module Backend.Arena.Prediction (fixed, Workspace, prepare, extraBytes, Stop(..), predict) where
++module Backend.Arena.Prediction (fixed, Workspace, prepare, planned, forStep, loadBoundary, extraBytes, Stop(..), predict) where
+ 
+ import qualified Backend.Arena.ArithmeticRule as Rule
+ import qualified Backend.Arena.Machine as M
+@@ -10,7 +10,6 @@
+ import Control.Monad.Trans.Class (lift)
+ import Control.Monad.Trans.Except
+ import Core.Library (Prim(..))
+-import Data.Array ((!))
+ import Data.Array.ST
+ import Data.Bits
+ import Data.STRef
+@@ -26,13 +25,15 @@
+   + 8*(17+n (M.slots l)+n (M.fuelSlots tape)+n (M.instructionCount tape))
+   where l = M.layout plan
+ 
++type Route = M.Stage Int
++
+ data Stop = OutOfFuel | TooWide | Capacity | BadBoundary deriving (Eq,Show)
+ type Run s = ExceptT Stop (ST s)
+ type Slots s = STUArray s Int M.V
+ 
+ data Workspace s = Workspace
+   { scratch :: !(M.Arena s), regs :: !(Slots s), loops :: !(Slots s)
+-  , program :: !M.Flat, constructed :: !Bool, baseBytes :: !Natural, extraBytes :: !Natural }
++  , program :: !M.Flat, constructed :: !Bool, route :: !(Maybe Route), baseBytes :: !Natural, extraBytes :: !Natural }
+ 
+ -- The core fallback can have a different physical frame and loop nesting.
+ -- Keep its root maps intact. Allocate a separate vector only if necessary.
+@@ -41,7 +42,22 @@
+         _ -> False
+   (r,b) <- reuse (M.frame heap) (M.slots (M.layout p))
+   (l,d) <- reuse (M.fuels heap) depth
+-  pure (Workspace heap r l tape known base (b+d))
++  pure (Workspace heap r l tape known Nothing base (b+d))
++
++-- Native-only sessions use one tape. Allocate the heap and its register
++-- vectors together so a workspace cannot inherit a different frame size.
++forStep :: Int -> Int -> M.Flat -> Route -> Natural
++        -> ExceptT M.Failure (ST s) (Workspace s)
++forStep cells wordsPerBank tape policy base = do
++  raw <- M.startBoundary M.OnFull cells wordsPerBank tape
++  heap <- lift (M.limitSweeps raw)
++  pure (Workspace heap (M.frame heap) (M.fuels heap) tape False (Just policy) base 0)
++
++loadBoundary :: Workspace s -> M.Arena s -> M.V -> ExceptT M.Failure (ST s) Int
++loadBoundary ws live = M.snapshotBoundary live (scratch ws)
++
++planned :: Route -> Workspace s -> Workspace s
++planned r ws = ws { route = Just r }
+ 
+ vm :: ExceptT M.Failure (ST s) a -> Run s a
+ vm = withExceptT $ \err -> case err of
+@@ -153,54 +169,34 @@
+ 
+ -- Run an iterative PC loop. Staging allocation fails on full and never
+ -- consults the core predictor's (different) safepoint and root maps.
+-dispatch :: Workspace s -> Meter s -> Cost s -> M.V -> Run s M.V
++dispatch :: Workspace s -> Meter s -> Cost s -> M.V -> Run s (M.V,Maybe Route)
+ dispatch ws meter ref input = do
++  choice <- lift (newSTRef (route ws))
+   let a = scratch ws
+       M.Flat _ _ tape = program ws
+       get i = lift (readArray (regs ws) i)
+       put i v = lift (writeArray (regs ws) i v)
+-      save d v = lift (writeArray (loops ws) d v)
+-      go !pc = do
++      pair _ _ x z = do
++        y <- vm (M.hostPair a x z)
++        w <- root a y
++        let k = if M.ordinary y then 0 else w
++        charge ref w k k
++        pure y
++      compute _ _ dst p i = get i >>= primitive meter ref a p >>= put dst
++      actions = M.Actions (plain ref) (const (pure ())) (vm . M.left a)
++        (\_ _ -> tailStep ref a) pair compute (\_ _ _ -> tailStep ref a)
++      go !r !pc = do
+         spend meter 1
+-        let next = go (pc+1)
+-            store i v = put i v >> next
+-        case tape ! pc of
+-          M.Halt r -> plain ref >> get r
+-          M.SetZero dst -> plain ref >> store dst 0
+-          M.GetLeft dst i -> do
+-            plain ref
+-            x <- get i
+-            if M.ordinary x then vm (M.left a x) >>= store dst else store dst 0
+-          M.GetRight _ dst i _ -> get i >>= tailStep ref a >>= store dst
+-          M.MakePair _ dst i j _ -> do
+-            x <- get i
+-            z <- get j
+-            y <- vm (M.hostPair a x z)
+-            w <- root a y
+-            let k = if M.ordinary y then 0 else w
+-            charge ref w k k
+-            store dst y
+-          M.Compute _ dst p i _ -> get i >>= primitive meter ref a p >>= store dst
+-          M.Test i target -> do
+-            plain ref
+-            v <- get i
+-            if v == 0 then next else go target
+-          M.Move dst i target -> plain ref >> get i >>= put dst >> go target
+-          M.Enter d i j arg dst exit -> do
+-            plain ref
+-            fuel <- get i
+-            state <- get j
+-            if fuel == 0 then put dst state >> go exit
+-              else save d fuel >> store arg state
+-          M.Back d k z arg dst _ target -> do
+-            flag <- get k
+-            state <- get z
+-            let leave = store dst state
+-            if flag == 0 then plain ref >> leave else do
+-              fuel <- lift (readArray (loops ws) d) >>= tailStep ref a
+-              if fuel == 0 then leave else save d fuel >> put arg state >> go target
++        let resume = case r of
++              Just (M.Fork test l h) | pc == test -> \next -> do
++                let selected = Just (if next == pc+1 then l else h)
++                lift (writeSTRef choice selected)
++                go selected next
++              _ -> go r
++        M.stepWith actions (regs ws) (loops ws) tape resume pc
+   put 0 input
+-  go 0
++  y <- go (route ws) 0 >>= get
++  (y,) <$> lift (readSTRef choice)
+ 
+ -- Only the staged boundary from Session is accepted. Its left child
+ -- contains exact sizes and is nonzero, hence the outer pair is ordinary.
+@@ -232,7 +228,7 @@
+       pure (0,limbs ni,0,0)
+   rs <- root a sizes
+   rv <- root a values
+-  y <- dispatch ws meter ref boundary
++  (y,selected) <- dispatch ws meter ref boundary
+   Totals k fresh bank work <- lift (readSTRef ref)
+   (ny,small,big) <- if M.ordinary y then do
+       l <- vm (M.left a y)
+@@ -250,8 +246,12 @@
+         in R.Demand work (baseBytes ws+25*c+32*width) k fresh c width
+       narrow = report small
+       full = report big
+-      !result | narrow == full || constructed ws = Exact narrow
+-              | otherwise = NeedCore narrow full
++  result <- case selected of
++    Just M.Child -> pure (Exact narrow)
++    Just M.Whole -> pure (Exact full)
++    Just M.Fork{} -> throwE BadBoundary
++    Nothing | narrow == full || constructed ws -> pure (Exact narrow)
++            | otherwise -> pure (NeedCore narrow full)
+   left <- lift (readSTRef meter)
+   stats <- lift (M.counters a)
+   pure (result,budget-left,M.highWater stats)

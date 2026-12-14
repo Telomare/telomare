@@ -1,0 +1,8 @@
+case,committed,retained_cells,counted_state_pairs,peak_cells,output_bytes
+doubling,1,0,0,2,1
+doubling,64,64,1,67,19
+doubling,128,129,1,133,39
+doubling,256,259,1,263,77
+reset,257,0,0,264,83
+fresh,1,129,127,256,1
+replace,10000,5,5,14,15

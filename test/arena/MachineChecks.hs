@@ -1,0 +1,95 @@
+module MachineChecks (build, tests) where
+
+import Control.Monad (forM_,unless)
+import Core.Eval
+import Core.Library
+import Core.Term
+import Core.Value
+import qualified Backend.Arena.Graph as G
+import Backend.Arena.Machine
+import LifetimeChecks (smallCases, stress)
+import System.IO
+
+build :: Code -> Plan
+build = prepare . G.lower G.Branch
+
+-- Require the bounded dispatcher to preserve every arena counter too.
+verified :: Mode -> Int -> Plan -> Val -> (Either Failure Val,Stats)
+verified m n plan = \x ->
+  let old = execute m n plan x
+      (new,peak) = bounded x
+  in if old == new && peak <= depth then new else error (show (x,old,new,peak,depth))
+  where flat = flatten plan
+        depth = fuelSlots flat
+        bounded = executeFlat m n (defaultWords n) depth flat
+
+check :: Code -> [Val] -> IO ()
+check c xs = forM_ [G.Basic,G.Branch] $ \mode -> do
+  let plan = prepare (G.lower mode c)
+  forM_ xs $ \v -> do
+    let got = fst (verified EveryAllocation 512 plan v)
+    unless (got == Right (run c v)) (fail (show (c,v,got)))
+
+tests :: IO ()
+tests = do
+  n <- smallCases (const check)
+  hPutStrLn stderr (show n ++ " forced collection comparisons passed")
+  let big = 2^(128::Int)
+      boundary = 2^(63::Int)
+      nums = map N [0,1,2,3,2^(32::Int)-1,2^(32::Int),
+                    boundary-1,boundary,boundary+1,2*boundary-1,2*boundary,
+                    big-1,big,big+1,big*big+35]
+      mixed = listV [N 0,N big,N 1]
+      args = [pairV a b | a <- nums, b <- mixed:nums]
+      fuel = listV [N 1,N 2,N 3]
+  forM_ allPrims $ \p -> check (compile True (primTerm p)) args
+  forM_ [Snd,suc,Pair Id Id,Pair Snd Id,cond Id one Snd] $ \t ->
+    check (compile True t) (mixed:nums)
+  check (compile True divmodT) [pairV (N (big*big+big-1)) (N big)]
+  check (compile True (Repeat (go (Pair Id Id >>> Repeat (go (Pair one Id)))))) [pairV fuel fuel]
+  -- Huge fuel continues once. Decrement allocates while the new state is live.
+  check (compile True (Repeat (Pair Fst (Pair Zero Id)))) [pairV (N big) (pairV (N 1) mixed)]
+  let expect n t x result = forM_ [EveryAllocation,OnFull] $ \m -> do
+        let (y,s) = verified m n (build (compile True t)) x
+        unless (y == result && highWater s <= max 0 n && maxPending s <= max 0 n)
+          (fail (show (t,x,n,y,s)))
+  expect (-1) Id zeroV (Left InvalidCapacity)
+  expect 0 Id (N (boundary-1)) (Right (N (boundary-1)))
+  expect 0 Id (N boundary) (Left InputTooLarge)
+  expect 2 Id (N big) (Left InputTooLarge)
+  expect 3 Id (N big) (Right (N big))
+  expect 0 suc (N (boundary-1)) (Left Exhausted)
+  expect 1 suc (N (boundary-1)) (Right (N boundary))
+  expect 1 (Pair Id Id) (N boundary) (Left Exhausted)
+  expect 2 (Pair Id Id) (N boundary) (Right (P (N boundary) (N boundary)))
+  expect 8 mulT (pairV (N big) (N big)) (Left Exhausted)
+  expect 12 mulT (pairV (N big) (N big)) (Right (N (big*big)))
+  expect 16 addT (pairV mixed (N big)) (Left Exhausted)
+  -- Partial outputs must never be returned on an exhausted allocation.
+  let wide = 2^(4096::Int)
+  expect 259 mulT (pairV (N wide) (N wide)) (Left Exhausted)
+  expect 260 mulT (pairV (N wide) (N wide)) (Right (N (wide*wide)))
+  -- Collection timing must preserve the capacity outcome as slots recycle.
+  let reuse = Pair (Pair one Zero) Id >>> addT >>> Pair Id one >>> mulT >>>
+              Pair Id Id >>> mulT
+  forM_ [0..40] $ \k -> do
+    let p = build (compile True reuse)
+        go mode = fst (verified mode k p (N 19))
+    unless (go OnFull == go EveryAllocation && go OnFull `elem` [Left Exhausted, Right (N 400)])
+      (fail ("capacity sweep " ++ show k))
+  hPutStrLn stderr "Large numeral, nested driver, and capacity checks passed"
+
+  -- Use an arena that fits one expanded spine but cannot fit two.
+  -- Stale slots, branch-only values and completed loop drivers must die.
+  forM_ ["chain","stale","taken","skipped","early","loop"] $ \name -> do
+    let (term,x) = stress 100 name
+        code = compile True term
+        plan = build code
+        capacity = 160
+        expected = run code x
+    forM_ [OnFull,EveryAllocation] $ \mode -> do
+      let (got,s) = verified mode capacity plan x
+          allocated = pairCells s + limbCells s
+      unless (got == Right expected && highWater s <= capacity &&
+              (allocated <= capacity || collections s > 0))
+        (fail (show (name,got,s)))

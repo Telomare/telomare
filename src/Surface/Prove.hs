@@ -11,7 +11,7 @@
 --   3. Assume      each fork records what it learned
 --   4. Summarize   other recursive calls stay folded; their contracts are
 --                  assumed by the statements that follow the call
---   5. Arithmetic  Fourier-Motzkin elimination over the integers
+--   5. Arithmetic  exact linear feasibility over the naturals
 --   6. Induction   on demand, for a predicate of a recursive call's result
 module Surface.Prove (Failure (..), prove) where
 
@@ -25,83 +25,14 @@ import qualified Data.Set as S
 
 import Core.Library (Prim (..))
 import Surface.IR
-import Surface.Syntax (Pos)
+import Surface.Linear
+import Surface.Syntax (Pos (..))
 
 data Failure = Failure { failPos :: Pos, failWhat :: String }
   deriving (Eq, Ord)
 
 instance Show Failure where
   show (Failure p w) = show p ++ ": cannot prove: " ++ w
-
--- Linear arithmetic ----------------------------------------------------------
-
--- | A linear expression: coefficients by variable, and a constant.
-data Lin = Lin (M.Map Int Integer) Integer
-  deriving (Eq, Ord, Show)
-
-lconst :: Integer -> Lin
-lconst = Lin M.empty
-
-lvar :: Int -> Lin
-lvar v = Lin (M.singleton v 1) 0
-
-ladd, lsub :: Lin -> Lin -> Lin
-ladd (Lin a c) (Lin b d) = Lin (M.filter (/= 0) (M.unionWith (+) a b)) (c + d)
-lsub a b = ladd a (lscale (-1) b)
-
-lscale :: Integer -> Lin -> Lin
-lscale 0 _ = lconst 0
-lscale k (Lin a c) = Lin (M.map (* k) a) (k * c)
-
-isConst :: Lin -> Maybe Integer
-isConst (Lin a c) | M.null a = Just c
-                  | otherwise = Nothing
-
-lvars :: Lin -> IS.IntSet
-lvars (Lin a _) = IS.fromList (M.keys a)
-
--- | Tighten @l >= 0@ over the integers.
-tighten :: Lin -> Lin
-tighten l@(Lin a c)
-  | M.null a = l
-  | otherwise = let g = foldr gcd 0 (M.elems a)
-                in Lin (M.map (`div` g) a) (c `div` g)
-
--- | Is the conjunction of @l >= 0@ unsatisfiable over the naturals?
--- Sound (True is always right) but not complete.
-unsat :: [Lin] -> Bool
-unsat cs0 = go (S.fromList (map tighten (cs0 ++ [ lvar v | v <- IS.toList vars0 ])))
-  where
-    vars0 = IS.unions (map lvars cs0)
-    go cs
-      | any (\l -> maybe False (< 0) (isConst l)) (S.toList cs) = True
-      | S.size cs > 400 = False
-      | otherwise =
-          let live = S.filter (\l -> isConst l == Nothing) cs
-              vs = IS.toList (IS.unions (map lvars (S.toList live)))
-          in case vs of
-               [] -> False
-               _ ->
-                 let coeff v (Lin a _) = M.findWithDefault 0 v a
-                     cost v = let ks = map (coeff v) (S.toList live)
-                              in length (filter (> 0) ks) * length (filter (< 0) ks)
-                     v = snd (minimum [ (cost x, x) | x <- vs ])
-                     pos = [ l | l <- S.toList live, coeff v l > 0 ]
-                     neg = [ l | l <- S.toList live, coeff v l < 0 ]
-                     rest = [ l | l <- S.toList live, coeff v l == 0 ]
-                     new = [ tighten (ladd (lscale (negate (coeff v n)) p) (lscale (coeff v p) n))
-                           | p <- pos, n <- neg ]
-                 in go (S.fromList (rest ++ new))
-
--- | The constraints connected to a goal through shared variables.
-cone :: [Lin] -> IS.IntSet -> [Lin]
-cone cs vs0 = pick vs0 cs []
-  where
-    pick vs pending acc =
-      let (hit, miss) = foldr (\l (h, m) -> if IS.null (IS.intersection (lvars l) vs)
-                                              then (h, l : m) else (l : h, m)) ([], []) pending
-      in if null hit then acc
-         else pick (IS.unions (vs : map lvars hit)) miss (hit ++ acc)
 
 -- Worlds ---------------------------------------------------------------------
 
@@ -116,6 +47,7 @@ data W = W
   { wBind :: IM.IntMap SV
   , wCons :: [Lin]
   , wStuck :: [Stuck]
+  , wPrims :: [(Prim, SV, SV, SV)] -- exact applications with abstract results
   , wProducts :: [((Lin, Lin), Int)]
   , wMeasures :: [Lin]            -- ^ measures of the recursive calls so far
   , wCallerM :: Maybe Lin
@@ -140,7 +72,10 @@ data Fact
 -- | "If the facts hold of the arguments, every obligation in the body
 -- holds, and the predicate holds of the result" (Nothing marks the result
 -- among the predicate's arguments).
-data Lemma = Lemma { lmInst :: Int, lmPre :: [Fact], lmPost :: Maybe (Int, [Maybe Int]) }
+data Post = Predicate Int [Maybe Int] | Expression Block [(Name, Maybe Int)]
+  deriving (Eq, Ord, Show)
+
+data Lemma = Lemma { lmInst :: Int, lmPre :: [Fact], lmPost :: Maybe Post }
   deriving (Eq, Ord, Show)
 
 data Cx = Cx
@@ -150,6 +85,7 @@ data Cx = Cx
   , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.8)
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
+  , cxIntervals :: Bool               -- ^ literal alternatives in the first step proof
   }
 
 newtype PM a = PM { unPM :: W -> G -> ([(a, W)], G) }
@@ -247,16 +183,27 @@ assertGE l = case isConst l of
       else modW (\w' -> w' { wCons = l : wCons w' })
 
 assertEQ :: Lin -> Lin -> PM ()
-assertEQ a b = assertGE (lsub a b) >> assertGE (lsub b a)
+assertEQ a b = case isConst diff of
+  Just n -> unless (n == 0) dead
+  Nothing -> do
+    w <- getW
+    let rev = lscale (-1) diff
+    if unsat (diff : rev : cone (wCons w) (lvars diff)) then dead
+      else modW (\u -> u { wCons = rev : diff : wCons u })
+  where diff = lsub a b
 
 -- | Decide @l >= 0@, forking if the world does not settle it.
 decide :: Lin -> PM Bool
-decide l = do
-  yes <- entails l
-  if yes then pure True else do
-    no <- entails (lsub (lconst (-1)) l)
-    if no then pure False
-      else fork [ assertGE l >> pure True, assertGE (lsub (lconst (-1)) l) >> pure False ]
+decide l = case isConst l of
+  Just n -> pure (n >= 0)
+  Nothing -> do
+    w <- getW
+    let neg = lsub (lconst (-1)) l
+        prior = cone (wCons w) (lvars l)
+        record t = modW (\u -> u { wCons = t : wCons u })
+    if unsat (neg : prior) then pure True
+      else if unsat (l : prior) then pure False
+      else fork [record l >> pure True, record neg >> pure False]
 
 bindAtom :: Cx -> Int -> SV -> PM ()
 bindAtom cx a v = do
@@ -358,6 +305,20 @@ isNumeral :: SV -> Bool
 isNumeral (SNum _) = True
 isNumeral _ = False
 
+-- Results with fresh unknowns must keep their identity on repeated tests.
+-- Re-resolve the operands because intervening matches can refine a tree.
+-- Only pure primitives use this cache. Call-site obligations still run.
+cachedPrim :: Prim -> SV -> SV -> PM (Maybe SV)
+cachedPrim p x y = getW >>= findResult . wPrims
+  where
+    findResult [] = pure Nothing
+    findResult ((q,a,b,r):rest)
+      | p /= q = findResult rest
+      | otherwise = do
+          a' <- resolve a
+          b' <- resolve b
+          if a' == x && b' == y then pure (Just r) else findResult rest
+
 -- | The library arithmetic and its contracts (rule 5).
 prim :: Cx -> Prim -> SV -> SV -> PM SV
 prim cx p x0 y0 = do
@@ -366,27 +327,49 @@ prim cx p x0 y0 = do
   la <- lenOf x
   lb <- lenOf y
   let flag b = SNum (lconst (if b then 1 else 0))
+      abstract compute = do
+        cached <- cachedPrim p x y
+        case cached of
+          Just r -> resolve r
+          Nothing -> do
+            result <- compute
+            modW (\w -> w { wPrims = (p,x,y,result) : wPrims w })
+            pure result
+      -- A match may turn an abstract application into an exact one.
+      -- Preserve facts learned about the earlier result in this world.
+      exact result = do
+        cached <- cachedPrim p x y
+        case cached of
+          Nothing -> pure result
+          Just r -> unify cx r result >> resolve result
+      -- Materialize only short constant prefixes. Larger counts use
+      -- exact length constraints without narrowing an Integer to Int.
+      shortPrefix = case isConst lb of
+        Just k | k >= 0 && k <= 4096 -> Just k
+        _ -> Nothing
       freshLen l = do
         r <- freshAtom
         assertEQ (lvar r) l
         pure (SAt r)
   case p of
     PAdd
-      | isNumeral x -> pure (SNum (ladd la lb))
-      | Just k <- isConst lb -> pure (iterate (mkPair zeroS) x !! fromInteger k)
-      | otherwise -> freshLen (ladd la lb)
+      | isNumeral x -> exact (SNum (ladd la lb))
+      | Just k <- shortPrefix -> exact (foldr (const (mkPair zeroS)) x [1 .. k])
+      | Just k <- isConst lb, k > 0 ->
+          abstract (mkPair zeroS <$> freshLen (ladd la (lconst (k-1))))
+      | otherwise -> abstract (freshLen (ladd la lb))
     PMonus
       | isNumeral x -> do
           ge <- decide (lsub la lb)
-          pure (if ge then SNum (lsub la lb) else zeroS)
-      | Just k <- isConst lb -> foldM (\v _ -> proj cx True v) x [1 .. k]
-      | otherwise -> do
+          exact (if ge then SNum (lsub la lb) else zeroS)
+      | Just k <- shortPrefix -> foldM (\v _ -> proj cx True v) x [1 .. k] >>= exact
+      | otherwise -> abstract $ do
           ge <- decide (lsub la lb)
           if ge then freshLen (lsub la lb) else pure zeroS
     PMul -> case (isConst la, isConst lb) of
-      (Just k, _) -> pure (SNum (lscale k lb))
-      (_, Just k) -> pure (SNum (lscale k la))
-      _ -> do
+      (Just k, _) -> exact (SNum (lscale k lb))
+      (_, Just k) -> exact (SNum (lscale k la))
+      _ -> abstract $ do
         w <- getW
         case lookup (la, lb) (wProducts w) of
           Just v -> pure (SNum (lvar v))
@@ -400,7 +383,9 @@ prim cx p x0 y0 = do
       if not ge then pure (flag False) else do
         le <- decide (lsub lb la)
         pure (flag le)
-    PDivmod -> do
+    PDivmod | isNumeral x, Just a <- isConst la, Just b <- isConst lb, b > 0 ->
+      let (q,r) = a `divMod` b in exact (mkPair (SNum (lconst q)) (SNum (lconst r)))
+    PDivmod -> abstract $ do
       pos <- decide (lsub lb (lconst 1))
       if not pos then pure (mkPair zeroS x) else do
         q <- freshAtom
@@ -436,10 +421,25 @@ execBlock :: Cx -> Mode -> Int -> Env -> Block -> PM SV
 execBlock cx0 mode self env0 (Block ss r) = go env0 ss
   where
     cx = cx0 { cxSite = mode == Verify }
+    approximate = cxIntervals cx && self == -1 && mode == Verify
+    -- Both literal arms are statement-free. Each use gets a fresh
+    -- variable so unrelated conditionals cannot imply equal results.
+    interval a b = do
+      l <- lvar <$> freshAtom
+      assertGE (lsub l (lconst (toInteger (min a b))))
+      assertGE (lsub (lconst (toInteger (max a b))) l)
+      pure (SNum l)
     go env [] = resolve (atomV env r)
     go env (s : rest) = do
       spend
       case s of
+        -- Avoid splitting an immediately consumed comparison before its
+        -- conditional. Preserve possible flag values for any later uses.
+        SLet x (RPrim p _ _) | approximate, p `elem` [PLt,PEq]
+          , SLet _ (RIf (AVar y) (Block [] ANat{}) (Block [] ANat{})) : _ <- rest
+          , x == y -> do
+            v <- interval (0 :: Integer) 1
+            go (M.insert x v env) rest
         SLet x rhs -> do
           v <- evalRhs env rhs
           go (M.insert x v env) rest
@@ -463,8 +463,10 @@ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
                 [(True, w)] -> modW (const w)
                 _ | all fst outcomes -> pure ()
                   | otherwise -> do
-                      -- report it once, then carry on as if it held
-                      failure ob ""
+                      -- Comparison may have split away the folded result.
+                      -- Retry from the unsplit world with the original goal.
+                      proved <- expressionInduction cx env b
+                      unless proved (failure ob "")
                       v <- execBlock cx Inline self env b
                       assumeNZ cx v
               go env rest
@@ -473,7 +475,8 @@ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
           dead
         SDecr p caller callee m' m
           | mode == Verify && caller == self
-            && IM.lookup caller (cxGroup cx) == IM.lookup callee (cxGroup cx) -> do
+            , Just group <- IM.lookup caller (cxGroup cx)
+            , Just group == IM.lookup callee (cxGroup cx) -> do
               lm' <- lenOf (atomV env m')
               lm <- lenOf (atomV env m)
               ok <- entails (lsub (lsub lm lm') (lconst 1))
@@ -487,12 +490,14 @@ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
       RFst a -> proj cx False (atomV env a)
       RSnd a -> proj cx True (atomV env a)
       RPrim p a b -> prim cx p (atomV env a) (atomV env b)
+      RIf _ (Block [] (ANat a)) (Block [] (ANat b)) | approximate -> interval a b
       RIf c a b -> do
         nz <- testNZ cx (atomV env c)
         execBlock cx mode self env (if nz then a else b)
       RCall i as _ _ -> call cx i (map (atomV env) as)
 
--- | Rule 1: the constructors the instance matches on are all known.
+-- | Arithmetic guards can hide which parameters a function tests.
+-- A fully concrete argument list also permits bounded evaluation.
 shouldUnfold :: Cx -> Int -> [SV] -> PM Bool
 shouldUnfold cx i args = do
   g <- getG
@@ -501,7 +506,10 @@ shouldUnfold cx i args = do
         SP _ _ -> True
         SNum l -> isConst l /= Nothing
         SAt _ -> False
-  pure (gUnfolds g > 0 && not (null scrut) && all (\k -> known (args !! k)) scrut)
+      ground (SP a b) = ground a && ground b
+      ground v = known v
+      knownTests = not (null scrut) && all (\k -> known (args !! k)) scrut
+  pure (gUnfolds g > 0 && (knownTests || all ground args))
 
 call :: Cx -> Int -> [SV] -> PM SV
 call cx i args0 = do
@@ -533,8 +541,8 @@ folded cx i args r = case cxLemma cx of
     forM_ (zip [0 ..] (lmPre lm)) $ \(k, fact) -> do
       ok <- factHolds cx args fact
       unless ok $ modG (\g -> g { gDropped = IS.insert k (gDropped g) })
-    forM_ (lmPost lm) $ \(p, slots) -> do
-      v <- call cx p (map (maybe (SAt r) (args !!)) slots)
+    forM_ (lmPost lm) $ \post -> do
+      v <- applyPost cx post args (SAt r)
       assumeNZ cx v
   _ | cxSite cx && i `IS.member` cxBad cx -> do
         facts <- factsAbout cx args
@@ -591,10 +599,52 @@ induction cx v = do
             Nothing -> pure False
             Just slots -> do
               facts <- factsAbout cx fargs
-              res <- tryLemma cx (Lemma (stInst sf) facts (Just (stInst sp, slots)))
+              res <- tryLemma cx (Lemma (stInst sf) facts (Just (Predicate (stInst sp) slots)))
               pure (either (const False) (const True) res)
         [] -> pure False
     _ -> pure False
+
+-- Rebind the same formula at each recursive edge and at every return.
+-- Never evaluate the predicate under its own induction hypothesis.
+applyPost :: Cx -> Post -> [SV] -> SV -> PM SV
+applyPost cx post args result = case post of
+  Predicate p slots -> call clean p (map slot slots)
+  Expression b bindings ->
+    execBlock clean Inline (-1) (M.fromList [(x,slot k) | (x,k) <- bindings]) b
+  where
+    clean = cx { cxSite = False, cxLemma = Nothing }
+    slot = maybe result (args !!)
+
+-- Rule 6 for primitive expressions. The original verification pass checks
+-- nested obligations. Only replay total operations in the fresh lemma:
+-- besides core primitives, allow the prelude's total spine-length function.
+expressionInduction :: Cx -> Env -> Block -> PM Bool
+expressionInduction cx env original
+  | Just _ <- cxLemma cx = pure False
+  | not (all total (IS.toList (blockCalls b))) = pure False
+  | otherwise = do
+      w <- getW
+      inputs <- mapM (resolve . (env M.!)) names
+      let candidate s = do
+            let result = SAt (stRes s)
+            args <- mapM resolve (stArgs s)
+            let slot a | a == result = Just Nothing
+                       | otherwise = Just <$> lookup a (zip args [0..])
+            case mapM slot inputs of
+              Just slots | Nothing `elem` slots -> do
+                facts <- factsAbout cx args
+                let post = Expression b (zip names slots)
+                proof <- tryLemma cx (Lemma (stInst s) facts (Just post))
+                pure (either (const False) (const True) proof)
+              _ -> pure False
+      case [s | s <- wStuck w, SAt (stRes s) `elem` inputs] of
+        s:_ -> candidate s
+        [] -> pure False
+  where
+    b = erase original
+    names = S.toList (freeVarsBlock b)
+    total i = let f = cxInsts cx IM.! i
+              in instName f == "length" && posFile (instPos f) == "<prelude>"
 
 -- | Verify an instance's body against a lemma. Hypotheses that recursive
 -- calls fail to re-establish are dropped and the proof is retried.
@@ -620,16 +670,18 @@ tryLemma cx lm = do
             v <- call cx { cxSite = False, cxLemma = Nothing } q (map (params !!) idxs)
             assumeNZ cx v
         res <- execBlock cx { cxLemma = Just lm } Verify (lmInst lm) env (instBody inst)
-        forM_ (lmPost lm) $ \(p, slots) -> do
-          v <- call cx { cxSite = False, cxLemma = Nothing } p (map (maybe res (params !!)) slots)
+        forM_ (lmPost lm) $ \post -> do
+          v <- applyPost cx post params res
           ok <- holds v
           unless ok $ failure (Oblig (instPos inst) ("induction over " ++ instName inst ++ " does not establish the property")) ""
       g' <- getG
       let fails = S.toList (gFails g')
           dropped = gDropped g'
           gaveUp = gBudget g' <= 0
+          -- Nested proofs may rely on this provisional hypothesis. They
+          -- cannot escape to another caller if it fails or is weakened.
           restore r = modG (\gg -> gg { gFails = gFails g, gDropped = gDropped g
-                                      , gLemmas = M.insert lm r (gLemmas gg) })
+                                      , gLemmas = M.insert lm r (gLemmas g) })
       if gaveUp then restore (Left [Failure (instPos inst) ("the prover gave up on " ++ instName inst)]) >> pure (Left [])
       else if not (IS.null dropped) then do
         -- weaker hypothesis, one more try
@@ -673,10 +725,70 @@ wake cx = do
       unify cx (SAt (stRes s)) v
       wake cx
 
+-- Only the main result is discarded by the prover. Skip its trailing
+-- pure computations, preserving every call and nested proof statement.
+proofPrefix :: Block -> Block
+proofPrefix (Block ss _) = Block (reverse (dropWhile plain (reverse ss))) (ANat 0)
+  where
+    plain (SLet _ RCall{}) = False
+    plain (SLet _ (RIf _ (Block a _) (Block b _))) = all plain a && all plain b
+    plain (SLet _ _) = True
+    plain _ = False
+
+-- Backwards demand for step verification only. Spine preserves the
+-- right-spine length, which also determines zero. Take the maximum
+-- across all uses of a binding, including both branches.
+data Need = Unused | Spine | Whole deriving (Eq, Ord)
+type Needs = M.Map Name Need
+
+want :: Need -> Atom -> Needs
+want Unused _ = M.empty
+want _ (ANat _) = M.empty
+want n (AVar x) = M.singleton x n
+
+slice :: Need -> Block -> (Block,Needs)
+slice n (Block ss r) = (Block kept result, inputs)
+  where
+    result = if n == Unused then ANat 0 else r
+    (kept,inputs) = foldr step ([],want n r) ss
+    step s (rest,live) =
+      let keep t uses = (t:rest, M.unionWith max uses live)
+          check wrap b = let (b',uses) = slice Whole b in keep (wrap b') uses
+      in case s of
+        SFail _ -> keep s M.empty
+        SDecr _ _ _ a b -> keep s (M.union (want Whole a) (want Whole b))
+        SOblig ob b -> check (SOblig ob) b
+        SAssume b -> check SAssume b
+        SLet x rhs ->
+          let need = M.findWithDefault Unused x live
+              earlier = M.delete x live
+              putRhs t uses = (SLet x t:rest, M.unionsWith max (earlier:uses))
+              skip = (rest,earlier)
+          in case rhs of
+            -- Calls can require caller facts even if their result is dead.
+            RCall _ args _ fb -> putRhs rhs (map (want Whole) (args ++ maybe [] pure fb))
+            RIf c yes no ->
+              let (a@(Block as _),u) = slice need yes
+                  (b@(Block bs _),v) = slice need no
+              in if need == Unused && null as && null bs then skip
+                 else putRhs (RIf c a b) [want Spine c,u,v]
+            _ | need == Unused -> skip
+            RAtom a -> putRhs rhs [want need a]
+            RPair a b
+              | need == Spine -> putRhs (RPair (ANat 0) b) [want Spine b]
+              | otherwise -> putRhs rhs [want Whole a,want Whole b]
+            RFst a -> putRhs rhs [want Whole a]
+            RSnd a -> putRhs rhs [want need a]
+            -- All primitives use only the length of their second operand.
+            -- Addition, subtraction and division may retain the first tree.
+            RPrim p a b ->
+              let left = if p `elem` [PMul,PLt,PEq] then Spine else need
+              in putRhs rhs [want left a,want Spine b]
+
 -- Driver ---------------------------------------------------------------------
 
 emptyW :: W
-emptyW = W IM.empty [] [] [] [] Nothing
+emptyW = W IM.empty [] [] [] [] [] Nothing
 
 -- | Run a computation in a world of its own.
 isolated :: PM a -> PM [a]
@@ -689,15 +801,15 @@ prove :: Program -> ([Failure], IS.IntSet)
 prove prog =
   let erased = eraseProgram prog
       einsts = progInsts erased
-      sccs = stronglyConnComp [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList einsts ]
+      sccs = stronglyConnComp [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
       groups = IM.fromList (concat
         [ case scc of
             CyclicSCC ms -> [ (m, k) | m <- ms ]
-            AcyclicSCC m | m `IS.member` blockCalls (instBody (einsts IM.! m)) -> [(m, k)]
+            AcyclicSCC m | m `IS.member` blockCalls (instBody (insts IM.! m)) -> [(m, k)]
                          | otherwise -> []
         | (k, scc) <- zip [0 :: Int ..] sccs ])
       insts = progInsts prog
-      cx0 = Cx insts groups (IM.map scrutinized einsts) IS.empty False Nothing
+      cx0 = Cx insts groups (IM.map scrutinized einsts) IS.empty False Nothing False
       budget = 400000
       g0 = G 0 S.empty budget 2000 False IS.empty M.empty
       fresh g = g { gBudget = budget, gUnfolds = 2000, gNonLinear = False, gFails = S.empty }
@@ -722,7 +834,9 @@ prove prog =
       pass1 (g, acc) (i, inst) =
         let (g', fs) = verify cx0 g (i, inst) in (g', (i, fs, gNonLinear g') : acc)
       (g1, results) = foldl pass1 (g0, []) (IM.toList insts)
-      linear = IS.fromList [ i | (i, _, False) <- results ]
+      -- A failed verification can stop before checking the path sum.
+      -- Caller-specific retries establish safety, not a uniform sum.
+      linear = IS.fromList [ i | (i, fs, False) <- results, S.null fs ]
       -- instances without a contract whose obligations depend on the
       -- caller: checked again at each call, with the facts in scope there
       bad = IS.fromList [ i | (i, fs, _) <- results, not (S.null fs)
@@ -731,23 +845,30 @@ prove prog =
       pass2 (g, acc) (i, inst)
         | i `IS.member` bad = (g, acc)
         | otherwise = let (g', fs) = verify cx1 g (i, inst) in (g', S.union fs acc)
-      (g2, fails2) = foldl pass2 (g1 { gLemmas = M.empty }, S.empty) (IM.toList insts)
+      -- With no caller-dependent instances the verification context is
+      -- unchanged. Reuse pass one's results and its completed lemma cache.
+      (g2, fails2)
+        | IS.null bad = (g1, S.unions [fs | (_, fs, _) <- results])
+        | otherwise = foldl pass2 (g1 { gLemmas = M.empty }, S.empty) (IM.toList insts)
       (ins, ini, iss, ii) = progInputs prog
-      mainRun = do
+      mainRun intervals block = do
         a <- freshAtom; b <- freshAtom; c <- freshAtom; d <- freshAtom
         -- the host supplies sizes as numerals (8.4)
         let env = M.fromList [ (ins, SNum (lvar a)), (ini, SNum (lvar b)), (iss, SAt c), (ii, SAt d) ]
-        _ <- execBlock cx1 Verify (-1) env (progMain prog)
+        _ <- execBlock cx1 { cxIntervals = intervals } Verify (-1) env block
         pure ()
-      (_, g3) = unPM mainRun emptyW (fresh g2)
+      -- An interval may forget a relation between the guard and result.
+      -- Retry from the same verified instances, without any trial facts,
+      -- provisional lemmas, diagnostics or budget consumption.
+      run intervals block = snd (unPM (mainRun intervals block) emptyW (fresh g2))
+      original = proofPrefix (progMain prog)
+      trial = run True (fst (slice Unused (progMain prog)))
+      g3 | S.null (gFails trial) && gBudget trial > 0 = trial
+         | otherwise = run False original
       mainFails
-        | gBudget g3 <= 0 = S.insert (Failure (mainPos prog) "the prover gave up on step (too many cases)") (gFails g3)
+        | gBudget g3 <= 0 = S.insert (Failure (progStepPos prog) "the prover gave up on step (too many cases)") (gFails g3)
         | otherwise = gFails g3
   in (S.toList (S.union fails2 mainFails), linear)
-  where
-    mainPos p = case IM.elems (progInsts p) of
-      i : _ -> instPos i
-      [] -> error "no position"
 
 -- | The parameters an instance tests, directly or through projections.
 scrutinized :: Inst -> [Int]

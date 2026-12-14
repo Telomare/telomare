@@ -1,0 +1,221 @@
+# Soundness of surface obligations
+
+For a finite specialized program, suppose each assumption is justified
+at its point of use and recursive dependencies meet the
+[termination conditions](termination-and-fuel.md). A derivation by §12
+then establishes that the goal evaluates to a nonzero tree for every
+input satisfying the premises. In particular an unreachable branch
+requires premises with no concrete model. This is a partial correctness
+argument for the rules. It also describes the implementation checks
+needed to apply them. It is not a verification of the Haskell prover.
+
+## Reading the symbolic state
+
+Interpret a world by assigning finite trees to its unknowns. Each
+arithmetic variable is a natural. For a tree unknown the variable denotes
+its right-spine length. A binding is an equality of trees. A constraint
+is a linear expression at least zero. A folded call equates its result
+to the value of that specialized function on the recorded arguments.
+A product entry fixes a variable to the product of its operands. These
+last two equalities can be true semantically even when the arithmetic
+solver has no way to exploit them.
+
+Each world also records pure primitive applications whose results use
+fresh unknowns. The recorded result denotes the operation on the full
+ordered operands. Equal spine lengths alone do not justify reusing a
+tree result. Resolve both operands under current bindings before reuse.
+When a later match permits exact computation, unify the earlier result
+with that value. Determinism justifies the equality. Forks inherit only
+the parent records, and an isolated lemma starts with an empty cache.
+No call-site checks are cached by this mechanism.
+
+The invariant is coverage. Every concrete execution reaching this point
+has an extension to at least one current world that agrees with the
+computed variables. Conversely a world may admit more assignments than
+can occur. This direction matters when discarding information.
+
+## Rules 1–3
+
+1. Computing a known expression substitutes an equal value. Pairing a
+   zero with a numeral is numeral successor. Projecting zero gives zero.
+   Projecting a positive numeral gives zero and its predecessor. Unknown
+   calls can be represented by fresh results as above. Equal calls can
+   share a result by purity, though the caller must still justify any
+   preconditions. Unfolding replaces an equality by the defining body.
+   When a deferred result is unified with a newly computed value, the
+   real evaluation satisfies that equality. For a pair equal to numeral
+   n this requires n positive, a zero head and tail n−1. A proof that
+   Nat holds permits identifying the tree with its length as a numeral.
+2. An unknown tree is either zero or a pair of fresh components. In the
+   pair case the length is one plus the tail length. An integer test
+   L ≥ 0 splits into L ≥ 0 and −1−L ≥ 0. These alternatives cover every
+   valuation. An obligation must hold in every possible branch. A fact
+   from just one of several surviving branches cannot be exported.
+3. A branch test justifies its own outcome. A formal precondition is
+   available because it is an obligation at each entry. An assertion
+   becomes available only after proof. A constant nonzero result still
+   requires checking obligations inside its computation. In particular
+   erasing an annotation is justified only after checking its predicate.
+
+Induction over the statements of a block now preserves coverage provided
+the remaining rules justify calls and arithmetic. A failed proof can be
+assumed for diagnostic recovery only if the failure prevents acceptance
+of that verification. A retry under caller facts must independently
+establish the obligations under those facts.
+
+Verification reuses the first pass when no instances need caller facts.
+The second pass would have the same verification context. Retain every
+failure as well as the finished lemmas. For the main block alone the
+prover discards the result and can skip a final sequence of pure bindings
+without calls or checks, checking both arms for nested proof statements.
+The full program still supplies termination dependencies and runtime code.
+
+### Demand and interval reasoning in step
+
+For the first attempt, work backwards from the checks in the main block.
+The induction invariant for a block is that inputs agreeing on the
+requested observations encounter the same checks and give equal requested
+observations of the result. A binding may require no observation, just
+the right-spine length, or the whole tree. The maximum of all uses,
+including those in alternative arms, covers each use.
+
+* A pair's length is one plus its tail length. Replacing its head by
+  zero preserves this observation. Taking a first projection requires
+  the whole input. A second projection needs only length when the result
+  needs only length, including projection from zero.
+* All current arithmetic operations use only the length of the right
+  operand. Multiplication and comparisons also need only the left
+  length. Addition, monus and division can retain parts of the left
+  tree, so a whole result requires the whole left input.
+* Length determines a conditional's zero test. Discard a conditional
+  only when both transformed arms contain no remaining statements and
+  its result is unused. Keep all calls with whole arguments, assumptions,
+  decrease checks, failure statements and obligations, including those
+  that occur while computing an otherwise discarded head. This preserves
+  call and predicate inputs needed by induction. The main output has no
+  verification demand.
+
+On this transformed block, a second argument establishes **coverage**.
+A conditional with two statement-free numeral literals may return a
+fresh unknown numeral between the endpoints. Each concrete run supplies
+an assignment to that variable. A comparison immediately feeding such
+a choice may similarly use a fresh flag between zero and one. Retaining
+that flag for later uses covers the actual result. Forgetting the
+correlation between guard and literal adds possibilities. Proving the
+goal for all of them suffices. This applies only during main verification.
+Function verification and predicate replay retain their existing rules.
+
+If this attempt fails or runs out of statements, discard its entire
+state and repeat with the previous unsliced proof prefix and exact
+branching. Both attempts start with the same completed instance proofs,
+empty world and fresh budgets. No trial lemma can justify the retry.
+This preserves the old proof search on a failed attempt, at the cost
+of potentially running two main proofs.
+
+## Rule 4 and recursive dependencies
+
+For each component of the call graph, assume the contracts of already
+verified dependencies. Prove the contracts of all members simultaneously
+by induction on entry rank. At a recursive edge first establish the
+callee's precondition and strict descent. Structural descent may be
+certified by pattern origins. Only then is the induction hypothesis
+available for the result. Verify the postcondition on every return.
+This proves the induction step, including the base case where no smaller
+rank is possible.
+
+The graph here includes calls in proof blocks and calls whose values
+are discarded. In particular, the condition of `if f n then 1 else 1`
+may contribute an assumption even though the compiled value is always
+one. Checking only the optimized graph would allow f to justify its own
+false guarantee on unchanged arguments. The compiler now uses the
+unerased graph for verification and checks the execution graph separately
+during lowering. Removing edges can split a component but cannot create
+a new cycle. A sum bound for all child ranks remains valid for a subset
+because ranks are nonnegative.
+
+## Rule 5
+
+Lengths are naturals on every tree. On numerals they give the whole
+value. The [intrinsic argument](resource-prediction.md#5-digits-instructions)
+gives the operations on general trees as well. Addition prefixes zeros.
+Monus drops heads. Thus preserving only the exact result length is a safe
+weakening for unknown shape. For nonnumeric left operands the prover
+expands constant prefixes up to 4096 and uses length constraints beyond
+that. A larger positive addition also retains its first zero head.
+Narrowing the count to an Int could turn a positive prefix into zero.
+
+A product with a constant is linear. A fresh variable for the other
+products can be assigned the actual product, including when reused in
+opposite order. For positive divisor b, quotient q and remainder length r
+satisfy q ≤ a, r ≤ a and r < b, where a is the dividend length.
+For constant b also impose a = bq+r. Zero divisor returns (0,dividend).
+Comparison and numeric equality decide lengths, while structural equality
+can use reflexivity on identical trees.
+
+To prove L ≥ 0, refute its integer complement. The
+[linear arithmetic proof](linear-arithmetic.md) shows how exact equation
+elimination and finite boundary cases preserve integer feasibility. This
+decides the linear constraints of each world. Unfolding limits can still
+leave calls abstract and exhausted verification budgets must fail the check.
+
+## Rule 6
+
+Let A be the conjunction of selected facts on the arguments and P the
+requested property of the arguments and result. The candidate statement
+is universal over fresh arguments satisfying A. A caller can use it
+only if its arguments satisfy A. Repeated argument positions and all
+parameters of P must refer to those same arguments or the actual result.
+No unrelated caller facts may enter the fresh proof.
+
+Verify the body under A. On a smaller invocation establish A again before
+using P. For each return prove P. Well-founded induction then proves
+the candidate. For a caller-dependent safety check the conclusion is
+simply that the body's obligations hold. If a recursive edge breaks a
+hypothesis, discard the attempted proof and retry from fresh arguments
+with that hypothesis removed. The new statement is stronger because it
+applies to more inputs. Each retry removes at least one fact, so there
+are finitely many retries. Only the final successful proof can justify
+the original use.
+
+For arithmetic goals, evaluating a comparison may split the world and
+leave only zero or one. The fallback starts from the world before that
+split. It takes the value computation of the predicate and maps each
+free variable to the folded result or to an argument position by resolved
+symbolic identity. Matching lengths alone would be insufficient. A missing
+binding disqualifies the candidate. Constants in the expression stay fixed.
+The cache key includes both the expression and the binding map.
+
+At an induction edge substitute the child arguments and its result.
+At a return substitute the current invocation's arguments and returned
+value. Thus a changing accumulator is rebound on every edge. The predicate
+itself runs without the candidate hypothesis. Replay admits core operations
+and the total prelude function `length`. The original verification pass
+remains responsible for obligations inside the predicate. In particular,
+proving its value nonzero cannot cancel a nested failure. The fallback
+does not start another expression induction inside an active lemma.
+
+In [Surface.Prove](../src/Surface/Prove.hs), a provisional lemma is
+available during the attempt. Nested results can depend on it. Restoring
+the incoming cache before publishing the outcome prevents such results
+escaping an abandoned attempt. The detailed correspondence of recursive
+cache hits, specialization, and caller-specific retries to the induction
+premises remains an implementation assumption.
+
+## Evidence and scope
+
+Run `cabal test --offline` for the surface regressions. The cases
+`bad_add_overflow`, `bad_nested_annotation`, and `bad_erased_call`
+reproduce false acceptances found in the audit. `bad_proof_cycle` and
+`bad_branch_fact` check proof-only recursion and branch isolation.
+
+Run `cabal exec --offline -- runghc experiments/ObligationChecks.hs`.
+The generator combines eight guards, ten expressions and eight goals,
+plus 24 map cases. It runs accepted programs with obligations intact on
+all pairs of trees through three nodes and numerals 4, 7 and 8. In this
+run 123 of 664 compiled and all 17,712 executions passed. A rejection
+may be conservative. These checks do not measure completeness.
+
+The acceptance floor of §12.2 is a separate question. Bounded search,
+loss of shape information, the finite arithmetic procedure and restricted
+lemma templates can all prevent successful derivations. Neither the
+soundness argument nor these tests establish full coverage of that floor.

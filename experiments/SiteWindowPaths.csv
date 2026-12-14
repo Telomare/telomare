@@ -1,0 +1,14 @@
+program,model,attempts,checks,peak,current,credit
+pulse,step,100000,3031,32,9,23
+reverse,step,196,6,216,170,2
+reverse,reference,35457,1075,4467,234,18
+reverse,digits,34146,1035,4366,99,9
+sum,step,263,8,66,39,1
+sum,reference,168968,5121,5097,7,25
+sum,digits,62762,1902,5150,403,4
+gcd,step,29,1,28,28,4
+gcd,reference,51078,1548,1770,238,6
+gcd,digits,6104,185,955,318,1
+fib,step,396,12,43,43,0
+fib,reference,341544,10350,3349,179,6
+fib,digits,97667,2960,3267,31,13

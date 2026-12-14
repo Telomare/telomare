@@ -1,0 +1,2 @@
+bits,base_us,cold_us,rotate_us,cold_saving_pct,rotate_saving_pct,cold_wins,rotate_wins
+256,9.05,9.124,9.167,-0.81,-1.28,4,3

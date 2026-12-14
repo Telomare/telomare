@@ -1,17 +1,20 @@
 LANGUAGE SPEC (working draft)
-Last updated: 2026-12-10
+Last updated: 2026-12-12
 
-Status: items 1 to 15 are decided. Amendments made after testing, provisional
-syntax, reserved extensions and what this spec does not cover are listed at the
-end. Reference implementation and tests: core.py.
+Status: the reference space rules are settled. Prediction must terminate
+and return sound bounds (14.2-14.3). See the end for deferred guarantees,
+provisional syntax and reserved extensions. The compiler and tests are in src/
+and test/Main.hs. Appendix B describes the reference construction used
+by the compiler in src/Core/CostProgram.hs.
 
 
 1. COST PROGRAM REQUIREMENT
 
 1.1 Compiling a program yields two artifacts: the program, and a cost program.
-1.2 The cost program takes (state, input) and returns a sound upper bound on the
-    time and space the program's step uses on that (state, input). It is emitted
-    against a named cost model (item 7), by default the target backend's.
+1.2 The cost program takes the same boundary value as step (8.2) and returns
+    upper bounds for the resources in its report schema (14.1). The default
+    report is (time, space). Bounds refer to a named cost model (item 7),
+    by default the target backend's.
 1.3 The spec requires soundness only. There is no tightness guarantee.
 1.4 Exact cost is defined per cost model and is obtained by running the program
     under that model. It is not a separate compiler output. The reference model
@@ -47,20 +50,22 @@ end. Reference implementation and tests: core.py.
             | <t, t>                x -> (t1 x, t2 x)
             | fst                   (a, b) -> a ;  0 -> 0
             | snd                   (a, b) -> b ;  0 -> 0
-            | iter(t, t)
+            | repeat(t)
 
-3.3 iter(z, h) x, where n = fst x and s = snd x:
+3.3 repeat(h) x, where n = fst x and s = snd x:
 
-        n = 0       ->  z s
-        n = (a, b)  ->  let r = h (n, s), c = fst r, s' = snd r
+        n = 0       ->  s
+        n = (a, b)  ->  let r = h s, c = fst r, s' = snd r
                         if c = 0 then s'
-                        else iter(z, h) (b, s')
+                        else repeat(h) (b, s')
 
-    iter is the only form that inspects data. It walks the right spine of n,
-    threading a state, and stops early when h returns a zero flag.
+    Only repeat branches on data. Its body receives the state alone. Fuel
+    with the same right-spine length gives the same result for fixed h and s,
+    though its representation may affect cost. A zero body result stops
+    with state zero by the projection rules.
 
-3.4 Totality. Every term terminates on every value: by induction on the term,
-    and for iter by induction on the right spine of n.
+3.4 Totality. Every term terminates on every value by induction on the term
+    and, for repeat, by induction on the right spine of n.
 
 3.5 Names are abbreviations for terms. They are not part of the core.
 
@@ -68,21 +73,44 @@ end. Reference implementation and tests: core.py.
 
         one           = <zero, zero>
         succ          = <zero, id>
-        cond(p, f, g) = <p, id> ; iter(f, <zero, snd ; g>)
-        sum           = iter(id, <one, <fst ; fst, snd> ; add>)     -- input (xs, acc)
-        rev           = iter(id, <one, <fst ; fst, snd>>)           -- input (xs, acc)
+        go(f)         = <one, f>
+        stop(f)       = <zero, f>
+        cond(p, f, g) = <p, <one, id>>
+                      ; repeat(stop(<zero, snd ; g>))
+                      ; repeat(stop(f))
+
+    The first loop leaves (1, x) when p x is zero and (0, g x) otherwise.
+    The second loop therefore runs f only in the first case. Each loop
+    executes its body at most once.
+
+    For input (xs, acc), carry the remaining list explicitly in the state:
+
+        walk(u) = <fst, id> ; repeat(go(<fst ; snd, u>)) ; snd
+        sum     = walk(<fst ; fst, snd> ; add)
+        rev     = walk(<fst ; fst, snd>)
+
+    The former iter(z, h) is expressible without a new primitive:
+
+        iter(z, h) = <fst, id> ; repeat(body) ; cond(fst, snd ; z, snd)
+        body = <h, fst> ; cond(fst ; fst,
+                   stop(<one, fst ; snd>),
+                   go(<snd ; snd, fst ; snd>))
+
+    Each continuation keeps the remaining spine in the state. Exhaustion
+    leaves (0, s) or zero, so z receives s. Early exit leaves (1, s'), so
+    the result is s' even when the stop occurred on the last unit of fuel.
 
 3.7 Consequences.
     a. The core computes exactly the primitive recursive functions.
     b. There is no non-tail recursion. Non-tail and tree recursion are
-       elaborated to iter with an explicit stack held in the state.
+       elaborated to repeat with an explicit stack held in the state.
     c. No term can compute the node count of an arbitrary tree, because fuel is
        the right spine only. Sizes of state and input are therefore supplied as
        numerals at the program boundary (8.4).
     d. <fst, snd> is not id on 0. The laws for projecting out of a pair hold;
        the law for rebuilding a pair from its projections does not.
 
-(Item 4, rec, is folded into item 3: iter replaces it.)
+(Item 4, rec, is folded into item 3: repeat replaces it.)
 
 
 5. OBLIGATIONS
@@ -105,7 +133,7 @@ end. Reference implementation and tests: core.py.
         numeral cell    size digits(N), for a zero-spine of length N >= 1,
                         where digits(N) is the number of binary digits of N
 
-    The value 0 occupies no cell. Values are kept canonical: a zero-spine is
+    Define digits(0) = 0. The value 0 occupies no cell. A zero-spine is
     always one numeral cell, never a chain of pair cells.
 
 6.2 Cell creation.
@@ -121,40 +149,47 @@ end. Reference implementation and tests: core.py.
         zero, fst       1
         <f, g>          time of f, plus time of g, plus the size of the cell created
         snd             the size of the cell created, or 1 if none is created
-        iter(z, h)      1 per spine node tested, including the final 0;
-                        plus the time of each run of h and of z if it runs;
+        repeat(h)       1 per spine node tested, including the final 0;
+                        plus the time of each run of h;
                         plus, for each continuation, the cost of taking the
                         tail of n (as snd) and of building (b, s') (as a pair
                         construction)
 
-    In short: every operation costs 1, except that creating a cell costs the
-    cell's size.
-
-    Clarification (added after testing). When iter splits x into n and s, and
-    splits h's result into c and s', the split itself is free, except that a
-    numeral cell it creates (6.2b) costs its size.
+    When repeat splits x into n and s or splits h's result into c and s',
+    the split itself is free except that a numeral cell it creates (6.2b)
+    costs its size.
 
 6.4 Space. The space of a state is the total size of the cells reachable from
     the current value and the frames, each cell counted once. The space of an
     evaluation is the maximum over its states. The initial state holds the
-    input value.
+    input value. Exact space is relative to the initial sharing graph.
+    Structurally equal subtrees may occupy distinct cells. A bound must
+    cover every initial graph permitted by the model (7.9).
+
+    A computation receives a reference to its input and returns a reference
+    to its result. Transferring or retaining a reference does not copy the
+    referenced cells. Releasing one reference removes a root. A cell ceases
+    to count only when no remaining root reaches it. In particular, while
+    repeat runs h, the previous state has no separate loop root. References
+    retained by enclosing frames still count.
 
 6.5 Frames and order.
         f ; g           while f runs, a frame holds g
         <f, g>          f runs first, with a frame holding g and the input;
                         then g runs, with a frame holding f's result
-        iter(z, h)      while h runs, a frame holds z, h and n
+        repeat(h)       while h runs, a frame holds h and n
     Frames are not charged. Their number never exceeds the nesting depth of
-    the term, because iter is a loop and no other form repeats.
+    the term, because repeat is a loop and no other form repeats.
 
 6.6 Consequences.
     a. Terms equal by the laws of composition (associativity, identity) have
        equal cost.
-    b. A loop over numeral fuel N costs about N * digits(N), since each
-       iteration takes the tail.
-    c. The model is sound on any machine and has no word-size parameter.
-    d. Implementations owe memory reuse within a step; allocating without
-       reclaiming does not meet 6.4.
+    b. Consuming all N units of numeral fuel costs order N * digits(N)
+       for the tests and tail operations alone, for N >= 1.
+    c. These are abstract units. Physical conformance is governed by 15.1.
+    d. Cumulative allocation bounds additional live storage. A long loop
+       may allocate repeatedly while keeping only a small working set.
+       A backend must account for any delay in reclaiming storage (15.2).
 
 6.7 Reserved for later: per-class event counts (pair operations, numeral
     creations, numeral digits) from which the scalar time of 6.3 is computable,
@@ -163,7 +198,7 @@ end. Reference implementation and tests: core.py.
 6.8 The reference model has no intrinsics. It charges every term in full.
 
 
-7. INTRINSICS AND COST MODELS
+7. BACKENDS, IMPLEMENTATION RULES AND COST MODELS
 
 7.1 An intrinsic is a core term that a backend replaces with native code
     computing the same function on every input. Intrinsics are identified by
@@ -174,19 +209,66 @@ end. Reference implementation and tests: core.py.
     terms are worth recognizing and says nothing about cost.
     (Appendix A gives the defining terms.)
 
-7.3 A cost model is an interpretation of core terms that follows the structural
-    rules of item 6: how costs combine through ; and <,> and iter. The
-    reference model is item 6 as written. A backend publishes its own model:
-    the terms it recognizes and what it charges for them.
+7.3 The compiler supplies the structural rules for sequencing, pairing and
+    iteration, including which values must remain available. A backend
+    publishes its machine operations, what they cost under its model and how
+    to bound them. Item 6 gives the reference model.
 
-7.4 A backend owes two things:
-    a. each of its intrinsics equals its defining term on every input;
-    b. real execution stays within its published cost model.
+7.4 A backend owes:
+    a. each intrinsic equals its defining term on every input;
+    b. real execution stays within its published cost model as in 15.1;
+    c. the bounding interpretation covers execution under that model.
 
 7.5 Interpretations. A core term has several meanings, each defined form by
     form: its value (item 3), its cost under a model (items 6 and 7), its
     effect on sizes, and its cost program (item 14, a translation from core
     terms to core terms). Code generation is one more interpretation.
+
+7.6 Implementation selection. The compiler selects a common implementation
+    plan for code generation and bound generation. A rule may implement a
+    family of core expressions under a condition proven at the use site.
+    It must preserve the expression's meaning wherever applied. An intrinsic
+    (7.1) is an unconditional rule. Bounds must cover every alternative the
+    plan can select at runtime, including the cost of making that selection.
+
+7.7 Configurations. The language specifies the current logical value and
+    the values retained for later use. The backend defines:
+    a. which execution configurations represent each logical configuration;
+    b. which execution configurations each bounding configuration describes.
+    These relations may account for heap sharing, retained roots and
+    allocator state. The bounding configuration is encoded as a core value.
+
+7.8 Local obligations. For each machine operation, including any selected
+    implementation rule, the backend supplies execution and bounding rules.
+    For every execution configuration described on entry:
+    a. execution implements the logical operation and preserves the values
+       required by the surrounding computation;
+    b. the resulting bounding configuration describes the execution result,
+       including the retained context;
+    c. the reported bounds dominate the operation's model costs.
+    The bounding rule must be expressible as a core term.
+
+7.9 Boundary. Initialization and finalization of the bounding computation
+    are core terms. From the boundary value alone, initialization must cover
+    every permitted initial representation and its initial space. Finalization
+    extracts bounds for the whole step, including any charged setup and
+    cleanup. Representation choices invisible at the boundary cannot be
+    assumed by the cost program.
+
+7.10 Control flow. The standard construction carries exact logical values
+     alongside resource descriptions and follows the same logical branches
+     and iterations as the program. A compiler may replace any region by
+     an abstract computation that omits some or all logical values. It must
+     cover the costs and exit configurations of every execution described
+     on entry. In particular, if the continuation needs an exact value, the
+     replacement must supply it or include that continuation in the region.
+
+7.11 Composition. The structural rules must preserve resource inequalities
+     when combining operations, including retention and control costs.
+     Given these rules and 7.6-7.10, whole-step soundness (14.2) follows by
+     induction on the selected term and, for repeat, on the remaining right
+     spine. This argument establishes soundness alone. See 14.3 for the
+     termination requirement.
 
 
 8. PROGRAM INTERFACE
@@ -218,6 +300,32 @@ end. Reference implementation and tests: core.py.
 
 8.8 The cost of a step is the cost of the step term on the boundary value
     under the cost model in use. Per 6.4, space includes the boundary value.
+
+8.9 The step is the primary ownership boundary. The step inherits the storage
+    reachable from the entire boundary value, including the size numerals
+    and enclosing pairs. Storage allocated during the step is fresh relative
+    to that step. Ownership of a reference allows sharing of its referent.
+
+    Under 6.4, let H0 bound initial storage, P bound the peak size of
+    simultaneously live fresh cells, and A bound the total size allocated
+    during the step. A sound reference space bound is
+
+        H0 + min(P, A)
+
+    At any instant the live inherited cells form a subset of the initial
+    cells. Every live fresh cell has been allocated during this step and
+    counts once regardless of sharing. If only A is available, take P = A.
+    Reserving H0 throughout is conservative even if execution releases
+    inherited cells early. Exact space still follows 6.4.
+
+    The construction in Appendix B takes H0 to be the compressed size of
+    the whole boundary tree, counting each occurrence independently. Zero
+    contributes nothing, a positive numeral N contributes digits(N), and
+    an ordinary pair contributes one plus the sizes of its children (6.1).
+    This includes compression of the enclosing pairs. Sharing can only
+    reduce storage. A graph with distinct cells for every occurrence
+    attains H0, so a smaller reserve requires an additional guarantee.
+    Other models must justify their own bounds.
 
 
 9. TYPES (SURFACE)
@@ -318,8 +426,8 @@ end. Reference implementation and tests: core.py.
 11. RECURSION (SURFACE)
 
 11.1 The surface allows self and mutual recursion, tail or not, with any number
-     of recursive calls. The elaborator turns each recursive function into an
-     iter with fuel, plus an explicit stack when the recursion is not a tail
+     of recursive calls. The elaborator turns each recursive function into a
+     repeat with fuel, plus an explicit stack when the recursion is not a tail
      call (3.7b).
 
 11.2 Guaranteed class 1: structural recursion. There is an argument position
@@ -329,8 +437,12 @@ end. Reference implementation and tests: core.py.
         sum (x : xs) = x + sum xs
         size (Node l _ r) = 1 + size l + size r
 
-     Fuel is linear in the argument's node count. When the recursion follows
-     only the right spine, the argument itself is the fuel.
+     For one call per path or provably disjoint recursive subtrees, fuel
+     is linear in the argument's node count plus one. Otherwise use 11.3b
+     with the node count as measure. When the recursion follows
+     only the right spine with one tail call per step, use the argument
+     prefixed by one node to include the base case. Each transition,
+     including a return through an explicit stack, consumes one fuel node.
 
 11.3 Guaranteed class 2: a stated measure.
 
@@ -339,17 +451,20 @@ end. Reference implementation and tests: core.py.
         gcd a b = gcd b (a mod b)
 
      The measure is a numeral-valued expression over the arguments. The
-     compiler must prove it strictly decreases at every recursive call (9.4).
-     With m the measure and B the largest number of recursive calls in one
-     clause:
-     a. if the measures of the calls made by one invocation provably sum to at
-        most m, the total number of calls is linear in m;
+     compiler must prove it strictly decreases before using the recursive
+     call's result or postcondition (9.4). Computing the measure must not
+     depend, even indirectly, on the recursive group it bounds.
+     Let m be the entry measure and B the maximum number of direct calls
+     into the group along one path through any member's body. Count the
+     entry call and all base cases. For B <= 1 use m+1. For B >= 2:
+     a. if the measures of the calls made by each invocation provably sum
+        to at most that invocation's measure, use 2*B*m+1 calls;
      b. otherwise the total is at most B^(m+1).
      The compiler tries (a) automatically.
      (The `decreasing` syntax is provisional.)
 
-11.4 Loose fuel costs nothing at runtime, because the loop exits when the
-     recursion finishes. It only loosens the cost program's bound.
+11.4 Early exit skips unused iterations. Constructing, storing and advancing
+     fuel still incur the costs of the selected implementation.
 
 11.5 Beyond the guaranteed classes, the compiler may infer a measure. What it
      infers is implementation-defined. When inference fails, the error asks for
@@ -363,18 +478,21 @@ end. Reference implementation and tests: core.py.
 11.7 Threaded size bounds. The elaborator carries an upper bound on node count
      alongside any value that a non-spine recursion will consume. Bounds start
      from the boundary sizes (8.4) and are updated by numeral arithmetic as
-     values are built. This is the size interpretation of 7.5: it produces fuel
-     at runtime and the cost bound at compile time.
+     values are built. This size interpretation supplies logical fuel.
+     Resource bounding applies to the resulting implementation (7.6).
+     It need not maintain logical node counts for intermediate values.
 
 11.8 Sufficiency of fuel is a property of rules 11.2 and 11.3, established once
-     for the rules. It is not a per-program obligation.
+     for the rules. It is not a per-program obligation. See
+     proofs/termination-and-fuel.md for the argument and its premises.
 
 
 12. DISCHARGING OBLIGATIONS (SURFACE)
 
 12.1 Every obligation has one shape: given some facts, show that an expression
      is nonzero. This covers e : p, contracts, match coverage and measure
-     decrease.
+     decrease. Check nested obligations even when the enclosing expression
+     has a known nonzero result.
 
 12.2 The floor. Every compiler must accept any obligation derivable by these
      rules. Anything beyond them is implementation-defined.
@@ -387,22 +505,32 @@ end. Reference implementation and tests: core.py.
         preconditions.
      4. Summarize. At a call to a recursive function, use its contract instead
         of unfolding it. Inside the function's own body, recursive calls may
-        use the contract (induction).
+        use the contract after establishing the precondition and descent
+        (induction). Include calls used only in proofs and calls whose
+        results will be discarded when checking recursive dependencies.
      5. Arithmetic. Linear arithmetic over numerals, plus the contracts of the
-        library arithmetic.
+        library arithmetic. For the linear facts in scope, decide every
+        quantifier-free linear implication over naturals. Coefficients and
+        constants may be arbitrary integers. Products of two unknowns
+        are outside this guarantee. See proofs/linear-arithmetic.md.
      6. Induction on demand. To prove P of f a, where f is recursive and no
         contract gives it: take the facts in scope about a as the precondition
         and P as the postcondition, and try once to verify f's body against
-        that contract. There is no search for a stronger invariant.
+        that contract. Each use of the induction hypothesis requires the
+        facts again on smaller arguments. A compiler may drop facts that
+        fail this check and retry the whole proof. No conclusion dependent
+        on an abandoned hypothesis survives. There is no search for a
+        stronger invariant.
 
 12.3 When the floor is not enough, the programmer either states a contract
      (for rule 4) or tests at runtime:  if p x then ... else ...  Inside the
      first branch, p x is a fact by rule 3. This is how input validation works
      at the top (8.5).
 
-12.4 The compiler has two cooperating pieces: this prover, which discharges
-     obligations, and the size interpretation (7.5, 11.7), which turns accepted
-     recursion into fuel and cost bounds.
+12.4 The prover discharges obligations. The size interpretation (7.5, 11.7)
+     supplies fuel for accepted recursion. The cost translation (14.4)
+     bounds resource use of the resulting core program. See
+     proofs/obligations.md for the soundness argument and its assumptions.
 
 
 13. NAMES, LET, MODULES (SURFACE)
@@ -448,45 +576,50 @@ end. Reference implementation and tests: core.py.
 14. THE COST PROGRAM
 
 14.1 The cost program is a core term. It takes the same boundary value as step
-     (8.2) and returns (time, space) as numerals, for a named cost model.
+     (8.2) and returns a tree of numerals described by a static report schema.
+     a. The backend publishes the schema with the cost model. Each field has
+        a unique name, a meaning, a unit and a fixed position in the tree.
+        The compiler identifies the model and schema in the cost program's
+        metadata. Only the numerals and their tree structure occur at runtime.
+     b. Every schema must include time (computational work) and space (peak
+        storage) in the model's units. The default schema is (time, space).
+        Additional fields are optional. For example, (time, (space, allocation))
+        also bounds cumulative storage allocated during the step.
+     c. The host locates fields by name using the selected schema. An omitted
+        optional field gives no guarantee about that resource. Bounds do not
+        transfer between models merely because field names agree.
 
-14.2 Requirement: soundness. For every boundary value, the returned numbers are
-     at least what step uses under that model. There is no tightness
-     requirement (1.3).
+14.2 Requirement: soundness. For every boundary value, each reported numeral
+     is at least the step's usage of that field's resource under the named
+     model. There is no tightness requirement (1.3).
 
-14.3 Own cost. The cost program must run within a constant factor of
-     (B + 1) * digits(B + |s| + |i|), where B is the time bound it returns.
-     This is required under cost models that price the library arithmetic
-     (add, monus, lt) in proportion to the digits of its arguments. Under the
-     bare reference model that arithmetic is unary, the counters are slow to
-     maintain, and no such requirement is made.
-     (Amended after testing; it was B * digits(B). See B.5.)
+14.3 Termination. On every valid boundary input, the cost program must
+     terminate and return a report satisfying 14.2. This draft imposes no
+     efficiency requirement on prediction and specifies no time cutoff.
 
-14.4 Reference translation. A sound cost program exists for every core term:
-     step itself, run on the actual input, with every value carrying a size
-     bound, plus a clock and a peak-space counter. One rule per form:
-     a. ; and id thread the counters through.
-     b. zero, fst, snd and <,> do their work, add their cost to the clock, and
-        update the size bound of the result.
-     c. iter runs the real loop, so early exit is exact and loose fuel does no
-        harm.
-     d. Peak space is the largest total of the size bounds held by the current
-        value and the frames. The frames are fixed by the term's syntax (6.5).
-     The time bound over-approximates in one place: cell creation is charged
-     by the digits of the size bound, since a term cannot cheaply tell whether
-     a value is a numeral. The space bound counts tree nodes, so it is loose
-     wherever cells are shared. It meets 14.3.
-     (Amended after testing. Appendix B gives the rules and the results.)
+14.4 Reference translation. Appendix B gives a construction for item 6.
+     It follows the step on the actual input, tracks possible numeral
+     widths, and bounds time, peak live fresh storage and total allocation.
+     The default report is (time, H0 + min(P, A)) as in 8.9.
+
+     A compiler may choose different descriptions and precision policies.
+     a. Each charge and result description must cover every representation
+        consistent with the information available to the cost program.
+     b. Discarding detail must preserve upper bounds. A compiler may use
+        a coarser description whenever a refinement cannot be established.
+     c. A bound that counts shared storage once must justify the overlap
+        or independently bound the union. Structural equality alone is
+        insufficient. A release may reduce a bound only to the extent
+        justified for all remaining roots, including enclosing frames.
 
 14.5 Compilers may do better. Where control flow depends only on sizes, the
      instrumented loop may be replaced by a recurrence over sizes or a closed
      form.
 
-14.6 Relation between the two programs. Under a cost model as in 14.3, the
-     cost program is never more expensive than the program, up to a constant
-     and a logarithmic factor for counter arithmetic. It is the same order when control flow depends on
-     values. It is cheaper when control flow depends only on sizes and the
-     compiler finds a closed form.
+14.6 Relation between the two programs. The reported time bound B can
+     exceed actual step time by an arbitrary factor (1.3). Even a bound on
+     prediction work in terms of B would give no corresponding guarantee
+     in terms of actual step time without an additional tightness result.
 
 14.7 Reserved for later: a second entry point taking only (|s|, |i|) and
      returning a bound valid for every state and input of those sizes.
@@ -497,7 +630,10 @@ end. Reference implementation and tests: core.py.
 15.1 Conformance. A backend conforms if it meets four obligations:
      1. Value. It computes exactly the function the core term denotes.
      2. Intrinsics. Each one equals its defining term on every input (7.4a).
-     3. Cost. It publishes its cost model and four constants such that
+     3. Cost. It publishes its cost model and report schemas. Every schema
+        must provide sound bounds for time and space and for each additional
+        field it includes (14.1-14.2). The backend publishes four constants
+        such that
             real time    <=  c1 * model time  + c2
             real memory  <=  c3 * model space + c4
         The constants must exist and be published. Their physical unit is not
@@ -507,23 +643,28 @@ end. Reference implementation and tests: core.py.
         rounding up would change its output, and program meaning is portable
         (1.5).
 
-15.2 Memory management is not mandated. Any technique that keeps real memory
-     within the model is acceptable. Values are immutable and built bottom-up,
-     so they are acyclic, and reference counting reclaims them exactly. Reusing
-     a cell in place when nothing else refers to it is allowed.
+15.2 Any memory management technique satisfying 15.1 is permitted. The
+     backend must account for retained roots, management overhead, storage
+     awaiting reclamation and reclamation work within its guarantees.
+     Reuse in place is allowed when it preserves every observable value,
+     including those held by the host. No particular collector, region
+     layout or ownership annotation is required.
 
 15.3 Timing is per step. There is no per-operation latency promise.
 
-15.4 Between steps the only thing that persists is the state. The new state
-     may share cells with the old one.
+15.4 On return the host receives references to the next state and output.
+     They may share storage with each other and with the inherited values.
+     Only the next state carries program data into the next step. All cells
+     reachable through it are inherited on that call, regardless of when
+     they were allocated. The host accounts for outputs it retains outside
+     the step and must preserve any references shared with the state.
 
-15.5 Budget check. A host with a time budget X can decide whether a step fits
-     before running it:
-     a. run the cost program with the cutoff given by 14.3 for a bound of X;
-     b. if it finishes, compare the bound it returned with X;
-     c. if it hits the cutoff, the bound exceeds X, so reject.
-     A step that passes cannot run out of time or memory on a conforming
-     backend.
+15.5 Budget check. A completed report permits separate
+     checks of time and space against available budgets, using 15.1 for
+     physical units. The host must also allow for prediction itself.
+     The host may interrupt prediction and decline to run the step. An
+     interruption alone establishes neither that the report would exceed
+     a budget nor that the step would exceed it.
 
 15.6 Finite machines. If a step's bound exceeds what the machine has, what
      happens is the host's policy. The spec only requires that a step whose
@@ -542,22 +683,23 @@ A.1 Helpers.
         one           = <zero, zero>
         succ          = <zero, id>
         swap          = <snd, fst>
-        cond(p, f, g) = <p, id> ; iter(f, <zero, snd ; g>)   -- f if p x = 0, else g
+        cond(p, f, g) = <p, <one, id>> ; repeat(stop(<zero, snd ; g>))
+                      ; repeat(stop(f))                  -- f if p x = 0, else g
         go(f)         = <one, f>                             -- continue with state f
         stop(f)       = <zero, f>                            -- stop with result f
         bool          = cond(id, zero, one)                  -- 0 -> 0, else 1
 
 A.2 The library. Each term takes a pair (a, b).
 
-        add    = swap ; iter(id, go(snd ; succ))
-        monus  = swap ; iter(id, go(snd ; snd))
-        mul    = <snd, <fst, zero>> ; iter(snd, go(snd ; <fst, swap ; add>))
+        add    = swap ; repeat(go(succ))
+        monus  = swap ; repeat(go(snd))
+        mul    = <snd, <fst, zero>> ; repeat(go(<fst, swap ; add>)) ; snd
         lt     = swap ; monus ; bool
         eq     = <monus, swap ; monus> ; cond(fst, cond(snd, one, zero), zero)
         divmod = cond(snd,
                       <zero, fst>,
-                      <fst, <zero, id>> ; iter(id, dmstep) ; <fst, snd ; fst>)
-        dmstep = snd ; cond(snd ; lt,
+                      <fst, <zero, id>> ; repeat(dmstep) ; <fst, snd ; fst>)
+        dmstep = cond(snd ; lt,
                             go(<fst ; succ, snd ; <monus, snd>>),
                             stop(id))
 
@@ -575,106 +717,255 @@ A.4 On other values each term means whatever its definition computes. For
 
 APPENDIX B. REFERENCE COST TRANSLATION
 
-B.1 Data.
+This appendix gives one construction for the reference machine. The
+requirements on other translations are in items 7 and 14. All runtime
+operations below are core terms. Static analyses select the descriptions
+and refinements used by the generated code.
 
-        sized value   sv   = (tag, (meta, payload))
-                      meta = (sigma, (delta, T))
-                             node count of the value <= sigma < T = 2^delta
-                      tag 0  payload is the actual value, treated as opaque
-                      tag 1  payload is (sv_a, sv_b); the value is a pair
+B.1 Descriptions and scope.
 
-        context       ctx  = (base, (t, p))
-                      base   total sigma of the values held by enclosing frames
-                      t      clock
-                      p      peak space so far
+    A description carries the exact logical value, width information (B.2)
+    and upper bounds in reference storage units:
 
-    C(term) maps (sv, ctx) to (sv', ctx').
+        F   distinct fresh cells reachable from the value
+        H   maximum fresh storage reachable from any one list element
+        U   union of fresh storage reachable from all list elements
+        B   fresh storage on the physical right spine, including any
+            terminal numeral cell
 
-B.2 Helpers on sized values.
+    Freshness is relative to step entry throughout. Elements are heads
+    along the right spine. A numeral has only zero heads. The cells under
+    the heads can overlap the spine, as in (t,t). F can be tightened to
+    min(F, U+B), and H to min(H, U). Subtraction cannot recover U or B.
 
-        fst sv, snd sv    tag 1: the component.
-                          tag 0: a tag 0 value holding the actual projection,
-                                 with sigma reduced by 1.
-        pair(a, b)        tag 1, sigma = 1 + sigma_a + sigma_b. delta and T
-                          come from the operand with the larger T, doubled
-                          once if sigma has reached T.
-        nonzero(sv)       tag 1: yes.  tag 0: test the actual value.
-        spine2(sv)        "may be a zero-spine of length >= 2".
-                          tag 0: fst is 0 and snd is nonzero.
-                          tag 1: left is zero and right is nonzero.
-        created(sv, r)    charge when snd of sv yields r:
-                          0 if not spine2(sv), else max(1, delta of r).
-        cell(a, m)        charge for building a pair with left a and meta m:
-                          1 if nonzero(a), else max(1, delta of m).
+    C(f) maps an input description to (result description, t, P, A).
+    Here t bounds time, P bounds peak fresh storage reachable from the
+    current value and frames internal to this call, and A bounds the total
+    storage allocated by this call. P includes the call's input and result.
+    Callers account for their retained roots. A shared cell may be counted
+    more than once in an upper bound.
 
-B.3 Rules.
+    No subterm can access storage outside its input and allocations except
+    through roots included by its caller. Hence F(input)+A also bounds the
+    local peak. The work of calculating these bounds belongs to prediction
+    itself and is excluded from the report.
 
-        C(id)     = id
-        C(f ; g)  = C(f) ; C(g)
+B.2 Width and representation.
 
-        C(zero)   result: the zero sized value.  t + 1.
-        C(fst)    result: fst sv.                t + 1.
-        C(snd)    r = snd sv;  k = created(sv, r)
-                  t + max(1, k);  if k > 0, p = max(p, base + sigma r).
+    M bounds the length of every right spine starting anywhere in a value.
+    Carry d and T with M < T = 2^d. Zero starts at (0,0,1). A projection
+    can inherit the parent's triple or use its stored child's triple.
+    For a pair (a,b) compute
 
-        C(<f, g>) a from C(f) on sv, with base + sigma sv
-                  b from C(g) on sv, with base + sigma a, continuing clock and peak
-                  r = pair(a, b)
-                  t + cell(a, meta r);  p = max(p, base + sigma r).
+        M = max(M(a), 1 + M(b)).
 
-        C(iter(z, h))
-                  A real iter, with fuel 1 + sigma(fst sv) and state (cur, ctx),
-                  where cur starts as sv. Each iteration:
-                    n = fst cur;  t + 1
-                    if n is zero:
-                        s = snd cur;  k = created(cur, s)
-                        t + k;  if k > 0, p = max(p, base + sigma s)
-                        run C(z) on s;  stop
-                    otherwise:
-                        r from C(h) on cur, with base + sigma n
-                        c = fst r;  s' = snd r;  k = created(r, s')
-                        t + k;  if k > 0, p = max(p, base + sigma s')
-                        if c is zero: stop with s'
-                        b = snd n;  k = created(n, b)
-                        t + max(1, k)
-                        if k > 0, p = max(p, base + sigma b + sigma s')
-                        cur = pair(b, s')
-                        t + cell(b, meta cur);  p = max(p, base + sigma cur)
-                        continue
+    Select the child's (d,T) with greater T. If M >= T, increment d and
+    double T once. Each construction increases the previous maximum M by
+    at most one, even for <id,id>. After k constructions, M <= L+k with
+    the initialization in B.4.
 
-B.4 Wrapper. The cost program builds a sized value for the boundary value
-    ((|s|, |i|), (s, i)): tag 0 leaves for |s|, |i|, s and i, using the
-    supplied sizes, and tag 1 for the three pairs. It starts with base 0,
-    clock 0 and peak equal to the sigma of the boundary value, runs C(step),
-    and returns (t, p).
+    The following prefix test gives a possible numeral charge q(v).
+    Return 0 for zero or a nonzero head among the first two nodes. Return
+    1 or 2 for the exact numerals 1 or 2, respectively. Otherwise return d.
+    A positive q may describe an ordinary pair. Cover both possibilities.
+    An alternative exact test walks the spine with repeat, counting zero
+    heads and maintaining the threshold. It returns 0 on a nonzero head
+    and the numeral's digit count on exhaustion.
 
-B.5 Test results (core.py). These are tests, not proofs.
-    a. Library. The Appendix A terms agree with ordinary arithmetic for every
-       argument pair below 9, and the intrinsic versions agree with the
-       defining terms.
-    b. Soundness. 1,419 cases on named terms (succ, swap, bool, sum, rev and
-       the library) and 4,000 randomly generated terms on random inputs. No
-       bound was below the measured cost under the reference model.
-    c. Tightness, for information only.
-       Time bound over measured time: median 1.5, maximum 4.7.
-       Space bound over measured space: median 2.0; at most about 10 on the
-       named terms; up to 3 * 10^5 on random terms, in loops that duplicate a
-       value on every iteration, where shared cells are counted as tree nodes.
-    d. Own cost, with the library priced by digits: at most
-       91 * (B + 1) * digits(B + size) in these tests, median 22. With the
-       earlier formula B * digits(B) there is no constant: a step that does
-       one operation on a huge state has B near 1 while the cost program
-       still handles numerals as long as digits(|s|).
-    e. Size. The cost program for sum is 770 term nodes; sum itself is 16.
+    Pair helper. Suppose D bounds the union of fresh storage under a and b.
+    For v = (a,b), set q = q(v) and calculate
+
+        allocation = max(1,q)
+        F = max(1 + min(D, F(a)+F(b)), q)
+        U = min(pred(F), F(a)+U(b))
+        H = min(U, max(F(a),H(b)))
+        B = min(F, max(1+B(b), q)).
+
+    Here pred(n) = monus(n,1). The ordinary case needs one outer cell.
+    The numeral case needs only the new numeral and has no nonzero heads.
+    Stored children cover the actual children of an ordinary pair. For a
+    compressed numeral n they cover zero and a logical n-1 treated as
+    inherited. The latter is a view only. Projecting it can allocate.
+
+    Projection helper. A zero result has zero storage. Use the stored
+    child's description if present. Otherwise fst can use H as its fresh
+    bound and as a conservative bound for all its storage fields. For the
+    existing right child of an ordinary pair, use
+
+        B' = pred(B)
+        F' = min(pred(F), B'+U)
+        U' = min(U, pred(F'))
+        H' = min(H,U').
+
+    An inherited cell has only inherited descendants. A fresh ordinary
+    parent contributes one unit unreachable from either child by acyclicity.
+    This justifies pred for an existing child even if another root still
+    retains the parent.
+
+    For every snd, including a stored child, also cover a possible numeral
+    split. If fst v = 0 and r = snd v is nonzero, set k = q(r), otherwise
+    k = 0. Raise F and B of r to at least k. This charge covers a fresh
+    numeral even when the original logical child was inherited. Its heads
+    are zero. Return k as the allocation bound. fst allocates nothing.
+
+B.3 Structural rules. Write Fx for F(x) and use subscripts for call results.
+
+    id and zero return the input and zero respectively. Both have P = Fx,
+    A = 0. Time is 0 for id and 1 for zero. Projections use B.2 with peak
+    max(Fx,F(result)). Time is 1 for fst and max(1,k) for explicit snd.
+
+    f ; g feeds the result description of f to g. Add times and allocations
+    and take the maximum of the two peaks.
+
+    <f,g> evaluates both on x, obtaining y and w. Use the pair helper with
+    D = Fx + Af + Ag, obtaining z and allocation k. Return z with
+
+        t = tf + tg + k
+        A = Af + Ag + k
+        P = max(Fx + min(Pf,Af), min(Fy + Pg,D), Fz).
+
+    The first phase retains x. The second retains y. Each phase is capped
+    by the storage available up to that point. For <id,id> on nonzero x,
+    the resulting ordinary pair needs at most Fx+1 fresh units.
+
+    repeat(h) follows the actual loop. Use (0,fst x) as simulation fuel.
+    Its extra node permits the final exhaustion test. Start with cur = x,
+    t = A = 0, P = Fx. At each test:
+
+    a. Split cur into n and s. Add 1 for the test and charge the split.
+       Include F(n)+F(s) in P. If n is zero, return s.
+    b. Run C(h) on s, retaining n. Add its time and allocation. Include
+       F(n)+Ph in P. Split its result into c and u, charging the split.
+       Apply any proven group refinement to u (B.7). Include F(n)+F(u)
+       in P. If c is zero, return u immediately.
+    c. Take b = snd n as an explicit projection. Add its time and
+       allocation and include F(b)+F(u) in P. Build (b,u) by B.2 with D
+       equal to F(cur) plus this iteration's allocations so far. Add the
+       construction charge to time and allocation. Include the new pair's
+       F in P, trim its description (B.6), set cur to it and continue.
+
+    Including a quantity in P takes the maximum with P. An internal split
+    charges k to both t and A, with no extra time for the projection (6.3).
+    Exhaustion and early exit both skip the tail and rebuild.
+
+B.4 Boundary and report.
+
+    On x = ((|s|,|i|),(s,i)), let L = 3 + 2*(|s|+|i|). Initialize
+    M = L and double T from 1 until M < T, incrementing d from 0.
+    The compressed reserve H0 (8.9) can be smaller than a logical spine.
+    Only L supplies the initial width bound and traversal fuel.
+
+    Compute H0 with a worklist initially containing x. Pop a nonzero
+    value, count its numeral digits or one ordinary pair, and in the
+    ordinary case push its nonzero children, right then left. A nonzero
+    head proves an ordinary pair. Otherwise scan the right spine for the
+    last nonzero head. Its one-based position, or zero if absent, gives
+    the number of ordinary pairs before the terminal numeral. Carry that
+    count down the spine to avoid rescanning ordinary pairs. A transition
+    consumes at least one logical node, so L transitions suffice.
+
+    All initial storage is inherited, so F, H, U and B start at zero.
+    Run C(step) and return (t, H0 + min(P,A)). No runtime heap identity
+    or representation tag is required. A backend with another report
+    schema must also supply the bounds required by 14.1.
+
+B.5 Evidence and implementation status (informative).
+
+    a. Arithmetic terms and intrinsics are checked in test/Main.hs.
+    b. The compiler uses prefix pricing with the analyses in Core.Demand.
+       test/Main.hs compares reports with measured time and space,
+       including peak fresh storage on shared values.
+       experiments/InitialSpace.hs checks the boundary calculation against
+       the initial peak of identity with distinct cells per occurrence.
+    c. experiments/CoreBounds.hs compares pricing and grouping variants.
+       experiments/FreshSpace.hs tests the static analyses. See the
+       accompanying .md files for reproduction and limitations. Each of
+       the prefix and scan variants passed 7,206 cases in the investigation.
+       These are finite checks, not a proof or an efficiency guarantee.
+    d. proofs/resource-prediction.md gives a paper proof for the Reference
+       and Digits rules and lists implementation assumptions. Run
+       sh experiments/run-description-checks.sh to check local simulation
+       and retained frames on finite heaps.
+
+B.6 Demand and recursive descriptions.
+
+    A finite mask selects the component descriptions kept between loop
+    iterations. A leaf keeps aggregate information. A fork also describes
+    both children. Missing paths use B.2. The logical value is preserved.
+
+    Propagate demands backwards. Identity preserves demand, zero drops it,
+    projections prefix a path and composition reverses analysis order.
+    Pairing sends the corresponding demand to each branch and takes the
+    union of their input paths. For repeat, feed demand for the next state
+    back through the body, allowing for its flag. Merge with existing demand.
+    A traversal can request arbitrarily deep paths. Any finite cutoff is
+    sound if omitted fields fall back to conservative descriptions.
+
+    A leaf can describe arbitrary further right projections using F,H,U,B.
+    The tail's elements form a subset of the original elements. The B.2
+    updates therefore preserve numerical bounds through any number of
+    tail operations. The mask bounds the number of fields carried between
+    iterations independently of the input. Their digit widths can grow.
+
+B.7 Collective storage across fields.
+
+    A compiler may prove that a group of fields draws storage from a fixed
+    initial union. Take fields as logical views (B.2), padding zero with
+    zero views. For each field, cover either the entire value or its
+    elements. The sum of the corresponding initial F or U bounds gives a
+    group budget C. If every transition preserves containment in that union,
+    C bounds the covered storage of all those fields together. Count C once,
+    plus tuple cells and B for each field covered only through its elements.
+    For example, moving a head from one list to another preserves their
+    collective element budget. The two spines are accounted for separately.
+
+    One analysis assigns finite origin sets to whole values and element
+    collections. Pair construction adds a fresh origin for the root. Its
+    element origins combine the whole left value with the right elements.
+    fst can draw from the element origins. snd preserves an element subset
+    but may create a new numeral root. Branches join possible origins.
+    Nested repetitions include zero trips and close over possible results
+    on a finite description, including possible numeral reconstruction.
+
+    When the selected instructions include intrinsics, their origin
+    rules must cover the selected implementations (7.6). For example,
+    digits add prepends zero heads and monus removes a prefix. Each can
+    create a new root while preserving a subset of the left operand's
+    elements. Numeral results of mul, lt and eq have no nonzero heads.
+    For divmod the remainder may retain a suffix, and a fresh positive
+    quotient contributes a new head to the result pair. An operation with
+    no precise rule may conservatively include all input and new origins.
+
+    Begin by covering elements. If a required result depends on an entire
+    input field, cover that whole field and recheck the stronger invariant.
+    Each field can be added once. Reject the refinement if a required
+    origin may be newly allocated outside the group. Repeated allocations
+    at one syntactic site do not establish sharing.
+
+    Use a proven cap only where the field layout and representation justify
+    it. In particular, skip ordinary tuple accounting where a tuple may be
+    compressed. Missing proofs or layout information leave the ordinary
+    bounds available. The choice of masks, candidate groups and analysis
+    limits affects precision and is implementation-defined.
+
+    The digits predictor skips group construction for a repeat whose
+    selected body has the form <zero,g>. Such a body runs at most once.
+    Both possible paths still contribute to any enclosing group proof.
+    The reference predictor considers these bodies as well.
 
 
 STATUS OF THIS DRAFT
 
-Amended after testing, and confirmed:
-    6.3    last paragraph: the split inside iter is free except for a created cell
-    14.3   own-cost formula and the condition on the cost model
-    14.4   last paragraph: where the reference bounds are loose
-    14.6   the condition on the cost model
+Settled reference space rules:
+    6.4, 8.9, 14.4    live storage, step ownership and the reference bound
+    Appendix B        one construction, with optional precision refinements
+
+Current prediction guarantee:
+    14.2-14.3, 15.5   termination, sound bounds and host budget checks
+
+Deferred refinements:
+    14.6              relating prediction time to the reported time bound
+    15.5              a proven cutoff for budget checks
 
 Provisional syntax:
     9.2    requires / ensures
@@ -694,7 +985,7 @@ Not covered by this spec:
     b. The elaboration algorithms in detail: specialization order, building the
        stack for non-tail recursion (3.7b), threading size bounds (11.7), and
        sharing (13.8). The spec says what they must achieve, not how.
-    c. Proofs. That fuel suffices under 11.2 and 11.3 (claimed in 11.8), that
-       the six rules of 12.2 are sound, and that the cost translation is sound
-       (tested in B.5, not proven).
+    c. Proofs that the implementation conforms to the obligation, fuel and
+       cost translation rules. See 12.4, 11.8 and B.5 for the arguments
+       about the rules themselves.
     d. Any backend.

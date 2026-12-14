@@ -1,0 +1,82 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -15,6 +15,7 @@
+ import Control.Monad.Trans.Except
+ import qualified Control.Monad.State.Strict as State
+ import Data.Array.ST
++import Data.Array.Base (unsafeRead, unsafeWrite)
+ import qualified Data.Array as Arr
+ import qualified Data.Array.Unboxed as U
+ import Data.Bits
+@@ -119,13 +120,15 @@
+ data Meter = NextFree | InUse | Upper | Pairs | Limbs | Peak
+            | Passes | Marks | Sweeps | Pending deriving (Enum,Bounded)
+ 
++-- newArena allocates exactly [0 .. fromEnum (maxBound :: Meter)].
++-- Only an enumerated Meter can supply an offset, never an arena address.
+ {-# INLINE readMeter #-}
+ readMeter :: Arena s -> Meter -> ST s Int
+-readMeter a m = readArray (meters a) (fromEnum m)
++readMeter a m = unsafeRead (meters a) (fromEnum m)
+ 
+ {-# INLINE setMeter #-}
+ setMeter :: Arena s -> Meter -> Int -> ST s ()
+-setMeter a m = writeArray (meters a) (fromEnum m)
++setMeter a m = unsafeWrite (meters a) (fromEnum m)
+ 
+ {-# INLINE adjust #-}
+ adjust :: Arena s -> Meter -> (Int -> Int) -> ST s ()
+@@ -477,7 +480,11 @@
+ -- are lexical loop depths. Choices and sequences need no dynamic slots.
+ type PC = Int
+ data Jump
+-  = OpAt !Int !Int !Op !Int       -- depth, destination, operation, GC site
++  = MakePair !Int !Int !Int !Int !Int
++  | GetLeft !Int !Int
++  | GetRight !Int !Int !Int !Int
++  | Compute !Int !Int !Prim !Int !Int
++  | SetZero !Int
+   | Test !Int !PC                 -- nonzero target
+   | Move !Int !Int !PC            -- destination, source, join
+   | Enter !Int !Int !Int !Int !Int !PC -- depth, fuel, state, parameter, destination, exit
+@@ -506,7 +513,14 @@
+ lowerBlock depth start (Block ops _) = foldl' step (start,depth,id) ops
+   where
+     step (!pc,!high,emit) (dst,ins) = case ins of
+-      Simple op site -> (pc+1,high,emit . (OpAt depth dst op site :))
++      Simple op site ->
++        let jump = case op of
++              Const -> SetZero dst
++              LeftOf i -> GetLeft dst i
++              RightOf i -> GetRight depth dst i site
++              Cons i j -> MakePair depth dst i j site
++              Apply p i -> Compute depth dst p i site
++        in (pc+1,high,emit . (jump :))
+       Choice c yes@(Block _ y) no@(Block _ n) ->
+         let (left,dy,l) = lowerBlock depth (pc+1) yes
+             (right,dn,r) = lowerBlock depth (left+1) no
+@@ -533,9 +547,21 @@
+     {-# INLINE step #-}
+     step go !pc = case tape Arr.! pc of
+       Halt r -> pure r
+-      OpAt d dst op site -> do
+-        v <- simple a (At site d []) op
+-        put dst v
++      SetZero dst -> put dst 0 >> go (pc+1)
++      GetLeft dst i -> do
++        v <- get i
++        if ordinary v then left a v >>= put dst else put dst 0
++        go (pc+1)
++      GetRight d dst i site -> do
++        get i >>= tailV a (At site d []) >>= put dst
++        go (pc+1)
++      MakePair d dst i j site -> do
++        x <- get i
++        y <- get j
++        cons a (At site d []) x y >>= put dst
++        go (pc+1)
++      Compute d dst p i site -> do
++        get i >>= primitive a (At site d []) p >>= put dst
+         go (pc+1)
+       Test c target -> do
+         v <- get c

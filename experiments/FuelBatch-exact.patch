@@ -1,0 +1,108 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -560,6 +560,38 @@
+ dispatch :: Arena s -> Arr.Array PC Jump -> VM s Int
+ dispatch a tape = dispatchWith a tape Nothing
+ 
++-- Only batch when the result will have the same width and cannot collect.
++{-# NOINLINE bulkTail #-}
++bulkTail :: Arena s -> Context -> V -> VM s V
++bulkTail a ctx v = do
++  top <- left a v
++  rest <- right a v
++  let slow = wideTail a ctx v
++  if top < 2 || rest == 0 then slow else do
++    n <- W.gatherChain (work a) (\p -> (,) <$> left a p <*> right a p) v
++    used <- lift (readMeter a InUse)
++    if n > cap a - used then slow else do
++      free <- lift (readMeter a NextFree)
++      let build !k !slot !hi !acc !borrow
++            | k == 0 = do
++                lift $ do
++                  setMeter a NextFree slot
++                  setMeter a InUse (used+n)
++                  when (limited a) (adjust a Upper (max hi))
++                  adjust a Limbs (+n)
++                  adjust a Peak (max (used+n))
++                pure acc
++            | otherwise = do
++                x <- W.gathered (work a) (k-1)
++                link <- lift $ do
++                  nextFree <- readArray (second a) slot
++                  writeArray (first a) slot (x-borrow)
++                  writeArray (second a) slot acc
++                  pure (fromIntegral nextFree)
++                build (k-1) link (max slot hi) (limbTag .|. fromIntegral slot)
++                  (if x < borrow then 1 else 0)
++      build n free 0 0 1
++
+ dispatchWith :: Arena s -> Arr.Array PC Jump -> Maybe Int -> VM s Int
+ dispatchWith a tape limit = drive (maybe (-1) id limit) 0
+   where
+@@ -567,6 +599,7 @@
+     put i = lift . writeArray (frame a) i
+     save d v = lift (writeArray (fuels a) d v)
+     -- Both clauses force the PC so the worker can pass it unboxed.
++    noIndex = case indexed a of Nothing -> True; Just _ -> False
+     drive 0 !_ = throwE InstructionLimit
+     drive !remaining !pc = step (drive (if remaining < 0 then remaining else remaining-1)) pc
+     {-# INLINE step #-}
+@@ -618,6 +651,7 @@
+           -- Enter and Back save only nonzero fuel. A small numeral cannot
+           -- collect, so only the general path needs the extra root.
+           if fuel < pairTag then resume (fuel-1)
++            else if fuel >= limbTag && mode a == OnFull && noIndex then bulkTail a (At site (d+1) [next]) fuel >>= resume
+             else tailV a (At site (d+1) [next]) fuel >>= resume
+ 
+ run :: Arena s -> [V] -> Block b -> VM s b
+--- a/arena/Backend/Arena/Workspace.hs
++++ b/arena/Backend/Arena/Workspace.hs
+@@ -2,7 +2,7 @@
+ -- base 2^32. A digit product, an accumulated digit and a carry fit Word64.
+ module Backend.Arena.Workspace
+   ( Failure(..), VM, Work, Bank(..), new, load, save, tiny, compareN
+-  , add, subtractN, multiply, divide, increment, decrement, predecessor
++  , add, subtractN, multiply, divide, increment, decrement, predecessor, gatherChain, gathered
+   , appendDecimal, popDecimal, decimalBound
+   ) where
+ 
+@@ -125,20 +125,32 @@
+         if v == 0 then go (i+1) else trim w r n
+   when (n > 0) (go 0)
+ 
+--- Borrow A to reverse a nonempty big-endian chain of payloads. Check
+--- capacity before emitting anything. No arena pointer is kept in A.
+-{-# INLINE predecessor #-}
+-predecessor :: Work s -> (Word64 -> VM s (Word64,Word64))
+-            -> (Word64 -> Word64 -> VM s Word64) -> Word64 -> VM s Word64
+-predecessor w next emit = gather 0
++{-# INLINE gatherChain #-}
++gatherChain :: Work s -> (Word64 -> VM s (Word64,Word64)) -> Word64 -> VM s Int
++gatherChain w next = gather 0
+   where
+-    gather !i 0 = setSize w A 0 >> build (i-2) 1 0
++    gather !i 0 = setSize w A 0 >> pure (i `div` 2)
+     gather !i v = do
+       reserve w A (i+2)
+       (x,t) <- next v
+       store w A i x
+       store w A (i+1) (shiftR x 32)
+       gather (i+2) t
++
++{-# INLINE gathered #-}
++gathered :: Work s -> Int -> VM s Word64
++gathered w k = do
++  lo <- digit w A (2*k)
++  hi <- digit w A (2*k+1)
++  pure (shiftL hi 32 .|. lo)
++
++-- Borrow A to reverse a nonempty big-endian chain of payloads. Check
++-- capacity before emitting anything. No arena pointer is kept in A.
++{-# INLINE predecessor #-}
++predecessor :: Work s -> (Word64 -> VM s (Word64,Word64))
++            -> (Word64 -> Word64 -> VM s Word64) -> Word64 -> VM s Word64
++predecessor w next emit v = gatherChain w next v >>= \n -> build (2*n-2) 1 0
++  where
+     build !i !borrow !acc = do
+       lo <- digit w A i
+       hi <- digit w A (i+1)

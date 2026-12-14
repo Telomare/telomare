@@ -4,7 +4,7 @@
 module Core.Cost
   ( Model (..), modelName
   , Cost (..)
-  , measure, measureTime
+  , measure, measureTime, measureFresh, measureFreshFor, measureAllocation, measureAllocationFor
   ) where
 
 import Control.Monad (foldM, when)
@@ -38,43 +38,43 @@ data CV
   | CN !Int !Natural        -- numeral cell, N >= 1
   | CP !Int CV CV           -- pair cell
 
-data St = St { stNext :: !Int, stTime :: !Natural, stPeak :: !Natural, stSpace :: !Bool }
+data St = St { stNext :: !Int, stTime :: !Natural, stPeak :: !Natural, stSpace :: !Bool, stInherited :: !Int, stAllocated :: !Natural }
 
 type M = State St
 
 tick :: Natural -> M ()
 tick k = modify' (\s -> s { stTime = stTime s + k })
 
-fresh :: M Int
-fresh = state (\s -> (stNext s, s { stNext = stNext s + 1 }))
+fresh :: Natural -> M Int
+fresh size = state (\s -> (stNext s, s { stNext = stNext s + 1, stAllocated = stAllocated s + size }))
 
 -- | Record a machine state: the cells reachable from these roots.
 observe :: [CV] -> M ()
 observe roots = do
   sp <- gets stSpace
-  when sp $ modify' (\s -> s { stPeak = max (stPeak s) (reach roots) })
+  when sp $ modify' (\s -> s { stPeak = max (stPeak s) (reach (stInherited s) roots) })
 
-reach :: [CV] -> Natural
-reach = goR IS.empty 0
+reach :: Int -> [CV] -> Natural
+reach inherited = goR IS.empty 0
   where
     goR _ !acc [] = acc
     goR seen !acc (v : vs) = case v of
       CZ -> goR seen acc vs
-      CN i n | IS.member i seen -> goR seen acc vs
+      CN i n | i < inherited || IS.member i seen -> goR seen acc vs
              | otherwise -> goR (IS.insert i seen) (acc + digits n) vs
-      CP i a b | IS.member i seen -> goR seen acc vs
+      CP i a b | i < inherited || IS.member i seen -> goR seen acc vs
                | otherwise -> goR (IS.insert i seen) (acc + 1) (a : b : vs)
 
 -- | A fresh numeral cell; returns its size. N = 0 is no cell.
 numeral :: Natural -> M (CV, Natural)
 numeral 0 = pure (CZ, 0)
-numeral n = do i <- fresh; pure (CN i n, digits n)
+numeral n = do i <- fresh (digits n); pure (CN i n, digits n)
 
 -- | Pair construction (6.2a); returns the cell and its size.
 mkPair :: CV -> CV -> M (CV, Natural)
 mkPair CZ CZ       = numeral 1
 mkPair CZ (CN _ n) = numeral (n + 1)
-mkPair a b         = do i <- fresh; pure (CP i a b, 1)
+mkPair a b         = do i <- fresh 1; pure (CP i a b, 1)
 
 cfst :: CV -> CV
 cfst (CP _ a _) = a
@@ -109,13 +109,13 @@ exec c fr x = case c of
     tick sz
     observe (r : fr)
     pure r
-  KIter z h -> loop x
+  KRepeat h -> loop x
     where
       loop v = do
         tick 1                                   -- test one spine node
         case v of
-          CP _ n _ | not (isZ n) -> do
-            r <- exec h (n : fr) v
+          CP _ n s | not (isZ n) -> do
+            r <- exec h (n : fr) s
             (s', k) <- csnd r                    -- split of h's result (6.3)
             tick k
             when (k > 0) $ observe (s' : fr)
@@ -131,7 +131,7 @@ exec c fr x = case c of
             (s, k) <- csnd v                     -- split of x (6.3)
             tick k
             when (k > 0) $ observe (s : fr)
-            exec z fr s
+            pure s
   KPrim p -> do
     r <- primCV p x
     observe (r : fr)
@@ -165,8 +165,8 @@ cdrop k v = case v of
 --   divmod (a, b)  0 if b = 0; min(w(a), w(b)) if a < b; else
 --                  w1(a) * w(b), plus one per pair cell of a walked
 --
--- where w(v) is the digits of v if v is a numeral, and the length of its
--- right spine otherwise, and w1 = max 1 w.
+-- where w(v) counts ordinary pairs along the spine plus the digits of its
+-- terminal numeral, and w1 = max 1 w.
 primCV :: Prim -> CV -> M CV
 primCV p x = do
   let a = cfst x
@@ -202,13 +202,13 @@ primCV p x = do
   pure r
   where
     consN 0 v = pure v
-    consN k v = do i <- fresh; consN (k - 1 :: Natural) (CP i CZ v)
+    consN k v = do i <- fresh 1; consN (k - 1 :: Natural) (CP i CZ v)
 
 load :: Val -> M CV
 load v = case v of
   N 0 -> pure CZ
-  N n -> do i <- fresh; pure (CN i n)
-  P a b -> do a' <- load a; b' <- load b; i <- fresh; pure (CP i a' b')
+  N n -> do i <- fresh 0; pure (CN i n)
+  P a b -> do a' <- load a; b' <- load b; i <- fresh 0; pure (CP i a' b')
 
 unload :: CV -> Val
 unload v = case v of
@@ -216,20 +216,44 @@ unload v = case v of
   CN _ n -> natV n
   CP _ a b -> pairV (unload a) (unload b)
 
-runM :: Bool -> Model -> Term -> Val -> (Val, Cost)
-runM space model t v =
+data SpaceMode = NoSpace | AllLive | FreshOnly deriving Eq
+
+runMachine :: SpaceMode -> Model -> Term -> Val -> (Val, St)
+runMachine mode model t v =
   let code = compile (model == Digits) t
       act = do
         x <- load v
+        when (mode == FreshOnly) $ modify' (\s -> s { stInherited = stNext s })
         observe [x]                 -- the initial state holds the input (6.4)
         exec code [] x
-      (r, st) = runState act (St 0 0 0 space)
-  in (unload r, Cost (stTime st) (stPeak st))
+      (r, st) = runState act (St 0 0 0 (mode /= NoSpace) 0 0)
+  in (unload r, st)
+
+-- | Cumulative reference storage allocated after loading the boundary.
+measureAllocation :: Term -> Val -> Natural
+measureAllocation = measureAllocationFor Reference
+
+measureAllocationFor :: Model -> Term -> Val -> Natural
+measureAllocationFor model t = stAllocated . snd . runMachine NoSpace model t
+
+runM :: SpaceMode -> Model -> Term -> Val -> (Val, Cost)
+runM mode model t v =
+  let (r, st) = runMachine mode model t v
+  in (r, Cost (stTime st) (stPeak st))
 
 -- | Run a term under a cost model: its value and its exact time and space.
 measure :: Model -> Term -> Val -> (Val, Cost)
-measure = runM True
+measure = runM AllLive
 
 -- | As 'measure', but without tracking space (much faster); space is 0.
 measureTime :: Model -> Term -> Val -> (Val, Cost)
-measureTime = runM False
+measureTime = runM NoSpace
+
+-- | Reference peak restricted to cells allocated after loading the input.
+-- Inherited cells are immutable, so none can point to a later allocation.
+measureFresh :: Term -> Val -> (Val, Cost)
+measureFresh = measureFreshFor Reference
+
+-- | Peak live storage allocated during the step under the selected model.
+measureFreshFor :: Model -> Term -> Val -> (Val, Cost)
+measureFreshFor = runM FreshOnly

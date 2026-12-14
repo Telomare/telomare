@@ -1,199 +1,349 @@
--- | The reference cost translation (spec 14.4, Appendix B): a core term
--- that runs the program on sized values with a clock and a peak-space
--- counter, and returns sound upper bounds for the reference cost model.
+-- | Appendix B. Generate a core predictor with step-local storage bounds.
 module Core.CostProgram
-  ( costProgram
-  , translate
-  , sizedLeaf, initialCtx
+  ( costProgram, Mode(..), costTerm, wrapper, initialSpace, spineInfo
+  , GroupPolicy(..), wrapperWith
   ) where
 
-import Numeric.Natural (Natural)
-
+import qualified Core.Demand as D
+import Core.Demand (GroupPolicy(..))
+import qualified Data.Set as Set
 import Core.Build
 import Core.Library
 import Core.Term
-import Core.Value
 
--- Sized values: sv = (tag, (meta, payload)), meta = (sigma, (delta, T)).
-tagOf, metaOf, payload, sigma, dT, delta, bigT :: E -> E
-tagOf sv   = Fs sv
-metaOf sv  = Fs (Sn sv)
-payload sv = Sn (Sn sv)
-sigma      = Fs . metaOf
-dT         = Sn . metaOf
-delta      = Fs . dT
-bigT       = Sn . dT
+data Mode = Prefix | PrefixNoGroup | Scan | Intrinsics deriving (Eq,Show)
 
--- Contexts: ctx = (base, (t, p)).
-baseOf, clock, peak :: E -> E
-baseOf c = Fs c
-clock c  = Fs (Sn c)
-peak c   = Sn (Sn c)
+plus, lo, hi :: E -> E -> E
+plus = ap2 addT
+lo a b = IfZ (ap2 ltT a b) b a
+hi a b = IfZ (ap2 ltT a b) a b
 
-addE, ltE :: E -> E -> E
-addE = ap2 addT
-ltE  = ap2 ltT
+-- Piecewise metadata. Value plus a bound on every contained right spine,
+-- its digit threshold, fresh caps F,H,U,B, and optional child descriptions.
+val, width, magnitude, dt, costDigits, caps, fcap, hcap, unionCap, backbone, kids :: E -> E
+val = Fs
+width = Fs . Sn
+magnitude = Fs . width
+dt = Sn . width
+costDigits = Fs . dt
+caps = Fs . Sn . Sn
+fcap = Fs . Fs . caps
+hcap = Sn . Fs . caps
+unionCap = Fs . Sn . caps
+backbone = Sn . Sn . caps
+kids = Sn . Sn . Sn
 
-maxE :: E -> E -> G E
-maxE a b = ifz (ltE a b) (pure a) (pure b)
+node :: E -> E -> E -> E -> E -> E -> E -> E
+node v w f h u b children = v :& (w :& (((f :& h) :& (u :& b)) :& children))
 
-max1 :: E -> G E
-max1 d = ifz d (pure oneE) (pure d)
+empty :: E
+empty = node Z (Z :& (Z :& oneE)) Z Z Z Z Z
 
-zeroSv :: E
-zeroSv = Z :& ((Z :& (Z :& oneE)) :& Z)
+-- (digits, threshold), with m < threshold = 2^digits.
+bump :: E -> E -> E
+bump m d = IfZ (ap2 ltT m (Sn d))
+  (sucE (Fs d) :& plus (Sn d) (Sn d)) d
 
--- B.2: fst and snd of a sized value.
-svProj :: (E -> E) -> E -> G E
-svProj proj sv =
-  share =<< ifz (tagOf sv)
-    (pure (Z :& ((Sn (sigma sv) :& dT sv) :& proj (payload sv))))
-    (pure (proj (payload sv)))
+initialWidth :: Term
+initialWidth = lam $ \m -> do
+  let d = V "d"
+  pure (m :& Loop m (Z :& oneE) ("d",IfZ (ap2 ltT m (Sn d))
+          (oneE :& bump m d) (Z :& d)))
 
-svFst, svSnd :: E -> G E
-svFst = svProj Fs
-svSnd = svProj Sn
+pairWidth :: Term
+pairWidth = lam $ \x -> do
+  let a = Fs x; b = Sn x
+  m <- share (hi (magnitude a) (sucE (magnitude b)))
+  d <- share (IfZ (ap2 ltT (Sn (dt a)) (Sn (dt b))) (dt a) (dt b))
+  pure (m :& bump m d)
 
--- B.2: pair(a, b).
-pairSv :: E -> E -> G E
-pairSv a b = do
-  s   <- share (sucE (addE (sigma a) (sigma b)))
-  dt  <- share =<< ifz (ltE (bigT a) (bigT b)) (pure (dT a)) (pure (dT b))
-  dt' <- share =<< ifz (ltE s (Sn dt))
-                       (pure (sucE (Fs dt) :& addE (Sn dt) (Sn dt)))
-                       (pure dt)
-  share (oneE :& ((s :& dt') :& (a :& b)))
+-- Exact control experiment. Count zeros until the first nonzero head.
+-- No representation access, but expensive on a long numeral.
+scanDigits :: Term
+scanDigits = lam $ \v -> do
+  let s = V "s"
+      w = Sn s
+      m = sucE (Fs w)
+      step = IfZ (Fs (Fs s)) (oneE :& (Sn (Fs s) :& (m :& bump m (Sn w)))) Z
+  pure (Fs (Sn (Sn (Loop v (v :& (Z :& (Z :& oneE))) ("s",step)))))
 
--- B.2: a value that is zero exactly when the sized value's value is zero.
-nonzero :: E -> G E
-nonzero sv = ifz (tagOf sv) (pure (payload sv)) (pure oneE)
+-- Zero denotes no positive numeral. Prefix recognizes 1 and 2, ruling out a
+-- nonzero first or second head. For longer candidates use the width bound.
+price :: Mode -> E -> E -> E
+price Scan v _ = Ap scanDigits v
+price _ v d = IfZ v Z (IfZ (Fs v)
+  (IfZ (Sn v) oneE (IfZ (Fs (Sn v)) (IfZ (Sn (Sn v)) (sucE oneE) d) Z)) Z)
 
-spine2 :: E -> G E
-spine2 sv =
-  ifz (tagOf sv)
-    (ifz (Fs (payload sv)) (pure (Sn (payload sv))) (pure Z))
-    (do l <- nonzero (Fs (payload sv))
-        ifz l (nonzero (Sn (payload sv))) (pure Z))
+-- (description, allocation). In the ambiguous case cover both possible
+-- representations. A compressed list has zero element union.
+make :: Mode -> Term
+make mode = lam $ \x -> do
+  let a = Fs (Sn x); b = Sn (Sn x)
+  w <- share (Ap pairWidth (a :& b))
+  v <- share (val a :& val b)
+  k <- share (price mode v (Fs (Sn w)))
+  ordinary <- share (sucE (lo (Fs x) (plus (fcap a) (fcap b))))
+  let eitherRep normal = case mode of
+        Scan -> IfZ k normal k
+        _ -> hi normal k
+  f <- share (eitherRep ordinary)
+  u <- share (lo (Sn f) (plus (fcap a) (unionCap b)))
+  h <- share (lo u (hi (fcap a) (hcap b)))
+  b' <- share (lo f (eitherRep (sucE (backbone b))))
+  pure (node v w f h u b' (a :& b) :& hi oneE k)
 
-created :: E -> E -> G E
-created sv r = do
-  sp <- spine2 sv
-  share =<< ifz sp (pure Z) (max1 (delta r))
+firstD :: Term
+firstD = lam $ \x -> do
+  let v = Fs (val x); n = hcap x
+  pure (IfZ v empty (IfZ (kids x) (node v (width x) n n n n Z) (Fs (kids x))))
 
-cell :: E -> E -> G E
-cell a m = do
-  nz <- nonzero a
-  ifz nz (max1 (Fs (Sn m))) (pure oneE)
+-- Taking a numeral tail may create a fresh cell even when the original
+-- right child was inherited. Restore the logical child, then cover that
+-- possible new root in both F and B. The numeral has no nonzero heads.
+splitD :: Mode -> Term
+splitD mode = lam $ \x -> do
+  v <- share (Sn (val x))
+  ifz v (pure (empty :& Z)) $ do
+    let b = Sn (backbone x)
+    f <- share (lo (Sn (fcap x)) (plus b (unionCap x)))
+    u <- share (lo (Sn f) (unionCap x))
+    r <- share (IfZ (kids x) (node v (width x) f (lo u (hcap x)) u b Z) (Sn (kids x)))
+    k <- share (IfZ (Fs (val x)) (price mode v (costDigits r)) Z)
+    let update = node v (width r) (hi k (fcap r)) (hcap r) (unionCap r)
+                      (hi k (backbone r)) (kids r)
+    pure (IfZ k r update :& k)
 
-mkCtx :: E -> E -> E -> E
-mkCtx b t p = b :& (t :& p)
+trimD :: D.Mask -> Term
+trimD mask = lam $ \x -> do
+  let children = case mask of
+        D.Leaf -> Z
+        D.Fork a b -> IfZ (kids x) Z
+          (Ap (trimD a) (Fs (kids x)) :& Ap (trimD b) (Sn (kids x)))
+  pure (val x :& (width x :& (caps x :& children)))
 
--- | Charge k to the clock; if k > 0, raise the peak to base + extra.
-charge :: E -> E -> E -> G E
-charge ctx k extra = do
-  p' <- ifz k (pure (peak ctx)) (maxE (peak ctx) (addE (baseOf ctx) extra))
-  share (mkCtx (baseOf ctx) (addE (clock ctx) k) p')
-
-tick1 :: E -> E
-tick1 ctx = mkCtx (baseOf ctx) (sucE (clock ctx)) (peak ctx)
-
--- | C(term): maps (sv, ctx) to (sv', ctx'). Appendix B.3.
-translate :: Term -> Term
-translate = go' . canon
+-- Compile a static provenance plan. Splits here are queries on the
+-- predictor, and do not charge the predicted program.
+groupCap :: Mode -> D.Plan -> Term
+groupCap mode (D.Plan arity pinned) = lam (goField 1)
   where
-    go' t = case t of
-      Id       -> Id
-      Comp f g -> go' f >>> go' g
-      Zero -> lam $ \x -> pure (zeroSv :& tick1 (Sn x))
-      Fst  -> lam $ \x -> do
-        r <- svFst (Fs x)
-        pure (r :& tick1 (Sn x))
-      Snd  -> lam $ \x -> do
-        let sv = Fs x; ctx = Sn x
-        r <- svSnd sv
-        k <- created sv r
-        k1 <- max1 k
-        p' <- ifz k (pure (peak ctx)) (maxE (peak ctx) (addE (baseOf ctx) (sigma r)))
-        pure (r :& mkCtx (baseOf ctx) (addE (clock ctx) k1) p')
-      Pair f g -> lam $ \x -> do
-        let sv = Fs x; ctx = Sn x; base = baseOf ctx
-        ra <- share (Ap (go' f) (sv :& (addE base (sigma sv) :& Sn ctx)))
-        let a = Fs ra
-        rb <- share (Ap (go' g) (sv :& (addE base (sigma a) :& Sn (Sn ra))))
-        let b = Fs rb; ctx2 = Sn rb
-        r <- pairSv a b
-        c <- cell a (metaOf r)
-        p' <- maxE (peak ctx2) (addE base (sigma r))
-        pure (r :& mkCtx base (addE (clock ctx2) c) p')
-      Iter z h -> lam $ \x -> do
-        let sv = Fs x
-        n0 <- svFst sv
-        pure (Loop (sucE (sigma n0)) x ("s", V "s") ("n", "st", runG (body (V "st"))))
-        where
-          cz = go' z
-          ch = go' h
-          body st = do
-            let cur = Fs st
-            n <- svFst cur
-            ctx <- share (tick1 (Sn st))
-            nz <- nonzero n
-            ifz nz
-              (do s <- svSnd cur
-                  k <- created cur s
-                  ctx' <- charge ctx k (sigma s)
-                  pure (Z :& Ap cz (s :& ctx')))
-              (do let base = baseOf ctx
-                  rr <- share (Ap ch (cur :& (addE base (sigma n) :& Sn ctx)))
-                  let r = Fs rr
-                  ctx1 <- share (base :& Sn (Sn rr))
-                  c <- svFst r
-                  s' <- svSnd r
-                  k <- created r s'
-                  ctx2 <- charge ctx1 k (sigma s')
-                  cnz <- nonzero c
-                  ifz cnz
-                    (pure (Z :& (s' :& ctx2)))
-                    (do b <- svSnd n
-                        kb <- created n b
-                        kb1 <- max1 kb
-                        p3 <- ifz kb (pure (peak ctx2))
-                                (maxE (peak ctx2) (addE base (addE (sigma b) (sigma s'))))
-                        cur' <- pairSv b s'
-                        cc <- cell b (metaOf cur')
-                        p4 <- maxE p3 (addE base (sigma cur'))
-                        let t4 = addE (addE (clock ctx2) kb1) cc
-                        pure (oneE :& (cur' :& mkCtx base t4 p4))))
+    field i = if Set.member i pinned then fcap else unionCap
+    goField i x
+      | i == arity = pure (field i x)
+      | otherwise = do
+          r <- share (Fs (Ap (splitD mode) x))
+          rest <- goField (i+1) r
+          pure (plus (field i (Ap firstD x)) rest)
 
--- | Least (delta, T) with n < T = 2^delta.
-pow2T :: Term
-pow2T = lam $ \n ->
-  pure $ Loop n (Z :& oneE) ("s", V "s")
-    ("k", "s", IfZ (ltE n (Sn (V "s")))
-                 (oneE :& (sucE (Fs (V "s")) :& addE (Sn (V "s")) (Sn (V "s"))))
-                 (Z :& V "s"))
+-- walk returns (refined description, extra storage outside the group).
+-- Missing tuple detail uses the original cap as a safe extra.
+refineD :: D.Plan -> Term
+refineD (D.Plan arity pinned) = lam $ \arg -> do
+  let limit = Fs arg
+      field i x
+        | Set.member i pinned = pure (x :& Z)
+        | otherwise = do
+            u <- share (lo limit (unionCap x))
+            f <- share (lo (fcap x) (plus u (backbone x)))
+            pure (node (val x) (width x) f (lo u (hcap x)) u (backbone x) (kids x)
+                  :& backbone x)
+      walk i x
+        | i == arity = field i x
+        | otherwise = ifz (kids x) (pure (x :& fcap x)) $ do
+            l <- share =<< field i (Fs (kids x))
+            r <- share =<< walk (i+1) (Sn (kids x))
+            extra <- share (sucE (plus (Sn l) (Sn r)))
+            -- A zero left field allows compression. The ordinary tuple
+            -- formula cannot price a newly allocated numeral, so skip it.
+            let f = lo (fcap x) (plus extra limit)
+                y = node (val x) (width x) f (hcap x) (unionCap x) (backbone x) (Fs l :& Fs r)
+            pure (IfZ (Fs (val x)) (x :& fcap x) (y :& extra))
+  Fs <$> walk 1 (Sn arg)
 
--- | B.4: the cost program for a step term. It takes the boundary value
--- ((|s|, |i|), (s, i)) and returns (time, space) for the reference model.
+-- Run = (result,(time,(peak,allocation))). Peak excludes outer frames.
+report :: E -> E -> E -> E -> E
+report v t p a = v :& (t :& (p :& a))
+
+time, peak, alloc :: E -> E
+time = Fs . Sn
+peak = Fs . Sn . Sn
+alloc = Sn . Sn . Sn
+
+-- A spine consists of ordinary pairs followed by a possibly empty numeral.
+-- The last nonzero head ends the ordinary prefix. Track its position without
+-- inspecting representation tags. Return (length,(pair count,physical work)).
+spineInfo :: Term
+spineInfo = lam $ \v -> do
+  let s = V "spine"
+      next = sucE (Fs (Sn s))
+      cells = IfZ (Fs (Fs s)) (Sn (Sn s)) next
+      step = oneE :& (Sn (Fs s) :& (next :& cells))
+  r <- share (Sn (Loop v (v :& (Z :& Z)) ("spine",step)))
+  let n = Fs r; pairs = Sn r
+  pure (n :& (pairs :& plus pairs (bitCount (ap2 monusT n pairs))))
+
+bitCount :: E -> E
+bitCount = Fs . Sn . Ap initialWidth
+
+-- Mirror primCV. Reading the two arguments is free, even for compressed
+-- input. Dropping exactly the ordinary prefix reuses the terminal numeral.
+intrinsic :: Prim -> Term
+intrinsic p = lam $ \x -> do
+  result <- share (Ap (primTerm p) (val x))
+  a <- share (Ap firstD x)
+  let finish w f k work = do
+        size <- share k
+        live <- share (IfZ result Z (plus f size))
+        let desc = node result w live live live live Z
+        pure (report desc (sucE (plus work size)) (hi (fcap x) live) size)
+      numeral work = do
+        w <- share (Ap initialWidth result)
+        finish w Z (Fs (Sn w)) work
+  b <- share (Ap spineInfo (Sn (val x)))
+  let lb = Fs b; wb = Sn (Sn b)
+  info <- share (Ap spineInfo (val a))
+  let la = Fs info; pairs = Fs (Sn info); wa = Sn (Sn info)
+      productWork = ap2 mulT (hi oneE wa) wb
+      -- For a positive drop past the prefix, the remaining numeral is new.
+      tailSize k = IfZ (ap2 ltT pairs k) Z (bitCount (ap2 monusT la k))
+      dropped k extra work = do
+        let retained = IfZ (ap2 ltT pairs k) (fcap a) Z
+        finish (width x) retained (plus extra (tailSize k)) (plus work (lo pairs k))
+  case p of
+    PAdd -> ifz lb (pure (report a oneE (fcap x) Z)) $
+      ifz pairs (numeral wb) $ do
+        w <- share (Ap initialWidth (plus (magnitude a) lb))
+        finish w (fcap a) lb wb
+    PMonus -> dropped lb Z wb
+    PMul -> numeral productWork
+    PLt -> numeral (lo wa wb)
+    PEq -> numeral (lo wa wb)
+    PDivmod -> ifz (Fs result)
+      (do -- A zero quotient returns (0,a), possibly a compressed numeral.
+          w <- share (Ap initialWidth (sucE (magnitude a)))
+          finish w (IfZ pairs Z (fcap a)) (IfZ pairs (bitCount (sucE la)) oneE) (lo wa wb))
+      (do let q = Fs result
+          k <- share (ap2 mulT q lb)
+          -- The nonzero quotient forces an ordinary outer pair. The
+          -- remainder spine is strictly shorter than the dividend.
+          dropped k (sucE (bitCount q)) productWork)
+
+translate :: GroupPolicy -> Mode -> Term -> Term
+translate policy mode = if mode == Intrinsics then tr . canon else tr
+  where
+    -- Same canonical chain and longest prefix selection as Core.Library.compile.
+    tr t | mode == Intrinsics, ts <- chain t, Just (p,n) <- matchPrim ts =
+      case drop n ts of
+        [] -> intrinsic p
+        rest -> sequenceD (intrinsic p) (tr (comps rest))
+    tr Id = lam $ \x -> pure (report x Z (fcap x) Z)
+    tr Zero = lam $ \x -> pure (report empty oneE (fcap x) Z)
+    tr Fst = lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z)
+    tr Snd = lam $ \x -> do
+      r <- share (Ap (splitD mode) x)
+      pure (report (Fs r) (hi oneE (Sn r)) (hi (fcap x) (fcap (Fs r))) (Sn r))
+    tr (Comp f g) = sequenceD (tr f) (tr g)
+    tr (Pair f g) = lam $ \x -> do
+      a <- share (Ap (tr f) x)
+      b <- share (Ap (tr g) x)
+      tot <- share (plus (alloc a) (alloc b))
+      available <- share (plus (fcap x) tot)
+      z <- share (Ap (make mode) (available :& (Fs a :& Fs b)))
+      p <- share (plus (fcap x) (lo (peak a) (alloc a)))
+      q <- share (lo available (plus (fcap (Fs a)) (peak b)))
+      pure (report (Fs z) (plus (plus (time a) (time b)) (Sn z))
+                   (hi (hi p q) (fcap (Fs z))) (plus tot (Sn z)))
+    tr (Repeat h) = lam $ \x -> do
+      let plan = D.inferWith policy (compile (mode == Intrinsics) h)
+          mask = D.loopMask h
+          limit = case plan of
+            Nothing -> Z
+            Just p -> Ap (groupCap mode p) (Fs (Ap (splitD mode) x))
+          -- One extra fuel node accounts for the final test.
+          step = lam $ \arg -> do
+            let prev = Fs arg; cur = Fs prev
+            n <- share (Ap firstD cur)
+            s <- share (Ap (splitD mode) cur)
+            t <- share (plus (sucE (time prev)) (Sn s))
+            a <- share (plus (alloc prev) (Sn s))
+            p <- share (hi (peak prev) (plus (fcap n) (fcap (Fs s))))
+            ifz (val n) (pure (Z :& report (Fs s) t p a)) $ do
+              body <- share (Ap (tr h) (Fs s))
+              next <- share (Ap (splitD mode) (Fs body))
+              u <- share (case plan of
+                Nothing -> Fs next
+                Just proof -> Ap (refineD proof) (Sn arg :& Fs next))
+              t' <- share (plus t (plus (time body) (Sn next)))
+              a' <- share (plus a (plus (alloc body) (Sn next)))
+              p' <- share (hi p (plus (fcap n) (hi (peak body) (fcap u))))
+              ifz (Fs (val (Fs body))) (pure (Z :& report u t' p' a')) $ do
+                b <- share (Ap (splitD mode) n)
+                available <- share (plus (fcap cur) (plus (Sn s) (plus (alloc body) (plus (Sn next) (Sn b)))))
+                z <- share (Ap (make mode) (available :& (Fs b :& u)))
+                t'' <- share (plus t' (plus (hi oneE (Sn b)) (Sn z)))
+                a'' <- share (plus a' (plus (Sn b) (Sn z)))
+                p'' <- share (hi p' (hi (plus (fcap (Fs b)) (fcap u)) (fcap (Fs z))))
+                pure (oneE :& report (Ap (trimD mask) (Fs z)) t'' p'' a'')
+      c <- share limit
+      pure (Loop (sucE (Fs (val x))) (report x Z (fcap x) Z)
+                 ("prev",Ap step (V "prev" :& c)))
+
+    sequenceD f g = lam $ \x -> do
+      a <- share (Ap f x)
+      b <- share (Ap g (Fs a))
+      pure (report (Fs b) (plus (time a) (time b)) (hi (peak a) (peak b))
+                   (plus (alloc a) (alloc b)))
+
+-- | Compressed storage with sharing unfolded (8.9). Input is (fuel,value).
+-- Each transition counts one nonempty physical occurrence. L logical nodes
+-- suffice, even when every occurrence is a separate cell.
+initialSpace :: Term
+initialSpace = lam $ \x -> do
+  let start = Z :& ((Sn x :& Z) :& Z)
+  pure (Fs (Loop (Fs x) start ("s",Ap visit (V "s"))))
+  where
+    -- An entry (v,p) records a known ordinary prefix of p pairs. Once
+    -- exhausted, examine the suffix afresh. Skip zero children entirely.
+    visit = lam $ \s -> do
+      let total = Fs s; stack = Sn s
+          v = Fs (Fs stack); p = Sn (Fs stack); rest = Sn stack
+          push a n todo = IfZ a todo ((a :& n) :& todo)
+          finish r todo = do
+            q <- share todo
+            pure (q :& (r :& q))
+          pair n = finish (sucE total) (push (Fs v) Z (push (Sn v) n rest))
+      -- A nonzero head proves an ordinary pair. On a zero head, scan
+      -- once for the last nonzero head, then carry the remaining prefix.
+      ifz p
+        (ifz (Fs v)
+          (do info <- share (Ap spineInfo v)
+              let count = Fs (Sn info)
+              ifz count (finish (plus total (Sn (Sn info))) rest) (pair (Sn count)))
+          (pair Z))
+        (pair (Sn p))
+
+-- The annotated boundary is inherited, including its size numerals.
+wrapper :: Mode -> Term -> Term
+wrapper mode = wrapperWith policy mode
+  where
+    policy = case mode of
+      PrefixNoGroup -> Off
+      Intrinsics -> Recurrent
+      _ -> Transfer
+
+-- | Diagnostic variant for comparing group policies on the same model.
+wrapperWith :: GroupPolicy -> Mode -> Term -> Term
+wrapperWith policy mode t = lam $ \x -> do
+  -- Node count of the entire boundary bounds all its spines.
+  n <- share (plus (Fs (Fs x)) (Sn (Fs x)))
+  logical <- share (sucE (sucE (sucE (plus n n))))
+  w <- share (Ap initialWidth logical)
+  initial <- share (Ap initialSpace (logical :& x))
+  r <- share (Ap (translate policy mode t) (node x w Z Z Z Z Z))
+  pure (val (Fs r) :& ((time r :& plus initial (lo (peak r) (alloc r))) :& (peak r :& alloc r)))
+
+costTerm :: Mode -> Term -> Term
+costTerm mode t = wrapper mode t >>> Snd >>> Fst
+
+-- | Given ((|s|,|i|),(s,i)), report (time,space) for the reference model.
 costProgram :: Term -> Term
-costProgram step = lam $ \x -> do
-  let ns = Fs (Fs x); ni = Sn (Fs x); s = Fs (Sn x); i = Sn (Sn x)
-  dts <- share (Ap pow2T ns)
-  dti <- share (Ap pow2T ni)
-  let leaf v n dt = Z :& ((n :& dt) :& v)
-  a <- pairSv (leaf ns ns dts) (leaf ni ni dti)
-  b <- pairSv (leaf s ns dts) (leaf i ni dti)
-  top <- pairSv a b
-  res <- share (Ap (translate step) (top :& (Z :& (Z :& sigma top))))
-  pure (Sn (Sn res))
-
--- | A tag 0 sized value for an arbitrary input (used to test C on terms
--- that are not steps).
-sizedLeaf :: Val -> Val
-sizedLeaf v =
-  let n = nodeCount v
-      d = digits n
-  in pairV zeroV (pairV (pairV (natV n) (pairV (natV d) (natV (2 ^ d)))) v)
-
--- | The starting context for an input of the given node count.
-initialCtx :: Natural -> Val
-initialCtx n = pairV zeroV (pairV zeroV (natV n))
+costProgram = costTerm Prefix

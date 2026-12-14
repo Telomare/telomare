@@ -1,0 +1,6 @@
+case,status,input_bytes,parser_peak,unique_pairs,output_bytes
+deep,ok,80001,20002,20000,100001
+compressed,ok,40002,20001,0,5
+shared,ok,6,3,16,262142
+shared-over,OutputLimit,,,,0
+shared-1000,OutputLimit,,,,0

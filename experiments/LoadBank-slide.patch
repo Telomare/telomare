@@ -1,0 +1,56 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -336,11 +336,7 @@
+ loadBank :: Arena s -> Bank -> V -> VM s ()
+ loadBank a r v
+   | v < pairTag = W.load w r 1 (\x -> pure (x,0)) v
+-  | otherwise = do
+-      let count !n 0 = pure n
+-          count !n p = right a p >>= count (n+1)
+-      n <- count 0 v
+-      W.load w r n (\p -> (,) <$> left a p <*> right a p) v
++  | otherwise = W.loadChain w r (\p -> (,) <$> left a p <*> right a p) v
+   where w = work a
+ 
+ saveBank :: Arena s -> Context -> Bank -> VM s V
+--- a/arena/Backend/Arena/Workspace.hs
++++ b/arena/Backend/Arena/Workspace.hs
+@@ -1,7 +1,7 @@
+ -- Fixed scratch for one arithmetic operation. Digits are little-endian
+ -- base 2^32. A digit product, an accumulated digit and a carry fit Word64.
+ module Backend.Arena.Workspace
+-  ( Failure(..), VM, Work, Bank(..), new, load, save, tiny, compareN
++  ( Failure(..), VM, Work, Bank(..), new, load, loadChain, save, tiny, compareN
+   , add, subtractN, multiply, divide, increment, decrement, predecessor, checkChain
+   , appendDecimal, popDecimal, decimalBound
+   ) where
+@@ -66,6 +66,29 @@
+         store w r (2*i-1) (shiftR x 32)
+         go (i-1) t
+   go n start
++
++{-# INLINE loadChain #-}
++loadChain :: Work s -> Bank -> (Word64 -> VM s (Word64,Word64)) -> Word64 -> VM s ()
++-- Fill from the top of the bank, then move the occupied digits down.
++-- Copy low to high because source and destination can overlap.
++loadChain w@(Work width _ _) r next = gather end
++  where
++    end = if r == C then 2*width else width
++    gather !i 0
++      | i == 0 = trim w r end
++      | otherwise = slide i 0
++    gather !i p
++      | i < 2 = throwE ScratchExhausted
++      | otherwise = do
++          (x,t) <- next p
++          store w r (i-2) x
++          store w r (i-1) (shiftR x 32)
++          gather (i-2) t
++    slide !i !j
++      | i == end = trim w r j
++      | otherwise = do
++          digit w r i >>= store w r j
++          slide (i+1) (j+1)
+ 
+ {-# INLINE tiny #-}
+ tiny :: Work s -> Bank -> VM s (Maybe Word64)

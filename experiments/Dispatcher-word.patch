@@ -1,0 +1,79 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -255,6 +255,7 @@
+ protect _ Staging = Staging
+ protect v (At pc depth roots) = At pc depth (v:roots)
+ 
++{-# INLINE allocate #-}
+ allocate :: Arena s -> Context -> V -> V -> V -> VM s V
+ allocate a ctx tag x y = do
+   before <- lift (readSTRef (free a))
+@@ -265,7 +266,10 @@
+       lift (collect a pc depth (if tag == pairTag then x:y:roots else y:roots))
+   i <- lift (readSTRef (free a))
+   when (i == 0) (throwE Exhausted)
+-  lift $ do
++  lift (installCell a i tag x y)
++
++installCell :: Arena s -> Int -> V -> V -> V -> ST s V
++installCell a i tag x y = do
+     link <- readArray (second a) i
+     writeSTRef (free a) (fromIntegral link)
+     forM_ (extent a) $ \end -> modifySTRef' end (max i)
+@@ -298,6 +302,8 @@
+       next <- right a ptr
+       go (shiftL acc 64 + fromIntegral w) next
+ 
++{-# INLINE left #-}
++{-# INLINE right #-}
+ left,right :: Arena s -> V -> VM s V
+ left a = lift . readArray (first a) . address
+ right a = lift . readArray (second a) . address
+@@ -316,10 +322,12 @@
+ saveBank :: Arena s -> Context -> Bank -> VM s V
+ saveBank a ctx r = W.save (work a) r (allocate a ctx limbTag)
+ 
++{-# INLINE word #-}
+ word :: Arena s -> Context -> Word64 -> VM s V
+ word a ctx n | n < pairTag = pure n
+              | otherwise = allocate a ctx limbTag n 0
+ 
++{-# INLINE cons #-}
+ cons :: Arena s -> Context -> V -> V -> VM s V
+ cons a ctx 0 y
+   | y < pairTag = word a ctx (y+1)
+@@ -329,6 +337,7 @@
+       saveBank a ctx A
+ cons a ctx x y = allocate a ctx pairTag x y
+ 
++{-# INLINE tailV #-}
+ tailV :: Arena s -> Context -> V -> VM s V
+ tailV a ctx v
+   | ordinary v = right a v
+@@ -491,7 +500,7 @@
+     get = lift . readArray (frame a)
+     put i = lift . writeArray (frame a) i
+     save d v = lift (writeArray (fuels a) d v)
+-    drive 0 _ = throwE InstructionLimit
++    drive 0 !_ = throwE InstructionLimit
+     drive !remaining !pc = step (drive (if remaining < 0 then remaining else remaining-1)) pc
+     {-# INLINE step #-}
+     step go !pc = case tape Arr.! pc of
+@@ -523,11 +532,12 @@
+           fuel <- lift (readArray (fuels a) d)
+           -- Until decrement finishes both the current fuel and next state
+           -- must survive any collections. Stale deeper slots are ignored.
+-          fuel' <- tailV a (At site (d+1) [next]) fuel
+-          if fuel' == 0 then leave else do
+-            save d fuel'
+-            put arg next
+-            go target
++          let resume !fuel' = if fuel' == 0 then leave else do
++                save d fuel'
++                put arg next
++                go target
++          if fuel < pairTag then resume (fuel-1)
++            else tailV a (At site (d+1) [next]) fuel >>= resume
+ 
+ run :: Arena s -> [V] -> Block b -> VM s b
+ run a drivers (Block ops out) = mapM_ step ops >> pure out

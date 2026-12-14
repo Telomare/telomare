@@ -1,0 +1,303 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -114,13 +114,30 @@
+                      sweepSlots :: !Int, rootTests :: !Int, mapBytes :: !Int } deriving Show
+ data Probe s = Probe (ST s Word64) (Pause -> ST s ())
+ 
++-- Allocation changes several counters together. Keep them unboxed and
++-- construct a Stats snapshot only when a caller asks for it.
++data Meter = NextFree | InUse | Upper | Pairs | Limbs | Peak
++           | Passes | Marks | Sweeps | Pending deriving (Enum,Bounded)
++
++{-# INLINE readMeter #-}
++readMeter :: Arena s -> Meter -> ST s Int
++readMeter a m = readArray (meters a) (fromEnum m)
++
++{-# INLINE setMeter #-}
++setMeter :: Arena s -> Meter -> Int -> ST s ()
++setMeter a m = writeArray (meters a) (fromEnum m)
++
++{-# INLINE adjust #-}
++adjust :: Arena s -> Meter -> (Int -> Int) -> ST s ()
++adjust a m f = readMeter a m >>= setMeter a m . f
++
+ data Arena s = Arena
+   { work :: !(W.Work s), plan :: !Plan, cap :: !Int, mode :: !Mode
+   , first :: !(STUArray s Int V), second :: !(STUArray s Int V)
+   , marks :: !(STUArray s Int Word8), stack :: !(STUArray s Int V)
+   , fuels :: !(STUArray s Int V), deepest :: !(STRef s Int)
+-  , frame :: !(STUArray s Int V), free :: !(STRef s Int), pinned :: !(STRef s (V,V))
+-  , used :: !(STRef s Int), stats :: !(STRef s Stats), extent :: !(Maybe (STRef s Int))
++  , frame :: !(STUArray s Int V), meters :: !(STUArray s Int Int), pinned :: !(STRef s (V,V))
++  , limited :: !Bool
+   , indexed :: !(Maybe (STUArray s Int Int,STUArray s Int V)), probe :: !(Maybe (Probe s)) }
+ 
+ -- 0..2^63-1 are immediate. Tags 10 and 11 address pairs and limbs.
+@@ -140,10 +157,12 @@
+   let range = (1,n)
+   links <- newArray range 0
+   forM_ [1..n-1] $ \i -> writeArray links i (fromIntegral (i+1))
++  counts <- newArray (0,fromEnum (maxBound :: Meter)) 0
++  writeArray counts (fromEnum NextFree) (min 1 n)
+   Arena scratch p n m <$> newArray range 0 <*> pure links <*> newArray range 0
+     <*> newArray range 0 <*> newArray (0,depth-1) 0 <*> newSTRef 0
+     <*> newArray (0,slots (layout p)-1) 0
+-    <*> newSTRef (min 1 n) <*> newSTRef (0,0) <*> newSTRef 0 <*> newSTRef (Stats 0 0 0 0 0 0 0) <*> pure Nothing <*> pure Nothing <*> pure Nothing
++    <*> pure counts <*> newSTRef (0,0) <*> pure False <*> pure Nothing <*> pure Nothing
+ 
+ -- A cell is enqueued only once. The worklist fits in cap entries even
+ -- when many parents share a child. No object moves during collection.
+@@ -196,11 +215,11 @@
+   depth <- readSTRef maximumTop
+   upper <- activeRange a
+   let recycle i = do
+-        link <- readSTRef (free a)
++        link <- readMeter a NextFree
+         writeArray (second a) i (fromIntegral link)
+-        writeSTRef (free a) i
+-  case (indexed a,extent a) of
+-    (Just (addresses,_),Nothing) -> do
++        setMeter a NextFree i
++  case (indexed a,limited a) of
++    (Just (addresses,_),False) -> do
+       -- Compact only the index. Live cell addresses never change.
+       let sweep !i !j
+             | i > upper = when (j /= live) (error "arena index out of sync")
+@@ -213,17 +232,17 @@
+                   sweep (i+1) (j+1)
+                 else recycle slot >> sweep (i+1) j
+       sweep 1 0
+-    (Nothing,Nothing) -> do
+-      writeSTRef (free a) 0
++    (Nothing,False) -> do
++      setMeter a NextFree 0
+       forM_ [1..upper] $ \i -> do
+         keep <- readArray (marks a) i
+         if keep == 1 then writeArray (marks a) i 0 else recycle i
+-    (_,Just end) -> do
++    (_,True) -> do
+       -- All slots above upper are already linked in increasing order.
+       -- Prepend holes from high to low, preserving that suffix even
+       -- when the highest surviving address drops after a large step.
+-      writeSTRef (free a) (if upper == cap a then 0 else upper+1)
+-      let sweep 0 !hi = writeSTRef end hi
++      setMeter a NextFree (if upper == cap a then 0 else upper+1)
++      let sweep 0 !hi = setMeter a Upper hi
+           sweep i !hi = do
+             keep <- readArray (marks a) i
+             if keep == 1 then do
+@@ -231,9 +250,11 @@
+               sweep (i-1) (max hi i)
+             else recycle i >> sweep (i-1) hi
+       sweep upper 0
+-  writeSTRef (used a) live
+-  modifySTRef' (stats a) $ \s -> s { collections=collections s+1,marked=marked s+live,
+-                                    swept=swept s+upper,maxPending=max depth (maxPending s) }
++  setMeter a InUse live
++  adjust a Passes (+1)
++  adjust a Marks (+live)
++  adjust a Sweeps (+upper)
++  adjust a Pending (max depth)
+   forM_ (probe a) $ \(Probe clock record) -> do
+     finish <- clock
+     let bytes = if site < 0 then 0 else width
+@@ -245,7 +266,7 @@
+ instrument clock record a = a {probe=Just (Probe clock record)}
+ 
+ occupancy :: Arena s -> ST s Int
+-occupancy = readSTRef . used
++occupancy a = readMeter a InUse
+ 
+ -- Loading never triggers tracing. The parser explicitly recycles replaced limbs.
+ data Context = Loading | Staging | At !Int !Int [V]
+@@ -255,28 +276,32 @@
+ protect _ Staging = Staging
+ protect v (At pc depth roots) = At pc depth (v:roots)
+ 
++{-# INLINE allocate #-}
+ allocate :: Arena s -> Context -> V -> V -> V -> VM s V
+ allocate a ctx tag x y = do
+-  before <- lift (readSTRef (free a))
++  before <- lift (readMeter a NextFree)
+   case ctx of
+     Staging -> pure ()
+     Loading -> when (before == 0) (throwE InputTooLarge)
+     At pc depth roots -> when (before == 0 || mode a == EveryAllocation) $
+       lift (collect a pc depth (if tag == pairTag then x:y:roots else y:roots))
+-  i <- lift (readSTRef (free a))
++  i <- lift (readMeter a NextFree)
+   when (i == 0) (throwE Exhausted)
+-  lift $ do
++  lift (installCell a i tag x y)
++  pure (tag .|. fromIntegral i)
++
++installCell :: Arena s -> Int -> V -> V -> V -> ST s ()
++installCell a i tag x y = do
+     link <- readArray (second a) i
+-    writeSTRef (free a) (fromIntegral link)
+-    forM_ (extent a) $ \end -> modifySTRef' end (max i)
++    setMeter a NextFree (fromIntegral link)
++    when (limited a) (adjust a Upper (max i))
+     writeArray (first a) i x
+     writeArray (second a) i y
+-    k <- readSTRef (used a)
+-    writeSTRef (used a) (k+1)
++    k <- readMeter a InUse
++    setMeter a InUse (k+1)
+     forM_ (indexed a) $ \(addresses,_) -> writeArray addresses (k+1) i
+-    modifySTRef' (stats a) $ \s -> s { pairCells=pairCells s+fromEnum (tag==pairTag),
+-      limbCells=limbCells s+fromEnum (tag==limbTag),highWater=max (k+1) (highWater s) }
+-    pure (tag .|. fromIntegral i)
++    adjust a (if tag == pairTag then Pairs else Limbs) (+1)
++    adjust a Peak (max (k+1))
+ 
+ -- Each limb stores 64 payload bits and a link. Build from the low end.
+ -- Only the boundary adapters use Natural.
+@@ -298,6 +323,8 @@
+       next <- right a ptr
+       go (shiftL acc 64 + fromIntegral w) next
+ 
++{-# INLINE left #-}
++{-# INLINE right #-}
+ left,right :: Arena s -> V -> VM s V
+ left a = lift . readArray (first a) . address
+ right a = lift . readArray (second a) . address
+@@ -316,10 +343,12 @@
+ saveBank :: Arena s -> Context -> Bank -> VM s V
+ saveBank a ctx r = W.save (work a) r (allocate a ctx limbTag)
+ 
++{-# INLINE word #-}
+ word :: Arena s -> Context -> Word64 -> VM s V
+ word a ctx n | n < pairTag = pure n
+              | otherwise = allocate a ctx limbTag n 0
+ 
++{-# INLINE cons #-}
+ cons :: Arena s -> Context -> V -> V -> VM s V
+ cons a ctx 0 y
+   | y < pairTag = word a ctx (y+1)
+@@ -329,6 +358,7 @@
+       saveBank a ctx A
+ cons a ctx x y = allocate a ctx pairTag x y
+ 
++{-# INLINE tailV #-}
+ tailV :: Arena s -> Context -> V -> VM s V
+ tailV a ctx v
+   | ordinary v = right a v
+@@ -491,7 +521,8 @@
+     get = lift . readArray (frame a)
+     put i = lift . writeArray (frame a) i
+     save d v = lift (writeArray (fuels a) d v)
+-    drive 0 _ = throwE InstructionLimit
++    -- Both clauses force the PC so the worker can pass it unboxed.
++    drive 0 !_ = throwE InstructionLimit
+     drive !remaining !pc = step (drive (if remaining < 0 then remaining else remaining-1)) pc
+     {-# INLINE step #-}
+     step go !pc = case tape Arr.! pc of
+@@ -523,11 +554,14 @@
+           fuel <- lift (readArray (fuels a) d)
+           -- Until decrement finishes both the current fuel and next state
+           -- must survive any collections. Stale deeper slots are ignored.
+-          fuel' <- tailV a (At site (d+1) [next]) fuel
+-          if fuel' == 0 then leave else do
+-            save d fuel'
+-            put arg next
+-            go target
++          let resume !fuel' = if fuel' == 0 then leave else do
++                save d fuel'
++                put arg next
++                go target
++          -- Enter and Back save only nonzero fuel. A small numeral cannot
++          -- collect, so only the general path needs the extra root.
++          if fuel < pairTag then resume (fuel-1)
++            else tailV a (At site (d+1) [next]) fuel >>= resume
+ 
+ run :: Arena s -> [V] -> Block b -> VM s b
+ run a drivers (Block ops out) = mapM_ step ops >> pure out
+@@ -598,7 +632,7 @@
+           Nothing -> run a [] (code p)
+           Just (_,tape) -> dispatch a tape
+         lift (readArray (frame a) dst) >>= unload
+-      stats' <- readSTRef (stats a)
++      stats' <- counters a
+       peak <- readSTRef (deepest a)
+       pure ((result,stats'),peak)
+ 
+@@ -617,7 +651,7 @@
+ dispatchWithin limit (Flat _ _ tape) a x = do
+   lift (writeArray (frame a) 0 x)
+   dst <- dispatchWith a tape limit
+-  lift $ (,,) <$> readArray (frame a) dst <*> readSTRef (stats a) <*> readSTRef (deepest a)
++  lift $ (,,) <$> readArray (frame a) dst <*> counters a <*> readSTRef (deepest a)
+ 
+ -- Parser-only ownership transfer. An unshared suffix leaves the parse
+ -- stack exactly once. A leading zero replaces a large numeral, so return
+@@ -631,11 +665,11 @@
+       release ptr = do
+         next <- right a ptr
+         lift $ do
+-          headSlot <- readSTRef (free a)
++          headSlot <- readMeter a NextFree
+           writeArray (second a) (address ptr) (fromIntegral headSlot)
+-          writeSTRef (free a) (address ptr)
++          setMeter a NextFree (address ptr)
+           forM_ (indexed a) $ \(addresses,_) -> do
+-            n <- readSTRef (used a)
++            n <- readMeter a InUse
+             -- Freshly parsed limbs are normally at the end in reverse
+             -- release order. Swap with the last entry if necessary.
+             let remove j = do
+@@ -643,7 +677,7 @@
+                   if slot == address ptr then readArray addresses n >>= writeArray addresses j
+                     else remove (j-1)
+             remove n
+-          modifySTRef' (used a) (subtract 1)
++          adjust a InUse (subtract 1)
+         release next
+   release suffix
+   saveBank a Loading A
+@@ -659,16 +693,19 @@
+ reclaim :: Arena s -> [V] -> ST s Int
+ reclaim a roots = do
+   collect a (-1) 0 roots
+-  readSTRef (used a)
++  readMeter a InUse
+ 
+ beginStep :: Arena s -> ST s ()
+ beginStep a = do
+-  n <- readSTRef (used a)
+-  writeSTRef (stats a) (Stats 0 0 n 0 0 0 0)
++  n <- readMeter a InUse
++  forM_ [Pairs .. maxBound] $ \m -> setMeter a m 0
++  setMeter a Peak n
+   writeSTRef (deepest a) 0
+ 
+ counters :: Arena s -> ST s Stats
+-counters = readSTRef . stats
++counters a = Stats <$> readMeter a Pairs <*> readMeter a Limbs <*> readMeter a Peak
++                   <*> readMeter a Passes <*> readMeter a Marks <*> readMeter a Sweeps
++                   <*> readMeter a Pending
+ 
+ -- No tracing during staging. The host may have temporary unregistered
+ -- references while constructing a boundary or memoizing its sizes.
+@@ -692,9 +729,7 @@
+ 
+ -- Enable only on a newly initialized arena with its original free list.
+ limitSweeps :: Arena s -> ST s (Arena s)
+-limitSweeps a = do
+-  end <- newSTRef 0
+-  pure a {extent=Just end}
++limitSweeps a = pure a {limited=True}
+ 
+ -- Alternative for sparse heaps. The two scratch tables used for sizes
+ -- and output lengths have disjoint lifetimes and share one allocation.
+@@ -706,8 +741,8 @@
+ 
+ activeRange :: Arena s -> ST s Int
+ activeRange a = case indexed a of
+-  Just _ -> readSTRef (used a)
+-  Nothing -> maybe (pure (cap a)) readSTRef (extent a)
++  Just _ -> readMeter a InUse
++  Nothing -> if limited a then readMeter a Upper else pure (cap a)
+ 
+ memoTable :: Arena s -> ST s (STUArray s Int V)
+ memoTable a = case indexed a of

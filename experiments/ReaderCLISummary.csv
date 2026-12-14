@@ -1,0 +1,15 @@
+program,backend,layout,char_us,chunk_us,memory_us,chunk_saving_pct,chunk_wins
+discard,base,default,421.091,285.191,282.759,32.27,6
+discard,rotate,default,424.415,285.935,289.197,32.63,6
+sum256,base,default,123.945,87.285,88.361,29.58,6
+sum256,rotate,default,121.6,85.89,87.534,29.37,6
+sum1024,base,default,485.483,344.916,351.101,28.95,6
+sum1024,rotate,default,486.671,348.286,352.765,28.44,6
+gcd256,base,default,49.072,46.72,46.856,4.79,6
+gcd256,rotate,default,40.348,37.922,37.94,6.01,6
+gcd1024,base,default,384.399,377.089,376.417,1.9,6
+gcd1024,rotate,default,310.333,300.34,301.068,3.22,6
+counter,base,default,1.178,1.135,1.127,3.66,6
+counter,rotate,default,1.213,1.153,1.165,4.91,6
+utf8,base,default,42.15,34.157,35.437,18.96,6
+utf8,rotate,default,42.281,34.166,34.763,19.19,6

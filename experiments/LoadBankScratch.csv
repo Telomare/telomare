@@ -1,0 +1,6 @@
+variant,refusal,prior_after_failure,retry
+base,Left ScratchExhausted,Right (Just 7),Right (Just 9)
+slide,Left ScratchExhausted,Right (Just 102),Right (Just 9)
+flip,Left ScratchExhausted,Right (Just 102),Right (Just 9)
+strict,Left ScratchExhausted,Right (Just 7),Right (Just 9)
+direct,Left ScratchExhausted,Right (Just 7),Right (Just 9)

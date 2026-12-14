@@ -1,11 +1,11 @@
 -- | From first-order IR to one core term.
 --
--- Each group of mutually recursive instances becomes an @iter@ running a
+-- Each group of mutually recursive instances becomes an @repeat@ running a
 -- small machine: one transition per iteration, with an explicit stack when
 -- some recursive call is not a tail call (spec 3.7b, 11.1). Fuel comes from
 -- the rule that accepted the recursion (11.2, 11.3); where that rule needs
 -- a node count, bounds are threaded alongside the values (11.7).
-module Surface.Lower (lower, checkTermination) where
+module Surface.Lower (lower, checkTermination, checkMeasureDependencies) where
 
 import Control.Monad (forM, unless)
 import Control.Monad.State.Strict
@@ -57,6 +57,20 @@ lower linear prog0 = do
       (term, warns) = codegen groupOf prog1
   pure (simplify term, warns)
 
+-- Fuel must be computable before entering the machine. A measure edge
+-- inside a component would also change the groups used by the prover.
+checkMeasureDependencies :: Program -> Either String ()
+checkMeasureDependencies prog = mapM_ check cycles
+  where
+    insts = progInsts prog
+    cycles = [ IS.fromList ms | CyclicSCC ms <- stronglyConnComp
+                 [ (i, i, IS.toList (instCalls f)) | (i,f) <- IM.toList insts ] ]
+    check group = mapM_ (member group . (insts IM.!)) (IS.toList group)
+    member group f = case instMeasure f of
+      Just b | not (IS.disjoint group (blockCalls b)) ->
+        Left (show (instPos f) ++ ": cyclic dependency in the measure of " ++ instName f)
+      _ -> Right ()
+
 -- | Every recursive group must be accepted by 11.2 or 11.3, including
 -- functions that only contracts mention: induction over a function that
 -- does not terminate would prove anything.
@@ -92,6 +106,8 @@ groupCalls grp (Block ss _) = concatMap stmt ss
     stmt s = case s of
       SLet _ (RCall g _ orgs _) | g `IS.member` grp -> [(g, orgs)]
       SLet _ (RIf _ a b) -> groupCalls grp a ++ groupCalls grp b
+      SOblig _ b -> groupCalls grp b
+      SAssume b -> groupCalls grp b
       _ -> []
 
 classify :: IS.IntSet -> IM.IntMap Inst -> [Int] -> Either String Kind
@@ -399,7 +415,7 @@ atomE (ANat n) = natLit n
 
 powT :: Natural -> Term
 powT b = lam $ \e ->
-  pure (Loop e oneE ("s", V "s") ("k", "s", oneE :& ap2 mulT (V "s") (natE b)))
+  pure (Loop e oneE ("s", oneE :& ap2 mulT (V "s") (natE b)))
 
 codegen :: IM.IntMap Group -> Program -> (Term, [String])
 codegen groupOf prog =
@@ -464,17 +480,16 @@ codegen groupOf prog =
           modify (\s -> s { cgMeasure = IM.insert g t (cgMeasure s) })
           pure t
 
-    -- Fuel for a call from outside the group. The loop can make one more
-    -- transition than the fuel is long, and needs c * N - 1 of them when
+    -- Fuel for a call from outside the group. Include the base case:
+    -- the loop needs c * N transitions when
     -- the group makes at most N calls.
     fuelE :: Group -> Int -> Natural -> Bool -> Natural -> [Atom] -> Maybe Atom -> C E
     fuelE grp g b stackless c as fb = do
       let inst = insts IM.! g
           scale k e | k == 1 = e
                     | otherwise = ap2 mulT e (natLit k)
-          -- c * (a * d + 1) - 1  =  (c * a) * d + (c - 1)
-          linearIn a d | c * a == 1 = d
-                       | otherwise = ap2 addT (scale (c * a) d) (natLit (c - 1))
+          linearIn a d | c * a == 1 = sucE d
+                       | otherwise = ap2 addT (scale (c * a) d) (natLit c)
           expo d = do
             modify (\s -> s { cgWarn = (show (instPos inst) ++ ": warning: the fuel for "
               ++ instName inst ++ " is exponential (" ++ show b ++ " recursive calls that are \
@@ -566,6 +581,5 @@ codegen groupOf prog =
 
       step <- trans (V "%st")
       let step' = optE step
-          h = compileE [("%st", Snd)] step'
-          z = compileE [("%st", Id)] step' >>> Snd
-      pure (Iter z h, b, stackless, perCall)
+          h = compileE [("%st", Id)] step'
+      pure (Repeat h, b, stackless, perCall)

@@ -1,0 +1,17 @@
+case,tokens,engine,ns_per_record,bytes_per_record,delta_pct,faster_rounds
+sum256,32,base,122353.5,,0.0,0
+sum256,32,baseStrict,121602.7,,-0.61,5
+sum256,32,rotate,121742.5,,-0.5,4
+sum256,32,rotateStrict,142917.3,,16.81,0
+sum1024,32,base,476096.7,,0.0,0
+sum1024,32,baseStrict,477088.9,,0.21,4
+sum1024,32,rotate,486694.9,,2.23,1
+sum1024,32,rotateStrict,562086.1,,18.06,0
+gcd256,2,base,49557.9,,0.0,0
+gcd256,2,baseStrict,49387.5,,-0.34,6
+gcd256,2,rotate,40471.6,,-18.33,8
+gcd256,2,rotateStrict,41706.7,,-15.84,8
+gcd1024,2,base,394119.8,,0.0,0
+gcd1024,2,baseStrict,394803.3,,0.17,4
+gcd1024,2,rotate,314420.4,,-20.22,8
+gcd1024,2,rotateStrict,318514.1,,-19.18,8

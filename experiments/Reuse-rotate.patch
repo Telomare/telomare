@@ -1,0 +1,190 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -9,7 +9,7 @@
+   , Pause(..), instrument, occupancy
+   ) where
+ 
+-import Control.Monad (forM_,when)
++import Control.Monad (forM_,when,unless)
+ import Control.Monad.ST
+ import Control.Monad.Trans.Class (lift)
+ import Control.Monad.Trans.Except
+@@ -118,7 +118,7 @@
+ -- Allocation changes several counters together. Keep them unboxed and
+ -- construct a Stats snapshot only when a caller asks for it.
+ data Meter = NextFree | InUse | Upper | Pairs | Limbs | Peak
+-           | Passes | Marks | Sweeps | Pending deriving (Enum,Bounded)
++           | Passes | Marks | Sweeps | Pending | Divisor | Remainder | ReverseBD deriving (Enum,Bounded)
+ 
+ -- newArena allocates exactly [0 .. fromEnum (maxBound :: Meter)].
+ -- Only an enumerated Meter can supply an offset, never an arena address.
+@@ -171,6 +171,7 @@
+ -- when many parents share a child. No object moves during collection.
+ collect :: Arena s -> Int -> Int -> [V] -> ST s ()
+ collect a site active roots = do
++  setMeter a Divisor 0
+   start <- case probe a of
+     Nothing -> pure 0
+     Just (Probe clock _) -> clock
+@@ -464,6 +465,33 @@
+           answer k z
+ 
+ 
++-- A continuing division may reuse B and D. Neither is touched by
++-- projections, constructors or fuel decrements. Keys are weak: any
++-- collection, new dispatch or general primitive invalidates the pair.
++{-# NOINLINE consecutive #-}
++consecutive :: Arena s -> Context -> V -> V -> VM s V
++consecutive a ctx l r = do
++  key <- lift (readMeter a Divisor)
++  other <- lift (readMeter a Remainder)
++  let w = work a
++      hit = key == address l && other == address r
++  lift (setMeter a Divisor 0)
++  rev <- lift (readMeter a ReverseBD)
++  let swapped = hit && rev /= 0
++      (x,y) = if swapped then (D,B) else (B,D)
++  unless hit (loadBank a B l >> loadBank a D r)
++  cmp <- W.compareN w x y
++  if cmp == LT then cons a ctx 0 l else do
++      W.divideInPlace w x y
++      lift (setMeter a ReverseBD (if swapped then 0 else 1))
++      -- Publish the first key before allocating. Collection clears it
++      -- even if the saved divisor's address is recycled during this call.
++      lift (setMeter a Divisor (address r))
++      t <- saveBank a ctx x
++      lift (setMeter a Remainder (if t >= limbTag then address t else 0))
++      q <- saveBank a (protect t ctx) C
++      allocate a ctx pairTag q t
++
+ -- Handle two immediate operands without building a collection context
+ -- on the paths that only write a word into the destination slot.
+ {-# NOINLINE compute #-}
+@@ -472,7 +500,7 @@
+   x <- lift (readArray (frame a) src)
+   let ctx = At site depth []
+       put !v = lift (writeArray (frame a) dst v)
+-      general = primitive a ctx op x >>= put
++      general = lift (setMeter a Divisor 0) >> primitive a ctx op x >>= put
+       small !l !r = case op of
+         PAdd -> word a ctx (l+r) >>= put
+         PMonus -> put (l-min l r)
+@@ -486,7 +514,9 @@
+   if ordinary x then do
+     l <- left a x
+     r <- right a x
+-    if l < pairTag && r < pairTag then small l r else general
++    if l < pairTag && r < pairTag then small l r else case op of
++      PDivmod | l >= limbTag && r >= limbTag -> consecutive a ctx l r >>= put
++      _ -> general
+   else if x < pairTag then small 0 (x-min x 1) else general
+ 
+ {-# INLINE simple #-}
+@@ -673,3 +703,3 @@
+ dispatchWith :: Arena s -> Arr.Array PC Jump -> Maybe Int -> VM s Int
+-dispatchWith a tape limit = drive (maybe (-1) id limit) 0
++dispatchWith a tape limit = lift (setMeter a Divisor 0) >> drive (maybe (-1) id limit) 0
+   where
+--- a/arena/Backend/Arena/Workspace.hs
++++ b/arena/Backend/Arena/Workspace.hs
+@@ -2,7 +2,7 @@
+ -- base 2^32. A digit product, an accumulated digit and a carry fit Word64.
+ module Backend.Arena.Workspace
+   ( Failure(..), VM, Work, Bank(..), new, load, save, tiny, compareN
+-  , add, subtractN, multiply, divide, increment, decrement, predecessor, checkChain
++  , add, subtractN, multiply, divide, divideInPlace, increment, decrement, predecessor, checkChain
+   , appendDecimal, popDecimal, decimalBound
+   ) where
+ 
+@@ -211,63 +211,71 @@
+ -- The caller has checked A >= B > 0. Preserve both operands.
+ -- Produce one base-2^32 quotient digit per iteration.
+ divide :: Work s -> VM s ()
+-divide w = do
+-  n <- size w A
+-  m <- size w B
+-  top <- digit w B (m-1)
++divide w = divideCore w A B D
++
++-- Private numeric operands use B and D in either order. The caller
++-- materializes the remainder and never needs the old dividend again.
++divideInPlace :: Work s -> Bank -> Bank -> VM s ()
++divideInPlace w x y = divideCore w x y x
++
++divideCore :: Work s -> Bank -> Bank -> Bank -> VM s ()
++divideCore w src den dst = do
++  n <- size w src
++  m <- size w den
++  top <- digit w den (m-1)
+   if m == 1 then do
+-    let walk 0 r = store w D 0 r >> trim w D 1 >> trim w C n
++    let walk 0 r = store w dst 0 r >> trim w dst 1 >> trim w C n
+         walk i r = do
+-          a <- digit w A (i-1)
++          a <- digit w src (i-1)
+           let (q,t) = (shiftL r 32 + a) `quotRem` top
+           store w C (i-1) q
+           walk (i-1) t
+     walk n 0
+   else do
+-    second <- digit w B (m-2)
++    second <- digit w den (m-2)
+     -- Normalize only the leading digits for the estimate. This avoids
+     -- growing either bank even when the dividend fills the workspace.
+     let s = countLeadingZeros top - 32
+         leading x y = shiftL x s .|. shiftR y (32-s)
+         divisor = leading top second
+         copy i | i == n = pure ()
+-               | otherwise = digit w A i >>= store w D i >> copy (i+1)
++               | otherwise = digit w src i >>= store w dst i >> copy (i+1)
+         sub j q i carry
+           | i == m = pure carry
+           | otherwise = do
+-              b <- digit w B i
+-              a <- digit w D (j+i)
++              b <- digit w den i
++              a <- digit w dst (j+i)
+               let z = b*q + carry
+                   lo = z .&. 0xffffffff
+-              store w D (j+i) (a-lo)
++              store w dst (j+i) (a-lo)
+               sub j q (i+1) (shiftR z 32 + if a < lo then 1 else 0)
+         addBack j i carry
+           | i == m = pure carry
+           | otherwise = do
+-              b <- digit w B i
+-              a <- digit w D (j+i)
++              b <- digit w den i
++              a <- digit w dst (j+i)
+               let z = a+b+carry
+-              store w D (j+i) z
++              store w dst (j+i) z
+               addBack j (i+1) (shiftR z 32)
+         correct j q 0 = store w C j q
+         correct j q debt = do
+           carry <- addBack j 0 0
+           correct j (q-1) (debt-carry)
+-        walk j | j < 0 = trim w C (n-m+1) >> trim w D m
++        walk j | j < 0 = trim w C (n-m+1) >> trim w dst m
+                | otherwise = do
+                    -- Higher digits have already been consumed. The first
+                    -- window has a virtual zero digit beyond the dividend.
+-                   hi <- at w D n (j+m)
+-                   mid <- digit w D (j+m-1)
+-                   lo <- digit w D (j+m-2)
++                   hi <- at w dst n (j+m)
++                   mid <- digit w dst (j+m-1)
++                   lo <- digit w dst (j+m-2)
+                    let prefix = leading (shiftL hi 32 .|. mid) lo
+                        q = min 0xffffffff (prefix `quot` divisor)
+                    -- The normalized estimate is exact or at most two
+-                   -- too large. Add B back until the high borrow clears.
++                   -- too large. Add den back until the high borrow clears.
+                    borrow <- sub j q 0 0
+                    correct j q (borrow-hi)
+                    walk (j-1)
+-    copy 0
++    when (src /= dst) (copy 0)
+     walk (n-m)
+ 
+ -- Boundary conversion borrows A between loading and dispatch, or after

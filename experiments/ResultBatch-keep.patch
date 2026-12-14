@@ -1,0 +1,99 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -344,7 +344,41 @@
+   where w = work a
+ 
+ saveBank :: Arena s -> Context -> Bank -> VM s V
+-saveBank a ctx r = W.save (work a) r (allocate a ctx limbTag)
++saveBank a ctx r = do
++  let w = work a
++      slow = W.save w r (allocate a ctx limbTag)
++  digits <- W.size w r
++  case indexed a of
++    Nothing | digits > 6 && mode a == OnFull ->
++      batchLimbs a ((digits+1) `div` 2) (W.limb w r digits) slow
++    _ -> slow
++
++-- Caller excludes forced collection and indexed arenas. Read each exact
++-- limb low to high, using the original allocator if the chain may collect.
++{-# INLINE batchLimbs #-}
++batchLimbs :: Arena s -> Int -> (Int -> VM s V) -> VM s V -> VM s V
++batchLimbs a n limb slow = do
++  used <- lift (readMeter a InUse)
++  if n > cap a - used then slow else do
++    free <- lift (readMeter a NextFree)
++    let build !k !slot !hi !acc
++          | k == 0 = do
++              lift $ do
++                setMeter a NextFree slot
++                setMeter a InUse (used+n)
++                when (limited a) (adjust a Upper (max hi))
++                adjust a Limbs (+n)
++                adjust a Peak (max (used+n))
++              pure acc
++          | otherwise = do
++              x <- limb (n-k)
++              link <- lift $ do
++                nextFree <- readArray (second a) slot
++                writeArray (first a) slot x
++                writeArray (second a) slot acc
++                pure (fromIntegral nextFree)
++              build (k-1) link (max slot hi) (limbTag .|. fromIntegral slot)
++    build n free 0 0
+ 
+ {-# INLINE word #-}
+ word :: Arena s -> Context -> Word64 -> VM s V
+@@ -579,26 +613,7 @@
+         count !k p = right a p >>= count (k+1)
+     n <- count 1 rest
+     W.checkChain (work a) n
+-    used <- lift (readMeter a InUse)
+-    if n > cap a - used then slow else do
+-      free <- lift (readMeter a NextFree)
+-      let build !k !slot !hi !acc
+-            | k == 0 = do
+-                lift $ do
+-                  setMeter a NextFree slot
+-                  setMeter a InUse (used+n)
+-                  when (limited a) (adjust a Upper (max hi))
+-                  adjust a Limbs (+n)
+-                  adjust a Peak (max (used+n))
+-                pure acc
+-            | otherwise = do
+-                link <- lift $ do
+-                  nextFree <- readArray (second a) slot
+-                  writeArray (first a) slot maxBound
+-                  writeArray (second a) slot acc
+-                  pure (fromIntegral nextFree)
+-                build (k-1) link (max slot hi) (limbTag .|. fromIntegral slot)
+-      build n free 0 0
++    batchLimbs a n (const (pure maxBound)) slow
+ 
+ dispatchWith :: Arena s -> Arr.Array PC Jump -> Maybe Int -> VM s Int
+ dispatchWith a tape limit = drive (maybe (-1) id limit) 0
+--- a/arena/Backend/Arena/Workspace.hs
++++ b/arena/Backend/Arena/Workspace.hs
+@@ -1,7 +1,7 @@
+ -- Fixed scratch for one arithmetic operation. Digits are little-endian
+ -- base 2^32. A digit product, an accumulated digit and a carry fit Word64.
+ module Backend.Arena.Workspace
+-  ( Failure(..), VM, Work, Bank(..), new, load, save, tiny, compareN
++  ( Failure(..), VM, Work, Bank(..), new, load, save, size, limb, tiny, compareN
+   , add, subtractN, multiply, divide, increment, decrement, predecessor, checkChain
+   , appendDecimal, popDecimal, decimalBound
+   ) where
+@@ -75,6 +75,14 @@
+     lo <- at w r n 0
+     hi <- at w r n 1
+     pure (Just (shiftL hi 32 .|. lo))
++
++-- Read the kth 64-bit limb of an n-digit bank, padding an odd top digit.
++{-# INLINE limb #-}
++limb :: Work s -> Bank -> Int -> Int -> VM s Word64
++limb w r n k = do
++  lo <- digit w r (2*k)
++  hi <- at w r n (2*k+1)
++  pure (shiftL hi 32 .|. lo)
+ 
+ {-# INLINE save #-}
+ save :: Work s -> Bank -> (Word64 -> Word64 -> VM s Word64) -> VM s Word64

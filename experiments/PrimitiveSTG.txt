@@ -1,0 +1,153 @@
+The Glorious Glasgow Haskell Compilation System, version 9.12.4.20261102
+=== base ===
+Compute bx1_sxi4 bx2_sxi5 p_sxi6 bx3_sxi7 bx4_sxi8 ->
+case $wg_sxbo bx3_sxi7 void# of wild5_sxi9 {
+MkSolo# ww3_sxib ->
+let { sat_sxid = W64#! [ww3_sxib]; } in
+let { sat_sxic = At! [bx4_sxi8 bx1_sxi4 []];
+} in
+case
+primitive_rvpE
+=== args ===
+Compute bx1_swXe bx2_swXf p_swXg bx3_swXh bx4_swXi ->
+case $wg_swQy bx3_swXh void# of wild5_swXj {
+MkSolo# ww3_swXl ->
+let { sat_swXm = W64#! [ww3_swXl];
+} in
+case
+$wprimitive_rviw
+=== fast ===
+$wsmall_sxj4 =
+\j [l_sxj5 ww3_sxj6 void_0E]
+case l_sxj5<TagVal[TagEPT]> of l1_sxj8 {
+W64# ipv1_sxj9 ->
+case op_sxih of wild_sxja {
+PAdd ->
+case plusWord64# [ipv1_sxj9 ww3_sxj6] of eta2_sxjb {
+case quotRemWord# [sat_sxl2 sat_sxl3] of ds1_sxl4 {
+(#,#) ipv2_sxl5 ipv3_sxl6 ->
+case wordToWord64# [ipv2_sxl5] of x2_sxl7 {
+__DEFAULT ->
+case wordToWord64# [ipv3_sxl6] of t_sxl8 {
+__DEFAULT ->
+let-no-escape {
+fail_sxl9 =
+\j [void_XF]
+case a_sxid of wild2_sxlb {
+Arena _
+_
+_
+ds4_sxlf
+ds5_sxlg
+Compute bx1_sxzN bx2_sxzO p_sxzP bx3_sxzQ bx4_sxzR ->
+case $wg_sxt7 bx3_sxzQ void# of wild5_sxzS {
+MkSolo# ww3_sxzU ->
+let { sat_sxzV = W64#! [ww3_sxzU];
+} in
+case
+$wcompute_rvHO
+=== slot ===
+general_sxkW =
+\j [void_0E]
+let { sat_sxkZ = W64#! [ipv1_sxkD]; } in
+let { sat_sxkY = At! [ww_sxjm ww1_sxjn []];
+} in
+case
+primitive_rvIV
+$wsmall_sxl7 =
+\j [l3_sxl8 ww13_sxl9 void_0E]
+case l3_sxl8<TagVal[TagEPT]> of l4_sxlb {
+W64# ipv2_sxlc ->
+case op_sxjp of wild15_sxld {
+PAdd ->
+case
+quotRemWord# [sat_sxmf sat_sxmg]
+of
+ds19_sxmh
+{
+(#,#) ipv3_sxmi ipv4_sxmj ->
+case
+wordToWord64# [ipv3_sxmi]
+of
+q_sxmk
+{
+__DEFAULT ->
+case
+wordToWord64# [ipv4_sxmj]
+of
+t_sxml
+Compute bx1_sxxF bx2_sxxG p_sxxH bx3_sxxI bx4_sxxJ ->
+case
+case a_sxpm of a_tyjC {
+__DEFAULT ->
+$wcompute_rvIW
+=== lean ===
+general_sxsh =
+\j [void_0E]
+let { sat_sxsk = W64#! [ipv1_sxs3]; } in
+let { sat_sxsj = At! [ww_sxqZ ww1_sxr0 []];
+} in
+case
+primitive_rvGQ
+$wsmall_sxsu =
+\j [ww4_sxsv ww5_sxsw void_0E]
+case op_sxr2 of wild11_sxsy {
+PAdd ->
+case
+plusWord64# [ww4_sxsv ww5_sxsw]
+of
+quotRemWord# [sat_sxu6
+sat_sxu7]
+of
+ds21_sxu8
+{
+(#,#) ipv4_sxu9
+ipv5_sxua ->
+case
+wordToWord64# [ipv5_sxua]
+of
+sat_sxud
+{
+__DEFAULT ->
+let {
+sat_sxue =
+Compute bx1_sxDS bx2_sxDT p_sxDU bx3_sxDV bx4_sxDW ->
+case
+case a_sxvz of a_tyfL {
+__DEFAULT ->
+$wcompute_rvGS
+=== strict ===
+general_sxs8 =
+\j [void_0E]
+let { sat_sxsb = W64#! [ipv1_sxrU]; } in
+let { sat_sxsa = At! [ww_sxqQ ww1_sxqR []];
+} in
+case
+primitive_rvGH
+$wsmall_sxsl =
+\j [ww4_sxsm ww5_sxsn void_0E]
+case op_sxqT of wild11_sxsp {
+PAdd ->
+case
+plusWord64# [ww4_sxsm ww5_sxsn]
+of
+quotRemWord# [sat_sxtT
+sat_sxtU]
+of
+ds19_sxtV
+{
+(#,#) ipv2_sxtW ipv3_sxtX ->
+case
+readIntArray# [marr#_sxrq
+0#
+void#]
+of
+ds20_sxtY
+{
+MkSolo# ipv5_sxu0 ->
+case
+Compute bx1_sxDm bx2_sxDn p_sxDo bx3_sxDp bx4_sxDq ->
+case
+case a_sxv3 of a_tyff {
+__DEFAULT ->
+$wcompute_rvGJ

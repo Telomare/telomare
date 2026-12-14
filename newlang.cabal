@@ -4,22 +4,51 @@ version:            0.1.0.0
 synopsis:           Compiler for a total, cost-aware language with a point-free core
 build-type:         Simple
 extra-source-files: lib/prelude.nl
+                    test/cases/*.nl
+                    examples/*.nl
 
 common shared
     default-language: GHC2021
     ghc-options:      -Wall -Wno-name-shadowing -Wno-unused-do-bind -Wno-x-partial -O1
     build-depends:    base >=4.14 && <5, containers, mtl, directory, filepath, template-haskell
 
+common arena-internals
+    hs-source-dirs:   arena
+    build-depends:    array, transformers
+    other-modules:    Backend.Arena.Graph
+                      Backend.Arena.Roots
+                      Backend.Arena.Workspace
+                      Backend.Arena.Machine
+                      Backend.Arena.ArithmeticRule
+                      Backend.Arena.Cost
+                      Backend.Arena.Boundary
+                      Backend.Arena.Session
+                      Backend.Arena.Requirements
+                      Backend.Arena.Prediction
+                      Backend.Arena.Planner
+                      Backend.Arena.Planner.PlanBuild
+                      Backend.Arena.Planner.JoinPlan
+                      Backend.Arena.Planner.SurveyDemand
+                      Backend.Arena.Planner.Surveys
+                      Backend.Arena.Planner.BranchPlacement
+                      Backend.Arena.Planner.StatePlacement
+                      Backend.Arena.Planner.CutPlacement
+
 library
-    import:           shared
+    import:           shared, arena-internals
+    other-modules:    Core.Demand
+                      Surface.Linear
     hs-source-dirs:   src
-    exposed-modules:  Core.Term
+    exposed-modules:  Backend.Arena
+                      Backend.Arena.Checked
+                      Core.Term
                       Core.Value
                       Core.Library
                       Core.Eval
                       Core.Cost
                       Core.Build
                       Core.CostProgram
+                      Core.Report
                       Core.Opt
                       Core.Text
                       Surface.Syntax
@@ -37,8 +66,9 @@ library
 executable newlang
     import:           shared
     hs-source-dirs:   app
+    other-modules:    Options, ArenaHost
     main-is:          Main.hs
-    build-depends:    newlang, directory, filepath
+    build-depends:    newlang, directory, filepath, text
 
 test-suite newlang-test
     import:           shared
@@ -46,3 +76,48 @@ test-suite newlang-test
     hs-source-dirs:   test
     main-is:          Main.hs
     build-depends:    newlang, directory
+
+test-suite linear-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/linear, src
+    main-is:          LinearChecks.hs
+    other-modules:    Surface.Linear
+
+test-suite arena-test
+    import:           shared, arena-internals
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/arena
+    other-modules:    LifetimeChecks
+                      MachineChecks
+                      ControlChecks
+                      ScratchChecks
+                      ArithmeticChecks
+                      DivisionChecks
+                      ReuseChecks
+                      DecimalChecks
+                      BoundaryChecks
+                      SessionChecks
+                      GateChecks
+                      PlannerChecks
+                      ReclaimChecks
+                      ConformanceChecks
+    main-is:          Main.hs
+    build-depends:    newlang
+
+test-suite checked-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   experiments
+    main-is:          CheckedStudy.hs
+    other-modules:    DispatchFamilies, PredictionCases
+    build-depends:    newlang
+    ghc-options:      -threaded
+
+test-suite cli-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/cli
+    main-is:          Main.hs
+    build-tool-depends: newlang:newlang
+    build-depends:    process

@@ -1,15 +1,14 @@
 -- | The compiler driver: source files in, core terms out.
 module Surface.Compile
   ( Loaded (..), loadProgram
-  , Compiled (..), compileFile, compileLoaded
+  , Compiled (..), cCost, compileFile, compileLoaded
   ) where
 
 import qualified Data.Map as M
 import System.Directory (doesFileExist)
 import System.FilePath (takeBaseName, takeDirectory, (</>), (<.>))
 
-import Core.CostProgram (costProgram)
-import Core.Opt (simplify)
+import Core.Report
 import Core.Term
 import Surface.Elab
 import Surface.IR
@@ -51,23 +50,28 @@ loadProgram path = case parseModule "<prelude>" preludeSource of
 -- the way.
 data Compiled = Compiled
   { cStep :: Term             -- ^ the program (8.1)
-  , cCost :: Term             -- ^ its cost program (item 14)
+  , cPredictor :: Predictor             -- ^ its cost program (item 14)
   , cWarnings :: [String]
   , cIR :: Program            -- ^ with proof obligations
   , cErased :: Program        -- ^ without
   }
+
+cCost :: Compiled -> Term
+cCost = predictionTerm . cPredictor
 
 compileLoaded :: Loaded -> Either String Compiled
 compileLoaded l = do
   (prog, warns) <- elaborate (ldPrelude l) (ldModules l) (ldMain l)
   let erased = eraseProgram prog
       (failures, linear) = prove prog
+  -- Proofs can rely on calls that disappear during dead code elimination.
+  checkMeasureDependencies prog
   case failures of
     [] -> Right ()
     fs -> Left (unlines (map show fs) ++ "(spec 9.4: an obligation the compiler cannot prove is an error)")
-  checkTermination linear erased
+  checkTermination linear prog
   (step, warns') <- lower linear erased
-  pure (Compiled step (simplify (costProgram step)) (warns ++ warns') prog erased)
+  pure (Compiled step (predictor Standard step) (warns ++ warns') prog erased)
 
 compileFile :: FilePath -> IO (Either String Compiled)
 compileFile path = do

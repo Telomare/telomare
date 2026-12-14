@@ -1,0 +1,28 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -15,6 +15,7 @@
+ import Control.Monad.Trans.Except
+ import qualified Control.Monad.State.Strict as State
+ import Data.Array.ST
++import Data.Array.Base (unsafeRead, unsafeWrite)
+ import qualified Data.Array as Arr
+ import qualified Data.Array.Unboxed as U
+ import Data.Bits
+@@ -119,13 +120,15 @@
+ data Meter = NextFree | InUse | Upper | Pairs | Limbs | Peak
+            | Passes | Marks | Sweeps | Pending deriving (Enum,Bounded)
+ 
++-- newArena allocates exactly [0 .. fromEnum (maxBound :: Meter)].
++-- Only an enumerated Meter can supply an offset, never an arena address.
+ {-# INLINE readMeter #-}
+ readMeter :: Arena s -> Meter -> ST s Int
+-readMeter a m = readArray (meters a) (fromEnum m)
++readMeter a m = unsafeRead (meters a) (fromEnum m)
+ 
+ {-# INLINE setMeter #-}
+ setMeter :: Arena s -> Meter -> Int -> ST s ()
+-setMeter a m = writeArray (meters a) (fromEnum m)
++setMeter a m = unsafeWrite (meters a) (fromEnum m)
+ 
+ {-# INLINE adjust #-}
+ adjust :: Arena s -> Meter -> (Int -> Int) -> ST s ()

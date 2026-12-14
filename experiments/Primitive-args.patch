@@ -1,0 +1,56 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -382,9 +382,10 @@
+     go !n v | ordinary v = right a v >>= go (n+1)
+             | otherwise = pure (n,v)
+ 
+-primitive :: Arena s -> Context -> Prim -> V -> VM s V
+-primitive a ctx op x = do
+-  let w = work a
++primitive :: Arena s -> Int -> Int -> [V] -> Prim -> V -> VM s V
++primitive a !site !depth roots op !x = do
++  let ctx = At site depth roots
++      w = work a
+       takeTail = not (ordinary x)
+       fill r (k,t) = loadBank a r t >> when (k /= 0) (W.increment w r k)
+       prepend k v
+@@ -465,16 +466,17 @@
+ 
+ 
+ {-# INLINE simple #-}
+-simple :: Arena s -> Context -> Op -> VM s V
+-simple a ctx op = case op of
++simple :: Arena s -> Int -> [V] -> Op -> VM s V
++simple a site roots op = case op of
+   Const -> pure 0
+   LeftOf i -> do v <- get i
+                  if ordinary v then left a v else pure 0
+   RightOf i -> get i >>= tailV a ctx
+   Cons i j -> do x <- get i
+                  get j >>= cons a ctx x
+-  Apply p i -> get i >>= primitive a ctx p
+-  where get = lift . readArray (frame a)
++  Apply p i -> get i >>= primitive a site 0 roots p
++  where ctx = At site 0 roots
++        get = lift . readArray (frame a)
+ 
+ -- The code array contains all continuations. Indices in the fuel array
+ -- are lexical loop depths. Choices and sequences need no dynamic slots.
+@@ -561,7 +563,7 @@
+         cons a (At site d []) x y >>= put dst
+         go (pc+1)
+       Compute d dst p i site -> do
+-        get i >>= primitive a (At site d []) p >>= put dst
++        get i >>= primitive a site d [] p >>= put dst
+         go (pc+1)
+       Test c target -> do
+         v <- get c
+@@ -602,7 +604,7 @@
+     put i = lift . writeArray (frame a) i
+     step (dst,instr) = do
+       y <- case instr of
+-        Simple op site -> simple a (At site 0 drivers) op
++        Simple op site -> simple a site drivers op
+         Choice c yes no -> do
+           v <- get c
+           run a drivers (if v == 0 then yes else no) >>= get

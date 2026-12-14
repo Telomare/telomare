@@ -1,0 +1,13 @@
+program,bits,engine,median_ns,median_bytes,delta_pct,faster_rounds
+sum,256,base,104201.9,,0.0,0
+sum,256,rotate,106610.4,,2.31,3
+sum,256,work,104045.6,,-0.15,7
+mixed,256,base,103394.7,,0.0,0
+mixed,256,rotate,105849.7,,2.37,0
+mixed,256,work,105022.5,,1.57,2
+sum,1024,base,432838.5,,0.0,0
+sum,1024,rotate,447669.2,,3.43,1
+sum,1024,work,439667.0,,1.58,5
+mixed,1024,base,437453.6,,0.0,0
+mixed,1024,rotate,445724.3,,1.89,2
+mixed,1024,work,441426.2,,0.91,5

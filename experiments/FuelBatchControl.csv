@@ -1,0 +1,21 @@
+dispatch,base,capped,identical,cases
+bounded,Left Exhausted,Left Exhausted,True,238
+bounded,Left Exhausted,Left InstructionLimit,False,628
+bounded,Left Exhausted,Right,False,576
+bounded,Left InputTooLarge,Left InputTooLarge,True,500
+bounded,Left InstructionLimit,Left InstructionLimit,False,3057
+bounded,Left InstructionLimit,Left InstructionLimit,True,4227
+bounded,Left ScratchExhausted,Left InstructionLimit,False,14
+bounded,Left ScratchExhausted,Left ScratchExhausted,False,64
+bounded,Left ScratchExhausted,Left ScratchExhausted,True,2250
+bounded,Left ScratchExhausted,Right,False,40
+bounded,Right,Right,False,2916
+bounded,Right,Right,True,1716
+unbounded,Left Exhausted,Left Exhausted,True,10
+unbounded,Left Exhausted,Right,False,30
+unbounded,Left InputTooLarge,Left InputTooLarge,True,10
+unbounded,Left ScratchExhausted,Left ScratchExhausted,False,4
+unbounded,Left ScratchExhausted,Left ScratchExhausted,True,54
+unbounded,Left ScratchExhausted,Right,False,2
+unbounded,Right,Right,False,157
+unbounded,Right,Right,True,125

@@ -1,0 +1,68 @@
+--- a/Surface/Prove.hs
++++ b/Surface/Prove.hs
+@@ -735,6 +735,56 @@
+     plain (SLet _ _) = True
+     plain _ = False
+ 
++-- Backwards demand for step verification only. Spine preserves the
++-- right-spine length, which also determines zero. Take the maximum
++-- across all uses of a binding, including both branches.
++data Need = Unused | Spine | Whole deriving (Eq, Ord)
++type Needs = M.Map Name Need
++
++want :: Need -> Atom -> Needs
++want Unused _ = M.empty
++want _ (ANat _) = M.empty
++want n (AVar x) = M.singleton x n
++
++slice :: Need -> Block -> (Block,Needs)
++slice n (Block ss r) = (Block kept result, inputs)
++  where
++    result = if n == Unused then ANat 0 else r
++    (kept,inputs) = foldr step ([],want n r) ss
++    step s (rest,live) =
++      let keep t uses = (t:rest, M.unionWith max uses live)
++          check wrap b = let (b',uses) = slice Whole b in keep (wrap b') uses
++      in case s of
++        SFail _ -> keep s M.empty
++        SDecr _ _ _ a b -> keep s (M.union (want Whole a) (want Whole b))
++        SOblig ob b -> check (SOblig ob) b
++        SAssume b -> check SAssume b
++        SLet x rhs ->
++          let need = M.findWithDefault Unused x live
++              earlier = M.delete x live
++              putRhs t uses = (SLet x t:rest, M.unionsWith max (earlier:uses))
++              skip = (rest,earlier)
++          in case rhs of
++            -- Calls can require caller facts even if their result is dead.
++            RCall _ args _ fb -> putRhs rhs (map (want Whole) (args ++ maybe [] pure fb))
++            RIf c yes no ->
++              let (a@(Block as _),u) = slice need yes
++                  (b@(Block bs _),v) = slice need no
++              in if need == Unused && null as && null bs then skip
++                 else putRhs (RIf c a b) [want Spine c,u,v]
++            _ | need == Unused -> skip
++            RAtom a -> putRhs rhs [want need a]
++            RPair a b
++              | need == Spine -> putRhs (RPair (ANat 0) b) [want Spine b]
++              | otherwise -> putRhs rhs [want Whole a,want Whole b]
++            RFst a -> putRhs rhs [want Whole a]
++            RSnd a -> putRhs rhs [want need a]
++            -- All primitives use only the length of their second operand.
++            -- Addition, subtraction and division may retain the first tree.
++            RPrim p a b ->
++              let left = if p `elem` [PMul,PLt,PEq] then Spine else need
++              in putRhs rhs [want left a,want Spine b]
++
+ -- Driver ---------------------------------------------------------------------
+ 
+ emptyW :: W
+@@ -812,7 +862,7 @@
+       -- provisional lemmas, diagnostics or budget consumption.
+       run intervals block = snd (unPM (mainRun intervals block) emptyW (fresh g2))
+       original = proofPrefix (progMain prog)
+-      trial = run True original
++      trial = run True (fst (slice Unused (progMain prog)))
+       g3 | S.null (gFails trial) && gBudget trial > 0 = trial
+          | otherwise = run False original
+       mainFails

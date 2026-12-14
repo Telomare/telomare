@@ -1,0 +1,3649 @@
+program,mode,phase,branch_depth,kind,site,calls,iterations,dispatch,repeat_calls,repeat_dispatch,seen_tree_dispatch,local_repeat_dispatch
+guardZero,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+guardZero,PairSurvey,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardZero,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+guardZero,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+guardZero,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+guardZero,GuardTail,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardZero,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+guardZero,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+guardZero,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+guardZero,RightOnly,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardZero,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+guardZero,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+guardZero,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+guardZero,LeftDelta,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardZero,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+guardZero,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+guardZero,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+guardZero,EarlyRight,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardZero,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+guardZero,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+guardZero,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+guardZero,EarlyLeft,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardZero,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+guardZero,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+guardZero,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+guardZero,ShortSide,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardZero,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+guardZero,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+guardLeft,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+guardLeft,PairSurvey,Entry,1,Survey,549,1,33,1747,0,0,0,0
+guardLeft,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+guardLeft,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardLeft,PairSurvey,Body 1,1,Other,0,0,0,53,0,0,0,0
+guardLeft,PairSurvey,Body 1,2,Other,0,0,0,19,0,0,0,0
+guardLeft,PairSurvey,Body 1,3,Other,0,0,0,58,0,0,0,0
+guardLeft,PairSurvey,Body 1,4,Other,0,0,0,2,0,0,0,0
+guardLeft,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardLeft,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+guardLeft,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+guardLeft,GuardTail,Entry,1,Survey,549,1,33,1747,0,0,0,0
+guardLeft,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+guardLeft,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardLeft,GuardTail,Body 1,1,Other,0,0,0,53,0,0,0,0
+guardLeft,GuardTail,Body 1,2,Other,0,0,0,19,0,0,0,0
+guardLeft,GuardTail,Body 1,3,Other,0,0,0,58,0,0,0,0
+guardLeft,GuardTail,Body 1,4,Other,0,0,0,2,0,0,0,0
+guardLeft,GuardTail,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardLeft,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+guardLeft,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+guardLeft,RightOnly,Entry,1,Survey,549,1,33,1747,0,0,0,0
+guardLeft,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+guardLeft,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardLeft,RightOnly,Body 1,1,Other,0,0,0,53,0,0,0,0
+guardLeft,RightOnly,Body 1,2,Other,0,0,0,19,0,0,0,0
+guardLeft,RightOnly,Body 1,3,Other,0,0,0,58,0,0,0,0
+guardLeft,RightOnly,Body 1,4,Other,0,0,0,2,0,0,0,0
+guardLeft,RightOnly,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardLeft,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+guardLeft,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+guardLeft,LeftDelta,Entry,1,Survey,549,1,33,1747,0,0,0,0
+guardLeft,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+guardLeft,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardLeft,LeftDelta,Body 1,1,Other,0,0,0,53,0,0,0,0
+guardLeft,LeftDelta,Body 1,2,Other,0,0,0,19,0,0,0,0
+guardLeft,LeftDelta,Body 1,3,Other,0,0,0,58,0,0,0,0
+guardLeft,LeftDelta,Body 1,4,Other,0,0,0,2,0,0,0,0
+guardLeft,LeftDelta,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardLeft,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+guardLeft,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+guardLeft,EarlyRight,Entry,1,Survey,549,1,33,1747,0,0,0,0
+guardLeft,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+guardLeft,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardLeft,EarlyRight,Body 1,1,Other,0,0,0,53,0,0,0,0
+guardLeft,EarlyRight,Body 1,2,Other,0,0,0,19,0,0,0,0
+guardLeft,EarlyRight,Body 1,3,Other,0,0,0,58,0,0,0,0
+guardLeft,EarlyRight,Body 1,4,Other,0,0,0,2,0,0,0,0
+guardLeft,EarlyRight,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardLeft,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+guardLeft,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+guardLeft,EarlyLeft,Entry,1,Survey,549,1,33,1747,0,0,0,0
+guardLeft,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+guardLeft,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardLeft,EarlyLeft,Body 1,1,Other,0,0,0,53,0,0,0,0
+guardLeft,EarlyLeft,Body 1,2,Other,0,0,0,19,0,0,0,0
+guardLeft,EarlyLeft,Body 1,3,Other,0,0,0,58,0,0,0,0
+guardLeft,EarlyLeft,Body 1,4,Other,0,0,0,2,0,0,0,0
+guardLeft,EarlyLeft,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardLeft,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+guardLeft,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+guardLeft,ShortSide,Entry,1,Survey,549,1,33,1747,0,0,0,0
+guardLeft,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+guardLeft,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardLeft,ShortSide,Body 1,1,Other,0,0,0,53,0,0,0,0
+guardLeft,ShortSide,Body 1,2,Other,0,0,0,19,0,0,0,0
+guardLeft,ShortSide,Body 1,3,Other,0,0,0,58,0,0,0,0
+guardLeft,ShortSide,Body 1,4,Other,0,0,0,2,0,0,0,0
+guardLeft,ShortSide,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardLeft,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+guardRight,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+guardRight,PairSurvey,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardRight,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+guardRight,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardRight,PairSurvey,Body 1,1,Other,0,0,0,110,0,0,0,0
+guardRight,PairSurvey,Body 1,2,Survey,1881,1,32,1704,0,0,0,0
+guardRight,PairSurvey,Body 1,2,Other,0,0,0,60,0,0,0,0
+guardRight,PairSurvey,Body 1,3,Other,0,0,0,92,0,0,0,0
+guardRight,PairSurvey,Body 1,4,Cut,1501,1,33,1349,0,0,1349,0
+guardRight,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+guardRight,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardRight,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+guardRight,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+guardRight,GuardTail,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardRight,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+guardRight,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardRight,GuardTail,Body 1,1,Other,0,0,0,107,0,0,0,0
+guardRight,GuardTail,Body 1,2,Split,1598,1,33,2264,0,0,0,0
+guardRight,GuardTail,Body 1,2,Other,0,0,0,58,0,0,0,0
+guardRight,GuardTail,Body 1,3,Other,0,0,0,92,0,0,0,0
+guardRight,GuardTail,Body 1,4,Other,0,0,0,6,0,0,0,0
+guardRight,GuardTail,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardRight,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+guardRight,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+guardRight,RightOnly,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardRight,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+guardRight,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardRight,RightOnly,Body 1,1,Other,0,0,0,107,0,0,0,0
+guardRight,RightOnly,Body 1,2,Split,1598,1,33,2264,0,0,0,0
+guardRight,RightOnly,Body 1,2,Other,0,0,0,58,0,0,0,0
+guardRight,RightOnly,Body 1,3,Other,0,0,0,92,0,0,0,0
+guardRight,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+guardRight,RightOnly,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardRight,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+guardRight,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+guardRight,LeftDelta,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardRight,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+guardRight,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardRight,LeftDelta,Body 1,1,Other,0,0,0,107,0,0,0,0
+guardRight,LeftDelta,Body 1,2,Split,1598,1,33,2264,0,0,0,0
+guardRight,LeftDelta,Body 1,2,Other,0,0,0,58,0,0,0,0
+guardRight,LeftDelta,Body 1,3,Other,0,0,0,92,0,0,0,0
+guardRight,LeftDelta,Body 1,4,Other,0,0,0,6,0,0,0,0
+guardRight,LeftDelta,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardRight,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+guardRight,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+guardRight,EarlyRight,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardRight,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+guardRight,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardRight,EarlyRight,Body 1,1,Other,0,0,0,107,0,0,0,0
+guardRight,EarlyRight,Body 1,2,Split,1598,1,33,2264,0,0,0,0
+guardRight,EarlyRight,Body 1,2,Other,0,0,0,58,0,0,0,0
+guardRight,EarlyRight,Body 1,3,Other,0,0,0,92,0,0,0,0
+guardRight,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+guardRight,EarlyRight,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardRight,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+guardRight,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+guardRight,EarlyLeft,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardRight,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+guardRight,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardRight,EarlyLeft,Body 1,1,Other,0,0,0,107,0,0,0,0
+guardRight,EarlyLeft,Body 1,2,Split,1598,1,33,2264,0,0,0,0
+guardRight,EarlyLeft,Body 1,2,Other,0,0,0,58,0,0,0,0
+guardRight,EarlyLeft,Body 1,3,Other,0,0,0,92,0,0,0,0
+guardRight,EarlyLeft,Body 1,4,Other,0,0,0,6,0,0,0,0
+guardRight,EarlyLeft,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardRight,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+guardRight,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+guardRight,ShortSide,Entry,1,Survey,549,1,34,1811,0,0,0,0
+guardRight,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+guardRight,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+guardRight,ShortSide,Body 1,1,Other,0,0,0,107,0,0,0,0
+guardRight,ShortSide,Body 1,2,Split,1598,1,33,2264,0,0,0,0
+guardRight,ShortSide,Body 1,2,Other,0,0,0,58,0,0,0,0
+guardRight,ShortSide,Body 1,3,Other,0,0,0,92,0,0,0,0
+guardRight,ShortSide,Body 1,4,Other,0,0,0,6,0,0,0,0
+guardRight,ShortSide,Body 1,5,Other,0,0,0,1,0,0,0,0
+guardRight,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+singleZero,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+singleZero,PairSurvey,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleZero,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+singleZero,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+singleZero,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+singleZero,GuardTail,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleZero,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+singleZero,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+singleZero,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+singleZero,RightOnly,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleZero,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+singleZero,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+singleZero,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+singleZero,LeftDelta,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleZero,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+singleZero,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+singleZero,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+singleZero,EarlyRight,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleZero,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+singleZero,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+singleZero,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+singleZero,EarlyLeft,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleZero,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+singleZero,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+singleZero,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+singleZero,ShortSide,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleZero,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+singleZero,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+singleLeft,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+singleLeft,PairSurvey,Entry,1,Survey,549,1,33,1747,0,0,0,0
+singleLeft,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+singleLeft,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleLeft,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+singleLeft,PairSurvey,Body 1,2,Survey,1107,1,32,1704,0,0,0,0
+singleLeft,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+singleLeft,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+singleLeft,PairSurvey,Body 1,4,Cut,995,1,32,1311,0,0,1311,0
+singleLeft,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+singleLeft,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+singleLeft,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+singleLeft,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+singleLeft,GuardTail,Entry,1,Survey,549,1,33,1747,0,0,0,0
+singleLeft,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+singleLeft,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleLeft,GuardTail,Body 1,1,Other,0,0,0,76,0,0,0,0
+singleLeft,GuardTail,Body 1,2,Survey,1107,1,32,1704,0,0,0,0
+singleLeft,GuardTail,Body 1,2,Other,0,0,0,39,0,0,0,0
+singleLeft,GuardTail,Body 1,3,Other,0,0,0,68,0,0,0,0
+singleLeft,GuardTail,Body 1,4,Cut,995,1,32,1311,0,0,1311,0
+singleLeft,GuardTail,Body 1,4,Other,0,0,0,13,0,0,0,0
+singleLeft,GuardTail,Body 1,5,Other,0,0,0,1,0,0,0,0
+singleLeft,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+singleLeft,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+singleLeft,RightOnly,Entry,1,Survey,549,1,33,1747,0,0,0,0
+singleLeft,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+singleLeft,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleLeft,RightOnly,Body 1,1,Other,0,0,0,76,0,0,0,0
+singleLeft,RightOnly,Body 1,2,Survey,1107,1,32,1704,0,0,0,0
+singleLeft,RightOnly,Body 1,2,Other,0,0,0,39,0,0,0,0
+singleLeft,RightOnly,Body 1,3,Other,0,0,0,68,0,0,0,0
+singleLeft,RightOnly,Body 1,4,Cut,995,1,32,1311,0,0,1311,0
+singleLeft,RightOnly,Body 1,4,Other,0,0,0,13,0,0,0,0
+singleLeft,RightOnly,Body 1,5,Other,0,0,0,1,0,0,0,0
+singleLeft,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+singleLeft,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+singleLeft,LeftDelta,Entry,1,Survey,549,1,33,1747,0,0,0,0
+singleLeft,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+singleLeft,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleLeft,LeftDelta,Body 1,1,Other,0,0,0,76,0,0,0,0
+singleLeft,LeftDelta,Body 1,2,Survey,1107,1,32,1704,0,0,0,0
+singleLeft,LeftDelta,Body 1,2,Other,0,0,0,39,0,0,0,0
+singleLeft,LeftDelta,Body 1,3,Other,0,0,0,68,0,0,0,0
+singleLeft,LeftDelta,Body 1,4,Cut,995,1,32,1311,0,0,1311,0
+singleLeft,LeftDelta,Body 1,4,Other,0,0,0,13,0,0,0,0
+singleLeft,LeftDelta,Body 1,5,Other,0,0,0,1,0,0,0,0
+singleLeft,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+singleLeft,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+singleLeft,EarlyRight,Entry,1,Survey,549,1,33,1747,0,0,0,0
+singleLeft,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+singleLeft,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleLeft,EarlyRight,Body 1,1,Other,0,0,0,76,0,0,0,0
+singleLeft,EarlyRight,Body 1,2,Survey,1107,1,32,1704,0,0,0,0
+singleLeft,EarlyRight,Body 1,2,Other,0,0,0,39,0,0,0,0
+singleLeft,EarlyRight,Body 1,3,Other,0,0,0,68,0,0,0,0
+singleLeft,EarlyRight,Body 1,4,Cut,995,1,32,1311,0,0,1311,0
+singleLeft,EarlyRight,Body 1,4,Other,0,0,0,13,0,0,0,0
+singleLeft,EarlyRight,Body 1,5,Other,0,0,0,1,0,0,0,0
+singleLeft,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+singleLeft,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+singleLeft,EarlyLeft,Entry,1,Survey,549,1,33,1747,0,0,0,0
+singleLeft,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+singleLeft,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleLeft,EarlyLeft,Body 1,1,Other,0,0,0,76,0,0,0,0
+singleLeft,EarlyLeft,Body 1,2,Survey,1107,1,32,1704,0,0,0,0
+singleLeft,EarlyLeft,Body 1,2,Other,0,0,0,39,0,0,0,0
+singleLeft,EarlyLeft,Body 1,3,Other,0,0,0,68,0,0,0,0
+singleLeft,EarlyLeft,Body 1,4,Cut,995,1,32,1311,0,0,1311,0
+singleLeft,EarlyLeft,Body 1,4,Other,0,0,0,13,0,0,0,0
+singleLeft,EarlyLeft,Body 1,5,Other,0,0,0,1,0,0,0,0
+singleLeft,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+singleLeft,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+singleLeft,ShortSide,Entry,1,Survey,549,1,33,1747,0,0,0,0
+singleLeft,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+singleLeft,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleLeft,ShortSide,Body 1,1,Other,0,0,0,76,0,0,0,0
+singleLeft,ShortSide,Body 1,2,Survey,1107,1,32,1704,0,0,0,0
+singleLeft,ShortSide,Body 1,2,Other,0,0,0,39,0,0,0,0
+singleLeft,ShortSide,Body 1,3,Other,0,0,0,68,0,0,0,0
+singleLeft,ShortSide,Body 1,4,Cut,995,1,32,1311,0,0,1311,0
+singleLeft,ShortSide,Body 1,4,Other,0,0,0,13,0,0,0,0
+singleLeft,ShortSide,Body 1,5,Other,0,0,0,1,0,0,0,0
+singleLeft,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+singleRight,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+singleRight,PairSurvey,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleRight,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+singleRight,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleRight,PairSurvey,Body 1,1,Other,0,0,0,73,0,0,0,0
+singleRight,PairSurvey,Body 1,2,Other,0,0,0,29,0,0,0,0
+singleRight,PairSurvey,Body 1,3,Other,0,0,0,8,0,0,0,0
+singleRight,PairSurvey,Body 1,4,Cut,2266,1,33,1349,0,0,1349,0
+singleRight,PairSurvey,Body 1,4,Other,0,0,0,11,0,0,0,0
+singleRight,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+singleRight,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+singleRight,GuardTail,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleRight,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+singleRight,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleRight,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+singleRight,GuardTail,Body 1,2,Other,0,0,0,29,0,0,0,0
+singleRight,GuardTail,Body 1,3,Other,0,0,0,8,0,0,0,0
+singleRight,GuardTail,Body 1,4,Cut,2266,1,33,1349,0,0,1349,0
+singleRight,GuardTail,Body 1,4,Other,0,0,0,11,0,0,0,0
+singleRight,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+singleRight,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+singleRight,RightOnly,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleRight,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+singleRight,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleRight,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+singleRight,RightOnly,Body 1,2,Other,0,0,0,29,0,0,0,0
+singleRight,RightOnly,Body 1,3,Other,0,0,0,8,0,0,0,0
+singleRight,RightOnly,Body 1,4,Cut,2266,1,33,1349,0,0,1349,0
+singleRight,RightOnly,Body 1,4,Other,0,0,0,11,0,0,0,0
+singleRight,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+singleRight,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+singleRight,LeftDelta,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleRight,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+singleRight,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleRight,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+singleRight,LeftDelta,Body 1,2,Other,0,0,0,29,0,0,0,0
+singleRight,LeftDelta,Body 1,3,Other,0,0,0,8,0,0,0,0
+singleRight,LeftDelta,Body 1,4,Cut,2266,1,33,1349,0,0,1349,0
+singleRight,LeftDelta,Body 1,4,Other,0,0,0,11,0,0,0,0
+singleRight,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+singleRight,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+singleRight,EarlyRight,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleRight,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+singleRight,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleRight,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+singleRight,EarlyRight,Body 1,2,Other,0,0,0,29,0,0,0,0
+singleRight,EarlyRight,Body 1,3,Other,0,0,0,8,0,0,0,0
+singleRight,EarlyRight,Body 1,4,Cut,2266,1,33,1349,0,0,1349,0
+singleRight,EarlyRight,Body 1,4,Other,0,0,0,11,0,0,0,0
+singleRight,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+singleRight,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+singleRight,EarlyLeft,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleRight,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+singleRight,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleRight,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+singleRight,EarlyLeft,Body 1,2,Other,0,0,0,29,0,0,0,0
+singleRight,EarlyLeft,Body 1,3,Other,0,0,0,8,0,0,0,0
+singleRight,EarlyLeft,Body 1,4,Cut,2266,1,33,1349,0,0,1349,0
+singleRight,EarlyLeft,Body 1,4,Other,0,0,0,11,0,0,0,0
+singleRight,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+singleRight,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+singleRight,ShortSide,Entry,1,Survey,549,1,34,1811,0,0,0,0
+singleRight,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+singleRight,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+singleRight,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+singleRight,ShortSide,Body 1,2,Other,0,0,0,29,0,0,0,0
+singleRight,ShortSide,Body 1,3,Other,0,0,0,8,0,0,0,0
+singleRight,ShortSide,Body 1,4,Cut,2266,1,33,1349,0,0,1349,0
+singleRight,ShortSide,Body 1,4,Other,0,0,0,11,0,0,0,0
+singleRight,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadFst,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadFst,PairSurvey,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadFst,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadFst,PairSurvey,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeHeadFst,PairSurvey,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+largeHeadFst,PairSurvey,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadFst,PairSurvey,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadFst,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadFst,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadFst,GuardTail,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadFst,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadFst,GuardTail,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeHeadFst,GuardTail,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+largeHeadFst,GuardTail,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadFst,GuardTail,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadFst,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadFst,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadFst,RightOnly,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadFst,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadFst,RightOnly,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeHeadFst,RightOnly,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+largeHeadFst,RightOnly,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadFst,RightOnly,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadFst,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadFst,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadFst,LeftDelta,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadFst,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadFst,LeftDelta,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeHeadFst,LeftDelta,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+largeHeadFst,LeftDelta,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadFst,LeftDelta,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadFst,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadFst,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadFst,EarlyRight,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadFst,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadFst,EarlyRight,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeHeadFst,EarlyRight,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+largeHeadFst,EarlyRight,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadFst,EarlyRight,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadFst,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadFst,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadFst,EarlyLeft,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadFst,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadFst,EarlyLeft,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeHeadFst,EarlyLeft,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+largeHeadFst,EarlyLeft,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadFst,EarlyLeft,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadFst,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadFst,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadFst,ShortSide,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadFst,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadFst,ShortSide,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeHeadFst,ShortSide,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+largeHeadFst,ShortSide,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadFst,ShortSide,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadFst,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadSnd,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadSnd,PairSurvey,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSnd,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadSnd,PairSurvey,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeHeadSnd,PairSurvey,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadSnd,PairSurvey,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadSnd,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadSnd,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadSnd,GuardTail,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSnd,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadSnd,GuardTail,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeHeadSnd,GuardTail,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadSnd,GuardTail,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadSnd,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadSnd,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadSnd,RightOnly,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSnd,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadSnd,RightOnly,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeHeadSnd,RightOnly,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadSnd,RightOnly,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadSnd,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadSnd,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadSnd,LeftDelta,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSnd,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadSnd,LeftDelta,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeHeadSnd,LeftDelta,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadSnd,LeftDelta,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadSnd,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadSnd,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadSnd,EarlyRight,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSnd,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadSnd,EarlyRight,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeHeadSnd,EarlyRight,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadSnd,EarlyRight,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadSnd,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadSnd,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadSnd,EarlyLeft,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSnd,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadSnd,EarlyLeft,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeHeadSnd,EarlyLeft,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadSnd,EarlyLeft,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadSnd,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadSnd,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+largeHeadSnd,ShortSide,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSnd,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+largeHeadSnd,ShortSide,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeHeadSnd,ShortSide,Body 1,1,Other,0,0,0,24,0,0,0,0
+largeHeadSnd,ShortSide,Body 1,2,Other,0,0,0,3,0,0,0,0
+largeHeadSnd,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+largeHeadSwap,PairSurvey,Entry,0,Other,0,0,0,125,0,0,0,0
+largeHeadSwap,PairSurvey,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSwap,PairSurvey,Entry,1,Other,0,0,0,68,0,0,0,0
+largeHeadSwap,PairSurvey,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+largeHeadSwap,PairSurvey,Entry,2,Other,0,0,0,31,0,0,0,0
+largeHeadSwap,PairSurvey,Entry,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,PairSurvey,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeHeadSwap,PairSurvey,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeHeadSwap,PairSurvey,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeHeadSwap,PairSurvey,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,PairSurvey,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeHeadSwap,PairSurvey,Exit,0,Other,0,0,0,19,0,0,0,0
+largeHeadSwap,GuardTail,Entry,0,Other,0,0,0,125,0,0,0,0
+largeHeadSwap,GuardTail,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSwap,GuardTail,Entry,1,Other,0,0,0,68,0,0,0,0
+largeHeadSwap,GuardTail,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+largeHeadSwap,GuardTail,Entry,2,Other,0,0,0,31,0,0,0,0
+largeHeadSwap,GuardTail,Entry,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,GuardTail,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeHeadSwap,GuardTail,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeHeadSwap,GuardTail,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeHeadSwap,GuardTail,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,GuardTail,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeHeadSwap,GuardTail,Exit,0,Other,0,0,0,19,0,0,0,0
+largeHeadSwap,RightOnly,Entry,0,Other,0,0,0,125,0,0,0,0
+largeHeadSwap,RightOnly,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSwap,RightOnly,Entry,1,Other,0,0,0,68,0,0,0,0
+largeHeadSwap,RightOnly,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+largeHeadSwap,RightOnly,Entry,2,Other,0,0,0,31,0,0,0,0
+largeHeadSwap,RightOnly,Entry,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,RightOnly,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeHeadSwap,RightOnly,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeHeadSwap,RightOnly,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeHeadSwap,RightOnly,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,RightOnly,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeHeadSwap,RightOnly,Exit,0,Other,0,0,0,19,0,0,0,0
+largeHeadSwap,LeftDelta,Entry,0,Other,0,0,0,125,0,0,0,0
+largeHeadSwap,LeftDelta,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSwap,LeftDelta,Entry,1,Other,0,0,0,68,0,0,0,0
+largeHeadSwap,LeftDelta,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+largeHeadSwap,LeftDelta,Entry,2,Other,0,0,0,31,0,0,0,0
+largeHeadSwap,LeftDelta,Entry,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,LeftDelta,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeHeadSwap,LeftDelta,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeHeadSwap,LeftDelta,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeHeadSwap,LeftDelta,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,LeftDelta,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeHeadSwap,LeftDelta,Exit,0,Other,0,0,0,19,0,0,0,0
+largeHeadSwap,EarlyRight,Entry,0,Other,0,0,0,125,0,0,0,0
+largeHeadSwap,EarlyRight,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSwap,EarlyRight,Entry,1,Other,0,0,0,68,0,0,0,0
+largeHeadSwap,EarlyRight,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+largeHeadSwap,EarlyRight,Entry,2,Other,0,0,0,31,0,0,0,0
+largeHeadSwap,EarlyRight,Entry,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,EarlyRight,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeHeadSwap,EarlyRight,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeHeadSwap,EarlyRight,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeHeadSwap,EarlyRight,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,EarlyRight,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeHeadSwap,EarlyRight,Exit,0,Other,0,0,0,19,0,0,0,0
+largeHeadSwap,EarlyLeft,Entry,0,Other,0,0,0,125,0,0,0,0
+largeHeadSwap,EarlyLeft,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSwap,EarlyLeft,Entry,1,Other,0,0,0,68,0,0,0,0
+largeHeadSwap,EarlyLeft,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+largeHeadSwap,EarlyLeft,Entry,2,Other,0,0,0,31,0,0,0,0
+largeHeadSwap,EarlyLeft,Entry,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,EarlyLeft,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeHeadSwap,EarlyLeft,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeHeadSwap,EarlyLeft,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeHeadSwap,EarlyLeft,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,EarlyLeft,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeHeadSwap,EarlyLeft,Exit,0,Other,0,0,0,19,0,0,0,0
+largeHeadSwap,ShortSide,Entry,0,Other,0,0,0,125,0,0,0,0
+largeHeadSwap,ShortSide,Entry,1,Survey,549,1,52,2705,0,0,0,0
+largeHeadSwap,ShortSide,Entry,1,Other,0,0,0,68,0,0,0,0
+largeHeadSwap,ShortSide,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+largeHeadSwap,ShortSide,Entry,2,Other,0,0,0,31,0,0,0,0
+largeHeadSwap,ShortSide,Entry,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,ShortSide,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeHeadSwap,ShortSide,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeHeadSwap,ShortSide,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeHeadSwap,ShortSide,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeHeadSwap,ShortSide,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeHeadSwap,ShortSide,Exit,0,Other,0,0,0,19,0,0,0,0
+largeTailFst,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailFst,PairSurvey,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailFst,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailFst,PairSurvey,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeTailFst,PairSurvey,Body 1,1,Other,0,0,0,18,0,0,0,0
+largeTailFst,PairSurvey,Body 1,2,Other,0,0,0,9,0,0,0,0
+largeTailFst,PairSurvey,Body 1,3,Cut,983,1,51,2085,0,0,2085,0
+largeTailFst,PairSurvey,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailFst,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailFst,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailFst,GuardTail,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailFst,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailFst,GuardTail,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeTailFst,GuardTail,Body 1,1,Other,0,0,0,18,0,0,0,0
+largeTailFst,GuardTail,Body 1,2,Other,0,0,0,9,0,0,0,0
+largeTailFst,GuardTail,Body 1,3,Cut,983,1,51,2085,0,0,2085,0
+largeTailFst,GuardTail,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailFst,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailFst,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailFst,RightOnly,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailFst,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailFst,RightOnly,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeTailFst,RightOnly,Body 1,1,Other,0,0,0,18,0,0,0,0
+largeTailFst,RightOnly,Body 1,2,Other,0,0,0,9,0,0,0,0
+largeTailFst,RightOnly,Body 1,3,Cut,983,1,51,2085,0,0,2085,0
+largeTailFst,RightOnly,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailFst,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailFst,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailFst,LeftDelta,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailFst,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailFst,LeftDelta,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeTailFst,LeftDelta,Body 1,1,Other,0,0,0,18,0,0,0,0
+largeTailFst,LeftDelta,Body 1,2,Other,0,0,0,9,0,0,0,0
+largeTailFst,LeftDelta,Body 1,3,Cut,983,1,51,2085,0,0,2085,0
+largeTailFst,LeftDelta,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailFst,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailFst,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailFst,EarlyRight,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailFst,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailFst,EarlyRight,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeTailFst,EarlyRight,Body 1,1,Other,0,0,0,18,0,0,0,0
+largeTailFst,EarlyRight,Body 1,2,Other,0,0,0,9,0,0,0,0
+largeTailFst,EarlyRight,Body 1,3,Cut,983,1,51,2085,0,0,2085,0
+largeTailFst,EarlyRight,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailFst,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailFst,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailFst,EarlyLeft,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailFst,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailFst,EarlyLeft,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeTailFst,EarlyLeft,Body 1,1,Other,0,0,0,18,0,0,0,0
+largeTailFst,EarlyLeft,Body 1,2,Other,0,0,0,9,0,0,0,0
+largeTailFst,EarlyLeft,Body 1,3,Cut,983,1,51,2085,0,0,2085,0
+largeTailFst,EarlyLeft,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailFst,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailFst,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailFst,ShortSide,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailFst,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailFst,ShortSide,Body 1,0,Other,0,0,0,46,0,0,0,0
+largeTailFst,ShortSide,Body 1,1,Other,0,0,0,18,0,0,0,0
+largeTailFst,ShortSide,Body 1,2,Other,0,0,0,9,0,0,0,0
+largeTailFst,ShortSide,Body 1,3,Cut,983,1,51,2085,0,0,2085,0
+largeTailFst,ShortSide,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailFst,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailSnd,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailSnd,PairSurvey,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSnd,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailSnd,PairSurvey,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeTailSnd,PairSurvey,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+largeTailSnd,PairSurvey,Body 1,1,Other,0,0,0,30,0,0,0,0
+largeTailSnd,PairSurvey,Body 1,2,Other,0,0,0,11,0,0,0,0
+largeTailSnd,PairSurvey,Body 1,3,Cut,989,1,51,2085,0,0,2085,0
+largeTailSnd,PairSurvey,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailSnd,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailSnd,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailSnd,GuardTail,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSnd,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailSnd,GuardTail,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeTailSnd,GuardTail,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+largeTailSnd,GuardTail,Body 1,1,Other,0,0,0,30,0,0,0,0
+largeTailSnd,GuardTail,Body 1,2,Other,0,0,0,11,0,0,0,0
+largeTailSnd,GuardTail,Body 1,3,Cut,989,1,51,2085,0,0,2085,0
+largeTailSnd,GuardTail,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailSnd,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailSnd,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailSnd,RightOnly,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSnd,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailSnd,RightOnly,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeTailSnd,RightOnly,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+largeTailSnd,RightOnly,Body 1,1,Other,0,0,0,30,0,0,0,0
+largeTailSnd,RightOnly,Body 1,2,Other,0,0,0,11,0,0,0,0
+largeTailSnd,RightOnly,Body 1,3,Cut,989,1,51,2085,0,0,2085,0
+largeTailSnd,RightOnly,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailSnd,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailSnd,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailSnd,LeftDelta,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSnd,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailSnd,LeftDelta,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeTailSnd,LeftDelta,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+largeTailSnd,LeftDelta,Body 1,1,Other,0,0,0,30,0,0,0,0
+largeTailSnd,LeftDelta,Body 1,2,Other,0,0,0,11,0,0,0,0
+largeTailSnd,LeftDelta,Body 1,3,Cut,989,1,51,2085,0,0,2085,0
+largeTailSnd,LeftDelta,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailSnd,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailSnd,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailSnd,EarlyRight,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSnd,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailSnd,EarlyRight,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeTailSnd,EarlyRight,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+largeTailSnd,EarlyRight,Body 1,1,Other,0,0,0,30,0,0,0,0
+largeTailSnd,EarlyRight,Body 1,2,Other,0,0,0,11,0,0,0,0
+largeTailSnd,EarlyRight,Body 1,3,Cut,989,1,51,2085,0,0,2085,0
+largeTailSnd,EarlyRight,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailSnd,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailSnd,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailSnd,EarlyLeft,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSnd,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailSnd,EarlyLeft,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeTailSnd,EarlyLeft,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+largeTailSnd,EarlyLeft,Body 1,1,Other,0,0,0,30,0,0,0,0
+largeTailSnd,EarlyLeft,Body 1,2,Other,0,0,0,11,0,0,0,0
+largeTailSnd,EarlyLeft,Body 1,3,Cut,989,1,51,2085,0,0,2085,0
+largeTailSnd,EarlyLeft,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailSnd,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailSnd,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+largeTailSnd,ShortSide,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSnd,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+largeTailSnd,ShortSide,Body 1,0,Other,0,0,0,57,0,0,0,0
+largeTailSnd,ShortSide,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+largeTailSnd,ShortSide,Body 1,1,Other,0,0,0,30,0,0,0,0
+largeTailSnd,ShortSide,Body 1,2,Other,0,0,0,11,0,0,0,0
+largeTailSnd,ShortSide,Body 1,3,Cut,989,1,51,2085,0,0,2085,0
+largeTailSnd,ShortSide,Body 1,3,Other,0,0,0,11,0,0,0,0
+largeTailSnd,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+largeTailSwap,PairSurvey,Entry,0,Other,0,0,0,125,0,0,0,0
+largeTailSwap,PairSurvey,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSwap,PairSurvey,Entry,1,Other,0,0,0,68,0,0,0,0
+largeTailSwap,PairSurvey,Entry,2,Survey,1284,1,48,2560,0,0,0,0
+largeTailSwap,PairSurvey,Entry,2,Other,0,0,0,31,0,0,0,0
+largeTailSwap,PairSurvey,Entry,3,Other,0,0,0,4,0,0,0,0
+largeTailSwap,PairSurvey,Entry,4,Cut,908,1,51,2085,0,0,2085,0
+largeTailSwap,PairSurvey,Entry,4,Other,0,0,0,11,0,0,0,0
+largeTailSwap,PairSurvey,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeTailSwap,PairSurvey,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeTailSwap,PairSurvey,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeTailSwap,PairSurvey,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeTailSwap,PairSurvey,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeTailSwap,PairSurvey,Exit,0,Other,0,0,0,19,0,0,0,0
+largeTailSwap,GuardTail,Entry,0,Other,0,0,0,125,0,0,0,0
+largeTailSwap,GuardTail,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSwap,GuardTail,Entry,1,Other,0,0,0,68,0,0,0,0
+largeTailSwap,GuardTail,Entry,2,Survey,1284,1,48,2560,0,0,0,0
+largeTailSwap,GuardTail,Entry,2,Other,0,0,0,31,0,0,0,0
+largeTailSwap,GuardTail,Entry,3,Other,0,0,0,4,0,0,0,0
+largeTailSwap,GuardTail,Entry,4,Cut,908,1,51,2085,0,0,2085,0
+largeTailSwap,GuardTail,Entry,4,Other,0,0,0,11,0,0,0,0
+largeTailSwap,GuardTail,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeTailSwap,GuardTail,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeTailSwap,GuardTail,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeTailSwap,GuardTail,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeTailSwap,GuardTail,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeTailSwap,GuardTail,Exit,0,Other,0,0,0,19,0,0,0,0
+largeTailSwap,RightOnly,Entry,0,Other,0,0,0,125,0,0,0,0
+largeTailSwap,RightOnly,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSwap,RightOnly,Entry,1,Other,0,0,0,68,0,0,0,0
+largeTailSwap,RightOnly,Entry,2,Survey,1284,1,48,2560,0,0,0,0
+largeTailSwap,RightOnly,Entry,2,Other,0,0,0,31,0,0,0,0
+largeTailSwap,RightOnly,Entry,3,Other,0,0,0,4,0,0,0,0
+largeTailSwap,RightOnly,Entry,4,Cut,908,1,51,2085,0,0,2085,0
+largeTailSwap,RightOnly,Entry,4,Other,0,0,0,11,0,0,0,0
+largeTailSwap,RightOnly,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeTailSwap,RightOnly,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeTailSwap,RightOnly,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeTailSwap,RightOnly,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeTailSwap,RightOnly,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeTailSwap,RightOnly,Exit,0,Other,0,0,0,19,0,0,0,0
+largeTailSwap,LeftDelta,Entry,0,Other,0,0,0,125,0,0,0,0
+largeTailSwap,LeftDelta,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSwap,LeftDelta,Entry,1,Other,0,0,0,68,0,0,0,0
+largeTailSwap,LeftDelta,Entry,2,Survey,1284,1,48,2560,0,0,0,0
+largeTailSwap,LeftDelta,Entry,2,Other,0,0,0,31,0,0,0,0
+largeTailSwap,LeftDelta,Entry,3,Other,0,0,0,4,0,0,0,0
+largeTailSwap,LeftDelta,Entry,4,Cut,908,1,51,2085,0,0,2085,0
+largeTailSwap,LeftDelta,Entry,4,Other,0,0,0,11,0,0,0,0
+largeTailSwap,LeftDelta,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeTailSwap,LeftDelta,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeTailSwap,LeftDelta,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeTailSwap,LeftDelta,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeTailSwap,LeftDelta,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeTailSwap,LeftDelta,Exit,0,Other,0,0,0,19,0,0,0,0
+largeTailSwap,EarlyRight,Entry,0,Other,0,0,0,125,0,0,0,0
+largeTailSwap,EarlyRight,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSwap,EarlyRight,Entry,1,Other,0,0,0,68,0,0,0,0
+largeTailSwap,EarlyRight,Entry,2,Survey,1284,1,48,2560,0,0,0,0
+largeTailSwap,EarlyRight,Entry,2,Other,0,0,0,31,0,0,0,0
+largeTailSwap,EarlyRight,Entry,3,Other,0,0,0,4,0,0,0,0
+largeTailSwap,EarlyRight,Entry,4,Cut,908,1,51,2085,0,0,2085,0
+largeTailSwap,EarlyRight,Entry,4,Other,0,0,0,11,0,0,0,0
+largeTailSwap,EarlyRight,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeTailSwap,EarlyRight,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeTailSwap,EarlyRight,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeTailSwap,EarlyRight,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeTailSwap,EarlyRight,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeTailSwap,EarlyRight,Exit,0,Other,0,0,0,19,0,0,0,0
+largeTailSwap,EarlyLeft,Entry,0,Other,0,0,0,125,0,0,0,0
+largeTailSwap,EarlyLeft,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSwap,EarlyLeft,Entry,1,Other,0,0,0,68,0,0,0,0
+largeTailSwap,EarlyLeft,Entry,2,Survey,1284,1,48,2560,0,0,0,0
+largeTailSwap,EarlyLeft,Entry,2,Other,0,0,0,31,0,0,0,0
+largeTailSwap,EarlyLeft,Entry,3,Other,0,0,0,4,0,0,0,0
+largeTailSwap,EarlyLeft,Entry,4,Cut,908,1,51,2085,0,0,2085,0
+largeTailSwap,EarlyLeft,Entry,4,Other,0,0,0,11,0,0,0,0
+largeTailSwap,EarlyLeft,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeTailSwap,EarlyLeft,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeTailSwap,EarlyLeft,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeTailSwap,EarlyLeft,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeTailSwap,EarlyLeft,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeTailSwap,EarlyLeft,Exit,0,Other,0,0,0,19,0,0,0,0
+largeTailSwap,ShortSide,Entry,0,Other,0,0,0,125,0,0,0,0
+largeTailSwap,ShortSide,Entry,1,Survey,549,1,52,2753,0,0,0,0
+largeTailSwap,ShortSide,Entry,1,Other,0,0,0,68,0,0,0,0
+largeTailSwap,ShortSide,Entry,2,Survey,1284,1,48,2560,0,0,0,0
+largeTailSwap,ShortSide,Entry,2,Other,0,0,0,31,0,0,0,0
+largeTailSwap,ShortSide,Entry,3,Other,0,0,0,4,0,0,0,0
+largeTailSwap,ShortSide,Entry,4,Cut,908,1,51,2085,0,0,2085,0
+largeTailSwap,ShortSide,Entry,4,Other,0,0,0,11,0,0,0,0
+largeTailSwap,ShortSide,Body 1,0,Other,0,0,0,92,0,0,0,0
+largeTailSwap,ShortSide,Body 1,1,Other,0,0,0,28,0,0,0,0
+largeTailSwap,ShortSide,Body 1,2,Other,0,0,0,59,0,0,0,0
+largeTailSwap,ShortSide,Body 1,3,Other,0,0,0,2,0,0,0,0
+largeTailSwap,ShortSide,Body 1,4,Other,0,0,0,1,0,0,0,0
+largeTailSwap,ShortSide,Exit,0,Other,0,0,0,19,0,0,0,0
+wideTailFst,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailFst,PairSurvey,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailFst,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailFst,PairSurvey,Body 1,0,Other,0,0,0,46,0,0,0,0
+wideTailFst,PairSurvey,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+wideTailFst,PairSurvey,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailFst,PairSurvey,Body 1,2,Other,0,0,0,3,0,0,0,0
+wideTailFst,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailFst,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailFst,GuardTail,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailFst,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailFst,GuardTail,Body 1,0,Other,0,0,0,46,0,0,0,0
+wideTailFst,GuardTail,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+wideTailFst,GuardTail,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailFst,GuardTail,Body 1,2,Other,0,0,0,3,0,0,0,0
+wideTailFst,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailFst,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailFst,RightOnly,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailFst,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailFst,RightOnly,Body 1,0,Other,0,0,0,46,0,0,0,0
+wideTailFst,RightOnly,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+wideTailFst,RightOnly,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailFst,RightOnly,Body 1,2,Other,0,0,0,3,0,0,0,0
+wideTailFst,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailFst,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailFst,LeftDelta,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailFst,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailFst,LeftDelta,Body 1,0,Other,0,0,0,46,0,0,0,0
+wideTailFst,LeftDelta,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+wideTailFst,LeftDelta,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailFst,LeftDelta,Body 1,2,Other,0,0,0,3,0,0,0,0
+wideTailFst,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailFst,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailFst,EarlyRight,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailFst,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailFst,EarlyRight,Body 1,0,Other,0,0,0,46,0,0,0,0
+wideTailFst,EarlyRight,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+wideTailFst,EarlyRight,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailFst,EarlyRight,Body 1,2,Other,0,0,0,3,0,0,0,0
+wideTailFst,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailFst,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailFst,EarlyLeft,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailFst,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailFst,EarlyLeft,Body 1,0,Other,0,0,0,46,0,0,0,0
+wideTailFst,EarlyLeft,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+wideTailFst,EarlyLeft,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailFst,EarlyLeft,Body 1,2,Other,0,0,0,3,0,0,0,0
+wideTailFst,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailFst,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailFst,ShortSide,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailFst,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailFst,ShortSide,Body 1,0,Other,0,0,0,46,0,0,0,0
+wideTailFst,ShortSide,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+wideTailFst,ShortSide,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailFst,ShortSide,Body 1,2,Other,0,0,0,3,0,0,0,0
+wideTailFst,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailSnd,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailSnd,PairSurvey,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSnd,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailSnd,PairSurvey,Body 1,0,Other,0,0,0,57,0,0,0,0
+wideTailSnd,PairSurvey,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailSnd,PairSurvey,Body 1,2,Width,1065,1,129,1420,0,0,0,0
+wideTailSnd,PairSurvey,Body 1,2,Other,0,0,0,11,0,0,0,0
+wideTailSnd,PairSurvey,Body 1,3,Other,0,0,0,5,0,0,0,0
+wideTailSnd,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailSnd,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailSnd,GuardTail,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSnd,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailSnd,GuardTail,Body 1,0,Other,0,0,0,57,0,0,0,0
+wideTailSnd,GuardTail,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailSnd,GuardTail,Body 1,2,Width,1065,1,129,1420,0,0,0,0
+wideTailSnd,GuardTail,Body 1,2,Other,0,0,0,11,0,0,0,0
+wideTailSnd,GuardTail,Body 1,3,Other,0,0,0,5,0,0,0,0
+wideTailSnd,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailSnd,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailSnd,RightOnly,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSnd,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailSnd,RightOnly,Body 1,0,Other,0,0,0,57,0,0,0,0
+wideTailSnd,RightOnly,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailSnd,RightOnly,Body 1,2,Width,1065,1,129,1420,0,0,0,0
+wideTailSnd,RightOnly,Body 1,2,Other,0,0,0,11,0,0,0,0
+wideTailSnd,RightOnly,Body 1,3,Other,0,0,0,5,0,0,0,0
+wideTailSnd,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailSnd,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailSnd,LeftDelta,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSnd,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailSnd,LeftDelta,Body 1,0,Other,0,0,0,57,0,0,0,0
+wideTailSnd,LeftDelta,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailSnd,LeftDelta,Body 1,2,Width,1065,1,129,1420,0,0,0,0
+wideTailSnd,LeftDelta,Body 1,2,Other,0,0,0,11,0,0,0,0
+wideTailSnd,LeftDelta,Body 1,3,Other,0,0,0,5,0,0,0,0
+wideTailSnd,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailSnd,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailSnd,EarlyRight,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSnd,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailSnd,EarlyRight,Body 1,0,Other,0,0,0,57,0,0,0,0
+wideTailSnd,EarlyRight,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailSnd,EarlyRight,Body 1,2,Width,1065,1,129,1420,0,0,0,0
+wideTailSnd,EarlyRight,Body 1,2,Other,0,0,0,11,0,0,0,0
+wideTailSnd,EarlyRight,Body 1,3,Other,0,0,0,5,0,0,0,0
+wideTailSnd,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailSnd,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailSnd,EarlyLeft,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSnd,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailSnd,EarlyLeft,Body 1,0,Other,0,0,0,57,0,0,0,0
+wideTailSnd,EarlyLeft,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailSnd,EarlyLeft,Body 1,2,Width,1065,1,129,1420,0,0,0,0
+wideTailSnd,EarlyLeft,Body 1,2,Other,0,0,0,11,0,0,0,0
+wideTailSnd,EarlyLeft,Body 1,3,Other,0,0,0,5,0,0,0,0
+wideTailSnd,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailSnd,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+wideTailSnd,ShortSide,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSnd,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+wideTailSnd,ShortSide,Body 1,0,Other,0,0,0,57,0,0,0,0
+wideTailSnd,ShortSide,Body 1,1,Other,0,0,0,24,0,0,0,0
+wideTailSnd,ShortSide,Body 1,2,Width,1065,1,129,1420,0,0,0,0
+wideTailSnd,ShortSide,Body 1,2,Other,0,0,0,11,0,0,0,0
+wideTailSnd,ShortSide,Body 1,3,Other,0,0,0,5,0,0,0,0
+wideTailSnd,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+wideTailSwap,PairSurvey,Entry,0,Other,0,0,0,125,0,0,0,0
+wideTailSwap,PairSurvey,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSwap,PairSurvey,Entry,1,Other,0,0,0,68,0,0,0,0
+wideTailSwap,PairSurvey,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+wideTailSwap,PairSurvey,Entry,2,Other,0,0,0,31,0,0,0,0
+wideTailSwap,PairSurvey,Entry,3,Width,1244,1,129,1420,0,0,0,0
+wideTailSwap,PairSurvey,Entry,3,Other,0,0,0,10,0,0,0,0
+wideTailSwap,PairSurvey,Entry,4,Other,0,0,0,5,0,0,0,0
+wideTailSwap,PairSurvey,Body 1,0,Other,0,0,0,92,0,0,0,0
+wideTailSwap,PairSurvey,Body 1,1,Other,0,0,0,28,0,0,0,0
+wideTailSwap,PairSurvey,Body 1,2,Other,0,0,0,59,0,0,0,0
+wideTailSwap,PairSurvey,Body 1,3,Other,0,0,0,2,0,0,0,0
+wideTailSwap,PairSurvey,Body 1,4,Other,0,0,0,1,0,0,0,0
+wideTailSwap,PairSurvey,Exit,0,Other,0,0,0,19,0,0,0,0
+wideTailSwap,GuardTail,Entry,0,Other,0,0,0,125,0,0,0,0
+wideTailSwap,GuardTail,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSwap,GuardTail,Entry,1,Other,0,0,0,68,0,0,0,0
+wideTailSwap,GuardTail,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+wideTailSwap,GuardTail,Entry,2,Other,0,0,0,31,0,0,0,0
+wideTailSwap,GuardTail,Entry,3,Width,1244,1,129,1420,0,0,0,0
+wideTailSwap,GuardTail,Entry,3,Other,0,0,0,10,0,0,0,0
+wideTailSwap,GuardTail,Entry,4,Other,0,0,0,5,0,0,0,0
+wideTailSwap,GuardTail,Body 1,0,Other,0,0,0,92,0,0,0,0
+wideTailSwap,GuardTail,Body 1,1,Other,0,0,0,28,0,0,0,0
+wideTailSwap,GuardTail,Body 1,2,Other,0,0,0,59,0,0,0,0
+wideTailSwap,GuardTail,Body 1,3,Other,0,0,0,2,0,0,0,0
+wideTailSwap,GuardTail,Body 1,4,Other,0,0,0,1,0,0,0,0
+wideTailSwap,GuardTail,Exit,0,Other,0,0,0,19,0,0,0,0
+wideTailSwap,RightOnly,Entry,0,Other,0,0,0,125,0,0,0,0
+wideTailSwap,RightOnly,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSwap,RightOnly,Entry,1,Other,0,0,0,68,0,0,0,0
+wideTailSwap,RightOnly,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+wideTailSwap,RightOnly,Entry,2,Other,0,0,0,31,0,0,0,0
+wideTailSwap,RightOnly,Entry,3,Width,1244,1,129,1420,0,0,0,0
+wideTailSwap,RightOnly,Entry,3,Other,0,0,0,10,0,0,0,0
+wideTailSwap,RightOnly,Entry,4,Other,0,0,0,5,0,0,0,0
+wideTailSwap,RightOnly,Body 1,0,Other,0,0,0,92,0,0,0,0
+wideTailSwap,RightOnly,Body 1,1,Other,0,0,0,28,0,0,0,0
+wideTailSwap,RightOnly,Body 1,2,Other,0,0,0,59,0,0,0,0
+wideTailSwap,RightOnly,Body 1,3,Other,0,0,0,2,0,0,0,0
+wideTailSwap,RightOnly,Body 1,4,Other,0,0,0,1,0,0,0,0
+wideTailSwap,RightOnly,Exit,0,Other,0,0,0,19,0,0,0,0
+wideTailSwap,LeftDelta,Entry,0,Other,0,0,0,125,0,0,0,0
+wideTailSwap,LeftDelta,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSwap,LeftDelta,Entry,1,Other,0,0,0,68,0,0,0,0
+wideTailSwap,LeftDelta,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+wideTailSwap,LeftDelta,Entry,2,Other,0,0,0,31,0,0,0,0
+wideTailSwap,LeftDelta,Entry,3,Width,1244,1,129,1420,0,0,0,0
+wideTailSwap,LeftDelta,Entry,3,Other,0,0,0,10,0,0,0,0
+wideTailSwap,LeftDelta,Entry,4,Other,0,0,0,5,0,0,0,0
+wideTailSwap,LeftDelta,Body 1,0,Other,0,0,0,92,0,0,0,0
+wideTailSwap,LeftDelta,Body 1,1,Other,0,0,0,28,0,0,0,0
+wideTailSwap,LeftDelta,Body 1,2,Other,0,0,0,59,0,0,0,0
+wideTailSwap,LeftDelta,Body 1,3,Other,0,0,0,2,0,0,0,0
+wideTailSwap,LeftDelta,Body 1,4,Other,0,0,0,1,0,0,0,0
+wideTailSwap,LeftDelta,Exit,0,Other,0,0,0,19,0,0,0,0
+wideTailSwap,EarlyRight,Entry,0,Other,0,0,0,125,0,0,0,0
+wideTailSwap,EarlyRight,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSwap,EarlyRight,Entry,1,Other,0,0,0,68,0,0,0,0
+wideTailSwap,EarlyRight,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+wideTailSwap,EarlyRight,Entry,2,Other,0,0,0,31,0,0,0,0
+wideTailSwap,EarlyRight,Entry,3,Width,1244,1,129,1420,0,0,0,0
+wideTailSwap,EarlyRight,Entry,3,Other,0,0,0,10,0,0,0,0
+wideTailSwap,EarlyRight,Entry,4,Other,0,0,0,5,0,0,0,0
+wideTailSwap,EarlyRight,Body 1,0,Other,0,0,0,92,0,0,0,0
+wideTailSwap,EarlyRight,Body 1,1,Other,0,0,0,28,0,0,0,0
+wideTailSwap,EarlyRight,Body 1,2,Other,0,0,0,59,0,0,0,0
+wideTailSwap,EarlyRight,Body 1,3,Other,0,0,0,2,0,0,0,0
+wideTailSwap,EarlyRight,Body 1,4,Other,0,0,0,1,0,0,0,0
+wideTailSwap,EarlyRight,Exit,0,Other,0,0,0,19,0,0,0,0
+wideTailSwap,EarlyLeft,Entry,0,Other,0,0,0,125,0,0,0,0
+wideTailSwap,EarlyLeft,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSwap,EarlyLeft,Entry,1,Other,0,0,0,68,0,0,0,0
+wideTailSwap,EarlyLeft,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+wideTailSwap,EarlyLeft,Entry,2,Other,0,0,0,31,0,0,0,0
+wideTailSwap,EarlyLeft,Entry,3,Width,1244,1,129,1420,0,0,0,0
+wideTailSwap,EarlyLeft,Entry,3,Other,0,0,0,10,0,0,0,0
+wideTailSwap,EarlyLeft,Entry,4,Other,0,0,0,5,0,0,0,0
+wideTailSwap,EarlyLeft,Body 1,0,Other,0,0,0,92,0,0,0,0
+wideTailSwap,EarlyLeft,Body 1,1,Other,0,0,0,28,0,0,0,0
+wideTailSwap,EarlyLeft,Body 1,2,Other,0,0,0,59,0,0,0,0
+wideTailSwap,EarlyLeft,Body 1,3,Other,0,0,0,2,0,0,0,0
+wideTailSwap,EarlyLeft,Body 1,4,Other,0,0,0,1,0,0,0,0
+wideTailSwap,EarlyLeft,Exit,0,Other,0,0,0,19,0,0,0,0
+wideTailSwap,ShortSide,Entry,0,Other,0,0,0,125,0,0,0,0
+wideTailSwap,ShortSide,Entry,1,Survey,549,1,74,5079,0,0,0,0
+wideTailSwap,ShortSide,Entry,1,Other,0,0,0,68,0,0,0,0
+wideTailSwap,ShortSide,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+wideTailSwap,ShortSide,Entry,2,Other,0,0,0,31,0,0,0,0
+wideTailSwap,ShortSide,Entry,3,Width,1244,1,129,1420,0,0,0,0
+wideTailSwap,ShortSide,Entry,3,Other,0,0,0,10,0,0,0,0
+wideTailSwap,ShortSide,Entry,4,Other,0,0,0,5,0,0,0,0
+wideTailSwap,ShortSide,Body 1,0,Other,0,0,0,92,0,0,0,0
+wideTailSwap,ShortSide,Body 1,1,Other,0,0,0,28,0,0,0,0
+wideTailSwap,ShortSide,Body 1,2,Other,0,0,0,59,0,0,0,0
+wideTailSwap,ShortSide,Body 1,3,Other,0,0,0,2,0,0,0,0
+wideTailSwap,ShortSide,Body 1,4,Other,0,0,0,1,0,0,0,0
+wideTailSwap,ShortSide,Exit,0,Other,0,0,0,19,0,0,0,0
+twoListsFst,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsFst,PairSurvey,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsFst,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsFst,PairSurvey,Body 1,0,Other,0,0,0,46,0,0,0,0
+twoListsFst,PairSurvey,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+twoListsFst,PairSurvey,Body 1,1,Other,0,0,0,24,0,0,0,0
+twoListsFst,PairSurvey,Body 1,2,Other,0,0,0,9,0,0,0,0
+twoListsFst,PairSurvey,Body 1,3,Cut,983,1,95,3801,0,0,3801,0
+twoListsFst,PairSurvey,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsFst,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsFst,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsFst,GuardTail,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsFst,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsFst,GuardTail,Body 1,0,Other,0,0,0,46,0,0,0,0
+twoListsFst,GuardTail,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+twoListsFst,GuardTail,Body 1,1,Other,0,0,0,24,0,0,0,0
+twoListsFst,GuardTail,Body 1,2,Other,0,0,0,9,0,0,0,0
+twoListsFst,GuardTail,Body 1,3,Cut,983,1,95,3801,0,0,3801,0
+twoListsFst,GuardTail,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsFst,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsFst,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsFst,RightOnly,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsFst,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsFst,RightOnly,Body 1,0,Other,0,0,0,46,0,0,0,0
+twoListsFst,RightOnly,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+twoListsFst,RightOnly,Body 1,1,Other,0,0,0,24,0,0,0,0
+twoListsFst,RightOnly,Body 1,2,Other,0,0,0,9,0,0,0,0
+twoListsFst,RightOnly,Body 1,3,Cut,983,1,95,3801,0,0,3801,0
+twoListsFst,RightOnly,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsFst,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsFst,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsFst,LeftDelta,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsFst,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsFst,LeftDelta,Body 1,0,Other,0,0,0,46,0,0,0,0
+twoListsFst,LeftDelta,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+twoListsFst,LeftDelta,Body 1,1,Other,0,0,0,24,0,0,0,0
+twoListsFst,LeftDelta,Body 1,2,Other,0,0,0,9,0,0,0,0
+twoListsFst,LeftDelta,Body 1,3,Cut,983,1,95,3801,0,0,3801,0
+twoListsFst,LeftDelta,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsFst,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsFst,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsFst,EarlyRight,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsFst,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsFst,EarlyRight,Body 1,0,Other,0,0,0,46,0,0,0,0
+twoListsFst,EarlyRight,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+twoListsFst,EarlyRight,Body 1,1,Other,0,0,0,24,0,0,0,0
+twoListsFst,EarlyRight,Body 1,2,Other,0,0,0,9,0,0,0,0
+twoListsFst,EarlyRight,Body 1,3,Cut,983,1,95,3801,0,0,3801,0
+twoListsFst,EarlyRight,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsFst,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsFst,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsFst,EarlyLeft,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsFst,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsFst,EarlyLeft,Body 1,0,Other,0,0,0,46,0,0,0,0
+twoListsFst,EarlyLeft,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+twoListsFst,EarlyLeft,Body 1,1,Other,0,0,0,24,0,0,0,0
+twoListsFst,EarlyLeft,Body 1,2,Other,0,0,0,9,0,0,0,0
+twoListsFst,EarlyLeft,Body 1,3,Cut,983,1,95,3801,0,0,3801,0
+twoListsFst,EarlyLeft,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsFst,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsFst,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsFst,ShortSide,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsFst,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsFst,ShortSide,Body 1,0,Other,0,0,0,46,0,0,0,0
+twoListsFst,ShortSide,Body 1,1,Survey,1098,1,48,2560,0,0,0,0
+twoListsFst,ShortSide,Body 1,1,Other,0,0,0,24,0,0,0,0
+twoListsFst,ShortSide,Body 1,2,Other,0,0,0,9,0,0,0,0
+twoListsFst,ShortSide,Body 1,3,Cut,983,1,95,3801,0,0,3801,0
+twoListsFst,ShortSide,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsFst,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsSnd,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsSnd,PairSurvey,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSnd,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsSnd,PairSurvey,Body 1,0,Other,0,0,0,57,0,0,0,0
+twoListsSnd,PairSurvey,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+twoListsSnd,PairSurvey,Body 1,1,Other,0,0,0,30,0,0,0,0
+twoListsSnd,PairSurvey,Body 1,2,Other,0,0,0,11,0,0,0,0
+twoListsSnd,PairSurvey,Body 1,3,Cut,989,1,95,3801,0,0,3801,0
+twoListsSnd,PairSurvey,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsSnd,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsSnd,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsSnd,GuardTail,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSnd,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsSnd,GuardTail,Body 1,0,Other,0,0,0,57,0,0,0,0
+twoListsSnd,GuardTail,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+twoListsSnd,GuardTail,Body 1,1,Other,0,0,0,30,0,0,0,0
+twoListsSnd,GuardTail,Body 1,2,Other,0,0,0,11,0,0,0,0
+twoListsSnd,GuardTail,Body 1,3,Cut,989,1,95,3801,0,0,3801,0
+twoListsSnd,GuardTail,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsSnd,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsSnd,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsSnd,RightOnly,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSnd,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsSnd,RightOnly,Body 1,0,Other,0,0,0,57,0,0,0,0
+twoListsSnd,RightOnly,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+twoListsSnd,RightOnly,Body 1,1,Other,0,0,0,30,0,0,0,0
+twoListsSnd,RightOnly,Body 1,2,Other,0,0,0,11,0,0,0,0
+twoListsSnd,RightOnly,Body 1,3,Cut,989,1,95,3801,0,0,3801,0
+twoListsSnd,RightOnly,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsSnd,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsSnd,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsSnd,LeftDelta,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSnd,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsSnd,LeftDelta,Body 1,0,Other,0,0,0,57,0,0,0,0
+twoListsSnd,LeftDelta,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+twoListsSnd,LeftDelta,Body 1,1,Other,0,0,0,30,0,0,0,0
+twoListsSnd,LeftDelta,Body 1,2,Other,0,0,0,11,0,0,0,0
+twoListsSnd,LeftDelta,Body 1,3,Cut,989,1,95,3801,0,0,3801,0
+twoListsSnd,LeftDelta,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsSnd,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsSnd,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsSnd,EarlyRight,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSnd,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsSnd,EarlyRight,Body 1,0,Other,0,0,0,57,0,0,0,0
+twoListsSnd,EarlyRight,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+twoListsSnd,EarlyRight,Body 1,1,Other,0,0,0,30,0,0,0,0
+twoListsSnd,EarlyRight,Body 1,2,Other,0,0,0,11,0,0,0,0
+twoListsSnd,EarlyRight,Body 1,3,Cut,989,1,95,3801,0,0,3801,0
+twoListsSnd,EarlyRight,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsSnd,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsSnd,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsSnd,EarlyLeft,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSnd,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsSnd,EarlyLeft,Body 1,0,Other,0,0,0,57,0,0,0,0
+twoListsSnd,EarlyLeft,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+twoListsSnd,EarlyLeft,Body 1,1,Other,0,0,0,30,0,0,0,0
+twoListsSnd,EarlyLeft,Body 1,2,Other,0,0,0,11,0,0,0,0
+twoListsSnd,EarlyLeft,Body 1,3,Cut,989,1,95,3801,0,0,3801,0
+twoListsSnd,EarlyLeft,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsSnd,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsSnd,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+twoListsSnd,ShortSide,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSnd,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+twoListsSnd,ShortSide,Body 1,0,Other,0,0,0,57,0,0,0,0
+twoListsSnd,ShortSide,Body 1,1,Survey,1105,1,48,2560,0,0,0,0
+twoListsSnd,ShortSide,Body 1,1,Other,0,0,0,30,0,0,0,0
+twoListsSnd,ShortSide,Body 1,2,Other,0,0,0,11,0,0,0,0
+twoListsSnd,ShortSide,Body 1,3,Cut,989,1,95,3801,0,0,3801,0
+twoListsSnd,ShortSide,Body 1,3,Other,0,0,0,11,0,0,0,0
+twoListsSnd,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+twoListsSwap,PairSurvey,Entry,0,Other,0,0,0,125,0,0,0,0
+twoListsSwap,PairSurvey,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSwap,PairSurvey,Entry,1,Other,0,0,0,68,0,0,0,0
+twoListsSwap,PairSurvey,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+twoListsSwap,PairSurvey,Entry,2,Survey,1284,1,48,2560,1,2560,2560,2560
+twoListsSwap,PairSurvey,Entry,2,Other,0,0,0,37,0,0,0,0
+twoListsSwap,PairSurvey,Entry,3,Other,0,0,0,4,0,0,0,0
+twoListsSwap,PairSurvey,Entry,4,Cut,908,1,95,3801,0,0,3801,0
+twoListsSwap,PairSurvey,Entry,4,Other,0,0,0,11,0,0,0,0
+twoListsSwap,PairSurvey,Body 1,0,Other,0,0,0,92,0,0,0,0
+twoListsSwap,PairSurvey,Body 1,1,Other,0,0,0,28,0,0,0,0
+twoListsSwap,PairSurvey,Body 1,2,Other,0,0,0,59,0,0,0,0
+twoListsSwap,PairSurvey,Body 1,3,Other,0,0,0,2,0,0,0,0
+twoListsSwap,PairSurvey,Body 1,4,Other,0,0,0,1,0,0,0,0
+twoListsSwap,PairSurvey,Exit,0,Other,0,0,0,19,0,0,0,0
+twoListsSwap,GuardTail,Entry,0,Other,0,0,0,125,0,0,0,0
+twoListsSwap,GuardTail,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSwap,GuardTail,Entry,1,Other,0,0,0,68,0,0,0,0
+twoListsSwap,GuardTail,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+twoListsSwap,GuardTail,Entry,2,Survey,1284,1,48,2560,1,2560,2560,2560
+twoListsSwap,GuardTail,Entry,2,Other,0,0,0,37,0,0,0,0
+twoListsSwap,GuardTail,Entry,3,Other,0,0,0,4,0,0,0,0
+twoListsSwap,GuardTail,Entry,4,Cut,908,1,95,3801,0,0,3801,0
+twoListsSwap,GuardTail,Entry,4,Other,0,0,0,11,0,0,0,0
+twoListsSwap,GuardTail,Body 1,0,Other,0,0,0,92,0,0,0,0
+twoListsSwap,GuardTail,Body 1,1,Other,0,0,0,28,0,0,0,0
+twoListsSwap,GuardTail,Body 1,2,Other,0,0,0,59,0,0,0,0
+twoListsSwap,GuardTail,Body 1,3,Other,0,0,0,2,0,0,0,0
+twoListsSwap,GuardTail,Body 1,4,Other,0,0,0,1,0,0,0,0
+twoListsSwap,GuardTail,Exit,0,Other,0,0,0,19,0,0,0,0
+twoListsSwap,RightOnly,Entry,0,Other,0,0,0,125,0,0,0,0
+twoListsSwap,RightOnly,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSwap,RightOnly,Entry,1,Other,0,0,0,68,0,0,0,0
+twoListsSwap,RightOnly,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+twoListsSwap,RightOnly,Entry,2,Survey,1284,1,48,2560,1,2560,2560,2560
+twoListsSwap,RightOnly,Entry,2,Other,0,0,0,37,0,0,0,0
+twoListsSwap,RightOnly,Entry,3,Other,0,0,0,4,0,0,0,0
+twoListsSwap,RightOnly,Entry,4,Cut,908,1,95,3801,0,0,3801,0
+twoListsSwap,RightOnly,Entry,4,Other,0,0,0,11,0,0,0,0
+twoListsSwap,RightOnly,Body 1,0,Other,0,0,0,92,0,0,0,0
+twoListsSwap,RightOnly,Body 1,1,Other,0,0,0,28,0,0,0,0
+twoListsSwap,RightOnly,Body 1,2,Other,0,0,0,59,0,0,0,0
+twoListsSwap,RightOnly,Body 1,3,Other,0,0,0,2,0,0,0,0
+twoListsSwap,RightOnly,Body 1,4,Other,0,0,0,1,0,0,0,0
+twoListsSwap,RightOnly,Exit,0,Other,0,0,0,19,0,0,0,0
+twoListsSwap,LeftDelta,Entry,0,Other,0,0,0,125,0,0,0,0
+twoListsSwap,LeftDelta,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSwap,LeftDelta,Entry,1,Other,0,0,0,68,0,0,0,0
+twoListsSwap,LeftDelta,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+twoListsSwap,LeftDelta,Entry,2,Survey,1284,1,48,2560,1,2560,2560,2560
+twoListsSwap,LeftDelta,Entry,2,Other,0,0,0,37,0,0,0,0
+twoListsSwap,LeftDelta,Entry,3,Other,0,0,0,4,0,0,0,0
+twoListsSwap,LeftDelta,Entry,4,Cut,908,1,95,3801,0,0,3801,0
+twoListsSwap,LeftDelta,Entry,4,Other,0,0,0,11,0,0,0,0
+twoListsSwap,LeftDelta,Body 1,0,Other,0,0,0,92,0,0,0,0
+twoListsSwap,LeftDelta,Body 1,1,Other,0,0,0,28,0,0,0,0
+twoListsSwap,LeftDelta,Body 1,2,Other,0,0,0,59,0,0,0,0
+twoListsSwap,LeftDelta,Body 1,3,Other,0,0,0,2,0,0,0,0
+twoListsSwap,LeftDelta,Body 1,4,Other,0,0,0,1,0,0,0,0
+twoListsSwap,LeftDelta,Exit,0,Other,0,0,0,19,0,0,0,0
+twoListsSwap,EarlyRight,Entry,0,Other,0,0,0,125,0,0,0,0
+twoListsSwap,EarlyRight,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSwap,EarlyRight,Entry,1,Other,0,0,0,68,0,0,0,0
+twoListsSwap,EarlyRight,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+twoListsSwap,EarlyRight,Entry,2,Survey,1284,1,48,2560,1,2560,2560,2560
+twoListsSwap,EarlyRight,Entry,2,Other,0,0,0,37,0,0,0,0
+twoListsSwap,EarlyRight,Entry,3,Other,0,0,0,4,0,0,0,0
+twoListsSwap,EarlyRight,Entry,4,Cut,908,1,95,3801,0,0,3801,0
+twoListsSwap,EarlyRight,Entry,4,Other,0,0,0,11,0,0,0,0
+twoListsSwap,EarlyRight,Body 1,0,Other,0,0,0,92,0,0,0,0
+twoListsSwap,EarlyRight,Body 1,1,Other,0,0,0,28,0,0,0,0
+twoListsSwap,EarlyRight,Body 1,2,Other,0,0,0,59,0,0,0,0
+twoListsSwap,EarlyRight,Body 1,3,Other,0,0,0,2,0,0,0,0
+twoListsSwap,EarlyRight,Body 1,4,Other,0,0,0,1,0,0,0,0
+twoListsSwap,EarlyRight,Exit,0,Other,0,0,0,19,0,0,0,0
+twoListsSwap,EarlyLeft,Entry,0,Other,0,0,0,125,0,0,0,0
+twoListsSwap,EarlyLeft,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSwap,EarlyLeft,Entry,1,Other,0,0,0,68,0,0,0,0
+twoListsSwap,EarlyLeft,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+twoListsSwap,EarlyLeft,Entry,2,Survey,1284,1,48,2560,1,2560,2560,2560
+twoListsSwap,EarlyLeft,Entry,2,Other,0,0,0,37,0,0,0,0
+twoListsSwap,EarlyLeft,Entry,3,Other,0,0,0,4,0,0,0,0
+twoListsSwap,EarlyLeft,Entry,4,Cut,908,1,95,3801,0,0,3801,0
+twoListsSwap,EarlyLeft,Entry,4,Other,0,0,0,11,0,0,0,0
+twoListsSwap,EarlyLeft,Body 1,0,Other,0,0,0,92,0,0,0,0
+twoListsSwap,EarlyLeft,Body 1,1,Other,0,0,0,28,0,0,0,0
+twoListsSwap,EarlyLeft,Body 1,2,Other,0,0,0,59,0,0,0,0
+twoListsSwap,EarlyLeft,Body 1,3,Other,0,0,0,2,0,0,0,0
+twoListsSwap,EarlyLeft,Body 1,4,Other,0,0,0,1,0,0,0,0
+twoListsSwap,EarlyLeft,Exit,0,Other,0,0,0,19,0,0,0,0
+twoListsSwap,ShortSide,Entry,0,Other,0,0,0,125,0,0,0,0
+twoListsSwap,ShortSide,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoListsSwap,ShortSide,Entry,1,Other,0,0,0,68,0,0,0,0
+twoListsSwap,ShortSide,Entry,2,Survey,1023,1,48,2560,0,0,0,0
+twoListsSwap,ShortSide,Entry,2,Survey,1284,1,48,2560,1,2560,2560,2560
+twoListsSwap,ShortSide,Entry,2,Other,0,0,0,37,0,0,0,0
+twoListsSwap,ShortSide,Entry,3,Other,0,0,0,4,0,0,0,0
+twoListsSwap,ShortSide,Entry,4,Cut,908,1,95,3801,0,0,3801,0
+twoListsSwap,ShortSide,Entry,4,Other,0,0,0,11,0,0,0,0
+twoListsSwap,ShortSide,Body 1,0,Other,0,0,0,92,0,0,0,0
+twoListsSwap,ShortSide,Body 1,1,Other,0,0,0,28,0,0,0,0
+twoListsSwap,ShortSide,Body 1,2,Other,0,0,0,59,0,0,0,0
+twoListsSwap,ShortSide,Body 1,3,Other,0,0,0,2,0,0,0,0
+twoListsSwap,ShortSide,Body 1,4,Other,0,0,0,1,0,0,0,0
+twoListsSwap,ShortSide,Exit,0,Other,0,0,0,19,0,0,0,0
+numericFst,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+numericFst,PairSurvey,Entry,1,Other,0,0,0,23,0,0,0,0
+numericFst,PairSurvey,Body 1,0,Other,0,0,0,46,0,0,0,0
+numericFst,PairSurvey,Body 1,1,Other,0,0,0,18,0,0,0,0
+numericFst,PairSurvey,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericFst,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+numericFst,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+numericFst,GuardTail,Entry,1,Other,0,0,0,23,0,0,0,0
+numericFst,GuardTail,Body 1,0,Other,0,0,0,46,0,0,0,0
+numericFst,GuardTail,Body 1,1,Other,0,0,0,18,0,0,0,0
+numericFst,GuardTail,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericFst,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+numericFst,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+numericFst,RightOnly,Entry,1,Other,0,0,0,23,0,0,0,0
+numericFst,RightOnly,Body 1,0,Other,0,0,0,46,0,0,0,0
+numericFst,RightOnly,Body 1,1,Other,0,0,0,18,0,0,0,0
+numericFst,RightOnly,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericFst,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+numericFst,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+numericFst,LeftDelta,Entry,1,Other,0,0,0,23,0,0,0,0
+numericFst,LeftDelta,Body 1,0,Other,0,0,0,46,0,0,0,0
+numericFst,LeftDelta,Body 1,1,Other,0,0,0,18,0,0,0,0
+numericFst,LeftDelta,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericFst,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+numericFst,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+numericFst,EarlyRight,Entry,1,Other,0,0,0,23,0,0,0,0
+numericFst,EarlyRight,Body 1,0,Other,0,0,0,46,0,0,0,0
+numericFst,EarlyRight,Body 1,1,Other,0,0,0,18,0,0,0,0
+numericFst,EarlyRight,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericFst,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+numericFst,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+numericFst,EarlyLeft,Entry,1,Other,0,0,0,23,0,0,0,0
+numericFst,EarlyLeft,Body 1,0,Other,0,0,0,46,0,0,0,0
+numericFst,EarlyLeft,Body 1,1,Other,0,0,0,18,0,0,0,0
+numericFst,EarlyLeft,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericFst,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+numericFst,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+numericFst,ShortSide,Entry,1,Other,0,0,0,23,0,0,0,0
+numericFst,ShortSide,Body 1,0,Other,0,0,0,46,0,0,0,0
+numericFst,ShortSide,Body 1,1,Other,0,0,0,18,0,0,0,0
+numericFst,ShortSide,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericFst,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+numericSnd,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+numericSnd,PairSurvey,Entry,1,Other,0,0,0,23,0,0,0,0
+numericSnd,PairSurvey,Body 1,0,Other,0,0,0,57,0,0,0,0
+numericSnd,PairSurvey,Body 1,1,Other,0,0,0,29,0,0,0,0
+numericSnd,PairSurvey,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericSnd,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+numericSnd,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+numericSnd,GuardTail,Entry,1,Other,0,0,0,23,0,0,0,0
+numericSnd,GuardTail,Body 1,0,Other,0,0,0,57,0,0,0,0
+numericSnd,GuardTail,Body 1,1,Other,0,0,0,29,0,0,0,0
+numericSnd,GuardTail,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericSnd,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+numericSnd,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+numericSnd,RightOnly,Entry,1,Other,0,0,0,23,0,0,0,0
+numericSnd,RightOnly,Body 1,0,Other,0,0,0,57,0,0,0,0
+numericSnd,RightOnly,Body 1,1,Other,0,0,0,29,0,0,0,0
+numericSnd,RightOnly,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericSnd,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+numericSnd,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+numericSnd,LeftDelta,Entry,1,Other,0,0,0,23,0,0,0,0
+numericSnd,LeftDelta,Body 1,0,Other,0,0,0,57,0,0,0,0
+numericSnd,LeftDelta,Body 1,1,Other,0,0,0,29,0,0,0,0
+numericSnd,LeftDelta,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericSnd,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+numericSnd,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+numericSnd,EarlyRight,Entry,1,Other,0,0,0,23,0,0,0,0
+numericSnd,EarlyRight,Body 1,0,Other,0,0,0,57,0,0,0,0
+numericSnd,EarlyRight,Body 1,1,Other,0,0,0,29,0,0,0,0
+numericSnd,EarlyRight,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericSnd,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+numericSnd,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+numericSnd,EarlyLeft,Entry,1,Other,0,0,0,23,0,0,0,0
+numericSnd,EarlyLeft,Body 1,0,Other,0,0,0,57,0,0,0,0
+numericSnd,EarlyLeft,Body 1,1,Other,0,0,0,29,0,0,0,0
+numericSnd,EarlyLeft,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericSnd,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+numericSnd,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+numericSnd,ShortSide,Entry,1,Other,0,0,0,23,0,0,0,0
+numericSnd,ShortSide,Body 1,0,Other,0,0,0,57,0,0,0,0
+numericSnd,ShortSide,Body 1,1,Other,0,0,0,29,0,0,0,0
+numericSnd,ShortSide,Body 1,2,Other,0,0,0,3,0,0,0,0
+numericSnd,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+numericSwap,PairSurvey,Entry,0,Other,0,0,0,125,0,0,0,0
+numericSwap,PairSurvey,Entry,1,Other,0,0,0,62,0,0,0,0
+numericSwap,PairSurvey,Entry,2,Other,0,0,0,25,0,0,0,0
+numericSwap,PairSurvey,Entry,3,Other,0,0,0,2,0,0,0,0
+numericSwap,PairSurvey,Body 1,0,Other,0,0,0,92,0,0,0,0
+numericSwap,PairSurvey,Body 1,1,Other,0,0,0,38,0,0,0,0
+numericSwap,PairSurvey,Body 1,2,Other,0,0,0,59,0,0,0,0
+numericSwap,PairSurvey,Body 1,3,Other,0,0,0,2,0,0,0,0
+numericSwap,PairSurvey,Body 1,4,Other,0,0,0,1,0,0,0,0
+numericSwap,PairSurvey,Exit,0,Other,0,0,0,19,0,0,0,0
+numericSwap,GuardTail,Entry,0,Other,0,0,0,125,0,0,0,0
+numericSwap,GuardTail,Entry,1,Other,0,0,0,62,0,0,0,0
+numericSwap,GuardTail,Entry,2,Other,0,0,0,25,0,0,0,0
+numericSwap,GuardTail,Entry,3,Other,0,0,0,2,0,0,0,0
+numericSwap,GuardTail,Body 1,0,Other,0,0,0,92,0,0,0,0
+numericSwap,GuardTail,Body 1,1,Other,0,0,0,38,0,0,0,0
+numericSwap,GuardTail,Body 1,2,Other,0,0,0,59,0,0,0,0
+numericSwap,GuardTail,Body 1,3,Other,0,0,0,2,0,0,0,0
+numericSwap,GuardTail,Body 1,4,Other,0,0,0,1,0,0,0,0
+numericSwap,GuardTail,Exit,0,Other,0,0,0,19,0,0,0,0
+numericSwap,RightOnly,Entry,0,Other,0,0,0,125,0,0,0,0
+numericSwap,RightOnly,Entry,1,Other,0,0,0,62,0,0,0,0
+numericSwap,RightOnly,Entry,2,Other,0,0,0,25,0,0,0,0
+numericSwap,RightOnly,Entry,3,Other,0,0,0,2,0,0,0,0
+numericSwap,RightOnly,Body 1,0,Other,0,0,0,92,0,0,0,0
+numericSwap,RightOnly,Body 1,1,Other,0,0,0,38,0,0,0,0
+numericSwap,RightOnly,Body 1,2,Other,0,0,0,59,0,0,0,0
+numericSwap,RightOnly,Body 1,3,Other,0,0,0,2,0,0,0,0
+numericSwap,RightOnly,Body 1,4,Other,0,0,0,1,0,0,0,0
+numericSwap,RightOnly,Exit,0,Other,0,0,0,19,0,0,0,0
+numericSwap,LeftDelta,Entry,0,Other,0,0,0,125,0,0,0,0
+numericSwap,LeftDelta,Entry,1,Other,0,0,0,62,0,0,0,0
+numericSwap,LeftDelta,Entry,2,Other,0,0,0,25,0,0,0,0
+numericSwap,LeftDelta,Entry,3,Other,0,0,0,2,0,0,0,0
+numericSwap,LeftDelta,Body 1,0,Other,0,0,0,92,0,0,0,0
+numericSwap,LeftDelta,Body 1,1,Other,0,0,0,38,0,0,0,0
+numericSwap,LeftDelta,Body 1,2,Other,0,0,0,59,0,0,0,0
+numericSwap,LeftDelta,Body 1,3,Other,0,0,0,2,0,0,0,0
+numericSwap,LeftDelta,Body 1,4,Other,0,0,0,1,0,0,0,0
+numericSwap,LeftDelta,Exit,0,Other,0,0,0,19,0,0,0,0
+numericSwap,EarlyRight,Entry,0,Other,0,0,0,125,0,0,0,0
+numericSwap,EarlyRight,Entry,1,Other,0,0,0,62,0,0,0,0
+numericSwap,EarlyRight,Entry,2,Other,0,0,0,25,0,0,0,0
+numericSwap,EarlyRight,Entry,3,Other,0,0,0,2,0,0,0,0
+numericSwap,EarlyRight,Body 1,0,Other,0,0,0,92,0,0,0,0
+numericSwap,EarlyRight,Body 1,1,Other,0,0,0,38,0,0,0,0
+numericSwap,EarlyRight,Body 1,2,Other,0,0,0,59,0,0,0,0
+numericSwap,EarlyRight,Body 1,3,Other,0,0,0,2,0,0,0,0
+numericSwap,EarlyRight,Body 1,4,Other,0,0,0,1,0,0,0,0
+numericSwap,EarlyRight,Exit,0,Other,0,0,0,19,0,0,0,0
+numericSwap,EarlyLeft,Entry,0,Other,0,0,0,125,0,0,0,0
+numericSwap,EarlyLeft,Entry,1,Other,0,0,0,62,0,0,0,0
+numericSwap,EarlyLeft,Entry,2,Other,0,0,0,25,0,0,0,0
+numericSwap,EarlyLeft,Entry,3,Other,0,0,0,2,0,0,0,0
+numericSwap,EarlyLeft,Body 1,0,Other,0,0,0,92,0,0,0,0
+numericSwap,EarlyLeft,Body 1,1,Other,0,0,0,38,0,0,0,0
+numericSwap,EarlyLeft,Body 1,2,Other,0,0,0,59,0,0,0,0
+numericSwap,EarlyLeft,Body 1,3,Other,0,0,0,2,0,0,0,0
+numericSwap,EarlyLeft,Body 1,4,Other,0,0,0,1,0,0,0,0
+numericSwap,EarlyLeft,Exit,0,Other,0,0,0,19,0,0,0,0
+numericSwap,ShortSide,Entry,0,Other,0,0,0,125,0,0,0,0
+numericSwap,ShortSide,Entry,1,Other,0,0,0,62,0,0,0,0
+numericSwap,ShortSide,Entry,2,Other,0,0,0,25,0,0,0,0
+numericSwap,ShortSide,Entry,3,Other,0,0,0,2,0,0,0,0
+numericSwap,ShortSide,Body 1,0,Other,0,0,0,92,0,0,0,0
+numericSwap,ShortSide,Body 1,1,Other,0,0,0,38,0,0,0,0
+numericSwap,ShortSide,Body 1,2,Other,0,0,0,59,0,0,0,0
+numericSwap,ShortSide,Body 1,3,Other,0,0,0,2,0,0,0,0
+numericSwap,ShortSide,Body 1,4,Other,0,0,0,1,0,0,0,0
+numericSwap,ShortSide,Exit,0,Other,0,0,0,19,0,0,0,0
+testHead,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+testHead,PairSurvey,Entry,1,Survey,549,1,52,2705,0,0,0,0
+testHead,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+testHead,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+testHead,PairSurvey,Body 1,1,Other,0,0,0,86,0,0,0,0
+testHead,PairSurvey,Body 1,2,Other,0,0,0,33,0,0,0,0
+testHead,PairSurvey,Body 1,3,Other,0,0,0,3,0,0,0,0
+testHead,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+testHead,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+testHead,GuardTail,Entry,1,Survey,549,1,52,2705,0,0,0,0
+testHead,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+testHead,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+testHead,GuardTail,Body 1,1,Other,0,0,0,83,0,0,0,0
+testHead,GuardTail,Body 1,2,Other,0,0,0,25,0,0,0,0
+testHead,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+testHead,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+testHead,RightOnly,Entry,1,Survey,549,1,52,2705,0,0,0,0
+testHead,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+testHead,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+testHead,RightOnly,Body 1,1,Other,0,0,0,83,0,0,0,0
+testHead,RightOnly,Body 1,2,Other,0,0,0,25,0,0,0,0
+testHead,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+testHead,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+testHead,LeftDelta,Entry,1,Survey,549,1,52,2705,0,0,0,0
+testHead,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+testHead,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+testHead,LeftDelta,Body 1,1,Other,0,0,0,83,0,0,0,0
+testHead,LeftDelta,Body 1,2,Other,0,0,0,25,0,0,0,0
+testHead,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+testHead,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+testHead,EarlyRight,Entry,1,Survey,549,1,52,2705,0,0,0,0
+testHead,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+testHead,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+testHead,EarlyRight,Body 1,1,Other,0,0,0,83,0,0,0,0
+testHead,EarlyRight,Body 1,2,Other,0,0,0,25,0,0,0,0
+testHead,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+testHead,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+testHead,EarlyLeft,Entry,1,Survey,549,1,52,2705,0,0,0,0
+testHead,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+testHead,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+testHead,EarlyLeft,Body 1,1,Other,0,0,0,83,0,0,0,0
+testHead,EarlyLeft,Body 1,2,Other,0,0,0,25,0,0,0,0
+testHead,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+testHead,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+testHead,ShortSide,Entry,1,Survey,549,1,52,2705,0,0,0,0
+testHead,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+testHead,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+testHead,ShortSide,Body 1,1,Other,0,0,0,83,0,0,0,0
+testHead,ShortSide,Body 1,2,Other,0,0,0,25,0,0,0,0
+testHead,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+testTail,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+testTail,PairSurvey,Entry,1,Survey,549,1,52,2753,0,0,0,0
+testTail,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+testTail,PairSurvey,Body 1,0,Other,0,0,0,93,0,0,0,0
+testTail,PairSurvey,Body 1,1,Other,0,0,0,77,0,0,0,0
+testTail,PairSurvey,Body 1,2,Other,0,0,0,34,0,0,0,0
+testTail,PairSurvey,Body 1,3,Cut,994,1,51,2085,0,0,2085,0
+testTail,PairSurvey,Body 1,3,Other,0,0,0,11,0,0,0,0
+testTail,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+testTail,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+testTail,GuardTail,Entry,1,Survey,549,1,52,2753,0,0,0,0
+testTail,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+testTail,GuardTail,Body 1,0,Other,0,0,0,93,0,0,0,0
+testTail,GuardTail,Body 1,1,Other,0,0,0,77,0,0,0,0
+testTail,GuardTail,Body 1,2,Other,0,0,0,34,0,0,0,0
+testTail,GuardTail,Body 1,3,Cut,994,1,51,2085,0,0,2085,0
+testTail,GuardTail,Body 1,3,Other,0,0,0,11,0,0,0,0
+testTail,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+testTail,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+testTail,RightOnly,Entry,1,Survey,549,1,52,2753,0,0,0,0
+testTail,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+testTail,RightOnly,Body 1,0,Other,0,0,0,93,0,0,0,0
+testTail,RightOnly,Body 1,1,Other,0,0,0,77,0,0,0,0
+testTail,RightOnly,Body 1,2,Other,0,0,0,34,0,0,0,0
+testTail,RightOnly,Body 1,3,Cut,994,1,51,2085,0,0,2085,0
+testTail,RightOnly,Body 1,3,Other,0,0,0,11,0,0,0,0
+testTail,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+testTail,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+testTail,LeftDelta,Entry,1,Survey,549,1,52,2753,0,0,0,0
+testTail,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+testTail,LeftDelta,Body 1,0,Other,0,0,0,93,0,0,0,0
+testTail,LeftDelta,Body 1,1,Other,0,0,0,77,0,0,0,0
+testTail,LeftDelta,Body 1,2,Other,0,0,0,34,0,0,0,0
+testTail,LeftDelta,Body 1,3,Cut,994,1,51,2085,0,0,2085,0
+testTail,LeftDelta,Body 1,3,Other,0,0,0,11,0,0,0,0
+testTail,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+testTail,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+testTail,EarlyRight,Entry,1,Survey,549,1,52,2753,0,0,0,0
+testTail,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+testTail,EarlyRight,Body 1,0,Other,0,0,0,93,0,0,0,0
+testTail,EarlyRight,Body 1,1,Other,0,0,0,77,0,0,0,0
+testTail,EarlyRight,Body 1,2,Other,0,0,0,34,0,0,0,0
+testTail,EarlyRight,Body 1,3,Cut,994,1,51,2085,0,0,2085,0
+testTail,EarlyRight,Body 1,3,Other,0,0,0,11,0,0,0,0
+testTail,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+testTail,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+testTail,EarlyLeft,Entry,1,Survey,549,1,52,2753,0,0,0,0
+testTail,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+testTail,EarlyLeft,Body 1,0,Other,0,0,0,93,0,0,0,0
+testTail,EarlyLeft,Body 1,1,Other,0,0,0,77,0,0,0,0
+testTail,EarlyLeft,Body 1,2,Other,0,0,0,34,0,0,0,0
+testTail,EarlyLeft,Body 1,3,Cut,994,1,51,2085,0,0,2085,0
+testTail,EarlyLeft,Body 1,3,Other,0,0,0,11,0,0,0,0
+testTail,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+testTail,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+testTail,ShortSide,Entry,1,Survey,549,1,52,2753,0,0,0,0
+testTail,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+testTail,ShortSide,Body 1,0,Other,0,0,0,93,0,0,0,0
+testTail,ShortSide,Body 1,1,Other,0,0,0,77,0,0,0,0
+testTail,ShortSide,Body 1,2,Other,0,0,0,34,0,0,0,0
+testTail,ShortSide,Body 1,3,Cut,994,1,51,2085,0,0,2085,0
+testTail,ShortSide,Body 1,3,Other,0,0,0,11,0,0,0,0
+testTail,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadBoth,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadBoth,PairSurvey,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeHeadBoth,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadBoth,PairSurvey,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadBoth,PairSurvey,Body 1,1,Other,0,0,0,113,0,0,0,0
+maybeHeadBoth,PairSurvey,Body 1,2,Survey,1378,1,48,2560,0,0,0,0
+maybeHeadBoth,PairSurvey,Body 1,2,Other,0,0,0,54,0,0,0,0
+maybeHeadBoth,PairSurvey,Body 1,3,Cut,994,1,48,1967,0,0,1967,0
+maybeHeadBoth,PairSurvey,Body 1,3,Other,0,0,0,93,0,0,0,0
+maybeHeadBoth,PairSurvey,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeHeadBoth,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeHeadBoth,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadBoth,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadBoth,GuardTail,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeHeadBoth,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadBoth,GuardTail,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadBoth,GuardTail,Body 1,1,Other,0,0,0,113,0,0,0,0
+maybeHeadBoth,GuardTail,Body 1,2,Survey,1378,1,48,2560,0,0,0,0
+maybeHeadBoth,GuardTail,Body 1,2,Other,0,0,0,54,0,0,0,0
+maybeHeadBoth,GuardTail,Body 1,3,Cut,994,1,48,1967,0,0,1967,0
+maybeHeadBoth,GuardTail,Body 1,3,Other,0,0,0,93,0,0,0,0
+maybeHeadBoth,GuardTail,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeHeadBoth,GuardTail,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeHeadBoth,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadBoth,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadBoth,RightOnly,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeHeadBoth,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadBoth,RightOnly,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadBoth,RightOnly,Body 1,1,Other,0,0,0,113,0,0,0,0
+maybeHeadBoth,RightOnly,Body 1,2,Survey,1378,1,48,2560,0,0,0,0
+maybeHeadBoth,RightOnly,Body 1,2,Other,0,0,0,54,0,0,0,0
+maybeHeadBoth,RightOnly,Body 1,3,Cut,994,1,48,1967,0,0,1967,0
+maybeHeadBoth,RightOnly,Body 1,3,Other,0,0,0,93,0,0,0,0
+maybeHeadBoth,RightOnly,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeHeadBoth,RightOnly,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeHeadBoth,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadBoth,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadBoth,LeftDelta,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeHeadBoth,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadBoth,LeftDelta,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadBoth,LeftDelta,Body 1,1,Other,0,0,0,113,0,0,0,0
+maybeHeadBoth,LeftDelta,Body 1,2,Survey,1378,1,48,2560,0,0,0,0
+maybeHeadBoth,LeftDelta,Body 1,2,Other,0,0,0,54,0,0,0,0
+maybeHeadBoth,LeftDelta,Body 1,3,Cut,994,1,48,1967,0,0,1967,0
+maybeHeadBoth,LeftDelta,Body 1,3,Other,0,0,0,93,0,0,0,0
+maybeHeadBoth,LeftDelta,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeHeadBoth,LeftDelta,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeHeadBoth,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadBoth,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadBoth,EarlyRight,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeHeadBoth,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadBoth,EarlyRight,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadBoth,EarlyRight,Body 1,1,Other,0,0,0,113,0,0,0,0
+maybeHeadBoth,EarlyRight,Body 1,2,Survey,1378,1,48,2560,0,0,0,0
+maybeHeadBoth,EarlyRight,Body 1,2,Other,0,0,0,54,0,0,0,0
+maybeHeadBoth,EarlyRight,Body 1,3,Cut,994,1,48,1967,0,0,1967,0
+maybeHeadBoth,EarlyRight,Body 1,3,Other,0,0,0,93,0,0,0,0
+maybeHeadBoth,EarlyRight,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeHeadBoth,EarlyRight,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeHeadBoth,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadBoth,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadBoth,EarlyLeft,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeHeadBoth,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadBoth,EarlyLeft,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadBoth,EarlyLeft,Body 1,1,Other,0,0,0,113,0,0,0,0
+maybeHeadBoth,EarlyLeft,Body 1,2,Survey,1378,1,48,2560,0,0,0,0
+maybeHeadBoth,EarlyLeft,Body 1,2,Other,0,0,0,54,0,0,0,0
+maybeHeadBoth,EarlyLeft,Body 1,3,Cut,994,1,48,1967,0,0,1967,0
+maybeHeadBoth,EarlyLeft,Body 1,3,Other,0,0,0,93,0,0,0,0
+maybeHeadBoth,EarlyLeft,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeHeadBoth,EarlyLeft,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeHeadBoth,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadBoth,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadBoth,ShortSide,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeHeadBoth,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadBoth,ShortSide,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadBoth,ShortSide,Body 1,1,Other,0,0,0,113,0,0,0,0
+maybeHeadBoth,ShortSide,Body 1,2,Survey,1378,1,48,2560,0,0,0,0
+maybeHeadBoth,ShortSide,Body 1,2,Other,0,0,0,54,0,0,0,0
+maybeHeadBoth,ShortSide,Body 1,3,Cut,994,1,48,1967,0,0,1967,0
+maybeHeadBoth,ShortSide,Body 1,3,Other,0,0,0,93,0,0,0,0
+maybeHeadBoth,ShortSide,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeHeadBoth,ShortSide,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeHeadBoth,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadOne,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadOne,PairSurvey,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeHeadOne,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadOne,PairSurvey,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadOne,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+maybeHeadOne,PairSurvey,Body 1,2,Other,0,0,0,25,0,0,0,0
+maybeHeadOne,PairSurvey,Body 1,3,Cut,994,1,49,2005,0,0,2005,0
+maybeHeadOne,PairSurvey,Body 1,3,Other,0,0,0,11,0,0,0,0
+maybeHeadOne,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadOne,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadOne,GuardTail,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeHeadOne,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadOne,GuardTail,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadOne,GuardTail,Body 1,1,Other,0,0,0,76,0,0,0,0
+maybeHeadOne,GuardTail,Body 1,2,Other,0,0,0,25,0,0,0,0
+maybeHeadOne,GuardTail,Body 1,3,Cut,994,1,49,2005,0,0,2005,0
+maybeHeadOne,GuardTail,Body 1,3,Other,0,0,0,11,0,0,0,0
+maybeHeadOne,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadOne,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadOne,RightOnly,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeHeadOne,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadOne,RightOnly,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadOne,RightOnly,Body 1,1,Other,0,0,0,76,0,0,0,0
+maybeHeadOne,RightOnly,Body 1,2,Other,0,0,0,25,0,0,0,0
+maybeHeadOne,RightOnly,Body 1,3,Cut,994,1,49,2005,0,0,2005,0
+maybeHeadOne,RightOnly,Body 1,3,Other,0,0,0,11,0,0,0,0
+maybeHeadOne,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadOne,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadOne,LeftDelta,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeHeadOne,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadOne,LeftDelta,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadOne,LeftDelta,Body 1,1,Other,0,0,0,76,0,0,0,0
+maybeHeadOne,LeftDelta,Body 1,2,Other,0,0,0,25,0,0,0,0
+maybeHeadOne,LeftDelta,Body 1,3,Cut,994,1,49,2005,0,0,2005,0
+maybeHeadOne,LeftDelta,Body 1,3,Other,0,0,0,11,0,0,0,0
+maybeHeadOne,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadOne,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadOne,EarlyRight,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeHeadOne,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadOne,EarlyRight,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadOne,EarlyRight,Body 1,1,Other,0,0,0,76,0,0,0,0
+maybeHeadOne,EarlyRight,Body 1,2,Other,0,0,0,25,0,0,0,0
+maybeHeadOne,EarlyRight,Body 1,3,Cut,994,1,49,2005,0,0,2005,0
+maybeHeadOne,EarlyRight,Body 1,3,Other,0,0,0,11,0,0,0,0
+maybeHeadOne,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadOne,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadOne,EarlyLeft,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeHeadOne,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadOne,EarlyLeft,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadOne,EarlyLeft,Body 1,1,Other,0,0,0,76,0,0,0,0
+maybeHeadOne,EarlyLeft,Body 1,2,Other,0,0,0,25,0,0,0,0
+maybeHeadOne,EarlyLeft,Body 1,3,Cut,994,1,49,2005,0,0,2005,0
+maybeHeadOne,EarlyLeft,Body 1,3,Other,0,0,0,11,0,0,0,0
+maybeHeadOne,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeHeadOne,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeHeadOne,ShortSide,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeHeadOne,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeHeadOne,ShortSide,Body 1,0,Other,0,0,0,81,0,0,0,0
+maybeHeadOne,ShortSide,Body 1,1,Other,0,0,0,76,0,0,0,0
+maybeHeadOne,ShortSide,Body 1,2,Other,0,0,0,25,0,0,0,0
+maybeHeadOne,ShortSide,Body 1,3,Cut,994,1,49,2005,0,0,2005,0
+maybeHeadOne,ShortSide,Body 1,3,Other,0,0,0,11,0,0,0,0
+maybeHeadOne,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailBoth,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailBoth,PairSurvey,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeTailBoth,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailBoth,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+maybeTailBoth,PairSurvey,Body 1,1,Other,0,0,0,110,0,0,0,0
+maybeTailBoth,PairSurvey,Body 1,2,Survey,1375,1,48,2560,0,0,0,0
+maybeTailBoth,PairSurvey,Body 1,2,Other,0,0,0,60,0,0,0,0
+maybeTailBoth,PairSurvey,Body 1,3,Other,0,0,0,92,0,0,0,0
+maybeTailBoth,PairSurvey,Body 1,4,Cut,995,1,48,1967,0,0,1967,0
+maybeTailBoth,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+maybeTailBoth,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailBoth,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailBoth,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailBoth,GuardTail,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeTailBoth,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailBoth,GuardTail,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailBoth,GuardTail,Body 1,1,Split,1092,1,48,3304,0,0,0,0
+maybeTailBoth,GuardTail,Body 1,1,Other,0,0,0,119,0,0,0,0
+maybeTailBoth,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+maybeTailBoth,GuardTail,Body 1,3,Other,0,0,0,89,0,0,0,0
+maybeTailBoth,GuardTail,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailBoth,GuardTail,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailBoth,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailBoth,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailBoth,RightOnly,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeTailBoth,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailBoth,RightOnly,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailBoth,RightOnly,Body 1,1,Split,1092,1,48,3304,0,0,0,0
+maybeTailBoth,RightOnly,Body 1,1,Other,0,0,0,119,0,0,0,0
+maybeTailBoth,RightOnly,Body 1,2,Other,0,0,0,35,0,0,0,0
+maybeTailBoth,RightOnly,Body 1,3,Other,0,0,0,89,0,0,0,0
+maybeTailBoth,RightOnly,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailBoth,RightOnly,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailBoth,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailBoth,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailBoth,LeftDelta,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeTailBoth,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailBoth,LeftDelta,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailBoth,LeftDelta,Body 1,1,Split,1092,1,48,3304,0,0,0,0
+maybeTailBoth,LeftDelta,Body 1,1,Other,0,0,0,119,0,0,0,0
+maybeTailBoth,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+maybeTailBoth,LeftDelta,Body 1,3,Other,0,0,0,89,0,0,0,0
+maybeTailBoth,LeftDelta,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailBoth,LeftDelta,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailBoth,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailBoth,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailBoth,EarlyRight,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeTailBoth,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailBoth,EarlyRight,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailBoth,EarlyRight,Body 1,1,Split,1092,1,48,3304,0,0,0,0
+maybeTailBoth,EarlyRight,Body 1,1,Other,0,0,0,119,0,0,0,0
+maybeTailBoth,EarlyRight,Body 1,2,Other,0,0,0,35,0,0,0,0
+maybeTailBoth,EarlyRight,Body 1,3,Other,0,0,0,89,0,0,0,0
+maybeTailBoth,EarlyRight,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailBoth,EarlyRight,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailBoth,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailBoth,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailBoth,EarlyLeft,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeTailBoth,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailBoth,EarlyLeft,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailBoth,EarlyLeft,Body 1,1,Split,1092,1,48,3304,0,0,0,0
+maybeTailBoth,EarlyLeft,Body 1,1,Other,0,0,0,119,0,0,0,0
+maybeTailBoth,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+maybeTailBoth,EarlyLeft,Body 1,3,Other,0,0,0,89,0,0,0,0
+maybeTailBoth,EarlyLeft,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailBoth,EarlyLeft,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailBoth,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailBoth,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailBoth,ShortSide,Entry,1,Survey,549,1,49,2603,0,0,0,0
+maybeTailBoth,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailBoth,ShortSide,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailBoth,ShortSide,Body 1,1,Split,1092,1,48,3304,0,0,0,0
+maybeTailBoth,ShortSide,Body 1,1,Other,0,0,0,119,0,0,0,0
+maybeTailBoth,ShortSide,Body 1,2,Other,0,0,0,35,0,0,0,0
+maybeTailBoth,ShortSide,Body 1,3,Other,0,0,0,89,0,0,0,0
+maybeTailBoth,ShortSide,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailBoth,ShortSide,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailBoth,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailOne,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailOne,PairSurvey,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeTailOne,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailOne,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+maybeTailOne,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+maybeTailOne,PairSurvey,Body 1,2,Survey,3122,1,48,2560,0,0,0,0
+maybeTailOne,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+maybeTailOne,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+maybeTailOne,PairSurvey,Body 1,4,Cut,3010,1,49,2005,0,0,2005,0
+maybeTailOne,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+maybeTailOne,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailOne,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailOne,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailOne,GuardTail,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeTailOne,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailOne,GuardTail,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailOne,GuardTail,Body 1,1,Split,1092,1,49,3368,0,0,0,0
+maybeTailOne,GuardTail,Body 1,1,Other,0,0,0,99,0,0,0,0
+maybeTailOne,GuardTail,Body 1,2,Other,0,0,0,27,0,0,0,0
+maybeTailOne,GuardTail,Body 1,3,Other,0,0,0,62,0,0,0,0
+maybeTailOne,GuardTail,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailOne,GuardTail,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailOne,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailOne,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailOne,RightOnly,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeTailOne,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailOne,RightOnly,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailOne,RightOnly,Body 1,1,Split,1092,1,49,3368,0,0,0,0
+maybeTailOne,RightOnly,Body 1,1,Other,0,0,0,99,0,0,0,0
+maybeTailOne,RightOnly,Body 1,2,Other,0,0,0,27,0,0,0,0
+maybeTailOne,RightOnly,Body 1,3,Other,0,0,0,62,0,0,0,0
+maybeTailOne,RightOnly,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailOne,RightOnly,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailOne,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailOne,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailOne,LeftDelta,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeTailOne,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailOne,LeftDelta,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailOne,LeftDelta,Body 1,1,Split,1092,1,49,3368,0,0,0,0
+maybeTailOne,LeftDelta,Body 1,1,Other,0,0,0,99,0,0,0,0
+maybeTailOne,LeftDelta,Body 1,2,Other,0,0,0,27,0,0,0,0
+maybeTailOne,LeftDelta,Body 1,3,Other,0,0,0,62,0,0,0,0
+maybeTailOne,LeftDelta,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailOne,LeftDelta,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailOne,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailOne,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailOne,EarlyRight,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeTailOne,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailOne,EarlyRight,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailOne,EarlyRight,Body 1,1,Split,1092,1,49,3368,0,0,0,0
+maybeTailOne,EarlyRight,Body 1,1,Other,0,0,0,99,0,0,0,0
+maybeTailOne,EarlyRight,Body 1,2,Other,0,0,0,27,0,0,0,0
+maybeTailOne,EarlyRight,Body 1,3,Other,0,0,0,62,0,0,0,0
+maybeTailOne,EarlyRight,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailOne,EarlyRight,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailOne,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailOne,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailOne,EarlyLeft,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeTailOne,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailOne,EarlyLeft,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailOne,EarlyLeft,Body 1,1,Split,1092,1,49,3368,0,0,0,0
+maybeTailOne,EarlyLeft,Body 1,1,Other,0,0,0,99,0,0,0,0
+maybeTailOne,EarlyLeft,Body 1,2,Other,0,0,0,27,0,0,0,0
+maybeTailOne,EarlyLeft,Body 1,3,Other,0,0,0,62,0,0,0,0
+maybeTailOne,EarlyLeft,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailOne,EarlyLeft,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailOne,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+maybeTailOne,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+maybeTailOne,ShortSide,Entry,1,Survey,549,1,50,2667,0,0,0,0
+maybeTailOne,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+maybeTailOne,ShortSide,Body 1,0,Other,0,0,0,79,0,0,0,0
+maybeTailOne,ShortSide,Body 1,1,Split,1092,1,49,3368,0,0,0,0
+maybeTailOne,ShortSide,Body 1,1,Other,0,0,0,99,0,0,0,0
+maybeTailOne,ShortSide,Body 1,2,Other,0,0,0,27,0,0,0,0
+maybeTailOne,ShortSide,Body 1,3,Other,0,0,0,62,0,0,0,0
+maybeTailOne,ShortSide,Body 1,4,Other,0,0,0,2,0,0,0,0
+maybeTailOne,ShortSide,Body 1,5,Other,0,0,0,1,0,0,0,0
+maybeTailOne,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+twoTrees,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+twoTrees,PairSurvey,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoTrees,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+twoTrees,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+twoTrees,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+twoTrees,PairSurvey,Body 1,2,Survey,1612,1,48,2560,0,0,0,0
+twoTrees,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+twoTrees,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+twoTrees,PairSurvey,Body 1,4,Cut,1500,1,95,3801,0,0,3801,0
+twoTrees,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+twoTrees,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+twoTrees,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+twoTrees,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+twoTrees,GuardTail,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoTrees,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+twoTrees,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+twoTrees,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+twoTrees,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+twoTrees,GuardTail,Body 1,3,Split,1642,1,96,6655,0,0,0,0
+twoTrees,GuardTail,Body 1,3,Other,0,0,0,84,0,0,0,0
+twoTrees,GuardTail,Body 1,4,Other,0,0,0,8,0,0,0,0
+twoTrees,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+twoTrees,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+twoTrees,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+twoTrees,RightOnly,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoTrees,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+twoTrees,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+twoTrees,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+twoTrees,RightOnly,Body 1,2,Other,0,0,0,26,0,0,0,0
+twoTrees,RightOnly,Body 1,3,SideScan,1546,1,96,4619,0,0,0,0
+twoTrees,RightOnly,Body 1,3,Other,0,0,0,75,0,0,0,0
+twoTrees,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+twoTrees,RightOnly,Body 1,5,Other,0,0,0,3,0,0,0,0
+twoTrees,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+twoTrees,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+twoTrees,LeftDelta,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoTrees,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+twoTrees,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+twoTrees,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+twoTrees,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+twoTrees,LeftDelta,Body 1,3,SideScan,1545,1,96,4619,0,0,0,0
+twoTrees,LeftDelta,Body 1,3,Other,0,0,0,75,0,0,0,0
+twoTrees,LeftDelta,Body 1,4,Other,0,0,0,5,0,0,0,0
+twoTrees,LeftDelta,Body 1,5,Other,0,0,0,3,0,0,0,0
+twoTrees,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+twoTrees,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+twoTrees,EarlyRight,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoTrees,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+twoTrees,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+twoTrees,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+twoTrees,EarlyRight,Body 1,2,Other,0,0,0,26,0,0,0,0
+twoTrees,EarlyRight,Body 1,3,SideScan,1546,1,95,5015,0,0,0,0
+twoTrees,EarlyRight,Body 1,3,Other,0,0,0,75,0,0,0,0
+twoTrees,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+twoTrees,EarlyRight,Body 1,5,Other,0,0,0,3,0,0,0,0
+twoTrees,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+twoTrees,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+twoTrees,EarlyLeft,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoTrees,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+twoTrees,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+twoTrees,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+twoTrees,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+twoTrees,EarlyLeft,Body 1,3,SideScan,1545,1,95,5015,0,0,0,0
+twoTrees,EarlyLeft,Body 1,3,Other,0,0,0,75,0,0,0,0
+twoTrees,EarlyLeft,Body 1,4,Other,0,0,0,5,0,0,0,0
+twoTrees,EarlyLeft,Body 1,5,Other,0,0,0,3,0,0,0,0
+twoTrees,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+twoTrees,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+twoTrees,ShortSide,Entry,1,Survey,549,1,97,5128,0,0,0,0
+twoTrees,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+twoTrees,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+twoTrees,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+twoTrees,ShortSide,Body 1,2,Other,0,0,0,30,0,0,0,0
+twoTrees,ShortSide,Body 1,3,SideScan,1561,1,95,5015,0,0,0,0
+twoTrees,ShortSide,Body 1,3,Other,0,0,0,82,0,0,0,0
+twoTrees,ShortSide,Body 1,4,Other,0,0,0,7,0,0,0,0
+twoTrees,ShortSide,Body 1,5,Other,0,0,0,3,0,0,0,0
+twoTrees,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+smallHead,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+smallHead,PairSurvey,Entry,1,Survey,549,1,50,2667,0,0,0,0
+smallHead,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+smallHead,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallHead,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+smallHead,PairSurvey,Body 1,2,Survey,1612,1,48,2560,0,0,0,0
+smallHead,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+smallHead,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+smallHead,PairSurvey,Body 1,4,Cut,1500,1,49,2005,0,0,2005,0
+smallHead,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+smallHead,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+smallHead,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+smallHead,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+smallHead,GuardTail,Entry,1,Survey,549,1,50,2667,0,0,0,0
+smallHead,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+smallHead,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallHead,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallHead,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+smallHead,GuardTail,Body 1,3,Split,1642,1,49,3368,0,0,0,0
+smallHead,GuardTail,Body 1,3,Other,0,0,0,84,0,0,0,0
+smallHead,GuardTail,Body 1,4,Other,0,0,0,8,0,0,0,0
+smallHead,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+smallHead,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+smallHead,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+smallHead,RightOnly,Entry,1,Survey,549,1,50,2667,0,0,0,0
+smallHead,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+smallHead,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallHead,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallHead,RightOnly,Body 1,2,Other,0,0,0,26,0,0,0,0
+smallHead,RightOnly,Body 1,3,SideScan,1546,1,49,2507,0,0,0,0
+smallHead,RightOnly,Body 1,3,Other,0,0,0,75,0,0,0,0
+smallHead,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+smallHead,RightOnly,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallHead,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+smallHead,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+smallHead,LeftDelta,Entry,1,Survey,549,1,50,2667,0,0,0,0
+smallHead,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+smallHead,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallHead,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallHead,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+smallHead,LeftDelta,Body 1,3,SideScan,1545,1,49,2202,0,0,0,0
+smallHead,LeftDelta,Body 1,3,Other,0,0,0,75,0,0,0,0
+smallHead,LeftDelta,Body 1,4,Other,0,0,0,5,0,0,0,0
+smallHead,LeftDelta,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallHead,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+smallHead,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+smallHead,EarlyRight,Entry,1,Survey,549,1,50,2667,0,0,0,0
+smallHead,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+smallHead,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallHead,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallHead,EarlyRight,Body 1,2,Other,0,0,0,26,0,0,0,0
+smallHead,EarlyRight,Body 1,3,SideScan,1546,1,49,2773,0,0,0,0
+smallHead,EarlyRight,Body 1,3,Other,0,0,0,75,0,0,0,0
+smallHead,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+smallHead,EarlyRight,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallHead,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+smallHead,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+smallHead,EarlyLeft,Entry,1,Survey,549,1,50,2667,0,0,0,0
+smallHead,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+smallHead,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallHead,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallHead,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+smallHead,EarlyLeft,Body 1,3,SideScan,1545,1,1,55,0,0,0,0
+smallHead,EarlyLeft,Body 1,3,Other,0,0,0,75,0,0,0,0
+smallHead,EarlyLeft,Body 1,4,Other,0,0,0,5,0,0,0,0
+smallHead,EarlyLeft,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallHead,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+smallHead,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+smallHead,ShortSide,Entry,1,Survey,549,1,50,2667,0,0,0,0
+smallHead,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+smallHead,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallHead,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallHead,ShortSide,Body 1,2,Other,0,0,0,30,0,0,0,0
+smallHead,ShortSide,Body 1,3,SideScan,1561,1,1,55,0,0,0,0
+smallHead,ShortSide,Body 1,3,Other,0,0,0,91,0,0,0,0
+smallHead,ShortSide,Body 1,4,Other,0,0,0,7,0,0,0,0
+smallHead,ShortSide,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallHead,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+smallTail,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+smallTail,PairSurvey,Entry,1,Survey,549,1,51,2672,0,0,0,0
+smallTail,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+smallTail,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallTail,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+smallTail,PairSurvey,Body 1,2,Survey,1612,1,2,99,0,0,0,0
+smallTail,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+smallTail,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+smallTail,PairSurvey,Body 1,4,Cut,1500,1,50,1953,0,0,1953,0
+smallTail,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+smallTail,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+smallTail,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+smallTail,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+smallTail,GuardTail,Entry,1,Survey,549,1,51,2672,0,0,0,0
+smallTail,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+smallTail,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallTail,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallTail,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+smallTail,GuardTail,Body 1,3,Split,1642,1,50,3486,0,0,0,0
+smallTail,GuardTail,Body 1,3,Other,0,0,0,84,0,0,0,0
+smallTail,GuardTail,Body 1,4,Other,0,0,0,8,0,0,0,0
+smallTail,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+smallTail,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+smallTail,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+smallTail,RightOnly,Entry,1,Survey,549,1,51,2672,0,0,0,0
+smallTail,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+smallTail,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallTail,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallTail,RightOnly,Body 1,2,Other,0,0,0,26,0,0,0,0
+smallTail,RightOnly,Body 1,3,SideScan,1546,1,50,2253,0,0,0,0
+smallTail,RightOnly,Body 1,3,Other,0,0,0,75,0,0,0,0
+smallTail,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+smallTail,RightOnly,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallTail,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+smallTail,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+smallTail,LeftDelta,Entry,1,Survey,549,1,51,2672,0,0,0,0
+smallTail,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+smallTail,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallTail,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallTail,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+smallTail,LeftDelta,Body 1,3,SideScan,1545,1,50,2556,0,0,0,0
+smallTail,LeftDelta,Body 1,3,Other,0,0,0,75,0,0,0,0
+smallTail,LeftDelta,Body 1,4,Other,0,0,0,5,0,0,0,0
+smallTail,LeftDelta,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallTail,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+smallTail,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+smallTail,EarlyRight,Entry,1,Survey,549,1,51,2672,0,0,0,0
+smallTail,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+smallTail,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallTail,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallTail,EarlyRight,Body 1,2,Other,0,0,0,26,0,0,0,0
+smallTail,EarlyRight,Body 1,3,SideScan,1546,1,5,264,0,0,0,0
+smallTail,EarlyRight,Body 1,3,Other,0,0,0,75,0,0,0,0
+smallTail,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+smallTail,EarlyRight,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallTail,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+smallTail,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+smallTail,EarlyLeft,Entry,1,Survey,549,1,51,2672,0,0,0,0
+smallTail,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+smallTail,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallTail,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallTail,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+smallTail,EarlyLeft,Body 1,3,SideScan,1545,1,50,2826,0,0,0,0
+smallTail,EarlyLeft,Body 1,3,Other,0,0,0,75,0,0,0,0
+smallTail,EarlyLeft,Body 1,4,Other,0,0,0,5,0,0,0,0
+smallTail,EarlyLeft,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallTail,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+smallTail,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+smallTail,ShortSide,Entry,1,Survey,549,1,51,2672,0,0,0,0
+smallTail,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+smallTail,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+smallTail,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+smallTail,ShortSide,Body 1,2,Other,0,0,0,30,0,0,0,0
+smallTail,ShortSide,Body 1,3,SideScan,1561,1,5,264,0,0,0,0
+smallTail,ShortSide,Body 1,3,Other,0,0,0,82,0,0,0,0
+smallTail,ShortSide,Body 1,4,Other,0,0,0,7,0,0,0,0
+smallTail,ShortSide,Body 1,5,Other,0,0,0,3,0,0,0,0
+smallTail,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+deepHead,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+deepHead,PairSurvey,Entry,1,Survey,549,1,89,4637,0,0,0,0
+deepHead,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+deepHead,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepHead,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+deepHead,PairSurvey,Body 1,2,Survey,1612,1,48,2560,0,0,0,0
+deepHead,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+deepHead,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+deepHead,PairSurvey,Body 1,4,Cut,1500,1,88,3533,0,0,3533,0
+deepHead,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+deepHead,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+deepHead,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+deepHead,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+deepHead,GuardTail,Entry,1,Survey,549,1,89,4637,0,0,0,0
+deepHead,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+deepHead,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepHead,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepHead,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+deepHead,GuardTail,Body 1,3,Split,1642,1,88,5964,0,0,0,0
+deepHead,GuardTail,Body 1,3,Other,0,0,0,84,0,0,0,0
+deepHead,GuardTail,Body 1,4,Other,0,0,0,8,0,0,0,0
+deepHead,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+deepHead,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+deepHead,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+deepHead,RightOnly,Entry,1,Survey,549,1,89,4637,0,0,0,0
+deepHead,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+deepHead,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepHead,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepHead,RightOnly,Body 1,2,Other,0,0,0,26,0,0,0,0
+deepHead,RightOnly,Body 1,3,SideScan,1546,1,88,4234,0,0,0,0
+deepHead,RightOnly,Body 1,3,Other,0,0,0,75,0,0,0,0
+deepHead,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+deepHead,RightOnly,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepHead,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+deepHead,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+deepHead,LeftDelta,Entry,1,Survey,549,1,89,4637,0,0,0,0
+deepHead,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+deepHead,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepHead,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepHead,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+deepHead,LeftDelta,Body 1,3,SideScan,1545,1,88,4134,0,0,0,0
+deepHead,LeftDelta,Body 1,3,Other,0,0,0,75,0,0,0,0
+deepHead,LeftDelta,Body 1,4,Other,0,0,0,5,0,0,0,0
+deepHead,LeftDelta,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepHead,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+deepHead,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+deepHead,EarlyRight,Entry,1,Survey,549,1,89,4637,0,0,0,0
+deepHead,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+deepHead,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepHead,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepHead,EarlyRight,Body 1,2,Other,0,0,0,26,0,0,0,0
+deepHead,EarlyRight,Body 1,3,SideScan,1546,1,88,4617,0,0,0,0
+deepHead,EarlyRight,Body 1,3,Other,0,0,0,75,0,0,0,0
+deepHead,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+deepHead,EarlyRight,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepHead,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+deepHead,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+deepHead,EarlyLeft,Entry,1,Survey,549,1,89,4637,0,0,0,0
+deepHead,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+deepHead,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepHead,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepHead,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+deepHead,EarlyLeft,Body 1,3,SideScan,1545,1,59,3094,0,0,0,0
+deepHead,EarlyLeft,Body 1,3,Other,0,0,0,75,0,0,0,0
+deepHead,EarlyLeft,Body 1,4,Other,0,0,0,5,0,0,0,0
+deepHead,EarlyLeft,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepHead,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+deepHead,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+deepHead,ShortSide,Entry,1,Survey,549,1,89,4637,0,0,0,0
+deepHead,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+deepHead,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepHead,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepHead,ShortSide,Body 1,2,Other,0,0,0,30,0,0,0,0
+deepHead,ShortSide,Body 1,3,SideScan,1561,1,59,3094,0,0,0,0
+deepHead,ShortSide,Body 1,3,Other,0,0,0,91,0,0,0,0
+deepHead,ShortSide,Body 1,4,Other,0,0,0,7,0,0,0,0
+deepHead,ShortSide,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepHead,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+deepTail,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+deepTail,PairSurvey,Entry,1,Survey,549,1,89,4605,0,0,0,0
+deepTail,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+deepTail,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepTail,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+deepTail,PairSurvey,Body 1,2,Survey,1612,1,38,1931,0,0,0,0
+deepTail,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+deepTail,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+deepTail,PairSurvey,Body 1,4,Cut,1500,1,88,3519,0,0,3519,0
+deepTail,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+deepTail,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+deepTail,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+deepTail,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+deepTail,GuardTail,Entry,1,Survey,549,1,89,4605,0,0,0,0
+deepTail,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+deepTail,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepTail,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepTail,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+deepTail,GuardTail,Body 1,3,Split,1642,1,88,5980,0,0,0,0
+deepTail,GuardTail,Body 1,3,Other,0,0,0,84,0,0,0,0
+deepTail,GuardTail,Body 1,4,Other,0,0,0,8,0,0,0,0
+deepTail,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+deepTail,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+deepTail,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+deepTail,RightOnly,Entry,1,Survey,549,1,89,4605,0,0,0,0
+deepTail,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+deepTail,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepTail,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepTail,RightOnly,Body 1,2,Other,0,0,0,26,0,0,0,0
+deepTail,RightOnly,Body 1,3,SideScan,1546,1,88,4134,0,0,0,0
+deepTail,RightOnly,Body 1,3,Other,0,0,0,75,0,0,0,0
+deepTail,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+deepTail,RightOnly,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepTail,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+deepTail,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+deepTail,LeftDelta,Entry,1,Survey,549,1,89,4605,0,0,0,0
+deepTail,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+deepTail,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepTail,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepTail,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+deepTail,LeftDelta,Body 1,3,SideScan,1545,1,88,4234,0,0,0,0
+deepTail,LeftDelta,Body 1,3,Other,0,0,0,75,0,0,0,0
+deepTail,LeftDelta,Body 1,4,Other,0,0,0,5,0,0,0,0
+deepTail,LeftDelta,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepTail,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+deepTail,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+deepTail,EarlyRight,Entry,1,Survey,549,1,89,4605,0,0,0,0
+deepTail,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+deepTail,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepTail,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepTail,EarlyRight,Body 1,2,Other,0,0,0,26,0,0,0,0
+deepTail,EarlyRight,Body 1,3,SideScan,1546,1,59,3094,0,0,0,0
+deepTail,EarlyRight,Body 1,3,Other,0,0,0,75,0,0,0,0
+deepTail,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+deepTail,EarlyRight,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepTail,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+deepTail,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+deepTail,EarlyLeft,Entry,1,Survey,549,1,89,4605,0,0,0,0
+deepTail,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+deepTail,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepTail,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepTail,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+deepTail,EarlyLeft,Body 1,3,SideScan,1545,1,88,4617,0,0,0,0
+deepTail,EarlyLeft,Body 1,3,Other,0,0,0,75,0,0,0,0
+deepTail,EarlyLeft,Body 1,4,Other,0,0,0,5,0,0,0,0
+deepTail,EarlyLeft,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepTail,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+deepTail,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+deepTail,ShortSide,Entry,1,Survey,549,1,89,4605,0,0,0,0
+deepTail,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+deepTail,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+deepTail,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+deepTail,ShortSide,Body 1,2,Other,0,0,0,30,0,0,0,0
+deepTail,ShortSide,Body 1,3,SideScan,1561,1,59,3094,0,0,0,0
+deepTail,ShortSide,Body 1,3,Other,0,0,0,82,0,0,0,0
+deepTail,ShortSide,Body 1,4,Other,0,0,0,7,0,0,0,0
+deepTail,ShortSide,Body 1,5,Other,0,0,0,3,0,0,0,0
+deepTail,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+wideHead,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+wideHead,PairSurvey,Entry,1,Survey,549,1,73,5084,0,0,0,0
+wideHead,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+wideHead,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideHead,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+wideHead,PairSurvey,Body 1,2,Survey,1612,1,48,2560,0,0,0,0
+wideHead,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+wideHead,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+wideHead,PairSurvey,Body 1,4,Cut,1500,1,71,2889,0,0,2889,0
+wideHead,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+wideHead,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+wideHead,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+wideHead,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+wideHead,GuardTail,Entry,1,Survey,549,1,73,5084,0,0,0,0
+wideHead,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+wideHead,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideHead,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideHead,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+wideHead,GuardTail,Body 1,3,Split,1642,1,72,6061,0,0,0,0
+wideHead,GuardTail,Body 1,3,Other,0,0,0,84,0,0,0,0
+wideHead,GuardTail,Body 1,4,Other,0,0,0,8,0,0,0,0
+wideHead,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+wideHead,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+wideHead,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+wideHead,RightOnly,Entry,1,Survey,549,1,73,5084,0,0,0,0
+wideHead,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+wideHead,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideHead,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideHead,RightOnly,Body 1,2,Other,0,0,0,26,0,0,0,0
+wideHead,RightOnly,Body 1,3,SideScan,1546,1,73,3484,0,0,0,0
+wideHead,RightOnly,Body 1,3,Other,0,0,0,75,0,0,0,0
+wideHead,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+wideHead,RightOnly,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideHead,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+wideHead,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+wideHead,LeftDelta,Entry,1,Survey,549,1,73,5084,0,0,0,0
+wideHead,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+wideHead,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideHead,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideHead,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+wideHead,LeftDelta,Body 1,3,SideScan,1545,1,72,4598,0,0,0,0
+wideHead,LeftDelta,Body 1,3,Other,0,0,0,75,0,0,0,0
+wideHead,LeftDelta,Body 1,4,Other,0,0,0,5,0,0,0,0
+wideHead,LeftDelta,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideHead,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+wideHead,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+wideHead,EarlyRight,Entry,1,Survey,549,1,73,5084,0,0,0,0
+wideHead,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+wideHead,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideHead,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideHead,EarlyRight,Body 1,2,Other,0,0,0,26,0,0,0,0
+wideHead,EarlyRight,Body 1,3,SideScan,1546,1,72,3739,0,0,0,0
+wideHead,EarlyRight,Body 1,3,Other,0,0,0,75,0,0,0,0
+wideHead,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+wideHead,EarlyRight,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideHead,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+wideHead,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+wideHead,EarlyLeft,Entry,1,Survey,549,1,73,5084,0,0,0,0
+wideHead,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+wideHead,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideHead,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideHead,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+wideHead,EarlyLeft,Body 1,3,SideScan,1545,1,71,4758,0,0,0,0
+wideHead,EarlyLeft,Body 1,3,Other,0,0,0,75,0,0,0,0
+wideHead,EarlyLeft,Body 1,4,Other,0,0,0,5,0,0,0,0
+wideHead,EarlyLeft,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideHead,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+wideHead,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+wideHead,ShortSide,Entry,1,Survey,549,1,73,5084,0,0,0,0
+wideHead,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+wideHead,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideHead,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideHead,ShortSide,Body 1,2,Other,0,0,0,30,0,0,0,0
+wideHead,ShortSide,Body 1,3,SideScan,1561,1,72,3739,0,0,0,0
+wideHead,ShortSide,Body 1,3,Other,0,0,0,82,0,0,0,0
+wideHead,ShortSide,Body 1,4,Other,0,0,0,7,0,0,0,0
+wideHead,ShortSide,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideHead,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+wideBoth,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+wideBoth,PairSurvey,Entry,1,Survey,549,1,7,6082,0,0,0,0
+wideBoth,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+wideBoth,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideBoth,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+wideBoth,PairSurvey,Body 1,2,Survey,1612,1,3,3014,0,0,0,0
+wideBoth,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+wideBoth,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+wideBoth,PairSurvey,Body 1,4,Cut,1500,1,3,129,0,0,129,0
+wideBoth,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+wideBoth,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+wideBoth,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+wideBoth,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+wideBoth,GuardTail,Entry,1,Survey,549,1,7,6082,0,0,0,0
+wideBoth,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+wideBoth,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideBoth,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideBoth,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+wideBoth,GuardTail,Body 1,3,Split,1642,1,6,6119,0,0,0,0
+wideBoth,GuardTail,Body 1,3,Other,0,0,0,84,0,0,0,0
+wideBoth,GuardTail,Body 1,4,Other,0,0,0,8,0,0,0,0
+wideBoth,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+wideBoth,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+wideBoth,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+wideBoth,RightOnly,Entry,1,Survey,549,1,7,6082,0,0,0,0
+wideBoth,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+wideBoth,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideBoth,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideBoth,RightOnly,Body 1,2,Other,0,0,0,26,0,0,0,0
+wideBoth,RightOnly,Body 1,3,SideScan,1546,1,6,3129,0,0,0,0
+wideBoth,RightOnly,Body 1,3,Other,0,0,0,75,0,0,0,0
+wideBoth,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+wideBoth,RightOnly,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideBoth,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+wideBoth,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+wideBoth,LeftDelta,Entry,1,Survey,549,1,7,6082,0,0,0,0
+wideBoth,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+wideBoth,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideBoth,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideBoth,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+wideBoth,LeftDelta,Body 1,3,SideScan,1545,1,6,3129,0,0,0,0
+wideBoth,LeftDelta,Body 1,3,Other,0,0,0,75,0,0,0,0
+wideBoth,LeftDelta,Body 1,4,Other,0,0,0,5,0,0,0,0
+wideBoth,LeftDelta,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideBoth,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+wideBoth,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+wideBoth,EarlyRight,Entry,1,Survey,549,1,7,6082,0,0,0,0
+wideBoth,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+wideBoth,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideBoth,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideBoth,EarlyRight,Body 1,2,Other,0,0,0,26,0,0,0,0
+wideBoth,EarlyRight,Body 1,3,SideScan,1546,1,6,3154,0,0,0,0
+wideBoth,EarlyRight,Body 1,3,Other,0,0,0,75,0,0,0,0
+wideBoth,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+wideBoth,EarlyRight,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideBoth,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+wideBoth,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+wideBoth,EarlyLeft,Entry,1,Survey,549,1,7,6082,0,0,0,0
+wideBoth,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+wideBoth,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideBoth,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideBoth,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+wideBoth,EarlyLeft,Body 1,3,SideScan,1545,1,6,3154,0,0,0,0
+wideBoth,EarlyLeft,Body 1,3,Other,0,0,0,75,0,0,0,0
+wideBoth,EarlyLeft,Body 1,4,Other,0,0,0,5,0,0,0,0
+wideBoth,EarlyLeft,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideBoth,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+wideBoth,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+wideBoth,ShortSide,Entry,1,Survey,549,1,7,6082,0,0,0,0
+wideBoth,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+wideBoth,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+wideBoth,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+wideBoth,ShortSide,Body 1,2,Other,0,0,0,30,0,0,0,0
+wideBoth,ShortSide,Body 1,3,SideScan,1561,1,6,3154,0,0,0,0
+wideBoth,ShortSide,Body 1,3,Other,0,0,0,82,0,0,0,0
+wideBoth,ShortSide,Body 1,4,Other,0,0,0,7,0,0,0,0
+wideBoth,ShortSide,Body 1,5,Other,0,0,0,3,0,0,0,0
+wideBoth,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+zeroRun,PairSurvey,Entry,0,Other,0,0,0,129,0,0,0,0
+zeroRun,PairSurvey,Entry,1,Survey,549,1,109,5649,0,0,0,0
+zeroRun,PairSurvey,Entry,1,Other,0,0,0,29,0,0,0,0
+zeroRun,PairSurvey,Body 1,0,Other,0,0,0,66,0,0,0,0
+zeroRun,PairSurvey,Body 1,1,Other,0,0,0,76,0,0,0,0
+zeroRun,PairSurvey,Body 1,2,Survey,1612,1,60,3076,0,0,0,0
+zeroRun,PairSurvey,Body 1,2,Other,0,0,0,39,0,0,0,0
+zeroRun,PairSurvey,Body 1,3,Other,0,0,0,68,0,0,0,0
+zeroRun,PairSurvey,Body 1,4,Cut,1500,1,108,4341,0,0,4341,0
+zeroRun,PairSurvey,Body 1,4,Other,0,0,0,13,0,0,0,0
+zeroRun,PairSurvey,Body 1,5,Other,0,0,0,1,0,0,0,0
+zeroRun,PairSurvey,Exit,0,Other,0,0,0,18,0,0,0,0
+zeroRun,GuardTail,Entry,0,Other,0,0,0,129,0,0,0,0
+zeroRun,GuardTail,Entry,1,Survey,549,1,109,5649,0,0,0,0
+zeroRun,GuardTail,Entry,1,Other,0,0,0,29,0,0,0,0
+zeroRun,GuardTail,Body 1,0,Other,0,0,0,66,0,0,0,0
+zeroRun,GuardTail,Body 1,1,Other,0,0,0,73,0,0,0,0
+zeroRun,GuardTail,Body 1,2,Other,0,0,0,35,0,0,0,0
+zeroRun,GuardTail,Body 1,3,Split,1642,1,108,7320,0,0,0,0
+zeroRun,GuardTail,Body 1,3,Other,0,0,0,84,0,0,0,0
+zeroRun,GuardTail,Body 1,4,Other,0,0,0,8,0,0,0,0
+zeroRun,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+zeroRun,GuardTail,Exit,0,Other,0,0,0,18,0,0,0,0
+zeroRun,RightOnly,Entry,0,Other,0,0,0,129,0,0,0,0
+zeroRun,RightOnly,Entry,1,Survey,549,1,109,5649,0,0,0,0
+zeroRun,RightOnly,Entry,1,Other,0,0,0,29,0,0,0,0
+zeroRun,RightOnly,Body 1,0,Other,0,0,0,66,0,0,0,0
+zeroRun,RightOnly,Body 1,1,Other,0,0,0,73,0,0,0,0
+zeroRun,RightOnly,Body 1,2,Other,0,0,0,26,0,0,0,0
+zeroRun,RightOnly,Body 1,3,SideScan,1546,1,108,5130,0,0,0,0
+zeroRun,RightOnly,Body 1,3,Other,0,0,0,75,0,0,0,0
+zeroRun,RightOnly,Body 1,4,Other,0,0,0,6,0,0,0,0
+zeroRun,RightOnly,Body 1,5,Other,0,0,0,3,0,0,0,0
+zeroRun,RightOnly,Exit,0,Other,0,0,0,18,0,0,0,0
+zeroRun,LeftDelta,Entry,0,Other,0,0,0,129,0,0,0,0
+zeroRun,LeftDelta,Entry,1,Survey,549,1,109,5649,0,0,0,0
+zeroRun,LeftDelta,Entry,1,Other,0,0,0,29,0,0,0,0
+zeroRun,LeftDelta,Body 1,0,Other,0,0,0,66,0,0,0,0
+zeroRun,LeftDelta,Body 1,1,Other,0,0,0,73,0,0,0,0
+zeroRun,LeftDelta,Body 1,2,Other,0,0,0,35,0,0,0,0
+zeroRun,LeftDelta,Body 1,3,SideScan,1545,1,108,5114,0,0,0,0
+zeroRun,LeftDelta,Body 1,3,Other,0,0,0,75,0,0,0,0
+zeroRun,LeftDelta,Body 1,4,Other,0,0,0,5,0,0,0,0
+zeroRun,LeftDelta,Body 1,5,Other,0,0,0,3,0,0,0,0
+zeroRun,LeftDelta,Exit,0,Other,0,0,0,18,0,0,0,0
+zeroRun,EarlyRight,Entry,0,Other,0,0,0,129,0,0,0,0
+zeroRun,EarlyRight,Entry,1,Survey,549,1,109,5649,0,0,0,0
+zeroRun,EarlyRight,Entry,1,Other,0,0,0,29,0,0,0,0
+zeroRun,EarlyRight,Body 1,0,Other,0,0,0,66,0,0,0,0
+zeroRun,EarlyRight,Body 1,1,Other,0,0,0,73,0,0,0,0
+zeroRun,EarlyRight,Body 1,2,Other,0,0,0,26,0,0,0,0
+zeroRun,EarlyRight,Body 1,3,SideScan,1546,1,108,5573,0,0,0,0
+zeroRun,EarlyRight,Body 1,3,Other,0,0,0,75,0,0,0,0
+zeroRun,EarlyRight,Body 1,4,Other,0,0,0,6,0,0,0,0
+zeroRun,EarlyRight,Body 1,5,Other,0,0,0,3,0,0,0,0
+zeroRun,EarlyRight,Exit,0,Other,0,0,0,18,0,0,0,0
+zeroRun,EarlyLeft,Entry,0,Other,0,0,0,129,0,0,0,0
+zeroRun,EarlyLeft,Entry,1,Survey,549,1,109,5649,0,0,0,0
+zeroRun,EarlyLeft,Entry,1,Other,0,0,0,29,0,0,0,0
+zeroRun,EarlyLeft,Body 1,0,Other,0,0,0,66,0,0,0,0
+zeroRun,EarlyLeft,Body 1,1,Other,0,0,0,73,0,0,0,0
+zeroRun,EarlyLeft,Body 1,2,Other,0,0,0,35,0,0,0,0
+zeroRun,EarlyLeft,Body 1,3,SideScan,1545,1,83,4360,0,0,0,0
+zeroRun,EarlyLeft,Body 1,3,Other,0,0,0,75,0,0,0,0
+zeroRun,EarlyLeft,Body 1,4,Other,0,0,0,5,0,0,0,0
+zeroRun,EarlyLeft,Body 1,5,Other,0,0,0,3,0,0,0,0
+zeroRun,EarlyLeft,Exit,0,Other,0,0,0,18,0,0,0,0
+zeroRun,ShortSide,Entry,0,Other,0,0,0,129,0,0,0,0
+zeroRun,ShortSide,Entry,1,Survey,549,1,109,5649,0,0,0,0
+zeroRun,ShortSide,Entry,1,Other,0,0,0,29,0,0,0,0
+zeroRun,ShortSide,Body 1,0,Other,0,0,0,66,0,0,0,0
+zeroRun,ShortSide,Body 1,1,Other,0,0,0,73,0,0,0,0
+zeroRun,ShortSide,Body 1,2,Other,0,0,0,30,0,0,0,0
+zeroRun,ShortSide,Body 1,3,SideScan,1561,1,83,4360,0,0,0,0
+zeroRun,ShortSide,Body 1,3,Other,0,0,0,91,0,0,0,0
+zeroRun,ShortSide,Body 1,4,Other,0,0,0,7,0,0,0,0
+zeroRun,ShortSide,Body 1,5,Other,0,0,0,3,0,0,0,0
+zeroRun,ShortSide,Exit,0,Other,0,0,0,18,0,0,0,0
+reverse,PairSurvey,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse,PairSurvey,Entry,1,Survey,378,1,27,1301,0,0,0,0
+reverse,PairSurvey,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse,PairSurvey,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse,PairSurvey,Body 1,0,Other,0,0,0,594,0,0,0,0
+reverse,PairSurvey,Body 1,1,Other,0,0,0,1828,0,0,0,0
+reverse,PairSurvey,Body 1,2,Survey,1248,1,41,1888,0,0,0,0
+reverse,PairSurvey,Body 1,2,Survey,2534,8,120,5742,1,1301,1301,0
+reverse,PairSurvey,Body 1,2,Survey,4065,7,103,4856,0,0,0,0
+reverse,PairSurvey,Body 1,2,Split,3335,7,111,6786,0,0,0,0
+reverse,PairSurvey,Body 1,2,Other,0,0,0,967,0,0,0,0
+reverse,PairSurvey,Body 1,3,Other,0,0,0,634,0,0,0,0
+reverse,PairSurvey,Body 1,4,Cut,1136,1,34,1439,0,0,0,0
+reverse,PairSurvey,Body 1,4,Cut,2416,7,177,7287,0,0,0,0
+reverse,PairSurvey,Body 1,4,Other,0,0,0,116,0,0,0,0
+reverse,PairSurvey,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse,PairSurvey,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse,PairSurvey,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse,GuardTail,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse,GuardTail,Entry,1,Survey,378,1,27,1301,0,0,0,0
+reverse,GuardTail,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse,GuardTail,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse,GuardTail,Body 1,0,Other,0,0,0,711,0,0,0,0
+reverse,GuardTail,Body 1,1,Split,1233,9,285,17408,0,0,0,0
+reverse,GuardTail,Body 1,1,Other,0,0,0,1963,0,0,0,0
+reverse,GuardTail,Body 1,2,Split,3024,7,111,6786,0,0,0,0
+reverse,GuardTail,Body 1,2,Other,0,0,0,717,0,0,0,0
+reverse,GuardTail,Body 1,3,Other,0,0,0,583,0,0,0,0
+reverse,GuardTail,Body 1,4,Other,0,0,0,28,0,0,0,0
+reverse,GuardTail,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse,GuardTail,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse,GuardTail,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse,RightOnly,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse,RightOnly,Entry,1,Survey,378,1,27,1301,0,0,0,0
+reverse,RightOnly,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse,RightOnly,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse,RightOnly,Body 1,0,Other,0,0,0,711,0,0,0,0
+reverse,RightOnly,Body 1,1,Split,1233,9,285,17408,0,0,0,0
+reverse,RightOnly,Body 1,1,Other,0,0,0,1963,0,0,0,0
+reverse,RightOnly,Body 1,2,Split,3024,7,111,6786,0,0,0,0
+reverse,RightOnly,Body 1,2,Other,0,0,0,717,0,0,0,0
+reverse,RightOnly,Body 1,3,Other,0,0,0,583,0,0,0,0
+reverse,RightOnly,Body 1,4,Other,0,0,0,28,0,0,0,0
+reverse,RightOnly,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse,RightOnly,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse,RightOnly,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse,LeftDelta,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse,LeftDelta,Entry,1,Survey,378,1,27,1301,0,0,0,0
+reverse,LeftDelta,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse,LeftDelta,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse,LeftDelta,Body 1,0,Other,0,0,0,711,0,0,0,0
+reverse,LeftDelta,Body 1,1,Split,1233,9,285,17408,0,0,0,0
+reverse,LeftDelta,Body 1,1,Other,0,0,0,1963,0,0,0,0
+reverse,LeftDelta,Body 1,2,Split,3024,7,111,6786,0,0,0,0
+reverse,LeftDelta,Body 1,2,Other,0,0,0,717,0,0,0,0
+reverse,LeftDelta,Body 1,3,Other,0,0,0,583,0,0,0,0
+reverse,LeftDelta,Body 1,4,Other,0,0,0,28,0,0,0,0
+reverse,LeftDelta,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse,LeftDelta,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse,LeftDelta,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse,EarlyRight,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse,EarlyRight,Entry,1,Survey,378,1,27,1301,0,0,0,0
+reverse,EarlyRight,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse,EarlyRight,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse,EarlyRight,Body 1,0,Other,0,0,0,711,0,0,0,0
+reverse,EarlyRight,Body 1,1,Split,1233,9,285,17408,0,0,0,0
+reverse,EarlyRight,Body 1,1,Other,0,0,0,1963,0,0,0,0
+reverse,EarlyRight,Body 1,2,Split,3024,7,111,6786,0,0,0,0
+reverse,EarlyRight,Body 1,2,Other,0,0,0,717,0,0,0,0
+reverse,EarlyRight,Body 1,3,Other,0,0,0,583,0,0,0,0
+reverse,EarlyRight,Body 1,4,Other,0,0,0,28,0,0,0,0
+reverse,EarlyRight,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse,EarlyRight,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse,EarlyRight,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse,EarlyLeft,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse,EarlyLeft,Entry,1,Survey,378,1,27,1301,0,0,0,0
+reverse,EarlyLeft,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse,EarlyLeft,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse,EarlyLeft,Body 1,0,Other,0,0,0,711,0,0,0,0
+reverse,EarlyLeft,Body 1,1,Split,1233,9,285,17408,0,0,0,0
+reverse,EarlyLeft,Body 1,1,Other,0,0,0,1963,0,0,0,0
+reverse,EarlyLeft,Body 1,2,Split,3024,7,111,6786,0,0,0,0
+reverse,EarlyLeft,Body 1,2,Other,0,0,0,717,0,0,0,0
+reverse,EarlyLeft,Body 1,3,Other,0,0,0,583,0,0,0,0
+reverse,EarlyLeft,Body 1,4,Other,0,0,0,28,0,0,0,0
+reverse,EarlyLeft,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse,EarlyLeft,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse,EarlyLeft,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse,ShortSide,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse,ShortSide,Entry,1,Survey,378,1,27,1301,0,0,0,0
+reverse,ShortSide,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse,ShortSide,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse,ShortSide,Body 1,0,Other,0,0,0,711,0,0,0,0
+reverse,ShortSide,Body 1,1,Split,1233,9,285,17408,0,0,0,0
+reverse,ShortSide,Body 1,1,Other,0,0,0,1963,0,0,0,0
+reverse,ShortSide,Body 1,2,Split,3024,7,111,6786,0,0,0,0
+reverse,ShortSide,Body 1,2,Other,0,0,0,717,0,0,0,0
+reverse,ShortSide,Body 1,3,Other,0,0,0,583,0,0,0,0
+reverse,ShortSide,Body 1,4,Other,0,0,0,28,0,0,0,0
+reverse,ShortSide,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse,ShortSide,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse,ShortSide,Exit,2,Other,0,0,0,20,0,0,0,0
+gcd,PairSurvey,Entry,0,Other,0,0,0,124,0,0,0,0
+gcd,PairSurvey,Entry,1,Other,0,0,0,131,0,0,0,0
+gcd,PairSurvey,Entry,2,Other,0,0,0,67,0,0,0,0
+gcd,PairSurvey,Entry,3,Other,0,0,0,41,0,0,0,0
+gcd,PairSurvey,Body 1,1,Other,0,0,0,776,0,0,0,0
+gcd,PairSurvey,Body 1,2,Other,0,0,0,2061,0,0,0,0
+gcd,PairSurvey,Body 1,3,Other,0,0,0,768,0,0,0,0
+gcd,PairSurvey,Body 1,4,Other,0,0,0,581,0,0,0,0
+gcd,PairSurvey,Exit,0,Other,0,0,0,1,0,0,0,0
+gcd,PairSurvey,Exit,1,Other,0,0,0,35,0,0,0,0
+gcd,PairSurvey,Exit,2,Other,0,0,0,18,0,0,0,0
+gcd,PairSurvey,Exit,3,Other,0,0,0,20,0,0,0,0
+gcd,GuardTail,Entry,0,Other,0,0,0,124,0,0,0,0
+gcd,GuardTail,Entry,1,Other,0,0,0,131,0,0,0,0
+gcd,GuardTail,Entry,2,Other,0,0,0,67,0,0,0,0
+gcd,GuardTail,Entry,3,Other,0,0,0,41,0,0,0,0
+gcd,GuardTail,Body 1,1,Other,0,0,0,776,0,0,0,0
+gcd,GuardTail,Body 1,2,Other,0,0,0,2061,0,0,0,0
+gcd,GuardTail,Body 1,3,Other,0,0,0,768,0,0,0,0
+gcd,GuardTail,Body 1,4,Other,0,0,0,581,0,0,0,0
+gcd,GuardTail,Exit,0,Other,0,0,0,1,0,0,0,0
+gcd,GuardTail,Exit,1,Other,0,0,0,35,0,0,0,0
+gcd,GuardTail,Exit,2,Other,0,0,0,18,0,0,0,0
+gcd,GuardTail,Exit,3,Other,0,0,0,20,0,0,0,0
+gcd,RightOnly,Entry,0,Other,0,0,0,124,0,0,0,0
+gcd,RightOnly,Entry,1,Other,0,0,0,131,0,0,0,0
+gcd,RightOnly,Entry,2,Other,0,0,0,67,0,0,0,0
+gcd,RightOnly,Entry,3,Other,0,0,0,41,0,0,0,0
+gcd,RightOnly,Body 1,1,Other,0,0,0,776,0,0,0,0
+gcd,RightOnly,Body 1,2,Other,0,0,0,2061,0,0,0,0
+gcd,RightOnly,Body 1,3,Other,0,0,0,768,0,0,0,0
+gcd,RightOnly,Body 1,4,Other,0,0,0,581,0,0,0,0
+gcd,RightOnly,Exit,0,Other,0,0,0,1,0,0,0,0
+gcd,RightOnly,Exit,1,Other,0,0,0,35,0,0,0,0
+gcd,RightOnly,Exit,2,Other,0,0,0,18,0,0,0,0
+gcd,RightOnly,Exit,3,Other,0,0,0,20,0,0,0,0
+gcd,LeftDelta,Entry,0,Other,0,0,0,124,0,0,0,0
+gcd,LeftDelta,Entry,1,Other,0,0,0,131,0,0,0,0
+gcd,LeftDelta,Entry,2,Other,0,0,0,67,0,0,0,0
+gcd,LeftDelta,Entry,3,Other,0,0,0,41,0,0,0,0
+gcd,LeftDelta,Body 1,1,Other,0,0,0,776,0,0,0,0
+gcd,LeftDelta,Body 1,2,Other,0,0,0,2061,0,0,0,0
+gcd,LeftDelta,Body 1,3,Other,0,0,0,768,0,0,0,0
+gcd,LeftDelta,Body 1,4,Other,0,0,0,581,0,0,0,0
+gcd,LeftDelta,Exit,0,Other,0,0,0,1,0,0,0,0
+gcd,LeftDelta,Exit,1,Other,0,0,0,35,0,0,0,0
+gcd,LeftDelta,Exit,2,Other,0,0,0,18,0,0,0,0
+gcd,LeftDelta,Exit,3,Other,0,0,0,20,0,0,0,0
+gcd,EarlyRight,Entry,0,Other,0,0,0,124,0,0,0,0
+gcd,EarlyRight,Entry,1,Other,0,0,0,131,0,0,0,0
+gcd,EarlyRight,Entry,2,Other,0,0,0,67,0,0,0,0
+gcd,EarlyRight,Entry,3,Other,0,0,0,41,0,0,0,0
+gcd,EarlyRight,Body 1,1,Other,0,0,0,776,0,0,0,0
+gcd,EarlyRight,Body 1,2,Other,0,0,0,2061,0,0,0,0
+gcd,EarlyRight,Body 1,3,Other,0,0,0,768,0,0,0,0
+gcd,EarlyRight,Body 1,4,Other,0,0,0,581,0,0,0,0
+gcd,EarlyRight,Exit,0,Other,0,0,0,1,0,0,0,0
+gcd,EarlyRight,Exit,1,Other,0,0,0,35,0,0,0,0
+gcd,EarlyRight,Exit,2,Other,0,0,0,18,0,0,0,0
+gcd,EarlyRight,Exit,3,Other,0,0,0,20,0,0,0,0
+gcd,EarlyLeft,Entry,0,Other,0,0,0,124,0,0,0,0
+gcd,EarlyLeft,Entry,1,Other,0,0,0,131,0,0,0,0
+gcd,EarlyLeft,Entry,2,Other,0,0,0,67,0,0,0,0
+gcd,EarlyLeft,Entry,3,Other,0,0,0,41,0,0,0,0
+gcd,EarlyLeft,Body 1,1,Other,0,0,0,776,0,0,0,0
+gcd,EarlyLeft,Body 1,2,Other,0,0,0,2061,0,0,0,0
+gcd,EarlyLeft,Body 1,3,Other,0,0,0,768,0,0,0,0
+gcd,EarlyLeft,Body 1,4,Other,0,0,0,581,0,0,0,0
+gcd,EarlyLeft,Exit,0,Other,0,0,0,1,0,0,0,0
+gcd,EarlyLeft,Exit,1,Other,0,0,0,35,0,0,0,0
+gcd,EarlyLeft,Exit,2,Other,0,0,0,18,0,0,0,0
+gcd,EarlyLeft,Exit,3,Other,0,0,0,20,0,0,0,0
+gcd,ShortSide,Entry,0,Other,0,0,0,124,0,0,0,0
+gcd,ShortSide,Entry,1,Other,0,0,0,131,0,0,0,0
+gcd,ShortSide,Entry,2,Other,0,0,0,67,0,0,0,0
+gcd,ShortSide,Entry,3,Other,0,0,0,41,0,0,0,0
+gcd,ShortSide,Body 1,1,Other,0,0,0,776,0,0,0,0
+gcd,ShortSide,Body 1,2,Other,0,0,0,2061,0,0,0,0
+gcd,ShortSide,Body 1,3,Other,0,0,0,768,0,0,0,0
+gcd,ShortSide,Body 1,4,Other,0,0,0,581,0,0,0,0
+gcd,ShortSide,Exit,0,Other,0,0,0,1,0,0,0,0
+gcd,ShortSide,Exit,1,Other,0,0,0,35,0,0,0,0
+gcd,ShortSide,Exit,2,Other,0,0,0,18,0,0,0,0
+gcd,ShortSide,Exit,3,Other,0,0,0,20,0,0,0,0
+sum,PairSurvey,Entry,0,Other,0,0,0,434,0,0,0,0
+sum,PairSurvey,Entry,1,Survey,378,1,17,839,0,0,0,0
+sum,PairSurvey,Entry,1,Other,0,0,0,99,0,0,0,0
+sum,PairSurvey,Entry,2,Other,0,0,0,97,0,0,0,0
+sum,PairSurvey,Body 1,0,Other,0,0,0,1078,0,0,0,0
+sum,PairSurvey,Body 1,1,Split,17058,13,258,15960,0,0,0,0
+sum,PairSurvey,Body 1,1,Other,0,0,0,1814,0,0,0,0
+sum,PairSurvey,Body 1,2,Survey,2153,7,97,4582,1,1211,1211,0
+sum,PairSurvey,Body 1,2,Survey,2966,6,71,3371,6,3371,3371,0
+sum,PairSurvey,Body 1,2,Survey,9296,7,147,7035,0,0,0,0
+sum,PairSurvey,Body 1,2,Other,0,0,0,4315,0,0,0,0
+sum,PairSurvey,Body 1,3,Survey,10119,1,25,1168,0,0,0,0
+sum,PairSurvey,Body 1,3,Survey,12506,6,59,2885,1,839,839,0
+sum,PairSurvey,Body 1,3,Survey,14137,5,46,2203,0,0,0,0
+sum,PairSurvey,Body 1,3,Split,4572,5,64,3870,0,0,0,0
+sum,PairSurvey,Body 1,3,Split,12833,5,52,3240,0,0,0,0
+sum,PairSurvey,Body 1,3,Other,0,0,0,1713,0,0,0,0
+sum,PairSurvey,Body 1,4,Cut,2041,7,77,3253,0,0,0,0
+sum,PairSurvey,Body 1,4,Cut,2855,6,69,2894,1,847,2894,0
+sum,PairSurvey,Body 1,4,Cut,9184,7,128,5349,0,0,0,0
+sum,PairSurvey,Body 1,4,Other,0,0,0,1460,0,0,0,0
+sum,PairSurvey,Body 1,5,Cut,10008,1,20,847,0,0,847,0
+sum,PairSurvey,Body 1,5,Cut,12392,5,79,3245,0,0,3245,0
+sum,PairSurvey,Body 1,5,Other,0,0,0,108,0,0,0,0
+sum,PairSurvey,Body 1,6,Other,0,0,0,1,0,0,0,0
+sum,PairSurvey,Exit,0,Other,0,0,0,38,0,0,0,0
+sum,PairSurvey,Exit,1,Other,0,0,0,18,0,0,0,0
+sum,PairSurvey,Exit,2,Other,0,0,0,20,0,0,0,0
+sum,GuardTail,Entry,0,Other,0,0,0,434,0,0,0,0
+sum,GuardTail,Entry,1,Survey,378,1,17,839,0,0,0,0
+sum,GuardTail,Entry,1,Other,0,0,0,99,0,0,0,0
+sum,GuardTail,Entry,2,Other,0,0,0,97,0,0,0,0
+sum,GuardTail,Body 1,0,Other,0,0,0,1204,0,0,0,0
+sum,GuardTail,Body 1,1,Split,16259,13,258,15960,0,0,0,0
+sum,GuardTail,Body 1,1,Other,0,0,0,2010,0,0,0,0
+sum,GuardTail,Body 1,2,Survey,3049,6,71,3371,0,0,0,0
+sum,GuardTail,Body 1,2,Split,2180,14,251,15506,0,0,0,0
+sum,GuardTail,Body 1,2,Split,9848,7,140,8712,0,0,0,0
+sum,GuardTail,Body 1,2,Other,0,0,0,4481,0,0,0,0
+sum,GuardTail,Body 1,3,Split,4655,5,64,3870,0,0,0,0
+sum,GuardTail,Body 1,3,Split,12284,5,52,3240,0,0,0,0
+sum,GuardTail,Body 1,3,Other,0,0,0,1477,0,0,0,0
+sum,GuardTail,Body 1,4,Cut,2938,6,69,2894,0,0,0,0
+sum,GuardTail,Body 1,4,Other,0,0,0,1360,0,0,0,0
+sum,GuardTail,Body 1,5,Other,0,0,0,42,0,0,0,0
+sum,GuardTail,Body 1,6,Other,0,0,0,1,0,0,0,0
+sum,GuardTail,Exit,0,Other,0,0,0,38,0,0,0,0
+sum,GuardTail,Exit,1,Other,0,0,0,18,0,0,0,0
+sum,GuardTail,Exit,2,Other,0,0,0,20,0,0,0,0
+sum,RightOnly,Entry,0,Other,0,0,0,434,0,0,0,0
+sum,RightOnly,Entry,1,Survey,378,1,17,839,0,0,0,0
+sum,RightOnly,Entry,1,Other,0,0,0,99,0,0,0,0
+sum,RightOnly,Entry,2,Other,0,0,0,97,0,0,0,0
+sum,RightOnly,Body 1,0,Other,0,0,0,1204,0,0,0,0
+sum,RightOnly,Body 1,1,Split,16111,13,258,15960,0,0,0,0
+sum,RightOnly,Body 1,1,Other,0,0,0,1884,0,0,0,0
+sum,RightOnly,Body 1,2,Survey,2901,6,71,3371,0,0,0,0
+sum,RightOnly,Body 1,2,Split,9700,7,140,8712,0,0,0,0
+sum,RightOnly,Body 1,2,SideScan,2084,14,251,11692,0,0,0,0
+sum,RightOnly,Body 1,2,Other,0,0,0,4355,0,0,0,0
+sum,RightOnly,Body 1,3,Split,4507,5,64,3870,0,0,0,0
+sum,RightOnly,Body 1,3,Split,12136,5,52,3240,0,0,0,0
+sum,RightOnly,Body 1,3,Other,0,0,0,1477,0,0,0,0
+sum,RightOnly,Body 1,4,Cut,2790,6,69,2894,0,0,0,0
+sum,RightOnly,Body 1,4,Other,0,0,0,1318,0,0,0,0
+sum,RightOnly,Body 1,5,Other,0,0,0,42,0,0,0,0
+sum,RightOnly,Body 1,6,Other,0,0,0,1,0,0,0,0
+sum,RightOnly,Exit,0,Other,0,0,0,38,0,0,0,0
+sum,RightOnly,Exit,1,Other,0,0,0,18,0,0,0,0
+sum,RightOnly,Exit,2,Other,0,0,0,20,0,0,0,0
+sum,LeftDelta,Entry,0,Other,0,0,0,434,0,0,0,0
+sum,LeftDelta,Entry,1,Survey,378,1,17,839,0,0,0,0
+sum,LeftDelta,Entry,1,Other,0,0,0,99,0,0,0,0
+sum,LeftDelta,Entry,2,Other,0,0,0,97,0,0,0,0
+sum,LeftDelta,Body 1,0,Other,0,0,0,1204,0,0,0,0
+sum,LeftDelta,Body 1,1,Split,16120,13,258,15960,0,0,0,0
+sum,LeftDelta,Body 1,1,Other,0,0,0,2010,0,0,0,0
+sum,LeftDelta,Body 1,2,Survey,2910,6,71,3371,0,0,0,0
+sum,LeftDelta,Body 1,2,Split,9709,7,140,8712,0,0,0,0
+sum,LeftDelta,Body 1,2,SideScan,2083,7,154,6523,0,0,0,0
+sum,LeftDelta,Body 1,2,Other,0,0,0,4236,0,0,0,0
+sum,LeftDelta,Body 1,3,Split,4516,5,64,3870,0,0,0,0
+sum,LeftDelta,Body 1,3,Split,12145,5,52,3240,0,0,0,0
+sum,LeftDelta,Body 1,3,Other,0,0,0,1442,0,0,0,0
+sum,LeftDelta,Body 1,4,Cut,2799,6,69,2894,0,0,0,0
+sum,LeftDelta,Body 1,4,Other,0,0,0,1318,0,0,0,0
+sum,LeftDelta,Body 1,5,Other,0,0,0,42,0,0,0,0
+sum,LeftDelta,Body 1,6,Other,0,0,0,1,0,0,0,0
+sum,LeftDelta,Exit,0,Other,0,0,0,38,0,0,0,0
+sum,LeftDelta,Exit,1,Other,0,0,0,18,0,0,0,0
+sum,LeftDelta,Exit,2,Other,0,0,0,20,0,0,0,0
+sum,EarlyRight,Entry,0,Other,0,0,0,434,0,0,0,0
+sum,EarlyRight,Entry,1,Survey,378,1,17,839,0,0,0,0
+sum,EarlyRight,Entry,1,Other,0,0,0,99,0,0,0,0
+sum,EarlyRight,Entry,2,Other,0,0,0,97,0,0,0,0
+sum,EarlyRight,Body 1,0,Other,0,0,0,1204,0,0,0,0
+sum,EarlyRight,Body 1,1,Split,16138,13,258,15960,0,0,0,0
+sum,EarlyRight,Body 1,1,Other,0,0,0,1884,0,0,0,0
+sum,EarlyRight,Body 1,2,Survey,2928,6,71,3371,0,0,0,0
+sum,EarlyRight,Body 1,2,Split,9727,7,140,8712,0,0,0,0
+sum,EarlyRight,Body 1,2,SideScan,2084,14,251,12594,0,0,0,0
+sum,EarlyRight,Body 1,2,Other,0,0,0,4355,0,0,0,0
+sum,EarlyRight,Body 1,3,Split,4534,5,64,3870,0,0,0,0
+sum,EarlyRight,Body 1,3,Split,12163,5,52,3240,0,0,0,0
+sum,EarlyRight,Body 1,3,Other,0,0,0,1477,0,0,0,0
+sum,EarlyRight,Body 1,4,Cut,2817,6,69,2894,0,0,0,0
+sum,EarlyRight,Body 1,4,Other,0,0,0,1318,0,0,0,0
+sum,EarlyRight,Body 1,5,Other,0,0,0,42,0,0,0,0
+sum,EarlyRight,Body 1,6,Other,0,0,0,1,0,0,0,0
+sum,EarlyRight,Exit,0,Other,0,0,0,38,0,0,0,0
+sum,EarlyRight,Exit,1,Other,0,0,0,18,0,0,0,0
+sum,EarlyRight,Exit,2,Other,0,0,0,20,0,0,0,0
+sum,EarlyLeft,Entry,0,Other,0,0,0,434,0,0,0,0
+sum,EarlyLeft,Entry,1,Survey,378,1,17,839,0,0,0,0
+sum,EarlyLeft,Entry,1,Other,0,0,0,99,0,0,0,0
+sum,EarlyLeft,Entry,2,Other,0,0,0,97,0,0,0,0
+sum,EarlyLeft,Body 1,0,Other,0,0,0,1204,0,0,0,0
+sum,EarlyLeft,Body 1,1,Split,16147,13,258,15960,0,0,0,0
+sum,EarlyLeft,Body 1,1,Other,0,0,0,2010,0,0,0,0
+sum,EarlyLeft,Body 1,2,Survey,2937,6,71,3371,0,0,0,0
+sum,EarlyLeft,Body 1,2,Split,9736,7,140,8712,0,0,0,0
+sum,EarlyLeft,Body 1,2,SideScan,2083,7,7,385,0,0,0,0
+sum,EarlyLeft,Body 1,2,Other,0,0,0,4236,0,0,0,0
+sum,EarlyLeft,Body 1,3,Split,4543,5,64,3870,0,0,0,0
+sum,EarlyLeft,Body 1,3,Split,12172,5,52,3240,0,0,0,0
+sum,EarlyLeft,Body 1,3,Other,0,0,0,1442,0,0,0,0
+sum,EarlyLeft,Body 1,4,Cut,2826,6,69,2894,0,0,0,0
+sum,EarlyLeft,Body 1,4,Other,0,0,0,1318,0,0,0,0
+sum,EarlyLeft,Body 1,5,Other,0,0,0,42,0,0,0,0
+sum,EarlyLeft,Body 1,6,Other,0,0,0,1,0,0,0,0
+sum,EarlyLeft,Exit,0,Other,0,0,0,38,0,0,0,0
+sum,EarlyLeft,Exit,1,Other,0,0,0,18,0,0,0,0
+sum,EarlyLeft,Exit,2,Other,0,0,0,20,0,0,0,0
+sum,ShortSide,Entry,0,Other,0,0,0,434,0,0,0,0
+sum,ShortSide,Entry,1,Survey,378,1,17,839,0,0,0,0
+sum,ShortSide,Entry,1,Other,0,0,0,99,0,0,0,0
+sum,ShortSide,Entry,2,Other,0,0,0,97,0,0,0,0
+sum,ShortSide,Body 1,0,Other,0,0,0,1204,0,0,0,0
+sum,ShortSide,Body 1,1,Split,16164,13,258,15960,0,0,0,0
+sum,ShortSide,Body 1,1,Other,0,0,0,1940,0,0,0,0
+sum,ShortSide,Body 1,2,Survey,2954,6,71,3371,0,0,0,0
+sum,ShortSide,Body 1,2,Split,9753,7,140,8712,0,0,0,0
+sum,ShortSide,Body 1,2,SideScan,2099,7,25,1317,0,0,0,0
+sum,ShortSide,Body 1,2,Other,0,0,0,4423,0,0,0,0
+sum,ShortSide,Body 1,3,Split,4560,5,64,3870,0,0,0,0
+sum,ShortSide,Body 1,3,Split,12189,5,52,3240,0,0,0,0
+sum,ShortSide,Body 1,3,Other,0,0,0,1456,0,0,0,0
+sum,ShortSide,Body 1,4,Cut,2843,6,69,2894,0,0,0,0
+sum,ShortSide,Body 1,4,Other,0,0,0,1318,0,0,0,0
+sum,ShortSide,Body 1,5,Other,0,0,0,42,0,0,0,0
+sum,ShortSide,Body 1,6,Other,0,0,0,1,0,0,0,0
+sum,ShortSide,Exit,0,Other,0,0,0,38,0,0,0,0
+sum,ShortSide,Exit,1,Other,0,0,0,18,0,0,0,0
+sum,ShortSide,Exit,2,Other,0,0,0,20,0,0,0,0
+fib,PairSurvey,Entry,0,Other,0,0,0,221,0,0,0,0
+fib,PairSurvey,Entry,1,Other,0,0,0,69,0,0,0,0
+fib,PairSurvey,Entry,2,Other,0,0,0,37,0,0,0,0
+fib,PairSurvey,Body 1,0,Other,0,0,0,3630,0,0,0,0
+fib,PairSurvey,Body 1,1,Split,26738,29,388,25194,0,0,0,0
+fib,PairSurvey,Body 1,1,Width,2213,1,7,78,0,0,0,0
+fib,PairSurvey,Body 1,1,Other,0,0,0,6317,0,0,0,0
+fib,PairSurvey,Body 1,2,Survey,5228,15,157,7873,9,5155,5155,0
+fib,PairSurvey,Body 1,2,Survey,6042,14,127,6349,14,6349,6349,0
+fib,PairSurvey,Body 1,2,Survey,18190,15,161,8040,0,0,0,0
+fib,PairSurvey,Body 1,2,Other,0,0,0,5808,0,0,0,0
+fib,PairSurvey,Body 1,3,Survey,7664,7,18,889,4,494,494,0
+fib,PairSurvey,Body 1,3,Survey,21742,6,39,1957,0,0,0,0
+fib,PairSurvey,Body 1,3,Survey,24437,8,88,4392,0,0,0,0
+fib,PairSurvey,Body 1,3,Width,27508,29,203,2262,0,0,0,0
+fib,PairSurvey,Body 1,3,Other,0,0,0,6677,0,0,0,0
+fib,PairSurvey,Body 1,4,Cut,5116,15,123,5145,0,0,0,0
+fib,PairSurvey,Body 1,4,Cut,5931,14,107,4452,8,3000,4452,0
+fib,PairSurvey,Body 1,4,Cut,18078,15,141,5845,0,0,0,0
+fib,PairSurvey,Body 1,4,Cut,18893,14,110,4576,0,0,4576,0
+fib,PairSurvey,Body 1,4,Survey,10855,6,39,1957,6,1957,1957,0
+fib,PairSurvey,Body 1,4,Survey,15701,6,39,1957,6,1957,1957,0
+fib,PairSurvey,Body 1,4,Other,0,0,0,3427,0,0,0,0
+fib,PairSurvey,Body 1,5,Cut,7549,12,78,3232,0,0,3232,0
+fib,PairSurvey,Body 1,5,Other,0,0,0,1763,0,0,0,0
+fib,PairSurvey,Body 1,6,Other,0,0,0,7,0,0,0,0
+fib,PairSurvey,Body 1,7,Other,0,0,0,3,0,0,0,0
+fib,PairSurvey,Exit,0,Other,0,0,0,266,0,0,0,0
+fib,PairSurvey,Exit,1,Width,4570,1,8,89,0,0,0,0
+fib,PairSurvey,Exit,1,Width,4615,1,7,78,0,0,0,0
+fib,PairSurvey,Exit,1,Other,0,0,0,95,0,0,0,0
+fib,PairSurvey,Exit,2,Width,4048,1,7,78,0,0,0,0
+fib,PairSurvey,Exit,2,Other,0,0,0,91,0,0,0,0
+fib,GuardTail,Entry,0,Other,0,0,0,221,0,0,0,0
+fib,GuardTail,Entry,1,Other,0,0,0,69,0,0,0,0
+fib,GuardTail,Entry,2,Other,0,0,0,37,0,0,0,0
+fib,GuardTail,Body 1,0,Other,0,0,0,3900,0,0,0,0
+fib,GuardTail,Body 1,1,Split,25304,29,388,25194,0,0,0,0
+fib,GuardTail,Body 1,1,Width,2213,1,7,78,0,0,0,0
+fib,GuardTail,Body 1,1,Other,0,0,0,6602,0,0,0,0
+fib,GuardTail,Body 1,2,Survey,6125,14,127,6349,0,0,0,0
+fib,GuardTail,Body 1,2,Split,5255,30,333,21671,0,0,0,0
+fib,GuardTail,Body 1,2,Split,18023,14,145,9354,0,0,0,0
+fib,GuardTail,Body 1,2,Other,0,0,0,6068,0,0,0,0
+fib,GuardTail,Body 1,3,Split,7735,13,112,7220,0,0,0,0
+fib,GuardTail,Body 1,3,Width,26074,29,203,2262,0,0,0,0
+fib,GuardTail,Body 1,3,Other,0,0,0,6500,0,0,0,0
+fib,GuardTail,Body 1,4,Cut,6014,14,107,4452,0,0,0,0
+fib,GuardTail,Body 1,4,Other,0,0,0,2750,0,0,0,0
+fib,GuardTail,Body 1,5,Other,0,0,0,1658,0,0,0,0
+fib,GuardTail,Body 1,6,Other,0,0,0,7,0,0,0,0
+fib,GuardTail,Body 1,7,Other,0,0,0,3,0,0,0,0
+fib,GuardTail,Exit,0,Other,0,0,0,266,0,0,0,0
+fib,GuardTail,Exit,1,Width,4570,1,8,89,0,0,0,0
+fib,GuardTail,Exit,1,Width,4615,1,7,78,0,0,0,0
+fib,GuardTail,Exit,1,Other,0,0,0,95,0,0,0,0
+fib,GuardTail,Exit,2,Width,4048,1,7,78,0,0,0,0
+fib,GuardTail,Exit,2,Other,0,0,0,91,0,0,0,0
+fib,RightOnly,Entry,0,Other,0,0,0,221,0,0,0,0
+fib,RightOnly,Entry,1,Other,0,0,0,69,0,0,0,0
+fib,RightOnly,Entry,2,Other,0,0,0,37,0,0,0,0
+fib,RightOnly,Body 1,0,Other,0,0,0,3900,0,0,0,0
+fib,RightOnly,Body 1,1,Split,25012,29,388,25194,0,0,0,0
+fib,RightOnly,Body 1,1,Width,2213,1,7,78,0,0,0,0
+fib,RightOnly,Body 1,1,Other,0,0,0,6332,0,0,0,0
+fib,RightOnly,Body 1,2,Survey,5977,14,127,6349,0,0,0,0
+fib,RightOnly,Body 1,2,Split,17731,14,145,9354,0,0,0,0
+fib,RightOnly,Body 1,2,SideScan,5159,30,333,16245,0,0,0,0
+fib,RightOnly,Body 1,2,Other,0,0,0,5798,0,0,0,0
+fib,RightOnly,Body 1,3,Split,7587,13,112,7220,0,0,0,0
+fib,RightOnly,Body 1,3,Width,25782,29,203,2262,0,0,0,0
+fib,RightOnly,Body 1,3,Other,0,0,0,6500,0,0,0,0
+fib,RightOnly,Body 1,4,Cut,5866,14,107,4452,0,0,0,0
+fib,RightOnly,Body 1,4,Other,0,0,0,2660,0,0,0,0
+fib,RightOnly,Body 1,5,Other,0,0,0,1658,0,0,0,0
+fib,RightOnly,Body 1,6,Other,0,0,0,7,0,0,0,0
+fib,RightOnly,Body 1,7,Other,0,0,0,3,0,0,0,0
+fib,RightOnly,Exit,0,Other,0,0,0,266,0,0,0,0
+fib,RightOnly,Exit,1,Width,4570,1,8,89,0,0,0,0
+fib,RightOnly,Exit,1,Width,4615,1,7,78,0,0,0,0
+fib,RightOnly,Exit,1,Other,0,0,0,95,0,0,0,0
+fib,RightOnly,Exit,2,Width,4048,1,7,78,0,0,0,0
+fib,RightOnly,Exit,2,Other,0,0,0,91,0,0,0,0
+fib,LeftDelta,Entry,0,Other,0,0,0,221,0,0,0,0
+fib,LeftDelta,Entry,1,Other,0,0,0,69,0,0,0,0
+fib,LeftDelta,Entry,2,Other,0,0,0,37,0,0,0,0
+fib,LeftDelta,Body 1,0,Other,0,0,0,3900,0,0,0,0
+fib,LeftDelta,Body 1,1,Split,25030,29,388,25194,0,0,0,0
+fib,LeftDelta,Body 1,1,Width,2213,1,7,78,0,0,0,0
+fib,LeftDelta,Body 1,1,Other,0,0,0,6602,0,0,0,0
+fib,LeftDelta,Body 1,2,Survey,5986,14,127,6349,0,0,0,0
+fib,LeftDelta,Body 1,2,Split,17749,14,145,9354,0,0,0,0
+fib,LeftDelta,Body 1,2,SideScan,5158,15,176,7554,0,0,0,0
+fib,LeftDelta,Body 1,2,Other,0,0,0,5543,0,0,0,0
+fib,LeftDelta,Body 1,3,Split,7596,13,112,7220,0,0,0,0
+fib,LeftDelta,Body 1,3,Width,25800,29,203,2262,0,0,0,0
+fib,LeftDelta,Body 1,3,Other,0,0,0,6425,0,0,0,0
+fib,LeftDelta,Body 1,4,Cut,5875,14,107,4452,0,0,0,0
+fib,LeftDelta,Body 1,4,Other,0,0,0,2660,0,0,0,0
+fib,LeftDelta,Body 1,5,Other,0,0,0,1658,0,0,0,0
+fib,LeftDelta,Body 1,6,Other,0,0,0,7,0,0,0,0
+fib,LeftDelta,Body 1,7,Other,0,0,0,3,0,0,0,0
+fib,LeftDelta,Exit,0,Other,0,0,0,266,0,0,0,0
+fib,LeftDelta,Exit,1,Width,4570,1,8,89,0,0,0,0
+fib,LeftDelta,Exit,1,Width,4615,1,7,78,0,0,0,0
+fib,LeftDelta,Exit,1,Other,0,0,0,95,0,0,0,0
+fib,LeftDelta,Exit,2,Width,4048,1,7,78,0,0,0,0
+fib,LeftDelta,Exit,2,Other,0,0,0,91,0,0,0,0
+fib,EarlyRight,Entry,0,Other,0,0,0,221,0,0,0,0
+fib,EarlyRight,Entry,1,Other,0,0,0,69,0,0,0,0
+fib,EarlyRight,Entry,2,Other,0,0,0,37,0,0,0,0
+fib,EarlyRight,Body 1,0,Other,0,0,0,3900,0,0,0,0
+fib,EarlyRight,Body 1,1,Split,25066,29,388,25194,0,0,0,0
+fib,EarlyRight,Body 1,1,Width,2213,1,7,78,0,0,0,0
+fib,EarlyRight,Body 1,1,Other,0,0,0,6332,0,0,0,0
+fib,EarlyRight,Body 1,2,Survey,6004,14,127,6349,0,0,0,0
+fib,EarlyRight,Body 1,2,Split,17785,14,145,9354,0,0,0,0
+fib,EarlyRight,Body 1,2,SideScan,5159,30,333,17832,0,0,0,0
+fib,EarlyRight,Body 1,2,Other,0,0,0,5798,0,0,0,0
+fib,EarlyRight,Body 1,3,Split,7614,13,112,7220,0,0,0,0
+fib,EarlyRight,Body 1,3,Width,25836,29,203,2262,0,0,0,0
+fib,EarlyRight,Body 1,3,Other,0,0,0,6500,0,0,0,0
+fib,EarlyRight,Body 1,4,Cut,5893,14,107,4452,0,0,0,0
+fib,EarlyRight,Body 1,4,Other,0,0,0,2660,0,0,0,0
+fib,EarlyRight,Body 1,5,Other,0,0,0,1658,0,0,0,0
+fib,EarlyRight,Body 1,6,Other,0,0,0,7,0,0,0,0
+fib,EarlyRight,Body 1,7,Other,0,0,0,3,0,0,0,0
+fib,EarlyRight,Exit,0,Other,0,0,0,266,0,0,0,0
+fib,EarlyRight,Exit,1,Width,4570,1,8,89,0,0,0,0
+fib,EarlyRight,Exit,1,Width,4615,1,7,78,0,0,0,0
+fib,EarlyRight,Exit,1,Other,0,0,0,95,0,0,0,0
+fib,EarlyRight,Exit,2,Width,4048,1,7,78,0,0,0,0
+fib,EarlyRight,Exit,2,Other,0,0,0,91,0,0,0,0
+fib,EarlyLeft,Entry,0,Other,0,0,0,221,0,0,0,0
+fib,EarlyLeft,Entry,1,Other,0,0,0,69,0,0,0,0
+fib,EarlyLeft,Entry,2,Other,0,0,0,37,0,0,0,0
+fib,EarlyLeft,Body 1,0,Other,0,0,0,3900,0,0,0,0
+fib,EarlyLeft,Body 1,1,Split,25084,29,388,25194,0,0,0,0
+fib,EarlyLeft,Body 1,1,Width,2213,1,7,78,0,0,0,0
+fib,EarlyLeft,Body 1,1,Other,0,0,0,6602,0,0,0,0
+fib,EarlyLeft,Body 1,2,Survey,6013,14,127,6349,0,0,0,0
+fib,EarlyLeft,Body 1,2,Split,17803,14,145,9354,0,0,0,0
+fib,EarlyLeft,Body 1,2,SideScan,5158,15,15,825,0,0,0,0
+fib,EarlyLeft,Body 1,2,Other,0,0,0,5543,0,0,0,0
+fib,EarlyLeft,Body 1,3,Split,7623,13,112,7220,0,0,0,0
+fib,EarlyLeft,Body 1,3,Width,25854,29,203,2262,0,0,0,0
+fib,EarlyLeft,Body 1,3,Other,0,0,0,6425,0,0,0,0
+fib,EarlyLeft,Body 1,4,Cut,5902,14,107,4452,0,0,0,0
+fib,EarlyLeft,Body 1,4,Other,0,0,0,2660,0,0,0,0
+fib,EarlyLeft,Body 1,5,Other,0,0,0,1658,0,0,0,0
+fib,EarlyLeft,Body 1,6,Other,0,0,0,7,0,0,0,0
+fib,EarlyLeft,Body 1,7,Other,0,0,0,3,0,0,0,0
+fib,EarlyLeft,Exit,0,Other,0,0,0,266,0,0,0,0
+fib,EarlyLeft,Exit,1,Width,4570,1,8,89,0,0,0,0
+fib,EarlyLeft,Exit,1,Width,4615,1,7,78,0,0,0,0
+fib,EarlyLeft,Exit,1,Other,0,0,0,95,0,0,0,0
+fib,EarlyLeft,Exit,2,Width,4048,1,7,78,0,0,0,0
+fib,EarlyLeft,Exit,2,Other,0,0,0,91,0,0,0,0
+fib,ShortSide,Entry,0,Other,0,0,0,221,0,0,0,0
+fib,ShortSide,Entry,1,Other,0,0,0,69,0,0,0,0
+fib,ShortSide,Entry,2,Other,0,0,0,37,0,0,0,0
+fib,ShortSide,Body 1,0,Other,0,0,0,3900,0,0,0,0
+fib,ShortSide,Body 1,1,Split,25118,29,388,25194,0,0,0,0
+fib,ShortSide,Body 1,1,Width,2213,1,7,78,0,0,0,0
+fib,ShortSide,Body 1,1,Other,0,0,0,6452,0,0,0,0
+fib,ShortSide,Body 1,2,Survey,6030,14,127,6349,0,0,0,0
+fib,ShortSide,Body 1,2,Split,17837,14,145,9354,0,0,0,0
+fib,ShortSide,Body 1,2,SideScan,5174,15,17,914,0,0,0,0
+fib,ShortSide,Body 1,2,Other,0,0,0,5954,0,0,0,0
+fib,ShortSide,Body 1,3,Split,7640,13,112,7220,0,0,0,0
+fib,ShortSide,Body 1,3,Width,25888,29,203,2262,0,0,0,0
+fib,ShortSide,Body 1,3,Other,0,0,0,6455,0,0,0,0
+fib,ShortSide,Body 1,4,Cut,5919,14,107,4452,0,0,0,0
+fib,ShortSide,Body 1,4,Other,0,0,0,2660,0,0,0,0
+fib,ShortSide,Body 1,5,Other,0,0,0,1658,0,0,0,0
+fib,ShortSide,Body 1,6,Other,0,0,0,7,0,0,0,0
+fib,ShortSide,Body 1,7,Other,0,0,0,3,0,0,0,0
+fib,ShortSide,Exit,0,Other,0,0,0,266,0,0,0,0
+fib,ShortSide,Exit,1,Width,4570,1,8,89,0,0,0,0
+fib,ShortSide,Exit,1,Width,4615,1,7,78,0,0,0,0
+fib,ShortSide,Exit,1,Other,0,0,0,95,0,0,0,0
+fib,ShortSide,Exit,2,Width,4048,1,7,78,0,0,0,0
+fib,ShortSide,Exit,2,Other,0,0,0,91,0,0,0,0
+reverse16,PairSurvey,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse16,PairSurvey,Entry,1,Survey,378,1,85,3943,0,0,0,0
+reverse16,PairSurvey,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse16,PairSurvey,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse16,PairSurvey,Body 1,0,Other,0,0,0,1122,0,0,0,0
+reverse16,PairSurvey,Body 1,1,Other,0,0,0,3580,0,0,0,0
+reverse16,PairSurvey,Body 1,2,Survey,1248,1,145,6488,0,0,0,0
+reverse16,PairSurvey,Body 1,2,Survey,2534,16,712,32884,1,3943,3943,0
+reverse16,PairSurvey,Body 1,2,Survey,4065,15,751,34168,0,0,0,0
+reverse16,PairSurvey,Body 1,2,Split,3335,15,695,41140,0,0,0,0
+reverse16,PairSurvey,Body 1,2,Other,0,0,0,1903,0,0,0,0
+reverse16,PairSurvey,Body 1,3,Other,0,0,0,1314,0,0,0,0
+reverse16,PairSurvey,Body 1,4,Cut,1136,1,130,5487,0,0,0,0
+reverse16,PairSurvey,Body 1,4,Cut,2416,15,1379,56711,0,0,0,0
+reverse16,PairSurvey,Body 1,4,Survey,5392,1,32,1485,1,1485,1485,0
+reverse16,PairSurvey,Body 1,4,Other,0,0,0,260,0,0,0,0
+reverse16,PairSurvey,Body 1,5,Other,0,0,0,5,0,0,0,0
+reverse16,PairSurvey,Body 1,6,Other,0,0,0,9,0,0,0,0
+reverse16,PairSurvey,Body 1,7,Cut,5325,1,77,3131,0,0,0,0
+reverse16,PairSurvey,Body 1,7,Other,0,0,0,12,0,0,0,0
+reverse16,PairSurvey,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse16,PairSurvey,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse16,PairSurvey,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse16,GuardTail,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse16,GuardTail,Entry,1,Survey,378,1,85,3943,0,0,0,0
+reverse16,GuardTail,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse16,GuardTail,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse16,GuardTail,Body 1,0,Other,0,0,0,1343,0,0,0,0
+reverse16,GuardTail,Body 1,1,Split,1233,17,1785,104872,0,0,0,0
+reverse16,GuardTail,Body 1,1,Other,0,0,0,3827,0,0,0,0
+reverse16,GuardTail,Body 1,2,Split,3024,15,695,41140,0,0,0,0
+reverse16,GuardTail,Body 1,2,Other,0,0,0,1413,0,0,0,0
+reverse16,GuardTail,Body 1,3,Other,0,0,0,1215,0,0,0,0
+reverse16,GuardTail,Body 1,4,Survey,4827,1,32,1485,0,0,0,0
+reverse16,GuardTail,Body 1,4,Other,0,0,0,84,0,0,0,0
+reverse16,GuardTail,Body 1,5,Other,0,0,0,5,0,0,0,0
+reverse16,GuardTail,Body 1,6,Other,0,0,0,9,0,0,0,0
+reverse16,GuardTail,Body 1,7,Cut,4760,1,77,3131,0,0,0,0
+reverse16,GuardTail,Body 1,7,Other,0,0,0,12,0,0,0,0
+reverse16,GuardTail,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse16,GuardTail,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse16,GuardTail,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse16,RightOnly,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse16,RightOnly,Entry,1,Survey,378,1,85,3943,0,0,0,0
+reverse16,RightOnly,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse16,RightOnly,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse16,RightOnly,Body 1,0,Other,0,0,0,1343,0,0,0,0
+reverse16,RightOnly,Body 1,1,Split,1233,17,1785,104872,0,0,0,0
+reverse16,RightOnly,Body 1,1,Other,0,0,0,3827,0,0,0,0
+reverse16,RightOnly,Body 1,2,Split,3024,15,695,41140,0,0,0,0
+reverse16,RightOnly,Body 1,2,Other,0,0,0,1413,0,0,0,0
+reverse16,RightOnly,Body 1,3,Other,0,0,0,1215,0,0,0,0
+reverse16,RightOnly,Body 1,4,Survey,4827,1,32,1485,0,0,0,0
+reverse16,RightOnly,Body 1,4,Other,0,0,0,84,0,0,0,0
+reverse16,RightOnly,Body 1,5,Other,0,0,0,5,0,0,0,0
+reverse16,RightOnly,Body 1,6,Other,0,0,0,9,0,0,0,0
+reverse16,RightOnly,Body 1,7,Cut,4760,1,77,3131,0,0,0,0
+reverse16,RightOnly,Body 1,7,Other,0,0,0,12,0,0,0,0
+reverse16,RightOnly,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse16,RightOnly,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse16,RightOnly,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse16,LeftDelta,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse16,LeftDelta,Entry,1,Survey,378,1,85,3943,0,0,0,0
+reverse16,LeftDelta,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse16,LeftDelta,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse16,LeftDelta,Body 1,0,Other,0,0,0,1343,0,0,0,0
+reverse16,LeftDelta,Body 1,1,Split,1233,17,1785,104872,0,0,0,0
+reverse16,LeftDelta,Body 1,1,Other,0,0,0,3827,0,0,0,0
+reverse16,LeftDelta,Body 1,2,Split,3024,15,695,41140,0,0,0,0
+reverse16,LeftDelta,Body 1,2,Other,0,0,0,1413,0,0,0,0
+reverse16,LeftDelta,Body 1,3,Other,0,0,0,1215,0,0,0,0
+reverse16,LeftDelta,Body 1,4,Survey,4827,1,32,1485,0,0,0,0
+reverse16,LeftDelta,Body 1,4,Other,0,0,0,84,0,0,0,0
+reverse16,LeftDelta,Body 1,5,Other,0,0,0,5,0,0,0,0
+reverse16,LeftDelta,Body 1,6,Other,0,0,0,9,0,0,0,0
+reverse16,LeftDelta,Body 1,7,Cut,4760,1,77,3131,0,0,0,0
+reverse16,LeftDelta,Body 1,7,Other,0,0,0,12,0,0,0,0
+reverse16,LeftDelta,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse16,LeftDelta,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse16,LeftDelta,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse16,EarlyRight,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse16,EarlyRight,Entry,1,Survey,378,1,85,3943,0,0,0,0
+reverse16,EarlyRight,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse16,EarlyRight,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse16,EarlyRight,Body 1,0,Other,0,0,0,1343,0,0,0,0
+reverse16,EarlyRight,Body 1,1,Split,1233,17,1785,104872,0,0,0,0
+reverse16,EarlyRight,Body 1,1,Other,0,0,0,3827,0,0,0,0
+reverse16,EarlyRight,Body 1,2,Split,3024,15,695,41140,0,0,0,0
+reverse16,EarlyRight,Body 1,2,Other,0,0,0,1413,0,0,0,0
+reverse16,EarlyRight,Body 1,3,Other,0,0,0,1215,0,0,0,0
+reverse16,EarlyRight,Body 1,4,Survey,4827,1,32,1485,0,0,0,0
+reverse16,EarlyRight,Body 1,4,Other,0,0,0,84,0,0,0,0
+reverse16,EarlyRight,Body 1,5,Other,0,0,0,5,0,0,0,0
+reverse16,EarlyRight,Body 1,6,Other,0,0,0,9,0,0,0,0
+reverse16,EarlyRight,Body 1,7,Cut,4760,1,77,3131,0,0,0,0
+reverse16,EarlyRight,Body 1,7,Other,0,0,0,12,0,0,0,0
+reverse16,EarlyRight,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse16,EarlyRight,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse16,EarlyRight,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse16,EarlyLeft,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse16,EarlyLeft,Entry,1,Survey,378,1,85,3943,0,0,0,0
+reverse16,EarlyLeft,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse16,EarlyLeft,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse16,EarlyLeft,Body 1,0,Other,0,0,0,1343,0,0,0,0
+reverse16,EarlyLeft,Body 1,1,Split,1233,17,1785,104872,0,0,0,0
+reverse16,EarlyLeft,Body 1,1,Other,0,0,0,3827,0,0,0,0
+reverse16,EarlyLeft,Body 1,2,Split,3024,15,695,41140,0,0,0,0
+reverse16,EarlyLeft,Body 1,2,Other,0,0,0,1413,0,0,0,0
+reverse16,EarlyLeft,Body 1,3,Other,0,0,0,1215,0,0,0,0
+reverse16,EarlyLeft,Body 1,4,Survey,4827,1,32,1485,0,0,0,0
+reverse16,EarlyLeft,Body 1,4,Other,0,0,0,84,0,0,0,0
+reverse16,EarlyLeft,Body 1,5,Other,0,0,0,5,0,0,0,0
+reverse16,EarlyLeft,Body 1,6,Other,0,0,0,9,0,0,0,0
+reverse16,EarlyLeft,Body 1,7,Cut,4760,1,77,3131,0,0,0,0
+reverse16,EarlyLeft,Body 1,7,Other,0,0,0,12,0,0,0,0
+reverse16,EarlyLeft,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse16,EarlyLeft,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse16,EarlyLeft,Exit,2,Other,0,0,0,20,0,0,0,0
+reverse16,ShortSide,Entry,0,Other,0,0,0,196,0,0,0,0
+reverse16,ShortSide,Entry,1,Survey,378,1,85,3943,0,0,0,0
+reverse16,ShortSide,Entry,1,Other,0,0,0,58,0,0,0,0
+reverse16,ShortSide,Entry,2,Other,0,0,0,54,0,0,0,0
+reverse16,ShortSide,Body 1,0,Other,0,0,0,1343,0,0,0,0
+reverse16,ShortSide,Body 1,1,Split,1233,17,1785,104872,0,0,0,0
+reverse16,ShortSide,Body 1,1,Other,0,0,0,3827,0,0,0,0
+reverse16,ShortSide,Body 1,2,Split,3024,15,695,41140,0,0,0,0
+reverse16,ShortSide,Body 1,2,Other,0,0,0,1413,0,0,0,0
+reverse16,ShortSide,Body 1,3,Other,0,0,0,1215,0,0,0,0
+reverse16,ShortSide,Body 1,4,Survey,4827,1,32,1485,0,0,0,0
+reverse16,ShortSide,Body 1,4,Other,0,0,0,84,0,0,0,0
+reverse16,ShortSide,Body 1,5,Other,0,0,0,5,0,0,0,0
+reverse16,ShortSide,Body 1,6,Other,0,0,0,9,0,0,0,0
+reverse16,ShortSide,Body 1,7,Cut,4760,1,77,3131,0,0,0,0
+reverse16,ShortSide,Body 1,7,Other,0,0,0,12,0,0,0,0
+reverse16,ShortSide,Exit,0,Other,0,0,0,38,0,0,0,0
+reverse16,ShortSide,Exit,1,Other,0,0,0,16,0,0,0,0
+reverse16,ShortSide,Exit,2,Other,0,0,0,20,0,0,0,0
+sum12,PairSurvey,Entry,0,Other,0,0,0,434,0,0,0,0
+sum12,PairSurvey,Entry,1,Survey,378,1,52,2450,0,0,0,0
+sum12,PairSurvey,Entry,1,Other,0,0,0,99,0,0,0,0
+sum12,PairSurvey,Entry,2,Other,0,0,0,97,0,0,0,0
+sum12,PairSurvey,Body 1,0,Other,0,0,0,2002,0,0,0,0
+sum12,PairSurvey,Body 1,1,Split,17058,25,1354,80901,0,0,0,0
+sum12,PairSurvey,Body 1,1,Other,0,0,0,3392,0,0,0,0
+sum12,PairSurvey,Body 1,2,Survey,2153,13,498,23245,1,3887,3887,0
+sum12,PairSurvey,Body 1,2,Survey,2966,12,412,18928,12,18928,18928,0
+sum12,PairSurvey,Body 1,2,Survey,9296,13,847,38967,0,0,0,0
+sum12,PairSurvey,Body 1,2,Width,16994,1,7,78,0,0,0,0
+sum12,PairSurvey,Body 1,2,Other,0,0,0,8337,0,0,0,0
+sum12,PairSurvey,Body 1,3,Survey,10119,1,85,3844,0,0,0,0
+sum12,PairSurvey,Body 1,3,Survey,12506,12,333,15606,1,2450,2450,0
+sum12,PairSurvey,Body 1,3,Survey,14137,11,327,15084,0,0,0,0
+sum12,PairSurvey,Body 1,3,Split,4572,11,399,23474,0,0,0,0
+sum12,PairSurvey,Body 1,3,Split,12833,11,320,19204,0,0,0,0
+sum12,PairSurvey,Body 1,3,Width,6530,4,28,312,0,0,0,0
+sum12,PairSurvey,Body 1,3,Other,0,0,0,3365,0,0,0,0
+sum12,PairSurvey,Body 1,4,Cut,2041,13,421,17797,0,0,0,0
+sum12,PairSurvey,Body 1,4,Cut,2855,12,407,17090,1,3127,17090,0
+sum12,PairSurvey,Body 1,4,Cut,9184,13,742,31235,0,0,0,0
+sum12,PairSurvey,Body 1,4,Width,3672,1,7,78,0,0,0,0
+sum12,PairSurvey,Body 1,4,Width,3936,1,7,78,0,0,0,0
+sum12,PairSurvey,Body 1,4,Width,5653,4,28,312,0,0,0,0
+sum12,PairSurvey,Body 1,4,Width,6438,5,35,390,0,0,0,0
+sum12,PairSurvey,Body 1,4,Other,0,0,0,2994,0,0,0,0
+sum12,PairSurvey,Body 1,5,Cut,10008,1,74,3127,0,0,3127,0
+sum12,PairSurvey,Body 1,5,Cut,12392,11,596,24553,0,0,24553,0
+sum12,PairSurvey,Body 1,5,Other,0,0,0,226,0,0,0,0
+sum12,PairSurvey,Body 1,6,Other,0,0,0,3,0,0,0,0
+sum12,PairSurvey,Exit,0,Other,0,0,0,38,0,0,0,0
+sum12,PairSurvey,Exit,1,Other,0,0,0,18,0,0,0,0
+sum12,PairSurvey,Exit,2,Other,0,0,0,20,0,0,0,0
+sum12,GuardTail,Entry,0,Other,0,0,0,434,0,0,0,0
+sum12,GuardTail,Entry,1,Survey,378,1,52,2450,0,0,0,0
+sum12,GuardTail,Entry,1,Other,0,0,0,99,0,0,0,0
+sum12,GuardTail,Entry,2,Other,0,0,0,97,0,0,0,0
+sum12,GuardTail,Body 1,0,Other,0,0,0,2236,0,0,0,0
+sum12,GuardTail,Body 1,1,Split,16259,25,1354,80901,0,0,0,0
+sum12,GuardTail,Body 1,1,Other,0,0,0,3756,0,0,0,0
+sum12,GuardTail,Body 1,2,Survey,3049,12,412,18928,0,0,0,0
+sum12,GuardTail,Body 1,2,Split,2180,26,1358,80966,0,0,0,0
+sum12,GuardTail,Body 1,2,Split,9848,13,834,49656,0,0,0,0
+sum12,GuardTail,Body 1,2,Width,16195,1,7,78,0,0,0,0
+sum12,GuardTail,Body 1,2,Other,0,0,0,8641,0,0,0,0
+sum12,GuardTail,Body 1,3,Split,4655,11,399,23474,0,0,0,0
+sum12,GuardTail,Body 1,3,Split,12284,11,320,19204,0,0,0,0
+sum12,GuardTail,Body 1,3,Width,6614,4,28,312,0,0,0,0
+sum12,GuardTail,Body 1,3,Other,0,0,0,2913,0,0,0,0
+sum12,GuardTail,Body 1,4,Cut,2938,12,407,17090,0,0,0,0
+sum12,GuardTail,Body 1,4,Width,3755,1,7,78,0,0,0,0
+sum12,GuardTail,Body 1,4,Width,4019,1,7,78,0,0,0,0
+sum12,GuardTail,Body 1,4,Width,5737,4,28,312,0,0,0,0
+sum12,GuardTail,Body 1,4,Width,6522,5,35,390,0,0,0,0
+sum12,GuardTail,Body 1,4,Other,0,0,0,2810,0,0,0,0
+sum12,GuardTail,Body 1,5,Other,0,0,0,94,0,0,0,0
+sum12,GuardTail,Body 1,6,Other,0,0,0,3,0,0,0,0
+sum12,GuardTail,Exit,0,Other,0,0,0,38,0,0,0,0
+sum12,GuardTail,Exit,1,Other,0,0,0,18,0,0,0,0
+sum12,GuardTail,Exit,2,Other,0,0,0,20,0,0,0,0
+sum12,RightOnly,Entry,0,Other,0,0,0,434,0,0,0,0
+sum12,RightOnly,Entry,1,Survey,378,1,52,2450,0,0,0,0
+sum12,RightOnly,Entry,1,Other,0,0,0,99,0,0,0,0
+sum12,RightOnly,Entry,2,Other,0,0,0,97,0,0,0,0
+sum12,RightOnly,Body 1,0,Other,0,0,0,2236,0,0,0,0
+sum12,RightOnly,Body 1,1,Split,16111,25,1354,80901,0,0,0,0
+sum12,RightOnly,Body 1,1,Other,0,0,0,3522,0,0,0,0
+sum12,RightOnly,Body 1,2,Survey,2901,12,412,18928,0,0,0,0
+sum12,RightOnly,Body 1,2,Split,9700,13,834,49656,0,0,0,0
+sum12,RightOnly,Body 1,2,SideScan,2084,26,1358,61520,0,0,0,0
+sum12,RightOnly,Body 1,2,Width,16047,1,7,78,0,0,0,0
+sum12,RightOnly,Body 1,2,Other,0,0,0,8407,0,0,0,0
+sum12,RightOnly,Body 1,3,Split,4507,11,399,23474,0,0,0,0
+sum12,RightOnly,Body 1,3,Split,12136,11,320,19204,0,0,0,0
+sum12,RightOnly,Body 1,3,Width,6466,4,28,312,0,0,0,0
+sum12,RightOnly,Body 1,3,Other,0,0,0,2913,0,0,0,0
+sum12,RightOnly,Body 1,4,Cut,2790,12,407,17090,0,0,0,0
+sum12,RightOnly,Body 1,4,Width,3607,1,7,78,0,0,0,0
+sum12,RightOnly,Body 1,4,Width,3871,1,7,78,0,0,0,0
+sum12,RightOnly,Body 1,4,Width,5589,4,28,312,0,0,0,0
+sum12,RightOnly,Body 1,4,Width,6374,5,35,390,0,0,0,0
+sum12,RightOnly,Body 1,4,Other,0,0,0,2732,0,0,0,0
+sum12,RightOnly,Body 1,5,Other,0,0,0,94,0,0,0,0
+sum12,RightOnly,Body 1,6,Other,0,0,0,3,0,0,0,0
+sum12,RightOnly,Exit,0,Other,0,0,0,38,0,0,0,0
+sum12,RightOnly,Exit,1,Other,0,0,0,18,0,0,0,0
+sum12,RightOnly,Exit,2,Other,0,0,0,20,0,0,0,0
+sum12,LeftDelta,Entry,0,Other,0,0,0,434,0,0,0,0
+sum12,LeftDelta,Entry,1,Survey,378,1,52,2450,0,0,0,0
+sum12,LeftDelta,Entry,1,Other,0,0,0,99,0,0,0,0
+sum12,LeftDelta,Entry,2,Other,0,0,0,97,0,0,0,0
+sum12,LeftDelta,Body 1,0,Other,0,0,0,2236,0,0,0,0
+sum12,LeftDelta,Body 1,1,Split,16120,25,1354,80901,0,0,0,0
+sum12,LeftDelta,Body 1,1,Other,0,0,0,3756,0,0,0,0
+sum12,LeftDelta,Body 1,2,Survey,2910,12,412,18928,0,0,0,0
+sum12,LeftDelta,Body 1,2,Split,9709,13,834,49656,0,0,0,0
+sum12,LeftDelta,Body 1,2,SideScan,2083,13,860,35791,0,0,0,0
+sum12,LeftDelta,Body 1,2,Width,16056,1,7,78,0,0,0,0
+sum12,LeftDelta,Body 1,2,Other,0,0,0,8186,0,0,0,0
+sum12,LeftDelta,Body 1,3,Split,4516,11,399,23474,0,0,0,0
+sum12,LeftDelta,Body 1,3,Split,12145,11,320,19204,0,0,0,0
+sum12,LeftDelta,Body 1,3,Width,6475,4,28,312,0,0,0,0
+sum12,LeftDelta,Body 1,3,Other,0,0,0,2848,0,0,0,0
+sum12,LeftDelta,Body 1,4,Cut,2799,12,407,17090,0,0,0,0
+sum12,LeftDelta,Body 1,4,Width,3616,1,7,78,0,0,0,0
+sum12,LeftDelta,Body 1,4,Width,3880,1,7,78,0,0,0,0
+sum12,LeftDelta,Body 1,4,Width,5598,4,28,312,0,0,0,0
+sum12,LeftDelta,Body 1,4,Width,6383,5,35,390,0,0,0,0
+sum12,LeftDelta,Body 1,4,Other,0,0,0,2732,0,0,0,0
+sum12,LeftDelta,Body 1,5,Other,0,0,0,94,0,0,0,0
+sum12,LeftDelta,Body 1,6,Other,0,0,0,3,0,0,0,0
+sum12,LeftDelta,Exit,0,Other,0,0,0,38,0,0,0,0
+sum12,LeftDelta,Exit,1,Other,0,0,0,18,0,0,0,0
+sum12,LeftDelta,Exit,2,Other,0,0,0,20,0,0,0,0
+sum12,EarlyRight,Entry,0,Other,0,0,0,434,0,0,0,0
+sum12,EarlyRight,Entry,1,Survey,378,1,52,2450,0,0,0,0
+sum12,EarlyRight,Entry,1,Other,0,0,0,99,0,0,0,0
+sum12,EarlyRight,Entry,2,Other,0,0,0,97,0,0,0,0
+sum12,EarlyRight,Body 1,0,Other,0,0,0,2236,0,0,0,0
+sum12,EarlyRight,Body 1,1,Split,16138,25,1354,80901,0,0,0,0
+sum12,EarlyRight,Body 1,1,Other,0,0,0,3522,0,0,0,0
+sum12,EarlyRight,Body 1,2,Survey,2928,12,412,18928,0,0,0,0
+sum12,EarlyRight,Body 1,2,Split,9727,13,834,49656,0,0,0,0
+sum12,EarlyRight,Body 1,2,SideScan,2084,26,1358,65152,0,0,0,0
+sum12,EarlyRight,Body 1,2,Width,16074,1,7,78,0,0,0,0
+sum12,EarlyRight,Body 1,2,Other,0,0,0,8407,0,0,0,0
+sum12,EarlyRight,Body 1,3,Split,4534,11,399,23474,0,0,0,0
+sum12,EarlyRight,Body 1,3,Split,12163,11,320,19204,0,0,0,0
+sum12,EarlyRight,Body 1,3,Width,6493,4,28,312,0,0,0,0
+sum12,EarlyRight,Body 1,3,Other,0,0,0,2913,0,0,0,0
+sum12,EarlyRight,Body 1,4,Cut,2817,12,407,17090,0,0,0,0
+sum12,EarlyRight,Body 1,4,Width,3634,1,7,78,0,0,0,0
+sum12,EarlyRight,Body 1,4,Width,3898,1,7,78,0,0,0,0
+sum12,EarlyRight,Body 1,4,Width,5616,4,28,312,0,0,0,0
+sum12,EarlyRight,Body 1,4,Width,6401,5,35,390,0,0,0,0
+sum12,EarlyRight,Body 1,4,Other,0,0,0,2732,0,0,0,0
+sum12,EarlyRight,Body 1,5,Other,0,0,0,94,0,0,0,0
+sum12,EarlyRight,Body 1,6,Other,0,0,0,3,0,0,0,0
+sum12,EarlyRight,Exit,0,Other,0,0,0,38,0,0,0,0
+sum12,EarlyRight,Exit,1,Other,0,0,0,18,0,0,0,0
+sum12,EarlyRight,Exit,2,Other,0,0,0,20,0,0,0,0
+sum12,EarlyLeft,Entry,0,Other,0,0,0,434,0,0,0,0
+sum12,EarlyLeft,Entry,1,Survey,378,1,52,2450,0,0,0,0
+sum12,EarlyLeft,Entry,1,Other,0,0,0,99,0,0,0,0
+sum12,EarlyLeft,Entry,2,Other,0,0,0,97,0,0,0,0
+sum12,EarlyLeft,Body 1,0,Other,0,0,0,2236,0,0,0,0
+sum12,EarlyLeft,Body 1,1,Split,16147,25,1354,80901,0,0,0,0
+sum12,EarlyLeft,Body 1,1,Other,0,0,0,3756,0,0,0,0
+sum12,EarlyLeft,Body 1,2,Survey,2937,12,412,18928,0,0,0,0
+sum12,EarlyLeft,Body 1,2,Split,9736,13,834,49656,0,0,0,0
+sum12,EarlyLeft,Body 1,2,SideScan,2083,13,13,715,0,0,0,0
+sum12,EarlyLeft,Body 1,2,Width,16083,1,7,78,0,0,0,0
+sum12,EarlyLeft,Body 1,2,Other,0,0,0,8186,0,0,0,0
+sum12,EarlyLeft,Body 1,3,Split,4543,11,399,23474,0,0,0,0
+sum12,EarlyLeft,Body 1,3,Split,12172,11,320,19204,0,0,0,0
+sum12,EarlyLeft,Body 1,3,Width,6502,4,28,312,0,0,0,0
+sum12,EarlyLeft,Body 1,3,Other,0,0,0,2848,0,0,0,0
+sum12,EarlyLeft,Body 1,4,Cut,2826,12,407,17090,0,0,0,0
+sum12,EarlyLeft,Body 1,4,Width,3643,1,7,78,0,0,0,0
+sum12,EarlyLeft,Body 1,4,Width,3907,1,7,78,0,0,0,0
+sum12,EarlyLeft,Body 1,4,Width,5625,4,28,312,0,0,0,0
+sum12,EarlyLeft,Body 1,4,Width,6410,5,35,390,0,0,0,0
+sum12,EarlyLeft,Body 1,4,Other,0,0,0,2732,0,0,0,0
+sum12,EarlyLeft,Body 1,5,Other,0,0,0,94,0,0,0,0
+sum12,EarlyLeft,Body 1,6,Other,0,0,0,3,0,0,0,0
+sum12,EarlyLeft,Exit,0,Other,0,0,0,38,0,0,0,0
+sum12,EarlyLeft,Exit,1,Other,0,0,0,18,0,0,0,0
+sum12,EarlyLeft,Exit,2,Other,0,0,0,20,0,0,0,0
+sum12,ShortSide,Entry,0,Other,0,0,0,434,0,0,0,0
+sum12,ShortSide,Entry,1,Survey,378,1,52,2450,0,0,0,0
+sum12,ShortSide,Entry,1,Other,0,0,0,99,0,0,0,0
+sum12,ShortSide,Entry,2,Other,0,0,0,97,0,0,0,0
+sum12,ShortSide,Body 1,0,Other,0,0,0,2236,0,0,0,0
+sum12,ShortSide,Body 1,1,Split,16164,25,1354,80901,0,0,0,0
+sum12,ShortSide,Body 1,1,Other,0,0,0,3626,0,0,0,0
+sum12,ShortSide,Body 1,2,Survey,2954,12,412,18928,0,0,0,0
+sum12,ShortSide,Body 1,2,Split,9753,13,834,49656,0,0,0,0
+sum12,ShortSide,Body 1,2,SideScan,2099,13,66,3308,0,0,0,0
+sum12,ShortSide,Body 1,2,Width,16100,1,7,78,0,0,0,0
+sum12,ShortSide,Body 1,2,Other,0,0,0,8541,0,0,0,0
+sum12,ShortSide,Body 1,3,Split,4560,11,399,23474,0,0,0,0
+sum12,ShortSide,Body 1,3,Split,12189,11,320,19204,0,0,0,0
+sum12,ShortSide,Body 1,3,Width,6519,4,28,312,0,0,0,0
+sum12,ShortSide,Body 1,3,Other,0,0,0,2874,0,0,0,0
+sum12,ShortSide,Body 1,4,Cut,2843,12,407,17090,0,0,0,0
+sum12,ShortSide,Body 1,4,Width,3660,1,7,78,0,0,0,0
+sum12,ShortSide,Body 1,4,Width,3924,1,7,78,0,0,0,0
+sum12,ShortSide,Body 1,4,Width,5642,4,28,312,0,0,0,0
+sum12,ShortSide,Body 1,4,Width,6427,5,35,390,0,0,0,0
+sum12,ShortSide,Body 1,4,Other,0,0,0,2732,0,0,0,0
+sum12,ShortSide,Body 1,5,Other,0,0,0,94,0,0,0,0
+sum12,ShortSide,Body 1,6,Other,0,0,0,3,0,0,0,0
+sum12,ShortSide,Exit,0,Other,0,0,0,38,0,0,0,0
+sum12,ShortSide,Exit,1,Other,0,0,0,18,0,0,0,0
+sum12,ShortSide,Exit,2,Other,0,0,0,20,0,0,0,0
+fib7,PairSurvey,Entry,0,Other,0,0,0,221,0,0,0,0
+fib7,PairSurvey,Entry,1,Other,0,0,0,69,0,0,0,0
+fib7,PairSurvey,Entry,2,Other,0,0,0,37,0,0,0,0
+fib7,PairSurvey,Body 1,0,Other,0,0,0,8074,0,0,0,0
+fib7,PairSurvey,Body 1,1,Split,26738,81,1544,99967,0,0,0,0
+fib7,PairSurvey,Body 1,1,Width,2213,3,24,267,0,0,0,0
+fib7,PairSurvey,Body 1,1,Width,2260,2,15,167,0,0,0,0
+fib7,PairSurvey,Body 1,1,Other,0,0,0,16651,0,0,0,0
+fib7,PairSurvey,Body 1,2,Survey,5228,41,665,33258,23,20818,20818,0
+fib7,PairSurvey,Body 1,2,Survey,6042,40,576,28771,40,28771,28771,0
+fib7,PairSurvey,Body 1,2,Survey,18190,41,679,33850,0,0,0,0
+fib7,PairSurvey,Body 1,2,Other,0,0,0,15555,0,0,0,0
+fib7,PairSurvey,Body 1,3,Survey,7664,20,52,2568,15,1877,1877,0
+fib7,PairSurvey,Body 1,3,Survey,21742,19,211,10564,0,0,0,0
+fib7,PairSurvey,Body 1,3,Survey,24437,21,365,18207,0,0,0,0
+fib7,PairSurvey,Body 1,3,Width,27508,81,729,8100,0,0,0,0
+fib7,PairSurvey,Body 1,3,Other,0,0,0,19023,0,0,0,0
+fib7,PairSurvey,Body 1,4,Cut,5116,41,539,22539,0,0,0,0
+fib7,PairSurvey,Body 1,4,Cut,5931,40,497,20694,23,13293,20694,0
+fib7,PairSurvey,Body 1,4,Cut,18078,41,592,24609,0,0,0,0
+fib7,PairSurvey,Body 1,4,Cut,18893,40,509,21182,0,0,21182,0
+fib7,PairSurvey,Body 1,4,Survey,10855,19,211,10564,19,10564,10564,0
+fib7,PairSurvey,Body 1,4,Survey,15701,19,211,10564,19,10564,10564,0
+fib7,PairSurvey,Body 1,4,Other,0,0,0,9624,0,0,0,0
+fib7,PairSurvey,Body 1,5,Cut,7549,38,412,17072,0,0,17072,0
+fib7,PairSurvey,Body 1,5,Other,0,0,0,5040,0,0,0,0
+fib7,PairSurvey,Body 1,6,Other,0,0,0,15,0,0,0,0
+fib7,PairSurvey,Body 1,7,Other,0,0,0,6,0,0,0,0
+fib7,PairSurvey,Exit,0,Other,0,0,0,266,0,0,0,0
+fib7,PairSurvey,Exit,1,Width,4570,1,10,111,0,0,0,0
+fib7,PairSurvey,Exit,1,Width,4615,1,9,100,0,0,0,0
+fib7,PairSurvey,Exit,1,Other,0,0,0,95,0,0,0,0
+fib7,PairSurvey,Exit,2,Width,4048,1,9,100,0,0,0,0
+fib7,PairSurvey,Exit,2,Other,0,0,0,105,0,0,0,0
+fib7,GuardTail,Entry,0,Other,0,0,0,221,0,0,0,0
+fib7,GuardTail,Entry,1,Other,0,0,0,69,0,0,0,0
+fib7,GuardTail,Entry,2,Other,0,0,0,37,0,0,0,0
+fib7,GuardTail,Body 1,0,Other,0,0,0,8812,0,0,0,0
+fib7,GuardTail,Body 1,1,Split,25304,81,1544,99967,0,0,0,0
+fib7,GuardTail,Body 1,1,Width,2213,3,24,267,0,0,0,0
+fib7,GuardTail,Body 1,1,Width,2260,2,15,167,0,0,0,0
+fib7,GuardTail,Body 1,1,Other,0,0,0,17430,0,0,0,0
+fib7,GuardTail,Body 1,2,Survey,6125,40,576,28771,0,0,0,0
+fib7,GuardTail,Body 1,2,Split,5255,82,1385,89762,0,0,0,0
+fib7,GuardTail,Body 1,2,Split,18023,40,637,41011,0,0,0,0
+fib7,GuardTail,Body 1,2,Other,0,0,0,16273,0,0,0,0
+fib7,GuardTail,Body 1,3,Split,7735,39,535,34471,0,0,0,0
+fib7,GuardTail,Body 1,3,Width,26074,81,729,8100,0,0,0,0
+fib7,GuardTail,Body 1,3,Other,0,0,0,18570,0,0,0,0
+fib7,GuardTail,Body 1,4,Cut,6014,40,497,20694,0,0,0,0
+fib7,GuardTail,Body 1,4,Other,0,0,0,7699,0,0,0,0
+fib7,GuardTail,Body 1,5,Other,0,0,0,4716,0,0,0,0
+fib7,GuardTail,Body 1,6,Other,0,0,0,15,0,0,0,0
+fib7,GuardTail,Body 1,7,Other,0,0,0,6,0,0,0,0
+fib7,GuardTail,Exit,0,Other,0,0,0,266,0,0,0,0
+fib7,GuardTail,Exit,1,Width,4570,1,10,111,0,0,0,0
+fib7,GuardTail,Exit,1,Width,4615,1,9,100,0,0,0,0
+fib7,GuardTail,Exit,1,Other,0,0,0,95,0,0,0,0
+fib7,GuardTail,Exit,2,Width,4048,1,9,100,0,0,0,0
+fib7,GuardTail,Exit,2,Other,0,0,0,105,0,0,0,0
+fib7,RightOnly,Entry,0,Other,0,0,0,221,0,0,0,0
+fib7,RightOnly,Entry,1,Other,0,0,0,69,0,0,0,0
+fib7,RightOnly,Entry,2,Other,0,0,0,37,0,0,0,0
+fib7,RightOnly,Body 1,0,Other,0,0,0,8812,0,0,0,0
+fib7,RightOnly,Body 1,1,Split,25012,81,1544,99967,0,0,0,0
+fib7,RightOnly,Body 1,1,Width,2213,3,24,267,0,0,0,0
+fib7,RightOnly,Body 1,1,Width,2260,2,15,167,0,0,0,0
+fib7,RightOnly,Body 1,1,Other,0,0,0,16692,0,0,0,0
+fib7,RightOnly,Body 1,2,Survey,5977,40,576,28771,0,0,0,0
+fib7,RightOnly,Body 1,2,Split,17731,40,637,41011,0,0,0,0
+fib7,RightOnly,Body 1,2,SideScan,5159,82,1385,67468,0,0,0,0
+fib7,RightOnly,Body 1,2,Other,0,0,0,15535,0,0,0,0
+fib7,RightOnly,Body 1,3,Split,7587,39,535,34471,0,0,0,0
+fib7,RightOnly,Body 1,3,Width,25782,81,729,8100,0,0,0,0
+fib7,RightOnly,Body 1,3,Other,0,0,0,18570,0,0,0,0
+fib7,RightOnly,Body 1,4,Cut,5866,40,497,20694,0,0,0,0
+fib7,RightOnly,Body 1,4,Other,0,0,0,7453,0,0,0,0
+fib7,RightOnly,Body 1,5,Other,0,0,0,4716,0,0,0,0
+fib7,RightOnly,Body 1,6,Other,0,0,0,15,0,0,0,0
+fib7,RightOnly,Body 1,7,Other,0,0,0,6,0,0,0,0
+fib7,RightOnly,Exit,0,Other,0,0,0,266,0,0,0,0
+fib7,RightOnly,Exit,1,Width,4570,1,10,111,0,0,0,0
+fib7,RightOnly,Exit,1,Width,4615,1,9,100,0,0,0,0
+fib7,RightOnly,Exit,1,Other,0,0,0,95,0,0,0,0
+fib7,RightOnly,Exit,2,Width,4048,1,9,100,0,0,0,0
+fib7,RightOnly,Exit,2,Other,0,0,0,105,0,0,0,0
+fib7,LeftDelta,Entry,0,Other,0,0,0,221,0,0,0,0
+fib7,LeftDelta,Entry,1,Other,0,0,0,69,0,0,0,0
+fib7,LeftDelta,Entry,2,Other,0,0,0,37,0,0,0,0
+fib7,LeftDelta,Body 1,0,Other,0,0,0,8812,0,0,0,0
+fib7,LeftDelta,Body 1,1,Split,25030,81,1544,99967,0,0,0,0
+fib7,LeftDelta,Body 1,1,Width,2213,3,24,267,0,0,0,0
+fib7,LeftDelta,Body 1,1,Width,2260,2,15,167,0,0,0,0
+fib7,LeftDelta,Body 1,1,Other,0,0,0,17430,0,0,0,0
+fib7,LeftDelta,Body 1,2,Survey,5986,40,576,28771,0,0,0,0
+fib7,LeftDelta,Body 1,2,Split,17749,40,637,41011,0,0,0,0
+fib7,LeftDelta,Body 1,2,SideScan,5158,41,720,30913,0,0,0,0
+fib7,LeftDelta,Body 1,2,Other,0,0,0,14838,0,0,0,0
+fib7,LeftDelta,Body 1,3,Split,7596,39,535,34471,0,0,0,0
+fib7,LeftDelta,Body 1,3,Width,25800,81,729,8100,0,0,0,0
+fib7,LeftDelta,Body 1,3,Other,0,0,0,18365,0,0,0,0
+fib7,LeftDelta,Body 1,4,Cut,5875,40,497,20694,0,0,0,0
+fib7,LeftDelta,Body 1,4,Other,0,0,0,7453,0,0,0,0
+fib7,LeftDelta,Body 1,5,Other,0,0,0,4716,0,0,0,0
+fib7,LeftDelta,Body 1,6,Other,0,0,0,15,0,0,0,0
+fib7,LeftDelta,Body 1,7,Other,0,0,0,6,0,0,0,0
+fib7,LeftDelta,Exit,0,Other,0,0,0,266,0,0,0,0
+fib7,LeftDelta,Exit,1,Width,4570,1,10,111,0,0,0,0
+fib7,LeftDelta,Exit,1,Width,4615,1,9,100,0,0,0,0
+fib7,LeftDelta,Exit,1,Other,0,0,0,95,0,0,0,0
+fib7,LeftDelta,Exit,2,Width,4048,1,9,100,0,0,0,0
+fib7,LeftDelta,Exit,2,Other,0,0,0,105,0,0,0,0
+fib7,EarlyRight,Entry,0,Other,0,0,0,221,0,0,0,0
+fib7,EarlyRight,Entry,1,Other,0,0,0,69,0,0,0,0
+fib7,EarlyRight,Entry,2,Other,0,0,0,37,0,0,0,0
+fib7,EarlyRight,Body 1,0,Other,0,0,0,8812,0,0,0,0
+fib7,EarlyRight,Body 1,1,Split,25066,81,1544,99967,0,0,0,0
+fib7,EarlyRight,Body 1,1,Width,2213,3,24,267,0,0,0,0
+fib7,EarlyRight,Body 1,1,Width,2260,2,15,167,0,0,0,0
+fib7,EarlyRight,Body 1,1,Other,0,0,0,16692,0,0,0,0
+fib7,EarlyRight,Body 1,2,Survey,6004,40,576,28771,0,0,0,0
+fib7,EarlyRight,Body 1,2,Split,17785,40,637,41011,0,0,0,0
+fib7,EarlyRight,Body 1,2,SideScan,5159,82,1385,73847,0,0,0,0
+fib7,EarlyRight,Body 1,2,Other,0,0,0,15535,0,0,0,0
+fib7,EarlyRight,Body 1,3,Split,7614,39,535,34471,0,0,0,0
+fib7,EarlyRight,Body 1,3,Width,25836,81,729,8100,0,0,0,0
+fib7,EarlyRight,Body 1,3,Other,0,0,0,18570,0,0,0,0
+fib7,EarlyRight,Body 1,4,Cut,5893,40,497,20694,0,0,0,0
+fib7,EarlyRight,Body 1,4,Other,0,0,0,7453,0,0,0,0
+fib7,EarlyRight,Body 1,5,Other,0,0,0,4716,0,0,0,0
+fib7,EarlyRight,Body 1,6,Other,0,0,0,15,0,0,0,0
+fib7,EarlyRight,Body 1,7,Other,0,0,0,6,0,0,0,0
+fib7,EarlyRight,Exit,0,Other,0,0,0,266,0,0,0,0
+fib7,EarlyRight,Exit,1,Width,4570,1,10,111,0,0,0,0
+fib7,EarlyRight,Exit,1,Width,4615,1,9,100,0,0,0,0
+fib7,EarlyRight,Exit,1,Other,0,0,0,95,0,0,0,0
+fib7,EarlyRight,Exit,2,Width,4048,1,9,100,0,0,0,0
+fib7,EarlyRight,Exit,2,Other,0,0,0,105,0,0,0,0
+fib7,EarlyLeft,Entry,0,Other,0,0,0,221,0,0,0,0
+fib7,EarlyLeft,Entry,1,Other,0,0,0,69,0,0,0,0
+fib7,EarlyLeft,Entry,2,Other,0,0,0,37,0,0,0,0
+fib7,EarlyLeft,Body 1,0,Other,0,0,0,8812,0,0,0,0
+fib7,EarlyLeft,Body 1,1,Split,25084,81,1544,99967,0,0,0,0
+fib7,EarlyLeft,Body 1,1,Width,2213,3,24,267,0,0,0,0
+fib7,EarlyLeft,Body 1,1,Width,2260,2,15,167,0,0,0,0
+fib7,EarlyLeft,Body 1,1,Other,0,0,0,17430,0,0,0,0
+fib7,EarlyLeft,Body 1,2,Survey,6013,40,576,28771,0,0,0,0
+fib7,EarlyLeft,Body 1,2,Split,17803,40,637,41011,0,0,0,0
+fib7,EarlyLeft,Body 1,2,SideScan,5158,41,41,2255,0,0,0,0
+fib7,EarlyLeft,Body 1,2,Other,0,0,0,14838,0,0,0,0
+fib7,EarlyLeft,Body 1,3,Split,7623,39,535,34471,0,0,0,0
+fib7,EarlyLeft,Body 1,3,Width,25854,81,729,8100,0,0,0,0
+fib7,EarlyLeft,Body 1,3,Other,0,0,0,18365,0,0,0,0
+fib7,EarlyLeft,Body 1,4,Cut,5902,40,497,20694,0,0,0,0
+fib7,EarlyLeft,Body 1,4,Other,0,0,0,7453,0,0,0,0
+fib7,EarlyLeft,Body 1,5,Other,0,0,0,4716,0,0,0,0
+fib7,EarlyLeft,Body 1,6,Other,0,0,0,15,0,0,0,0
+fib7,EarlyLeft,Body 1,7,Other,0,0,0,6,0,0,0,0
+fib7,EarlyLeft,Exit,0,Other,0,0,0,266,0,0,0,0
+fib7,EarlyLeft,Exit,1,Width,4570,1,10,111,0,0,0,0
+fib7,EarlyLeft,Exit,1,Width,4615,1,9,100,0,0,0,0
+fib7,EarlyLeft,Exit,1,Other,0,0,0,95,0,0,0,0
+fib7,EarlyLeft,Exit,2,Width,4048,1,9,100,0,0,0,0
+fib7,EarlyLeft,Exit,2,Other,0,0,0,105,0,0,0,0
+fib7,ShortSide,Entry,0,Other,0,0,0,221,0,0,0,0
+fib7,ShortSide,Entry,1,Other,0,0,0,69,0,0,0,0
+fib7,ShortSide,Entry,2,Other,0,0,0,37,0,0,0,0
+fib7,ShortSide,Body 1,0,Other,0,0,0,8812,0,0,0,0
+fib7,ShortSide,Body 1,1,Split,25118,81,1544,99967,0,0,0,0
+fib7,ShortSide,Body 1,1,Width,2213,3,24,267,0,0,0,0
+fib7,ShortSide,Body 1,1,Width,2260,2,15,167,0,0,0,0
+fib7,ShortSide,Body 1,1,Other,0,0,0,17020,0,0,0,0
+fib7,ShortSide,Body 1,2,Survey,6030,40,576,28771,0,0,0,0
+fib7,ShortSide,Body 1,2,Split,17837,40,637,41011,0,0,0,0
+fib7,ShortSide,Body 1,2,SideScan,5174,41,43,2344,0,0,0,0
+fib7,ShortSide,Body 1,2,Other,0,0,0,15977,0,0,0,0
+fib7,ShortSide,Body 1,3,Split,7640,39,535,34471,0,0,0,0
+fib7,ShortSide,Body 1,3,Width,25888,81,729,8100,0,0,0,0
+fib7,ShortSide,Body 1,3,Other,0,0,0,18447,0,0,0,0
+fib7,ShortSide,Body 1,4,Cut,5919,40,497,20694,0,0,0,0
+fib7,ShortSide,Body 1,4,Other,0,0,0,7453,0,0,0,0
+fib7,ShortSide,Body 1,5,Other,0,0,0,4716,0,0,0,0
+fib7,ShortSide,Body 1,6,Other,0,0,0,15,0,0,0,0
+fib7,ShortSide,Body 1,7,Other,0,0,0,6,0,0,0,0
+fib7,ShortSide,Exit,0,Other,0,0,0,266,0,0,0,0
+fib7,ShortSide,Exit,1,Width,4570,1,10,111,0,0,0,0
+fib7,ShortSide,Exit,1,Width,4615,1,9,100,0,0,0,0
+fib7,ShortSide,Exit,1,Other,0,0,0,95,0,0,0,0
+fib7,ShortSide,Exit,2,Width,4048,1,9,100,0,0,0,0
+fib7,ShortSide,Exit,2,Other,0,0,0,105,0,0,0,0
+swap24,PairSurvey,Entry,0,Other,0,0,0,125,0,0,0,0
+swap24,PairSurvey,Entry,1,Survey,549,1,25,1305,0,0,0,0
+swap24,PairSurvey,Entry,1,Other,0,0,0,68,0,0,0,0
+swap24,PairSurvey,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+swap24,PairSurvey,Entry,2,Other,0,0,0,31,0,0,0,0
+swap24,PairSurvey,Entry,3,Other,0,0,0,2,0,0,0,0
+swap24,PairSurvey,Body 1,0,Other,0,0,0,2712,0,0,0,0
+swap24,PairSurvey,Body 1,1,Other,0,0,0,1692,0,0,0,0
+swap24,PairSurvey,Body 1,2,Other,0,0,0,843,0,0,0,0
+swap24,PairSurvey,Body 1,3,Other,0,0,0,2,0,0,0,0
+swap24,PairSurvey,Body 1,4,Other,0,0,0,1,0,0,0,0
+swap24,PairSurvey,Exit,0,Other,0,0,0,19,0,0,0,0
+swap24,GuardTail,Entry,0,Other,0,0,0,125,0,0,0,0
+swap24,GuardTail,Entry,1,Survey,549,1,25,1305,0,0,0,0
+swap24,GuardTail,Entry,1,Other,0,0,0,68,0,0,0,0
+swap24,GuardTail,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+swap24,GuardTail,Entry,2,Other,0,0,0,31,0,0,0,0
+swap24,GuardTail,Entry,3,Other,0,0,0,2,0,0,0,0
+swap24,GuardTail,Body 1,0,Other,0,0,0,2712,0,0,0,0
+swap24,GuardTail,Body 1,1,Other,0,0,0,1692,0,0,0,0
+swap24,GuardTail,Body 1,2,Other,0,0,0,843,0,0,0,0
+swap24,GuardTail,Body 1,3,Other,0,0,0,2,0,0,0,0
+swap24,GuardTail,Body 1,4,Other,0,0,0,1,0,0,0,0
+swap24,GuardTail,Exit,0,Other,0,0,0,19,0,0,0,0
+swap24,RightOnly,Entry,0,Other,0,0,0,125,0,0,0,0
+swap24,RightOnly,Entry,1,Survey,549,1,25,1305,0,0,0,0
+swap24,RightOnly,Entry,1,Other,0,0,0,68,0,0,0,0
+swap24,RightOnly,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+swap24,RightOnly,Entry,2,Other,0,0,0,31,0,0,0,0
+swap24,RightOnly,Entry,3,Other,0,0,0,2,0,0,0,0
+swap24,RightOnly,Body 1,0,Other,0,0,0,2712,0,0,0,0
+swap24,RightOnly,Body 1,1,Other,0,0,0,1692,0,0,0,0
+swap24,RightOnly,Body 1,2,Other,0,0,0,843,0,0,0,0
+swap24,RightOnly,Body 1,3,Other,0,0,0,2,0,0,0,0
+swap24,RightOnly,Body 1,4,Other,0,0,0,1,0,0,0,0
+swap24,RightOnly,Exit,0,Other,0,0,0,19,0,0,0,0
+swap24,LeftDelta,Entry,0,Other,0,0,0,125,0,0,0,0
+swap24,LeftDelta,Entry,1,Survey,549,1,25,1305,0,0,0,0
+swap24,LeftDelta,Entry,1,Other,0,0,0,68,0,0,0,0
+swap24,LeftDelta,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+swap24,LeftDelta,Entry,2,Other,0,0,0,31,0,0,0,0
+swap24,LeftDelta,Entry,3,Other,0,0,0,2,0,0,0,0
+swap24,LeftDelta,Body 1,0,Other,0,0,0,2712,0,0,0,0
+swap24,LeftDelta,Body 1,1,Other,0,0,0,1692,0,0,0,0
+swap24,LeftDelta,Body 1,2,Other,0,0,0,843,0,0,0,0
+swap24,LeftDelta,Body 1,3,Other,0,0,0,2,0,0,0,0
+swap24,LeftDelta,Body 1,4,Other,0,0,0,1,0,0,0,0
+swap24,LeftDelta,Exit,0,Other,0,0,0,19,0,0,0,0
+swap24,EarlyRight,Entry,0,Other,0,0,0,125,0,0,0,0
+swap24,EarlyRight,Entry,1,Survey,549,1,25,1305,0,0,0,0
+swap24,EarlyRight,Entry,1,Other,0,0,0,68,0,0,0,0
+swap24,EarlyRight,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+swap24,EarlyRight,Entry,2,Other,0,0,0,31,0,0,0,0
+swap24,EarlyRight,Entry,3,Other,0,0,0,2,0,0,0,0
+swap24,EarlyRight,Body 1,0,Other,0,0,0,2712,0,0,0,0
+swap24,EarlyRight,Body 1,1,Other,0,0,0,1692,0,0,0,0
+swap24,EarlyRight,Body 1,2,Other,0,0,0,843,0,0,0,0
+swap24,EarlyRight,Body 1,3,Other,0,0,0,2,0,0,0,0
+swap24,EarlyRight,Body 1,4,Other,0,0,0,1,0,0,0,0
+swap24,EarlyRight,Exit,0,Other,0,0,0,19,0,0,0,0
+swap24,EarlyLeft,Entry,0,Other,0,0,0,125,0,0,0,0
+swap24,EarlyLeft,Entry,1,Survey,549,1,25,1305,0,0,0,0
+swap24,EarlyLeft,Entry,1,Other,0,0,0,68,0,0,0,0
+swap24,EarlyLeft,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+swap24,EarlyLeft,Entry,2,Other,0,0,0,31,0,0,0,0
+swap24,EarlyLeft,Entry,3,Other,0,0,0,2,0,0,0,0
+swap24,EarlyLeft,Body 1,0,Other,0,0,0,2712,0,0,0,0
+swap24,EarlyLeft,Body 1,1,Other,0,0,0,1692,0,0,0,0
+swap24,EarlyLeft,Body 1,2,Other,0,0,0,843,0,0,0,0
+swap24,EarlyLeft,Body 1,3,Other,0,0,0,2,0,0,0,0
+swap24,EarlyLeft,Body 1,4,Other,0,0,0,1,0,0,0,0
+swap24,EarlyLeft,Exit,0,Other,0,0,0,19,0,0,0,0
+swap24,ShortSide,Entry,0,Other,0,0,0,125,0,0,0,0
+swap24,ShortSide,Entry,1,Survey,549,1,25,1305,0,0,0,0
+swap24,ShortSide,Entry,1,Other,0,0,0,68,0,0,0,0
+swap24,ShortSide,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+swap24,ShortSide,Entry,2,Other,0,0,0,31,0,0,0,0
+swap24,ShortSide,Entry,3,Other,0,0,0,2,0,0,0,0
+swap24,ShortSide,Body 1,0,Other,0,0,0,2712,0,0,0,0
+swap24,ShortSide,Body 1,1,Other,0,0,0,1692,0,0,0,0
+swap24,ShortSide,Body 1,2,Other,0,0,0,843,0,0,0,0
+swap24,ShortSide,Body 1,3,Other,0,0,0,2,0,0,0,0
+swap24,ShortSide,Body 1,4,Other,0,0,0,1,0,0,0,0
+swap24,ShortSide,Exit,0,Other,0,0,0,19,0,0,0,0
+push24,PairSurvey,Entry,0,Other,0,0,0,125,0,0,0,0
+push24,PairSurvey,Entry,1,Survey,549,1,25,1305,0,0,0,0
+push24,PairSurvey,Entry,1,Other,0,0,0,68,0,0,0,0
+push24,PairSurvey,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+push24,PairSurvey,Entry,2,Other,0,0,0,31,0,0,0,0
+push24,PairSurvey,Entry,3,Other,0,0,0,2,0,0,0,0
+push24,PairSurvey,Body 1,0,Other,0,0,0,3120,0,0,0,0
+push24,PairSurvey,Body 1,1,Other,0,0,0,1920,0,0,0,0
+push24,PairSurvey,Body 1,2,Other,0,0,0,1359,0,0,0,0
+push24,PairSurvey,Body 1,3,Other,0,0,0,4,0,0,0,0
+push24,PairSurvey,Body 1,4,Other,0,0,0,2,0,0,0,0
+push24,PairSurvey,Exit,0,Other,0,0,0,19,0,0,0,0
+push24,GuardTail,Entry,0,Other,0,0,0,125,0,0,0,0
+push24,GuardTail,Entry,1,Survey,549,1,25,1305,0,0,0,0
+push24,GuardTail,Entry,1,Other,0,0,0,68,0,0,0,0
+push24,GuardTail,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+push24,GuardTail,Entry,2,Other,0,0,0,31,0,0,0,0
+push24,GuardTail,Entry,3,Other,0,0,0,2,0,0,0,0
+push24,GuardTail,Body 1,0,Other,0,0,0,3120,0,0,0,0
+push24,GuardTail,Body 1,1,Other,0,0,0,1920,0,0,0,0
+push24,GuardTail,Body 1,2,Other,0,0,0,1359,0,0,0,0
+push24,GuardTail,Body 1,3,Other,0,0,0,4,0,0,0,0
+push24,GuardTail,Body 1,4,Other,0,0,0,2,0,0,0,0
+push24,GuardTail,Exit,0,Other,0,0,0,19,0,0,0,0
+push24,RightOnly,Entry,0,Other,0,0,0,125,0,0,0,0
+push24,RightOnly,Entry,1,Survey,549,1,25,1305,0,0,0,0
+push24,RightOnly,Entry,1,Other,0,0,0,68,0,0,0,0
+push24,RightOnly,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+push24,RightOnly,Entry,2,Other,0,0,0,31,0,0,0,0
+push24,RightOnly,Entry,3,Other,0,0,0,2,0,0,0,0
+push24,RightOnly,Body 1,0,Other,0,0,0,3120,0,0,0,0
+push24,RightOnly,Body 1,1,Other,0,0,0,1920,0,0,0,0
+push24,RightOnly,Body 1,2,Other,0,0,0,1359,0,0,0,0
+push24,RightOnly,Body 1,3,Other,0,0,0,4,0,0,0,0
+push24,RightOnly,Body 1,4,Other,0,0,0,2,0,0,0,0
+push24,RightOnly,Exit,0,Other,0,0,0,19,0,0,0,0
+push24,LeftDelta,Entry,0,Other,0,0,0,125,0,0,0,0
+push24,LeftDelta,Entry,1,Survey,549,1,25,1305,0,0,0,0
+push24,LeftDelta,Entry,1,Other,0,0,0,68,0,0,0,0
+push24,LeftDelta,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+push24,LeftDelta,Entry,2,Other,0,0,0,31,0,0,0,0
+push24,LeftDelta,Entry,3,Other,0,0,0,2,0,0,0,0
+push24,LeftDelta,Body 1,0,Other,0,0,0,3120,0,0,0,0
+push24,LeftDelta,Body 1,1,Other,0,0,0,1920,0,0,0,0
+push24,LeftDelta,Body 1,2,Other,0,0,0,1359,0,0,0,0
+push24,LeftDelta,Body 1,3,Other,0,0,0,4,0,0,0,0
+push24,LeftDelta,Body 1,4,Other,0,0,0,2,0,0,0,0
+push24,LeftDelta,Exit,0,Other,0,0,0,19,0,0,0,0
+push24,EarlyRight,Entry,0,Other,0,0,0,125,0,0,0,0
+push24,EarlyRight,Entry,1,Survey,549,1,25,1305,0,0,0,0
+push24,EarlyRight,Entry,1,Other,0,0,0,68,0,0,0,0
+push24,EarlyRight,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+push24,EarlyRight,Entry,2,Other,0,0,0,31,0,0,0,0
+push24,EarlyRight,Entry,3,Other,0,0,0,2,0,0,0,0
+push24,EarlyRight,Body 1,0,Other,0,0,0,3120,0,0,0,0
+push24,EarlyRight,Body 1,1,Other,0,0,0,1920,0,0,0,0
+push24,EarlyRight,Body 1,2,Other,0,0,0,1359,0,0,0,0
+push24,EarlyRight,Body 1,3,Other,0,0,0,4,0,0,0,0
+push24,EarlyRight,Body 1,4,Other,0,0,0,2,0,0,0,0
+push24,EarlyRight,Exit,0,Other,0,0,0,19,0,0,0,0
+push24,EarlyLeft,Entry,0,Other,0,0,0,125,0,0,0,0
+push24,EarlyLeft,Entry,1,Survey,549,1,25,1305,0,0,0,0
+push24,EarlyLeft,Entry,1,Other,0,0,0,68,0,0,0,0
+push24,EarlyLeft,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+push24,EarlyLeft,Entry,2,Other,0,0,0,31,0,0,0,0
+push24,EarlyLeft,Entry,3,Other,0,0,0,2,0,0,0,0
+push24,EarlyLeft,Body 1,0,Other,0,0,0,3120,0,0,0,0
+push24,EarlyLeft,Body 1,1,Other,0,0,0,1920,0,0,0,0
+push24,EarlyLeft,Body 1,2,Other,0,0,0,1359,0,0,0,0
+push24,EarlyLeft,Body 1,3,Other,0,0,0,4,0,0,0,0
+push24,EarlyLeft,Body 1,4,Other,0,0,0,2,0,0,0,0
+push24,EarlyLeft,Exit,0,Other,0,0,0,19,0,0,0,0
+push24,ShortSide,Entry,0,Other,0,0,0,125,0,0,0,0
+push24,ShortSide,Entry,1,Survey,549,1,25,1305,0,0,0,0
+push24,ShortSide,Entry,1,Other,0,0,0,68,0,0,0,0
+push24,ShortSide,Entry,2,Survey,1023,1,24,1276,0,0,0,0
+push24,ShortSide,Entry,2,Other,0,0,0,31,0,0,0,0
+push24,ShortSide,Entry,3,Other,0,0,0,2,0,0,0,0
+push24,ShortSide,Body 1,0,Other,0,0,0,3120,0,0,0,0
+push24,ShortSide,Body 1,1,Other,0,0,0,1920,0,0,0,0
+push24,ShortSide,Body 1,2,Other,0,0,0,1359,0,0,0,0
+push24,ShortSide,Body 1,3,Other,0,0,0,4,0,0,0,0
+push24,ShortSide,Body 1,4,Other,0,0,0,2,0,0,0,0
+push24,ShortSide,Exit,0,Other,0,0,0,19,0,0,0,0

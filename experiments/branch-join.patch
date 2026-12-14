@@ -1,0 +1,77 @@
+--- a/Surface/Prove.hs
++++ b/Surface/Prove.hs
+@@ -85,6 +85,7 @@
+   , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.8)
+   , cxSite :: Bool                    -- ^ running code that is being verified
+   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
++  , cxIntervals :: Bool               -- ^ literal alternatives in the first step proof
+   }
+ 
+ newtype PM a = PM { unPM :: W -> G -> ([(a, W)], G) }
+@@ -420,10 +421,25 @@
+ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
+   where
+     cx = cx0 { cxSite = mode == Verify }
++    approximate = cxIntervals cx && self == -1 && mode == Verify
++    -- Both literal arms are statement-free. Each use gets a fresh
++    -- variable so unrelated conditionals cannot imply equal results.
++    interval a b = do
++      l <- lvar <$> freshAtom
++      assertGE (lsub l (lconst (toInteger (min a b))))
++      assertGE (lsub (lconst (toInteger (max a b))) l)
++      pure (SNum l)
+     go env [] = resolve (atomV env r)
+     go env (s : rest) = do
+       spend
+       case s of
++        -- Avoid splitting an immediately consumed comparison before its
++        -- conditional. Preserve possible flag values for any later uses.
++        SLet x (RPrim p _ _) | approximate, p `elem` [PLt,PEq]
++          , SLet _ (RIf (AVar y) (Block [] ANat{}) (Block [] ANat{})) : _ <- rest
++          , x == y -> do
++            v <- interval (0 :: Integer) 1
++            go (M.insert x v env) rest
+         SLet x rhs -> do
+           v <- evalRhs env rhs
+           go (M.insert x v env) rest
+@@ -474,6 +490,7 @@
+       RFst a -> proj cx False (atomV env a)
+       RSnd a -> proj cx True (atomV env a)
+       RPrim p a b -> prim cx p (atomV env a) (atomV env b)
++      RIf _ (Block [] (ANat a)) (Block [] (ANat b)) | approximate -> interval a b
+       RIf c a b -> do
+         nz <- testNZ cx (atomV env c)
+         execBlock cx mode self env (if nz then a else b)
+@@ -742,7 +759,7 @@
+                          | otherwise -> []
+         | (k, scc) <- zip [0 :: Int ..] sccs ])
+       insts = progInsts prog
+-      cx0 = Cx insts groups (IM.map scrutinized einsts) IS.empty False Nothing
++      cx0 = Cx insts groups (IM.map scrutinized einsts) IS.empty False Nothing False
+       budget = 400000
+       g0 = G 0 S.empty budget 2000 False IS.empty M.empty
+       fresh g = g { gBudget = budget, gUnfolds = 2000, gNonLinear = False, gFails = S.empty }
+@@ -784,13 +801,20 @@
+         | IS.null bad = (g1, S.unions [fs | (_, fs, _) <- results])
+         | otherwise = foldl pass2 (g1 { gLemmas = M.empty }, S.empty) (IM.toList insts)
+       (ins, ini, iss, ii) = progInputs prog
+-      mainRun = do
++      mainRun intervals block = do
+         a <- freshAtom; b <- freshAtom; c <- freshAtom; d <- freshAtom
+         -- the host supplies sizes as numerals (8.4)
+         let env = M.fromList [ (ins, SNum (lvar a)), (ini, SNum (lvar b)), (iss, SAt c), (ii, SAt d) ]
+-        _ <- execBlock cx1 Verify (-1) env (proofPrefix (progMain prog))
++        _ <- execBlock cx1 { cxIntervals = intervals } Verify (-1) env block
+         pure ()
+-      (_, g3) = unPM mainRun emptyW (fresh g2)
++      -- An interval may forget a relation between the guard and result.
++      -- Retry from the same verified instances, without any trial facts,
++      -- provisional lemmas, diagnostics or budget consumption.
++      run intervals block = snd (unPM (mainRun intervals block) emptyW (fresh g2))
++      original = proofPrefix (progMain prog)
++      trial = run True original
++      g3 | S.null (gFails trial) && gBudget trial > 0 = trial
++         | otherwise = run False original
+       mainFails
+         | gBudget g3 <= 0 = S.insert (Failure (progStepPos prog) "the prover gave up on step (too many cases)") (gFails g3)
+         | otherwise = gFails g3

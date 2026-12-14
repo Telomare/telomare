@@ -1,0 +1,26 @@
+Programming language criteria:
+
+- referential transparency
+- totality
+- no IO support. Assume all programs are of functional reactive programming paradigm, where they take a pair of maybe previous program state and input, and return next program state
+  and output
+
+type system:
+  - should be minimal or possibly non-existant
+  - should support refinement/quotient typing or something functionally equivalent (not necessarily explicitly a type system domain)
+
+compilation pipeline should have 3 notable stages: surface language, core grammar, machine code/runtime code
+  - core grammar should be as minimal as possible that preserves surface semantics and makes optimal runtime possible
+  - the ideal is a core grammar that would last 1000 years. Surface languages come and go, and hardware to run programs comes and goes, but the essence of computation should not change if
+    we properly understand it!
+
+surface grammar:
+  - should be Haskell-like
+  - have support for abstract data types and pattern matching
+  - support general recursion (compiler will report error if recursion bounds cannot be found)
+
+The result of compiling a program should produce an artifact that can be run, but also a secondary program that, when run, takes an input and gives the runtime characteristics 
+(time/space utilization) for the first program given that particular input.
+  - question: what is the relation of the runtime characteristics of the first program vs the runtime characteristics of the second?
+    - for degenerate cases (collatz conjecture?), the second should be same or worse, but what about many real-world programs?
+

@@ -1,17 +1,19 @@
 module Main (main) where
 
 import Control.Monad (unless, when)
-import Data.List (isSuffixOf)
+import Data.List (intercalate, isPrefixOf, isSuffixOf)
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs)
-import System.Exit (exitFailure)
+import System.Exit (die, exitFailure)
 import System.FilePath (takeBaseName, takeDirectory, (</>), (<.>))
 import System.IO
+import ArenaHost (arenaHost)
+import qualified Backend.Arena as A
+import Options (Run(..), buildOptions, runOptions)
 
 import Core.Cost
-import Core.CostProgram (costProgram)
+import Core.Report
 import Core.Eval
-import Core.Opt (simplify)
 import Core.Term
 import Core.Text
 import Core.Value
@@ -22,16 +24,35 @@ usage :: String
 usage = unlines
   [ "newlang: compiler for a total language with a point-free core"
   , ""
-  , "  newlang build FILE.nl [-o DIR]   compile to FILE.core and FILE.cost.core"
+  , "  newlang build FILE.nl [-o DIR] [--schema S] [--model M]   compile to FILE.core and FILE.cost.core"
   , "  newlang check FILE.nl            compile, report errors and warnings only"
+  , "  newlang arena-cost FILE STATE INPUT    forecast one arena step (experimental)"
   , "  newlang run FILE [options]       run a program (.nl or .core) as a host:"
   , "                                   one input value per line on stdin,"
   , "                                   one output per line on stdout"
-  , "      --cost             print the cost program's bound before each step"
-  , "      --measure          print the step's exact cost under the model"
-  , "      --model M          reference (default) or digits"
-  , "      --budget N         reject steps whose time bound exceeds N (15.5)"
+  , "      --backend NAME     arena (default) or interpreter"
   , "      --state VALUE      initial state (default 0)"
+  , "    Interpreter options (select interpreter when --backend is omitted)"
+  , "      --cost             print model bounds before each step"
+  , "      --schema S         standard (default) or allocation for build and run"
+  , "      --measure          print the step's exact cost under the model"
+  , "      --model M          reference (default) or digits for build and run"
+  , "      --budget N         reject steps whose time bound exceeds N (15.5)"
+  , "    Arena options"
+  , "      --cells N          value arena capacity (65536)"
+  , "      --bank-words N     64-bit words per scratch bank (256)"
+  , "      --input-bytes N    UTF-8 bytes per record (1048576)"
+  , "      --parse-slots N    pending values and delimiters (65536)"
+  , "      --output-bytes N   ASCII bytes per output (1048576)"
+  , "      --instructions N   flat instructions per step (2000000)"
+  , "    Checked arena options (experimental, --checked)"
+  , "      --max-work N         dispatch work units per record (required)"
+  , "      --max-space N        logical payload bytes per record (required)"
+  , "      --array-bytes N      combined session array cap (required)"
+  , "      --prediction-fuel N  simulation units per record (2000000)"
+  , "      --prediction-cells N scratch cells (defaults to --cells)"
+  , "      --prediction-words N scratch bank width (defaults to --bank-words)"
+  , "      --show-demand        report successful steps on stderr"
   , "  newlang eval FILE.core VALUE     apply a core term to a value"
   , "  newlang ir FILE.nl               show the first-order intermediate form"
   , ""
@@ -42,30 +63,51 @@ main :: IO ()
 main = do
   args <- getArgs
   case args of
-    "build" : file : rest -> do
-      c <- compileFile file >>= orDie
-      mapM_ (hPutStrLn stderr) (cWarnings c)
-      let dir = case rest of
-            ["-o", d] -> d
-            _ -> takeDirectory file
+    "build" : rest -> do
+      (file, output, model, schema) <- orDie (buildOptions rest)
+      c <- loadSurface file
+      let p = predictorFor model schema (cStep c)
+          dir = maybe (takeDirectory file) id output
           base = dir </> takeBaseName file
       createDirectoryIfMissing True dir
       writeFile (base <.> "core") (printTerm "step" (cStep c))
-      writeFile (base <.> "cost.core") (printTerm "cost" (cCost c))
+      writeFile (base <.> "cost.core") (printPredictor p)
       putStrLn (base <.> "core" ++ ": " ++ show (termSize (cStep c)) ++ " term nodes")
-      putStrLn (base <.> "cost.core" ++ ": " ++ show (termSize (cCost c)) ++ " term nodes, "
-                ++ show (dagSize (cCost c)) ++ " distinct")
+      putStrLn (base <.> "cost.core" ++ ": " ++ show (termSize (predictionTerm p)) ++ " term nodes, "
+                ++ show (dagSize (predictionTerm p)) ++ " distinct")
+    "run" : rest -> do
+      (file, opts) <- orDie (runOptions rest)
+      step <- loadStep file
+      case opts of
+        Arena limits seed checked -> arenaHost limits seed checked step
+        Interpreter model schema costs measured budget seed ->
+          host step (predictorFor model schema step) costs measured budget seed
+    ["--help"] -> putStr usage
+    ["arena-cost",file,state,input] -> do
+      term <- loadStep file
+      s <- orDie (parseVal state)
+      i <- orDie (parseVal input)
+      (_,estimate) <- either (die . show) pure (A.prepareForecast term)
+      let f = estimate s i
+      f `seq` putStrLn ("forecast " ++ A.forecastModel)
+      mapM_ (\(label,value) -> putStrLn (label ++ " " ++ show value))
+        [ ("dispatch-work",A.dispatchWork f), ("dispatch-cells",A.dispatchCells f)
+        , ("dispatch-instructions",A.dispatchInstructions f)
+        , ("entry-cells",A.entryCells f), ("fresh-cells",A.freshCells f)
+        , ("capacity-cells",A.capacityCells f), ("bank-words",A.scratchWords f)
+        , ("output-bytes",A.resultBytes f) ]
+    "arena-cost" : _ -> die "usage: newlang arena-cost FILE STATE INPUT"
+    _ | any ("--" `isPrefixOf`) args -> die "options are supported only for run and build"
     ["check", file] -> do
-      c <- compileFile file >>= orDie
-      mapM_ (hPutStrLn stderr) (cWarnings c)
+      _ <- loadSurface file
       putStrLn "ok"
-    "run" : file : opts -> do
-      (step, cost) <- loadTerms file
-      host step cost opts
     ["eval", file, v] -> do
-      t <- readFile file >>= orDie . parseTerm
+      src <- readFile file
+      apply <- case parsePredictor src of
+        Right p -> pure (preparePredictor p)
+        Left _ -> evalWith True <$> orDie (parseTerm src)
       x <- orDie (parseVal v)
-      putStrLn (showVal (evalWith True t x))
+      putStrLn (showVal (apply x))
     ["ir", file] -> do
       c <- compileFile file >>= orDie
       putStr (ppProgram (cErased c))
@@ -79,33 +121,23 @@ orDie :: Either String a -> IO a
 orDie (Left e) = hPutStrLn stderr e >> exitFailure
 orDie (Right a) = pure a
 
--- | The program and its cost program, from source or from a core file.
-loadTerms :: FilePath -> IO (Term, Term)
-loadTerms file
-  | ".nl" `isSuffixOf` file = do
-      c <- compileFile file >>= orDie
-      mapM_ (hPutStrLn stderr) (cWarnings c)
-      pure (cStep c, cCost c)
-  | otherwise = do
-      t <- readFile file >>= orDie . parseTerm
-      pure (t, simplify (costProgram t))
+loadSurface :: FilePath -> IO Compiled
+loadSurface file = do
+  c <- compileFile file >>= orDie
+  mapM_ (hPutStrLn stderr) (cWarnings c)
+  pure c
 
--- | A host (item 8): it keeps the state, supplies exact sizes (15.1.4) and
--- decides when to stop (8.6).
-host :: Term -> Term -> [String] -> IO ()
-host step cost opts = do
-  let flag f = f `elem` opts
-      opt f = case dropWhile (/= f) opts of
-        _ : v : _ -> Just v
-        _ -> Nothing
-  model <- case opt "--model" of
-    Nothing -> pure Reference
-    Just "reference" -> pure Reference
-    Just "digits" -> pure Digits
-    Just m -> orDie (Left ("unknown cost model " ++ m))
-  s0 <- maybe (pure zeroV) (orDie . parseVal) (opt "--state")
-  let budget = (read <$> opt "--budget") :: Maybe Integer
+loadStep :: FilePath -> IO Term
+loadStep file
+  | ".nl" `isSuffixOf` file = cStep <$> loadSurface file
+  | otherwise = readFile file >>= orDie . parseTerm
+
+-- Interpreter host. Measurement executes the selected cost machine.
+host :: Term -> Predictor -> Bool -> Bool -> Maybe Integer -> Val -> IO ()
+host step cost costs measured budget s0 = do
+  let model = predictionModel cost
       stepCode = evalWith (model == Digits) step
+      predict = preparePredictor cost
       loop s = do
         eof <- isEOF
         unless eof $ do
@@ -113,20 +145,22 @@ host step cost opts = do
           if all (`elem` " \t") line then loop s else do
             i <- orDie (parseVal line)
             let x = pairV (pairV (natV (nodeCount s)) (natV (nodeCount i))) (pairV s i)
-                bound = evalWith True cost x
-                bt = fstV bound
-                bs = sndV bound
-            when (flag "--cost") $
-              hPutStrLn stderr ("bound:    time " ++ showVal bt ++ ", space " ++ showVal bs)
-            let over = case (budget, asNat bt) of
-                  (Just b, Just t) -> toInteger t > b
-                  _ -> False
+            over <- if costs || budget /= Nothing
+              then do
+                report <- orDie (decodeReport (schema cost) (predict x))
+                when costs $
+                  hPutStrLn stderr ("bound:    " ++ intercalate ", " [name ++ " " ++ show n | (name,n) <- fields report]
+                                    ++ "  (" ++ modelName (predictionModel cost) ++ " model)")
+                case lookupBound "time" report of
+                  Nothing -> orDie (Left "cost report lacks time")
+                  Just t -> pure (maybe False (toInteger t >) budget)
+              else pure False
             if over
               then do
                 hPutStrLn stderr "rejected: the time bound exceeds the budget"
                 loop s
               else do
-                r <- if flag "--measure"
+                r <- if measured
                   then do
                     let (r, Cost t sp) = measure model step x
                     hPutStrLn stderr ("measured: time " ++ show t ++ ", space " ++ show sp

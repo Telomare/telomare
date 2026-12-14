@@ -1,0 +1,70 @@
+--- a/arena/Backend/Arena/Machine.hs
++++ b/arena/Backend/Arena/Machine.hs
+@@ -464,6 +464,27 @@
+           answer k z
+ 
+ 
++-- Pure numbers have no ordinary prefix to preserve. Keep both loads
++-- before the comparison so undersized workspaces still fail identically.
++{-# NOINLINE numericDiv #-}
++numericDiv :: Arena s -> Context -> V -> V -> VM s V
++numericDiv a ctx l r = do
++  let w = work a
++  loadBank a A l
++  loadBank a B r
++  cmp <- W.compareN w A B
++  if cmp == LT then cons a ctx 0 l else do
++    unit <- W.unitQuotient w
++    if unit then do
++      W.subtractN w A B
++      t <- saveBank a ctx A
++      allocate a ctx pairTag 1 t
++    else do
++      W.divide w
++      t <- saveBank a ctx D
++      q <- saveBank a (protect t ctx) C
++      allocate a ctx pairTag q t
++
+ -- Handle two immediate operands without building a collection context
+ -- on the paths that only write a word into the destination slot.
+ {-# NOINLINE compute #-}
+@@ -486,7 +507,9 @@
+   if ordinary x then do
+     l <- left a x
+     r <- right a x
+-    if l < pairTag && r < pairTag then small l r else general
++    if l < pairTag && r < pairTag then small l r else case op of
++      PDivmod | not (ordinary l || ordinary r) && r /= 0 -> numericDiv a ctx l r >>= put
++      _ -> general
+   else if x < pairTag then small 0 (x-min x 1) else general
+ 
+ {-# INLINE simple #-}
+--- a/arena/Backend/Arena/Workspace.hs
++++ b/arena/Backend/Arena/Workspace.hs
+@@ -2,7 +2,7 @@
+ -- base 2^32. A digit product, an accumulated digit and a carry fit Word64.
+ module Backend.Arena.Workspace
+   ( Failure(..), VM, Work, Bank(..), new, load, save, tiny, compareN
+-  , add, subtractN, multiply, divide, increment, decrement, predecessor
++  , add, subtractN, multiply, divide, unitQuotient, increment, decrement, predecessor
+   , appendDecimal, popDecimal, decimalBound
+   ) where
+ 
+@@ -204,6 +204,17 @@
+                 col 0 0
+   setSize w D 0
+   if nx == 0 || ny == 0 then setSize w C 0 else clear 0 >> row 0
++
++-- Given A >= B > 0, certify A < 2B from the leading digits alone.
++-- Ambiguous cases still go through full division.
++unitQuotient :: Work s -> VM s Bool
++unitQuotient w = do
++  n <- size w A
++  m <- size w B
++  if n /= m then pure False else do
++    a <- digit w A (n-1)
++    b <- digit w B (n-1)
++    pure (a < 2*b)
+ 
+ -- The caller has checked A >= B > 0. Preserve both operands.
+ -- Produce one base-2^32 quotient digit per iteration.

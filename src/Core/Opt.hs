@@ -23,7 +23,7 @@ pass t = comps (goChain (subs (chain (canon t))))
       u : rest -> sub u : subs rest
     sub u = case u of
       Pair a b -> Pair (pass a) (pass b)
-      Iter a b -> Iter (pass a) (pass b)
+      Repeat h -> Repeat (pass h)
       _        -> u
 
 goChain :: [Term] -> [Term]

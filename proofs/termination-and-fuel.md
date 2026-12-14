@@ -1,0 +1,136 @@
+# Termination and sufficient fuel
+
+For a finite specialized program satisfying the premises of §§11.2–11.3,
+every entered recursive machine reaches its stop flag within its generated
+fuel. In particular, exhaustion cannot return a partially evaluated stack.
+This is stronger than totality of core repeat, which would terminate even
+with too little fuel.
+
+The argument assumes correct pattern origins, valid proof obligations on
+all reachable paths, exact boundary annotations, semantics-preserving
+specialization and lowering, and arithmetic on unbounded naturals. It is
+a paper proof of the rules with an audit of [Lower](../src/Surface/Lower.hs).
+It does not establish the soundness of the general prover or termination
+of all compiler analyses.
+
+## 1. Which calls may be assumed to return?
+
+Form strongly connected components of the finite call graph. Include
+calls needed to evaluate measures. Reject any component containing an
+internal measure edge. Thus measures and calls to other components can
+be evaluated using induction in dependency order. Adding measure edges
+cannot merge body components without placing a measure edge on a cycle.
+
+Inside a component assign each invocation a natural rank. Use the size
+of the selected logical subtree for structural recursion, or its spine
+length for paths consisting solely of right edges. A successful nested
+pattern traverses at least one actual pair, so either choice strictly
+decreases in its respective case. Otherwise use the stated measure.
+The implementation compares right-spine lengths, which coincide with
+values on numerals. Even on a nonnumeral, the fuel arithmetic and the
+comparison use the same natural length. This does not certify that an
+expression produces only numerals.
+
+Descent must hold before relying on the result of that particular call.
+For example, with an impossible postcondition, assuming it for f(n)
+before checking n < n makes the check vacuous. [Elab](../src/Surface/Elab.hs)
+now emits the decrease first. Results of earlier justified calls can be
+used by well-founded induction. This proves termination for every member
+together, since each body otherwise contains only finitely many operations.
+The end-of-path sum check can use facts learned after justified calls.
+[Prove](../src/Surface/Prove.hs) only grants the linear optimization on a
+successful uniform check. A failed check followed by verification at
+individual callers cannot supply the uniform sum certificate.
+
+## 2. Count invocations, including zero arguments
+
+Write B for the maximum direct in-group calls in one invocation, across
+all members and paths. Sequential pieces add and alternatives take their
+maximum. A shared continuation after a branch is counted once on a path.
+These are the recurrences in `countCalls`. Ignore calls to other groups,
+which have their own fuel. Let m be the initial rank or an upper bound.
+
+* With at most one child, a chain contains at most m+1 calls.
+* For disjoint structural calls, identify each invocation by its path
+  in the expanded argument tree. Direct child paths are nonempty and
+  prefix-free, with no repetition. Therefore all invocation paths are
+  distinct by induction at their first divergence. A tree of m pair
+  nodes has m+1 zero leaves, giving at most 2m+1 positions. Sharing does
+  not change positions. The compiler adds path multiplicities in sequence
+  and takes pointwise maxima over alternatives. This can lose precision
+  but cannot hide overlap on a path. Disjoint right-only paths allow at
+  most one child since any two are comparable by prefix.
+* For B ≥ 2 and a child-rank sum at most the parent rank, count only
+  **positive** invocations first. A positive rank r supports at most
+  2r−1 positive invocations including itself. With no positive children
+  this is immediate. With one, its rank is at most r−1. With k ≥ 2,
+  induction bounds the count by 1 + 2 sum(rᵢ) − k ≤ 2r−1.
+  A zero invocation has no children. Every edge therefore starts at a
+  positive invocation. Counting edges plus the root gives at most
+  1 + B max(0,2m−1) ≤ 1 + 2Bm. This covers arbitrarily many zero
+  siblings up to the branching limit, even when the sum is tight.
+* Otherwise, for B ≥ 2, depth is at most m edges. Summing B^j from
+  j = 0 through m gives (B^(m+1)−1)/(B−1) ≤ B^(m+1).
+  This includes overlapping structural calls. The exponential expression
+  would fail for B = 1, which is handled by the chain rule.
+
+## 3. Threading a safe size
+
+For each demanded value v the companion bounds its expanded node count.
+The boundary supplies exact counts, and a size numeral counts itself.
+A literal n has n nodes. With input bounds a and b, pairing uses 1+a+b,
+and either projection uses max(0,a−1), since a nonzero parent contributes
+one node. Addition prefixes at most b zeros to the first argument.
+Monus returns a suffix. Multiplication returns a numeral whose own value
+is its count. Comparisons need at most one. Division returning (q,r)
+needs at most 1+q+a because r is a suffix even for zero divisor.
+
+Demand starts at external calls requiring node bounds and propagates to
+operands, both branch results, all actuals of demanded parameters, and
+callee results. Each variable or result is added at most once. The
+transformation passes the extra arguments and returns demanded results
+with their companions, selecting the same branch for both. Induction on
+the terminating source evaluation now gives the bound at every entry.
+This order avoids assuming the generated machine already has enough fuel.
+
+## 4. From invocations to machine iterations
+
+Let N bound the number of invocations and J bound the number of join
+frames pushed locally per invocation. The recurrence in `countJoins`
+counts a push plus the selected branch and its continuation. It follows
+the continuation of a nontail call without counting the callee's pushes.
+
+Each iteration enters a member, pops a saved continuation, or finishes
+with an empty stack. A saved frame contains the continuation tag and
+the free variables needed after binding the returned value. Calls enter
+the selected member with its arguments. A tail call preserves the stack.
+A push records a single pending resumption, and the return dispatcher
+removes exactly that frame before continuing. Thus each frame accounts
+for one future pop. A join push occurs within a transition.
+
+With no stack, at most N entries suffice and the last one stops directly.
+Otherwise at most N−1 call edges save frames, at most JN join frames are
+pushed, and one final empty-stack dispatch stops. The bound is
+
+    N + (N−1) + JN + 1 = (2+J)N.
+
+This is precisely the multiplier used by `fuelE`. Prefixing one node
+computes length plus one even on a nonnumeric spine. Scaling uses
+multiplication of lengths, and `powT` starts at one and multiplies by B
+once per exponent node. Each repeat iteration consumes one available
+fuel position, including the last stop. The transition bound therefore
+proves the claim.
+
+## 5. Executable checks and limits
+
+Run `cabal test --offline`. The surface cases cover mutual recursion,
+disjoint trees, overlapping calls, measured chains, splitting and
+exponential branching. `ok_fuel_join.nl` combines a branch continuation
+with a zero-rank sibling. `bad_circular_measure.nl` checks the order of
+descent and postcondition use. `bad_fuel_cycle.nl` checks indirect
+dependence of a measure on its own group.
+
+Tests compare observable results and do not trace every stop flag.
+The structural search currently tries up to 4096 parameter assignments.
+That limit can miss a valid structural proof. It cannot make a failing
+assignment pass. Exponential fuel can also be impractical to construct.
