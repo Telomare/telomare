@@ -1,9 +1,8 @@
 -- Single-owner sessions. Callbacks must not re-enter the same session.
-module Backend.Arena.Session (Session,Step(..),Policy(..),open,openWith,initialize,initializeWith,advance
+module Backend.Arena.Session (Session,Specialization,Step(..),Policy(..),open,openWith,initialize,initializeWith,advance
                              ,advanceGuarded,Attempt(..)) where
 
 import Backend.Arena.Machine
-import qualified Backend.Arena.ScalarMap as Map
 import Backend.Arena.Boundary
 import Control.Concurrent.MVar
 import Control.Exception (mask,onException)
@@ -14,7 +13,12 @@ import Control.Monad.Trans.Except
 import Data.Array.IO
 
 data Policy = Full | Prefix | Deferred | Indexed deriving (Eq,Show,Enum,Bounded)
-data Session = Session !Policy !Limits !Int !Flat !(Maybe Map.Plan) !Heap !Parser !(MVar (V,V))
+
+-- Called after staging with the tape budget, live heap, state and input.
+-- Nothing must leave the staged boundary intact for ordinary dispatch.
+type Specialization = Int -> Heap -> V -> V -> Host (Maybe V)
+
+data Session = Session !Policy !Limits !Int !Flat !(Maybe Specialization) !Heap !Parser !(MVar (V,V))
 data Step = Step { report :: !Report, retainedCells :: !Int,
                    inputPairs :: !Int, statePairs :: !Int } deriving Show
 
@@ -28,7 +32,7 @@ initialize :: Policy -> Mode -> Limits -> Int -> Flat -> Maybe (IO (Maybe Char))
            -> IO (Either Failure Session)
 initialize = initializeWith Nothing
 
-initializeWith :: Maybe Map.Plan -> Policy -> Mode -> Limits -> Int -> Flat -> Maybe (IO (Maybe Char))
+initializeWith :: Maybe Specialization -> Policy -> Mode -> Limits -> Int -> Flat -> Maybe (IO (Maybe Char))
                -> IO (Either Failure Session)
 initializeWith specialization policy mode limits steps flat seed = runExceptT $ do
   let d = parseSlots limits
@@ -145,7 +149,7 @@ advanceGuarded gate (Session policy limits steps flat specialization a parser lo
         execute boundary input = runExceptT $ do
           hit <- case specialization of
             Nothing -> pure Nothing
-            Just plan -> vm (Map.execute plan steps a s input)
+            Just executePlan -> executePlan steps a s input
           (result,depth) <- case hit of
             Just v -> pure (v,0)
             Nothing -> do

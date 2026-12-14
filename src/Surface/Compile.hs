@@ -13,6 +13,7 @@ import Core.Term
 import Surface.Elab
 import Surface.IR
 import Surface.Lower
+import qualified Surface.Recursion as P
 import Surface.Parser
 import Surface.Prelude
 import Surface.Prove
@@ -54,6 +55,7 @@ data Compiled = Compiled
   , cWarnings :: [String]
   , cIR :: Program            -- ^ with proof obligations
   , cErased :: Program        -- ^ without
+  , cRecursion :: Maybe P.Link -- ^ Optional metadata tied to this step.
   }
 
 cCost :: Compiled -> Term
@@ -70,8 +72,8 @@ compileLoaded l = do
     [] -> Right ()
     fs -> Left (unlines (map show fs) ++ "(spec 9.4: an obligation the compiler cannot prove is an error)")
   checkTermination linear prog
-  (step, warns') <- lower linear erased
-  pure (Compiled step (predictor Standard step) (warns ++ warns') prog erased)
+  (step, warns', plan) <- lowerWithPlan linear erased
+  pure (Compiled step (predictor Standard step) (warns ++ warns') prog erased (P.Link step <$> plan))
 
 compileFile :: FilePath -> IO (Either String Compiled)
 compileFile path = do

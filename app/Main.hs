@@ -78,10 +78,12 @@ main = do
                 ++ show (dagSize (predictionTerm p)) ++ " distinct")
     "run" : rest -> do
       (file, opts) <- orDie (runOptions rest)
-      step <- loadStep file
       case opts of
-        Arena limits seed checked jobs -> arenaHost limits seed checked jobs step
-        Interpreter model schema costs measured budget seed ->
+        Arena limits seed checked jobs -> do
+          program <- if ".nl" `isSuffixOf` file then Right <$> loadSurface file else Left <$> loadStep file
+          arenaHost limits seed checked jobs program
+        Interpreter model schema costs measured budget seed -> do
+          step <- loadStep file
           host step (predictorFor model schema step) costs measured budget seed
     ["--help"] -> putStr usage
     ["arena-cost",file,state,input] -> do

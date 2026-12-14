@@ -3,7 +3,7 @@
 -- experimental and provides no physical time or process memory guarantee.
 -- See "Backend.Arena.Checked" for sessions with per-record budget checks.
 module Backend.Arena
-  ( Program, prepare, preservesState, Session, Limits(..), defaultLimits, open, openSeeded, advance
+  ( Program, prepare, prepareCompiled, preservesState, Session, Limits(..), defaultLimits, open, openSeeded, advance
   , prepareForecast, Forecast(..), forecastModel, dispatchCells
   , Failure(..), Step(..), Report(..), Stats(..)
   ) where
@@ -14,31 +14,45 @@ import Backend.Arena.Cost (Forecast(..), forecast, forecastModel)
 import qualified Backend.Arena.Graph as G
 import Backend.Arena.Machine (Failure(..), Stats(..))
 import qualified Backend.Arena.Machine as M
+import qualified Backend.Arena.Recursive as Recursive
 import qualified Backend.Arena.ScalarMap as Map
 import Backend.Arena.Session (Session, Step(..), advance)
 import qualified Backend.Arena.Session as S
+import Control.Applicative ((<|>))
 import Core.Library (compile)
 import Core.Term (Term)
 import Core.Value (Val)
 import qualified Data.IntSet as IS
 import Numeric.Natural (Natural)
+import Surface.Compile (Compiled, cStep, cRecursion)
+import Surface.Recursion (Link)
 
 -- | Immutable code and root maps. A program can serve multiple sessions.
-data Program = Program !M.Flat !Bool !(Maybe Map.Plan) | Invalid !Failure
+data Program = Program !M.Flat !Bool !(Maybe S.Specialization) | Invalid !Failure
 
 -- | Select intrinsics, lower branches and prepare a flat instruction tape.
 prepare :: Term -> Program
 prepare = either Invalid fst . prepareForecast
 
+-- | Also consider sharing recursive calls using surface compiler metadata.
+prepareCompiled :: Compiled -> Program
+prepareCompiled c = either Invalid fst (prepareWith (cRecursion c) (cStep c))
+
 -- | Compile once for execution and forecasting. The function accepts
 -- canonical previous state and input, in that order. It follows the full
 -- logical path without session limits and may itself be expensive.
 prepareForecast :: Term -> Either Failure (Program, Val -> Val -> Forecast)
-prepareForecast term = do
+prepareForecast = prepareWith Nothing
+
+prepareWith :: Maybe Link -> Term -> Either Failure (Program, Val -> Val -> Forecast)
+prepareWith link term = do
   let graph = G.lower G.Branch (compile True term)
   (plan,scheduled) <- M.prepareScheduled graph
   let tape = M.flatten plan
-  pure (Program tape (unchanged graph) (Map.recognize graph tape), forecast scheduled)
+      scalar p steps heap state input = B.vm (Map.execute p steps heap state input)
+      specialized = (scalar <$> Map.recognize graph tape) <|>
+                    (link >>= \p -> Recursive.prepare term p scheduled)
+  pure (Program tape (unchanged graph) specialized, forecast scheduled)
 
 -- | Conservative value-cell peak during dispatch, allowing no reclamation.
 dispatchCells :: Forecast -> Natural

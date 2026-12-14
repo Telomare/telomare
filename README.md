@@ -150,6 +150,38 @@ arena allocations and zero active loop fuel slots.
 The [scalar map study](experiments/ScalarMapStudy.md) documents the
 resource checks and compares session times and pair counts.
 
+### Sharing recursive calls
+
+When running a `.nl` file, the unchecked arena can combine repeated
+calls within one record. For example, this program evaluates just 19
+distinct recursive cases for input 20.
+
+~~~haskell
+fib n decreasing n
+fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
+step (_, (s, i)) = (s, fib i)
+~~~
+
+The compiler recognizes a single measured function with a literal
+threshold, an identity or constant base case, and a sum of two smaller
+calls with an optional constant. Children may subtract a positive
+literal, divide by a literal, or subtract that quotient from the input.
+The step must preserve state and return the function result directly.
+
+The arena processes arguments in decreasing order. Equal arguments
+share work while retaining their multiplicity in the sum. Each session
+borrows its own traversal stack for at most 256 pending entries. The
+optimization works with `--jobs` and requires zero state, a 64-bit host,
+input at most 65535, and immediate arithmetic and loop fuel. If a guard
+fails, including a limit on speculative work, the original tape decides
+the outcome. As with scalar maps, counters reflect actual execution.
+
+Library clients can use `Backend.Arena.prepareCompiled` with the result
+of `Surface.Compile.compileFile`. Saved core terms lack the compiler
+metadata. Checked sessions and forecasts continue to use the original
+tape. The [recursive sharing study](experiments/RecursiveStudy.md)
+describes the resource checks and session measurements.
+
 ### Multicore record processing
 
 Use `--jobs N` to request up to N arena workers, capped at the number

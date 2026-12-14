@@ -31,6 +31,7 @@ import qualified DecimalChecks
 import qualified BoundaryChecks
 import qualified SessionChecks
 import qualified ScalarMapChecks
+import qualified RecursiveChecks
 import qualified GateChecks
 import qualified PlannerChecks
 import qualified ReclaimChecks
@@ -209,6 +210,7 @@ main = do
     unless (A.preservesState (A.prepare term) == expected) (fail ("state proof " ++ path))
   checkStepCounters
   ScalarMapChecks.checks
+  RecursiveChecks.checks
   publicChecks
   ConformanceChecks.checks
   files <- sort . filter (\s -> take 1 s >= "a" && ".nl" `isSuffixOf` s) <$> listDirectory "test/cases"

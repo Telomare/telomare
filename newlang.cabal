@@ -39,6 +39,9 @@ library
     import:           shared, arena-internals
     other-modules:    Core.Demand
                       Surface.Linear
+                      Surface.Recursion
+                      Backend.Arena.Recursive
+                      Backend.Arena.Recursive.Analysis
     hs-source-dirs:   src
     exposed-modules:  Backend.Arena
                       Backend.Arena.Checked
@@ -103,6 +106,7 @@ test-suite arena-test
                       BoundaryChecks
                       SessionChecks
                       ScalarMapChecks
+                      RecursiveChecks
                       GateChecks
                       PlannerChecks
                       ReclaimChecks

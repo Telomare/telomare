@@ -131,6 +131,14 @@ main = withScratch $ \dir -> do
   check (run ++ jobs ++ ["--state","5"]) "1\n2\n3" ExitSuccess "6\n8\n11\n" []
   check (["run","test/cases/ok_fib.nl"] ++ jobs) ordered ExitSuccess
     (concat (replicate 12 "377\n1\n1\n0\n")) ["warning:"]
+  -- Sharing must preserve the tape's refusal and the next record,
+  -- including when records are dispatched across independent sessions.
+  let fib = "test/cases/ok_fib.nl"
+  (built,_,_) <- readProcessWithExitCode "newlang" ["build",fib,"-o",dir] ""
+  unless (built == ExitSuccess) (fail "build Fibonacci")
+  forM_ [fib,dir </> "ok_fib.core"] $ \file ->
+    check (["run",file,"--instructions","147"] ++ jobs) "2\n3\n2\n"
+      failure "1\n1\n" ["line 2 (InstructionLimit)"]
   check (independent ++ ["--input-bytes","4"])
     ("\t\r\n\"é\"\r\n\"漢\"\n" ++ replicate 100000 '9' ++ "\n9") failure "(233, 0)\n9\n"
     ["line 3 (InputLimit)","line 4 (InputLimit)"]

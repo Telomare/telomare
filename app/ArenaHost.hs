@@ -8,6 +8,7 @@ import Control.Concurrent (getNumCapabilities, setNumCapabilities)
 import GHC.Conc (getNumProcessors)
 import ParallelHost (runOrdered)
 import Core.Term (Term)
+import Surface.Compile (Compiled, cStep)
 import Data.IORef
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
@@ -90,7 +91,7 @@ demand d = unwords [C.requirementsModel,"work=" ++ show (C.work d),"space=" ++ s
                     "instructions=" ++ show (C.instructions d),"fresh-cells=" ++ show (C.fresh d),
                     "capacity-cells=" ++ show (C.capacity d),"bank-words=" ++ show (C.width d)]
 
-arenaHost :: A.Limits -> Maybe String -> Maybe Checked -> Int -> Term -> IO ()
+arenaHost :: A.Limits -> Maybe String -> Maybe Checked -> Int -> Either Term Compiled -> IO ()
 arenaHost limits seed checked jobs step = do
   hSetEncoding stdin utf8
   hSetNewlineMode stdin noNewlineTranslation
@@ -112,9 +113,9 @@ arenaHost limits seed checked jobs step = do
           Left err -> failure line err >>= mapM_ (refuse line)
           Right txt -> TIO.hPutStr stdout txt >> finish)
   case checked of
-    Just opts -> openChecked limits seed opts step >>= serial
+    Just opts -> openChecked limits seed opts (either id cStep step) >>= serial
     Nothing -> do
-      let program = A.prepare step
+      let program = either A.prepare A.prepareCompiled step
       count <- if jobs > 1 && A.preservesState program
                then min jobs <$> getNumProcessors else pure 1
       if count <= 1 then openSession limits seed program >>= serial . unchecked

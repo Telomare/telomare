@@ -6,9 +6,9 @@
 -- site can use a separate counted loop for unwinding. Entry fuel comes from
 -- the rule that accepted the recursion (11.2, 11.3); where that rule needs
 -- a node count, bounds are threaded alongside the values (11.7).
-module Surface.Lower (lower, checkTermination, checkMeasureDependencies) where
+module Surface.Lower (lower, lowerWithPlan, checkTermination, checkMeasureDependencies) where
 
-import Control.Monad (forM, unless)
+import Control.Monad (forM, guard, unless)
 import Control.Monad.State.Strict
 import Data.Graph (SCC (..), stronglyConnComp)
 import qualified Data.IntMap as IM
@@ -25,6 +25,7 @@ import Core.Library
 import Core.Opt (simplify)
 import Core.Term
 import Surface.IR
+import qualified Surface.Recursion as P
 
 -- | How a recursive group's number of calls is bounded.
 data Kind
@@ -45,6 +46,11 @@ data Group = Group
 -- prover established 11.3a. The program must already be erased.
 lower :: IS.IntSet -> Program -> Either String (Term, [String])
 lower linear prog0 = do
+  (term,warns,_) <- lowerWithPlan linear prog0
+  pure (term,warns)
+
+lowerWithPlan :: IS.IntSet -> Program -> Either String (Term,[String],Maybe P.Plan)
+lowerWithPlan linear prog0 = do
   let reach = reachable prog0
       insts0 = IM.restrictKeys (progInsts prog0) reach
       sccs = stronglyConnComp
@@ -57,7 +63,8 @@ lower linear prog0 = do
   let groupOf = IM.fromList [ (i, g) | g <- groups, i <- grMembers g ]
       prog1 = sizePass groupOf prog0 { progInsts = insts0 }
       (term, warns) = codegen groupOf prog1
-  pure (simplify term, warns)
+      step = simplify term
+  pure (step, warns, candidate groupOf prog1)
 
 -- Fuel must be computable before entering the machine. A measure edge
 -- inside a component would also change the groups used by the prover.
@@ -638,3 +645,53 @@ codegen groupOf prog =
                     | single = Arguments
                     | otherwise = MemberAndArguments
           pure (Repeat (compileStep step), b, entry, perCall)
+
+-- Match the entire sized step and both continuations. The machine starts
+-- numbering at zero for a singleton group. Its first frame saves n and
+-- its second saves the first result. Neither can carry any other roots.
+candidate :: IM.IntMap Group -> Program -> Maybe P.Plan
+candidate groups prog = do
+  let (_,_,s,i) = progInputs prog
+  Block [SLet y (RCall g [input] _ Nothing),SLet z (RPair state result)] out <- pure (progMain prog)
+  guard (input == AVar i && state == AVar s && result == AVar y && out == AVar z)
+  Group [_] (KMeasure linear) <- IM.lookup g groups
+  inst <- IM.lookup g (progInsts prog)
+  let body = evalState (toTail (IS.singleton g) (instBody inst)) 0
+  [n] <- pure (instParams inst)
+  let x = AVar n
+      small v = do
+        guard (v <= 65535)
+        pure (fromIntegral v)
+  guard (instMeasure inst == Just (Block [] x))
+  TLet c (RPrim PLt arg (ANat t)) (TIf cond (TRet base) calls) <- pure body
+  guard (arg == x && cond == AVar c && t >= 2)
+  k <- small t
+  initial <- case base of
+    ANat v -> Just <$> small v
+    _ | base == x -> Just Nothing
+    _ -> Nothing
+  let call child v (TCall h [a] (Just r)) = do
+        guard (g == h && a == AVar v)
+        pure (child,r)
+      call _ _ _ = Nothing
+      edge (TLet v (RPrim PMonus a (ANat d)) next) = do
+        guard (a == x && d > 0 && d <= t)
+        call (P.Minus (fromIntegral d)) v next
+      edge (TLet qr (RPrim PDivmod a (ANat d)) (TLet q (RFst pair) next)) = do
+        guard (a == x && pair == AVar qr && d >= 2 && d <= t)
+        case next of
+          TLet v (RPrim PMonus u w) rest | u == x && w == AVar q ->
+            call (P.Complement (fromIntegral d)) v rest
+          _ -> call (P.Quotient (fromIntegral d)) q next
+      edge _ = Nothing
+  (e1,r1) <- edge calls
+  (e2,r2) <- edge (kBody r1)
+  guard (kSaved r1 == [n] && kSaved r2 == [kVar r1] && map kId [r1,r2] == [0,1])
+  let finish v (TLet u (RPrim PAdd l r) (TRet ret)) =
+        l == AVar v && r == AVar (kVar r1) && ret == AVar u
+      finish _ _ = False
+  extra <- case kBody r2 of
+    TLet v (RPrim PAdd (ANat j) a) rest | a == AVar (kVar r2) && finish v rest -> small j
+    rest | finish (kVar r2) rest -> Just 0
+    _ -> Nothing
+  pure (P.Plan k initial extra e1 e2 linear)

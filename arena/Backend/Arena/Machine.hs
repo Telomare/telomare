@@ -1,6 +1,6 @@
 -- Experimental fixed-size payload heap for the graph backend.
 module Backend.Arena.Machine
-  ( Plan, prepare, prepareChecked, prepareScheduled, Layout(..), layout, Mode(..), Failure(..), Stats(..), execute, executeWithScratch, defaultWords
+  ( Plan, prepare, prepareChecked, prepareScheduled, rootProgram, Layout(..), layout, Mode(..), Failure(..), Stats(..), execute, executeWithScratch, defaultWords
   , Actions(..), stepWith, Flat(..), flatten, fuelSlots, instructionCount, executeFlat
   , Arena, V, Context(Loading,Staging), work, cap, stack, marks, ordinary, address, left, right
   , inputCons, loadBank, saveBank, startBoundary, dispatchBoundary
@@ -47,6 +47,9 @@ safe :: Op -> Bool
 safe Const = False
 safe (LeftOf _) = False
 safe _ = True
+
+rootProgram :: Graph -> R.CodeBlock Int
+rootProgram = R.programWith safe
 
 encode :: R.CodeBlock a -> State.State (Int,[S.IntSet]) (Block a)
 encode (R.CodeBlock ops out) = do
@@ -95,7 +98,7 @@ prepareScheduled g
     physical = lastUse Reuse g
     size = frameSize physical
     width = (size+7) `div` 8
-    (body,(n,rev)) = State.runState (encode (R.programWith safe physical)) (0,[])
+    (body,(n,rev)) = State.runState (encode (rootProgram physical)) (0,[])
     rows = reverse rev
     dict = M.fromList (zip (M.keys (M.fromList [(r,()) | r <- rows])) [0::Int ..])
     d = M.size dict
