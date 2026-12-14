@@ -42,6 +42,7 @@ library
     exposed-modules:  Backend.Arena
                       Backend.Arena.Checked
                       Core.Term
+                      Core.Growth
                       Core.Value
                       Core.Library
                       Core.Eval

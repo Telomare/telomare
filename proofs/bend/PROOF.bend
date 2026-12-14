@@ -1,3 +1,4 @@
+import ./Weights.bend as W
 import ./Charges.bend as C
 import ./Budget.bend as B
 import ./Machine.bend as M
@@ -501,3 +502,32 @@ def L.ascent(frames, k, answer):
       {==}
     case S.Pair{saved, rest}:
       L.ascent(rest, k, S.eval(k, S.Pair{saved, answer}))
+
+def L.path_weight(mode,a,b,p):
+  match a b:
+    case W.All{x} W.All{y}:
+      {==}
+    case W.All{x} W.Node{y,l,r}:
+      match p:
+        case W.Here{}:
+          {==}
+        case W.Left{q}:
+          L.path_weight(mode,W.All{x},l,q)
+        case W.Right{q}:
+          L.path_weight(mode,W.All{x},r,q)
+    case W.Node{x,l,r} W.All{y}:
+      match p:
+        case W.Here{}:
+          {==}
+        case W.Left{q}:
+          L.path_weight(mode,l,W.All{y},q)
+        case W.Right{q}:
+          L.path_weight(mode,r,W.All{y},q)
+    case W.Node{x,l,r} W.Node{y,u,v}:
+      match p:
+        case W.Here{}:
+          {==}
+        case W.Left{q}:
+          L.path_weight(mode,l,u,q)
+        case W.Right{q}:
+          L.path_weight(mode,r,v,q)

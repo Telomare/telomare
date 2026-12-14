@@ -1,6 +1,6 @@
 # Machine-checked laws for newlang
 
-The [16 laws](LAWS.bend) cover the seven-form core, structural lowering,
+The [17 laws](LAWS.bend) cover the seven-form core, structural lowering,
 early exit, fuel tests, Reference time and cumulative allocation. [PROOF.bend](PROOF.bend)
 contains the proofs. They concern the Bend definitions. The comparison with
 the production Haskell implementation is a separate, finite test.
@@ -22,11 +22,12 @@ remain independent of Bend and Lean. The proof check uses Git-visible
 Bend files and check.sh, so add new modules to Git before running Nix.
 
 [check.sh](check.sh) requires a successful exit and ALL PROOFS CHECK from
-`--verdict`. It then checks nine independent changes in temporary copies.
+`--verdict`. It then checks ten independent changes in temporary copies.
 The checker must reject an open law, Drop returning its input, reversed
 branches, a stale loop payload, a missing final test in the bound,
 underpricing two, a zero width for constructed pairs, an omitted
-fuel tail charge and a failure to pop frames during ascent.
+fuel tail charge, a failure to pop frames during ascent and a mask merge
+that uses the wrong child.
 A tool failure or unexpected diagnostic fails the check.
 
 For repeated checks during editing, build the tools once. The ignored
@@ -69,6 +70,7 @@ projection of the input as fuel.
 | zero_test, branch | The derived test and conditional select the zero-first arm exactly when the predicate returns zero. |
 | guarded | An inactive state is a fixed point. Checking the new state's first field permits early exit with that whole state. |
 | fusion | The tagged expansion of Repeat agrees with the machine carrying only the payload, for every body and input. |
+| path_weight | At every position, [merging masks](Weights.bend) combines the individual weights by addition or maximum. |
 | ascent | Counting down the frame stack applies the same continuation to each saved environment and answer, newest frame first. |
 | lowering | [Structural lowering](Machine.bend) to binary sequencing and flag-controlled loops preserves every term's value. |
 | trace_result, fuel_tests | [The loop trace](Budget.bend) gives the same answer as resume and tests fuel at most once per right-spine node plus one. |

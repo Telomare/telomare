@@ -56,9 +56,14 @@ which have their own fuel. Let m be the initial rank or an upper bound.
   prefix-free, with no repetition. Therefore all invocation paths are
   distinct by induction at their first divergence. A tree of m pair
   nodes has m+1 zero leaves, giving at most 2m+1 positions. Sharing does
-  not change positions. The compiler adds path multiplicities in sequence
-  and takes pointwise maxima over alternatives. This can lose precision
-  but cannot hide overlap on a path. Disjoint right-only paths allow at
+  not change positions. Each call marks its entire subtree, including
+  zero positions, with weight one. The compiler adds weights in sequence
+  and takes pointwise maxima over alternatives. The [Bend path_weight
+  law](bend/LAWS.bend) checks this merge in the uncompressed model.
+  At each position the resulting weight bounds the number of actual
+  child subtrees containing it. A maximum of one rules out duplication
+  and ancestor overlap, while allowing comparable paths in different
+  branches. See [weighted input paths](weighted-paths.md). Disjoint right-only paths allow at
   most one child since any two are comparable by prefix.
 * For B ≥ 2 and a child-rank sum at most the parent rank, count only
   **positive** invocations first. A positive rank r supports at most
@@ -80,7 +85,16 @@ For each demanded value v the companion bounds its expanded node count.
 The boundary supplies exact counts, and a size numeral counts itself.
 A literal n has n nodes. With input bounds a and b, pairing uses 1+a+b,
 and either projection uses max(0,a−1), since a nonzero parent contributes
-one node. Addition prefixes at most b zeros to the first argument.
+one node. For two disjoint projection paths from the same value, use
+one plus the companion of the shallower field. If the shorter path has
+length d, its companion is the common bound minus d, saturating at zero.
+If either subtree is nonzero, at least d pair ancestors lie outside both
+subtrees, so this covers their combined size. If both are zero, only the
+new pair needs counting. This shortcut relies on the projection and alias
+rules computing exactly that companion, even when the original bound
+is loose.
+
+Addition prefixes at most b zeros to the first argument.
 Monus returns a suffix. Multiplication returns a numeral whose own value
 is its count. Comparisons need at most one. Division returning (q,r)
 needs at most 1+q+a because r is a suffix even for zero divisor.

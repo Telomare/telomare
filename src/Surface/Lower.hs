@@ -13,13 +13,14 @@ import Control.Monad.State.Strict
 import Data.Graph (SCC (..), stronglyConnComp)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
-import Data.List (elemIndex, isPrefixOf)
+import Data.List (elemIndex)
 import qualified Data.Map as M
 import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
 import Core.Build
+import qualified Core.Growth as G
 import Core.Library
 import Core.Opt (simplify)
 import Core.Term
@@ -140,21 +141,17 @@ classify linear insts ms =
            then Just (KStruct pos (all and (mapMaybe id paths))
                               (all (disjoint pos) ms))
            else Nothing
-    disjoint pos f =
-      let u = usage pos (instBody (insts IM.! f))
-          keys = M.keys u
-      in all (<= 1) (M.elems u)
-         && and [ not (a `isPrefixOf` b) | a <- keys, b <- keys, a /= b ]
-    -- how often each part of the argument is passed on, along any one path
-    usage :: IM.IntMap Int -> Block -> M.Map Path Int
-    usage pos (Block ss _) = M.unionsWith (+) (map stmt ss)
+    -- Count positions, including zero leaves. An ancestor in one branch
+    -- and a descendant in another are compatible, never simultaneous.
+    disjoint pos f = G.maxWeight (usage pos (instBody (insts IM.! f))) <= 1
+    usage pos (Block ss _) = foldr (G.together . stmt) G.none ss
       where
         stmt s = case s of
           SLet _ (RCall g _ orgs _) | g `IS.member` grp -> case drop (pos IM.! g) orgs of
-            Just (_, p) : _ -> M.singleton p (1 :: Int)
-            _ -> M.empty
-          SLet _ (RIf _ a b) -> M.unionWith max (usage pos a) (usage pos b)
-          _ -> M.empty
+            Just (_, p) : _ -> G.subtree p
+            _ -> G.none
+          SLet _ (RIf _ a b) -> G.alternative (usage pos a) (usage pos b)
+          _ -> G.none
 
 -- Size bounds (11.7) ---------------------------------------------------------
 
@@ -205,6 +202,29 @@ sizePass groupOf prog
 
     defs :: M.Map Name Rhs
     defs = M.fromList [ (x, rhs) | (_, SLet x rhs) <- allStmts ]
+    -- Follow only projections and aliases. The two fields of a rebuilt
+    -- pair can share one size bound if no input position occurs twice.
+    projection :: Atom -> (Atom, Path)
+    projection a = walk a []
+      where
+        walk v@(AVar x) path = case M.lookup x defs of
+          Just (RFst u) -> walk u (False : path)
+          Just (RSnd u) -> walk u (True : path)
+          Just (RAtom u) -> walk u path
+          _ -> (v, path)
+        walk v path = (v, path)
+
+    -- The shallower companion is the root bound minus the shorter
+    -- path length (saturating). That many ancestors lie outside both
+    -- subtrees whenever either contributes any nodes.
+    sharedBound :: Atom -> Atom -> Maybe Atom
+    sharedBound a b =
+      let (x,p) = projection a
+          (y,q) = projection b
+      in if x == y && G.maxWeight (G.together (G.subtree p) (G.subtree q)) <= 1
+           then Just (if length p <= length q then a else b)
+           else Nothing
+
     paramOf :: M.Map Name (Int, Int)
     paramOf = M.fromList [ (p, (i, k)) | (i, inst) <- IM.toList insts, (k, p) <- zip [0 ..] (instParams inst) ]
     callSites :: IM.IntMap [[Atom]]
@@ -231,7 +251,7 @@ sizePass groupOf prog
                     _ -> pure ()
         needRhs rhs = case rhs of
           RAtom a -> need a
-          RPair a b -> need a >> need b
+          RPair a b -> maybe (need a >> need b) need (sharedBound a b)
           RFst a -> need a
           RSnd a -> need a
           RPrim p a b -> case p of
@@ -308,7 +328,9 @@ sizePass groupOf prog
           q = x ++ "#q"
       in case rhs of
         RAtom a -> [SLet xb (RAtom (bnd a))]
-        RPair a b -> [SLet t (RPrim PAdd (bnd a) (bnd b)), SLet xb (RPair (ANat 0) (AVar t))]
+        RPair a b -> case sharedBound a b of
+          Just v -> [SLet xb (RPair (ANat 0) (bnd v))]
+          Nothing -> [SLet t (RPrim PAdd (bnd a) (bnd b)), SLet xb (RPair (ANat 0) (AVar t))]
         RFst a -> [SLet xb (RSnd (bnd a))]
         RSnd a -> [SLet xb (RSnd (bnd a))]
         RPrim p a b -> case p of

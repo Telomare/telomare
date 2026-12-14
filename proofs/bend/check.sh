@@ -36,3 +36,4 @@ reject price Charges '/^def prefix/,/^$/s/B.Next{B.Next{B.None{}}}/B.Next{B.None
 reject width Charges '/^def schedule/,/^$/s/^      x$/      S.Zero{}/' 'L.schedule_valid'
 reject tail Charges 's/Both{Tail{n},Make{y}}/Both{Empty{},Make{y}}/' 'L.loop_charges'
 reject ascent Spec '/^def up(/,/^$/s/Then{Fst{}, Snd{}}/Fst{}/' 'L.ascent'
+reject paths Weights 's/merge(mode,r,v)/merge(mode,r,u)/' 'L.path_weight'

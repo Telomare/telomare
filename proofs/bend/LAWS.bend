@@ -1,3 +1,4 @@
+import ./Weights.bend as W
 import ./Charges.bend as C
 import ./Budget.bend as B
 import ./Machine.bend as M
@@ -99,3 +100,11 @@ law ascent:
   for +k: S.Term
   for +answer: S.Tree
   {S.eval(S.ascent(k), S.Pair{frames, answer}) == S.unwind(frames, k, answer) : S.Tree}
+
+# Merging masks agrees with combining their counts at any position.
+law path_weight:
+  for +mode: W.Mode
+  for +a: W.Mask
+  for +b: W.Mask
+  for +p: W.Path
+  {W.weight(W.merge(mode,a,b),p) == W.join(mode,W.weight(a,p),W.weight(b,p)) : B.Count}

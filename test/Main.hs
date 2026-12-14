@@ -14,6 +14,7 @@ import Core.Cost
 import Literal (plain)
 import Core.CostProgram
 import Core.Eval
+import qualified Core.Growth as G
 import Core.Library
 import Core.Opt
 import qualified Core.Report as R
@@ -103,6 +104,25 @@ main = do
         when (n <= 20) $ putStrLn ("FAIL " ++ name ++ ": " ++ detail)
       section s = putStrLn ("== " ++ s)
 
+  section "weighted input paths"
+  let summary t = (\b -> (G.maxWeight (G.weights b), G.gain b)) <$> G.analyze t
+      duplicate = Pair Id Id
+      descendant = Fst >>> Snd
+  forM_ [(swap,(1,1)), (duplicate,(2,1)), (Pair Fst descendant,(2,1)),
+         (cond Id Fst descendant,(1,0)), (duplicate >>> Fst,(1,0)),
+         (Iter swap,(1,0)), (Iter (suc >>> suc),(2,0)),
+         (Repeat (Pair duplicate suc),(1,0))] $ \(t,want) ->
+    check "growth certificate" (summary t == Just want) (show (t,summary t))
+  let left = G.subtree [False]
+      child = G.subtree [False,True]
+      branches = G.alternative left child
+  check "overlap after a branch" (G.maxWeight branches == 1
+    && G.maxWeight (G.together branches child) == 2) ""
+  check "unbounded duplication" (G.analyze (Iter duplicate) == Nothing
+    && G.analyze (Repeat (go duplicate)) == Nothing) ""
+  check "projected multiplicity" (fmap (\b -> G.nodeBound b (pairV (N 7) (N 23)))
+    (G.analyze (Pair Fst Fst)) == Just 15) ""
+
   section "unary repeat and derived control flow"
   section "counted iteration and fixed points"
   let guarded = Iter (cond Fst Id (Pair Zero Snd))
@@ -189,6 +209,9 @@ main = do
       one1 name (t, step, standard, extended, digitsCode) v = do
         let (r, Cost rt rs) = measure Reference t v
             (rd, Cost dt ds) = measure Digits t v
+        forM_ (G.analyze t) $ \certificate ->
+          check (name ++ ": logical size") (nodeCount r <= G.nodeBound certificate v)
+            (show (t,v,r,certificate))
         check (name ++ ": machine value") (r == eval t v) (show t)
         check (name ++ ": digits value") (rd == r) (show t)
         check (name ++ ": intrinsic eval") (evalWith True t v == r) (show t)
@@ -477,6 +500,10 @@ main = do
         check file (length inputs == length outputs && not (null inputs)) "bad test directives"
         check (file ++ ": core text round trip")
               (parseTerm (printTerm "step" (cStep c)) == Right (canon (cStep c))) ""
+        when (file == "ok_weighted_paths.nl" || file == "ok_dup.nl") $
+          check (file ++ ": structural fuel")
+            (any ("exponential" `isInfixOf`) (cWarnings c) == (file == "ok_dup.nl"))
+            (show (cWarnings c))
         -- Both variants must actually select the two-phase lowering.
         when ("ok_two_phase" `isPrefixOf` file) $ do
           let ascent = case cStep c of
