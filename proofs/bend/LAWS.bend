@@ -1,0 +1,55 @@
+import ./Budget.bend as B
+import ./Machine.bend as M
+import ./Spec.bend as S
+
+# Spec §6.0. Include zero, improper inputs and arbitrary fuel heads.
+law iter_id:
+  for +x: S.Tree
+  {S.eval(S.Iter{S.Id{}}, x) == S.right(x) : S.Tree}
+
+law iter_zero:
+  for +x: S.Tree
+  {S.eval(S.Iter{S.Drop{}}, x) == S.keep_if_empty(S.left(x), S.right(x)) : S.Tree}
+
+law zero_test:
+  for +p: S.Term
+  for +x: S.Tree
+  {S.eval(S.test(p), x) == S.keep_if_empty(S.eval(p, x), S.unit()) : S.Tree}
+
+law branch:
+  for +p: S.Term
+  for +f: S.Term
+  for +g: S.Term
+  for +x: S.Tree
+  {S.eval(S.cond(p, f, g), x) == S.pick(S.eval(p, x), f, g, x) : S.Tree}
+
+law guarded:
+  for +n: S.Tree
+  for +f: S.Term
+  for +s: S.Tree
+  {S.eval(S.guarded(f), S.Pair{n, s}) == S.guarded_machine(n, f, s) : S.Tree}
+
+law fusion:
+  for +h: S.Term
+  for +x: S.Tree
+  {S.eval(S.repeat(h), x) == S.resume(S.left(x), h, S.unit(), S.right(x)) : S.Tree}
+
+law lowering:
+  for +t: S.Term
+  for +x: S.Tree
+  {M.run(M.lower(t), x) == S.eval(t, x) : S.Tree}
+
+# Local loop trace, including the body flag on entry.
+law trace_result:
+  for +n: S.Tree
+  for +h: S.Term
+  for +c: S.Tree
+  for +s: S.Tree
+  {B.answer(B.trace(n,h,c,s)) == S.resume(n,h,c,s) : S.Tree}
+
+law fuel_tests:
+  for +n: S.Tree
+  for +h: S.Term
+  for +c: S.Tree
+  for +s: S.Tree
+  {B.fits(B.tests(B.trace(n,h,c,s)), B.limit(n)) == B.Yes{} : B.Decision}

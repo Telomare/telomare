@@ -74,6 +74,7 @@ test-suite newlang-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test
+    other-modules:    Literal
     main-is:          Main.hs
     build-depends:    newlang, directory
 

@@ -11,6 +11,7 @@ import Numeric.Natural (Natural)
 import System.Exit (exitFailure)
 
 import Core.Cost
+import Literal (plain)
 import Core.CostProgram
 import Core.Eval
 import Core.Library
@@ -104,18 +105,7 @@ main = do
 
   section "unary repeat and derived control flow"
   section "counted iteration and fixed points"
-  -- Independent interpreter. No pattern matching on the derived forms.
-  let plain t x = case t of
-        Id -> x
-        Zero -> zeroV
-        Fst -> fstV x
-        Snd -> sndV x
-        Pair a b -> pairV (plain a x) (plain b x)
-        Comp a b -> plain b (plain a x)
-        Iter f -> walk (fstV x) (sndV x)
-          where walk n s | isZero n = s
-                         | otherwise = walk (sndV n) (plain f s)
-      guarded = Iter (cond Fst Id (Pair Zero Snd))
+  let guarded = Iter (cond Fst Id (Pair Zero Snd))
       early = Repeat (Pair Snd Snd)
       controls = [Iter Zero, Iter Id, Iter suc, guarded, early, cond Fst Snd Id,
                   Pair Id Id >>> early >>> suc, Repeat Zero, Repeat Id]
