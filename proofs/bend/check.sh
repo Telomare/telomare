@@ -35,3 +35,4 @@ reject exhaustion Budget '/^def limit/,/^$/s/Next{None{}}/None{}/' 'L.fuel_tests
 reject price Charges '/^def prefix/,/^$/s/B.Next{B.Next{B.None{}}}/B.Next{B.None{}}/' 'L.price_bound'
 reject width Charges '/^def schedule/,/^$/s/^      x$/      S.Zero{}/' 'L.schedule_valid'
 reject tail Charges 's/Both{Tail{n},Make{y}}/Both{Empty{},Make{y}}/' 'L.loop_charges'
+reject ascent Spec '/^def up(/,/^$/s/Then{Fst{}, Snd{}}/Fst{}/' 'L.ascent'

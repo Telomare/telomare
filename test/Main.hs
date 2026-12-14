@@ -477,6 +477,14 @@ main = do
         check file (length inputs == length outputs && not (null inputs)) "bad test directives"
         check (file ++ ": core text round trip")
               (parseTerm (printTerm "step" (cStep c)) == Right (canon (cStep c))) ""
+        -- Both variants must actually select the two-phase lowering.
+        when ("ok_two_phase" `isPrefixOf` file) $ do
+          let ascent = case cStep c of
+                Pair _ result -> case reverse (chain result) of
+                  Snd : Iter (Pair (Comp Fst Snd) _) : Pair Fst Id : _ -> True
+                  _ -> False
+                _ -> False
+          check (file ++ ": counted ascent") ascent "missing frame-driven Iter"
         let digitsBound = preparePredictor (R.predictorFor Digits R.Standard (cStep c))
             loop _ [] = pure ()
             loop s ((inp, want) : more) = case parseVal inp of

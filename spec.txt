@@ -109,7 +109,7 @@ by the compiler in src/Core/CostProgram.hs.
 3.7 Consequences.
     a. The core computes exactly the primitive recursive functions.
     b. There is no non-tail recursion. Non-tail and tree recursion are
-       elaborated to repeat with an explicit stack held in the state.
+       elaborated to loops with an explicit stack held in the state.
     c. No term can compute the node count of an arbitrary tree, because fuel is
        the right spine only. Sizes of state and input are therefore supplied as
        numerals at the program boundary (8.4).
@@ -457,9 +457,11 @@ by the compiler in src/Core/CostProgram.hs.
 11. RECURSION (SURFACE)
 
 11.1 The surface allows self and mutual recursion, tail or not, with any number
-     of recursive calls. The elaborator turns each recursive function into a
-     repeat with fuel, plus an explicit stack when the recursion is not a tail
-     call (3.7b).
+     of recursive calls. A fuelled repeat drives each recursive group.
+     Non-tail calls save pending returns on an explicit stack (3.7b).
+     When a single function has one return continuation, no joins and at
+     most one recursive call per path, repeat can stop at the base case.
+     A separate iter then consumes the stack as fuel, one frame per return.
 
 11.2 Guaranteed class 1: structural recursion. There is an argument position
      where, in every recursive call, the argument is a variable bound by a
@@ -471,9 +473,9 @@ by the compiler in src/Core/CostProgram.hs.
      For one call per path or provably disjoint recursive subtrees, fuel
      is linear in the argument's node count plus one. Otherwise use 11.3b
      with the node count as measure. When the recursion follows
-     only the right spine with one tail call per step, use the argument
-     prefixed by one node to include the base case. Each transition,
-     including a return through an explicit stack, consumes one fuel node.
+     only the right spine with one invocation per repeat step, use the
+     argument prefixed by one node to include the base case. Each transition
+     consumes one fuel node from its loop, including each return.
 
 11.3 Guaranteed class 2: a stated measure.
 

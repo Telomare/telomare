@@ -2,7 +2,8 @@
 --
 -- Each group of mutually recursive instances becomes an @repeat@ running a
 -- small machine: one transition per iteration, with an explicit stack when
--- some recursive call is not a tail call (spec 3.7b, 11.1). Fuel comes from
+-- some recursive call is not a tail call (spec 3.7b, 11.1). A single return
+-- site can use a separate counted loop for unwinding. Entry fuel comes from
 -- the rule that accepted the recursion (11.2, 11.3); where that rule needs
 -- a node count, bounds are threaded alongside the values (11.7).
 module Surface.Lower (lower, checkTermination, checkMeasureDependencies) where
@@ -379,9 +380,13 @@ countJoins t = case t of
   TCall _ _ k -> maybe 0 (countJoins . kBody) k
   TPush k b -> 1 + countJoins b + countJoins (kBody k)
 
+-- The two-phase machine initializes its private stack inside the loop wrapper.
+data Entry = Arguments | MemberAndArguments | MemberArgumentsAndStack
+data Step = General | Descend | Unwind
+
 data CG = CG
-  { cgMachines :: IM.IntMap (Term, Natural, Bool, Natural)
-    -- ^ per entry instance: loop term, B, stackless?, transitions per call
+  { cgMachines :: IM.IntMap (Term, Natural, Entry, Natural)
+    -- ^ per entry instance: loop term, B, entry layout, entry fuel per call
   , cgPlain :: IM.IntMap Term
   , cgMeasure :: IM.IntMap Term
   , cgWarn :: [String]
@@ -446,13 +451,15 @@ codegen groupOf prog =
           t <- plainTerm g
           pure (Ap t (tupleE (map atomE as)))
         Just grp -> do
-          (loop, b, stackless, perCall) <- machine grp g
-          fuel <- fuelE grp g b stackless perCall as fb
+          (loop, b, entry, perCall) <- machine grp g
+          fuel <- fuelE grp g b perCall as fb
           let ms = grMembers grp
               idx = fromMaybe 0 (elemIndex g ms)
               args = tupleE (map atomE as)
-              ini | stackless = if length ms == 1 then args else natE (fromIntegral idx) :& args
-                  | otherwise = natE (fromIntegral idx + 1) :& (args :& Z)
+              ini = case entry of
+                Arguments -> args
+                MemberAndArguments -> natE (fromIntegral idx) :& args
+                MemberArgumentsAndStack -> natE (fromIntegral idx + 1) :& (args :& Z)
           pure (Ap loop (fuel :& ini))
 
     -- an instance outside any recursive group, as a closed term over its arguments
@@ -483,8 +490,8 @@ codegen groupOf prog =
     -- Fuel for a call from outside the group. Include the base case:
     -- the loop needs c * N transitions when
     -- the group makes at most N calls.
-    fuelE :: Group -> Int -> Natural -> Bool -> Natural -> [Atom] -> Maybe Atom -> C E
-    fuelE grp g b stackless c as fb = do
+    fuelE :: Group -> Int -> Natural -> Natural -> [Atom] -> Maybe Atom -> C E
+    fuelE grp g b c as fb = do
       let inst = insts IM.! g
           scale k e | k == 1 = e
                     | otherwise = ap2 mulT e (natLit k)
@@ -496,7 +503,6 @@ codegen groupOf prog =
                  \not proven to share out their argument); the cost bound will be very loose")
               : cgWarn s })
             pure (scale c (Ap (powT b) (sucE d)))
-      _ <- pure stackless
       case grKind grp of
         KStruct pos spine disjoint -> do
           let d | spine = atomE (as !! (pos IM.! g))
@@ -511,7 +517,7 @@ codegen groupOf prog =
           else if lin then pure (linearIn (2 * b) m)
           else expo m
 
-    machine :: Group -> Int -> C (Term, Natural, Bool, Natural)
+    machine :: Group -> Int -> C (Term, Natural, Entry, Natural)
     machine grp g = do
       memo <- gets cgMachines
       case IM.lookup g memo of
@@ -521,7 +527,7 @@ codegen groupOf prog =
           modify (\s -> s { cgMachines = IM.insert g r (cgMachines s) })
           pure r
 
-    build :: Group -> C (Term, Natural, Bool, Natural)
+    build :: Group -> C (Term, Natural, Entry, Natural)
     build grp = do
       let ms = grMembers grp
           gset = IS.fromList ms
@@ -536,12 +542,18 @@ codegen groupOf prog =
 
           freshStk = state (\s -> ("%stk" ++ show (cgNext s), s { cgNext = cgNext s + 1 }))
 
-          tailE :: E -> Tail -> C E
-          tailE stk t = case t of
-            TRet a | stackless -> pure (Z :& atomE a)
-                   | otherwise -> pure (oneE :& (Z :& (atomE a :& stk)))
-            TLet x rhs k -> Let x <$> rhsE rhs <*> tailE stk k
-            TIf c a e -> IfZ (atomE c) <$> tailE stk e <*> tailE stk a
+          tailE :: Step -> E -> Tail -> C E
+          tailE phase stk t = case t of
+            TRet a -> pure $ case phase of
+              Descend -> Z :& (stk :& atomE a)
+              Unwind -> atomE a
+              General | stackless -> Z :& atomE a
+                      | otherwise -> oneE :& (Z :& (atomE a :& stk))
+            TLet x rhs k -> Let x <$> rhsE rhs <*> tailE phase stk k
+            TIf c a e -> IfZ (atomE c) <$> tailE phase stk e <*> tailE phase stk a
+            TCall _ as k | Descend <- phase ->
+              let frames = maybe stk (\ret -> saved ret :& stk) k
+              in pure (oneE :& (tupleE (map atomE as) :& frames))
             TCall m as Nothing
               | stackless -> pure (oneE :& (if single then args else natE (index m) :& args))
               | otherwise -> pure (oneE :& (natE (index m + 1) :& (args :& stk)))
@@ -550,8 +562,9 @@ codegen groupOf prog =
               pure (oneE :& (natE (index m + 1) :& (tupleE (map atomE as) :& (frame k :& stk))))
             TPush k body -> do
               s <- freshStk
-              Let s (frame k :& stk) <$> tailE (V s) body
-          frame k = natE (fromIntegral (kId k)) :& tupleE (map V (kSaved k))
+              Let s (frame k :& stk) <$> tailE phase (V s) body
+          saved k = tupleE (map V (kSaved k))
+          frame k = natE (fromIntegral (kId k)) :& saved k
 
           -- choose among alternatives by a numeral tag
           dispatch :: E -> [C E] -> C E
@@ -560,7 +573,7 @@ codegen groupOf prog =
           dispatch tag (x : xs) = IfZ tag <$> x <*> dispatch (Sn tag) xs
 
           member stk payload (m, tl) = do
-            body <- tailE stk tl
+            body <- tailE General stk tl
             pure (untuple (instParams (insts IM.! m)) payload body)
 
           trans :: E -> C E
@@ -574,12 +587,32 @@ codegen groupOf prog =
                     stk = Sn (Sn st)
                 calls <- dispatch (Sn mode) (map (member stk payload) (zip ms tails))
                 pops <- dispatch (Fs (Fs stk))
-                  [ do body <- tailE (Sn stk) (kBody k)
+                  [ do body <- tailE General (Sn stk) (kBody k)
                        pure (Let (kVar k) payload (untuple (kSaved k) (Sn (Fs stk)) body))
                   | k <- ks ]
                 pure (IfZ mode (IfZ stk (Z :& payload) pops) calls)
 
-      step <- trans (V "%st")
-      let step' = optE step
-          h = compileE [("%st", Id)] step'
-      pure (Repeat h, b, stackless, perCall)
+          st = V "%st"
+          compileStep = compileE [("%st", Id)] . optE
+
+      case (ms, tails, ks) of
+        -- No join can push another kind of frame, and B = 1 rules out
+        -- re-entering this group from the continuation. Tail calls in
+        -- other branches simply carry the frames through unchanged.
+        ([m], [tl], [k]) | b == 1, joins == 0 -> do
+          body <- tailE Descend (Sn st) tl
+          combine <- tailE Unwind Z (kBody k)
+          let down = compileStep (untuple (instParams (insts IM.! m)) (Fs st) body)
+              ret = Let (kVar k) (Sn st) (untuple (kSaved k) (Fs (Fs st)) combine)
+              up = compileStep (Sn (Fs st) :& ret)
+              -- Repeat stops with (frames, result). The frames themselves
+              -- supply exactly one Iter step per pending return.
+              loop = Pair Fst (Pair Snd Zero) >>> Repeat down
+                  >>> Pair Fst Id >>> Iter up >>> Snd
+          pure (loop, b, Arguments, 1)
+        _ -> do
+          step <- trans st
+          let entry | not stackless = MemberArgumentsAndStack
+                    | single = Arguments
+                    | otherwise = MemberAndArguments
+          pure (Repeat (compileStep step), b, entry, perCall)

@@ -92,3 +92,10 @@ law loop_charges:
   for +s: S.Tree
   for +k: C.Metric
   {C.measured(M.Loop{h},S.Pair{n,s},k) == C.transition(h,n,s,k) : B.Count}
+
+# Spec §11.1. The frame spine itself is sufficient ascent fuel.
+law ascent:
+  for +frames: S.Tree
+  for +k: S.Term
+  for +answer: S.Tree
+  {S.eval(S.ascent(k), S.Pair{frames, answer}) == S.unwind(frames, k, answer) : S.Tree}

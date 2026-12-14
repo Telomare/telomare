@@ -107,3 +107,18 @@ def resume(n: Tree, +h: Term, flag: Tree, +s: Tree) -> Tree:
 
 def guarded_machine(n: Tree, f: Term, +s: Tree) -> Tree:
   resume(n, Then{f, Both{Fst{}, Id{}}}, left(s), s)
+
+# Each pending return has the same continuation k on (saved variables, answer).
+def unwind(+frames: Tree, +k: Term, +answer: Tree) -> Tree:
+  match frames:
+    case Zero{}:
+      answer
+    case Pair{saved, rest}:
+      unwind(rest, k, eval(k, Pair{saved, answer}))
+
+# State is (remaining frames, answer). Advance the stack and apply k.
+def up(k: Term) -> Term:
+  Both{Then{Fst{}, Snd{}}, Then{Both{Then{Fst{}, Fst{}}, Snd{}}, k}}
+
+def ascent(k: Term) -> Term:
+  Then{Both{Fst{}, Id{}}, Then{Iter{up(k)}, Snd{}}}

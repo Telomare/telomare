@@ -494,3 +494,10 @@ def L.loop_charges(h,n,s,k):
          C.plus(C.tick(k),C.plus(C.plus(C.measured(h,s,k),C.price(C.Measure{},C.child(r),S.Zero{})),_)) : B.Count}
       free_split(k,C.plus(C.plus(C.measured(h,s,k),C.price(C.Measure{},C.child(r),S.Zero{})),
         C.total(C.continue_if(S.left(r),e),k,C.Measure{},S.Zero{})))
+
+def L.ascent(frames, k, answer):
+  match frames:
+    case S.Zero{}:
+      {==}
+    case S.Pair{saved, rest}:
+      L.ascent(rest, k, S.eval(k, S.Pair{saved, answer}))

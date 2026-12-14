@@ -100,6 +100,31 @@ frames pushed locally per invocation. The recurrence in `countJoins`
 counts a push plus the selected branch and its continuation. It follows
 the continuation of a nontail call without counting the callee's pushes.
 
+### Two-phase recursion
+
+Suppose the group has one member, exactly one continuation, B = 1 and
+J = 0. Every saved frame comes from the same non-tail call site. Its
+continuation cannot call the group again, since that would count a second
+call on a path. Thus all recursive entries precede all pending returns.
+
+At each descent entry the state holds the current arguments and the
+pending environments, newest first. Tail calls preserve the stack.
+Non-tail calls prepend the free variables saved by the unique continuation.
+The base case stops with the stack and its answer. Each entry takes one
+repeat step, so N fuel positions suffice, including the final stop.
+
+There are at most N−1 frames. Each push adds one right-spine node, even
+when the saved tuple is empty and the resulting pair is compressed as a
+numeral. Use this very stack as iter fuel and retain it in the state.
+At each iteration the fuel and remaining stack agree. The body uses the
+top environment and current answer to compute the next answer and advances
+the stack to its tail. This preserves the invariant until both are empty.
+The [Bend ascent law](bend/LAWS.bend) proves this fold for arbitrary stacks,
+answers and continuation terms. The correspondence of saved environments
+and compiled continuations to source bindings remains a lowering premise.
+
+### General machine
+
 Each iteration enters a member, pops a saved continuation, or finishes
 with an empty stack. A saved frame contains the continuation tag and
 the free variables needed after binding the returned value. Calls enter
