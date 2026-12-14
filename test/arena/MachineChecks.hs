@@ -45,6 +45,9 @@ tests = do
   forM_ allPrims $ \p -> check (compile True (primTerm p)) args
   forM_ [Snd,suc,Pair Id Id,Pair Snd Id,cond Id one Snd] $ \t ->
     check (compile True t) (mixed:nums)
+  check (compile True (Iter suc)) [pairV fuel (N big)]
+  forM_ [Iter Id, Iter Zero, Iter (cond Fst Id (Pair Zero Snd))] $ \t ->
+    check (compile True t) [pairV (N big) (pairV (N 1) mixed)]
   check (compile True divmodT) [pairV (N (big*big+big-1)) (N big)]
   check (compile True (Repeat (go (Pair Id Id >>> Repeat (go (Pair one Id)))))) [pairV fuel fuel]
   -- Huge fuel continues once. Decrement allocates while the new state is live.

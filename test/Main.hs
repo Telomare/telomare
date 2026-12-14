@@ -103,6 +103,41 @@ main = do
       section s = putStrLn ("== " ++ s)
 
   section "unary repeat and derived control flow"
+  section "counted iteration and fixed points"
+  -- Independent interpreter. No pattern matching on the derived forms.
+  let plain t x = case t of
+        Id -> x
+        Zero -> zeroV
+        Fst -> fstV x
+        Snd -> sndV x
+        Pair a b -> pairV (plain a x) (plain b x)
+        Comp a b -> plain b (plain a x)
+        Iter f -> walk (fstV x) (sndV x)
+          where walk n s | isZero n = s
+                         | otherwise = walk (sndV n) (plain f s)
+      guarded = Iter (cond Fst Id (Pair Zero Snd))
+      early = Repeat (Pair Snd Snd)
+      controls = [Iter Zero, Iter Id, Iter suc, guarded, early, cond Fst Snd Id,
+                  Pair Id Id >>> early >>> suc, Repeat Zero, Repeat Id]
+      huge = N (2^(256 :: Int))
+  check "unary iter syntax" (parseTerm "t = iter(snd)" == Right (Iter Snd)) ""
+  check "legacy repeat" (parseTerm "t = repeat(id)" == Right (Repeat Id)) ""
+  forM_ controls $ \t -> do
+    let text = printTerm "t" t
+    check "seven-form serialization" (not ("repeat(" `isInfixOf` text)
+      && parseTerm text == Right (canon t)) text
+    forM_ [zeroV, N 3, listV [N 2,N 3]] $ \n ->
+      forM_ [zeroV, N 4, pairV (N 5) (N 3)] $ \s -> do
+        let x = pairV n s
+        check "literal iteration agrees with plan" (plain t x == eval t x) (show (t,x))
+  forM_ [(Iter Id, N 5, N 5), (Iter Zero, N 5, zeroV),
+         (guarded, pairV (N 1) (N 3), N 4),
+         (early, N 7, zeroV)] $ \(t,s,want) -> do
+    let x = pairV huge s
+        (out,cost) = measure Reference (simplify t) x
+    ok <- timeout 2000000 (evaluate (out == want && costTime cost < 5000))
+    check "fixed point skips unused fuel" (ok == Just True) (show t)
+
   let runLoop h n s = eval (Repeat h) (pairV n (natV s))
   check "empty fuel" (runLoop Zero zeroV 7 == natV 7) ""
   check "exhaustion" (runLoop (go suc) (natV 3) 5 == natV 8) ""
@@ -154,7 +189,7 @@ main = do
   section "random terms: intrinsics, simplifier, cost models, cost program (B.5b)"
   ratioT <- newIORef []
   ratioS <- newIORef []
-  let named = [suc, swap, bool, sumT, revT] ++ map primTerm allPrims
+  let named = controls ++ [suc, swap, bool, sumT, revT] ++ map primTerm allPrims
       prepare optimize t =
         let step = Snd >>> Snd >>> t
             extended = optimize (R.reportTerm R.WithAllocation step)

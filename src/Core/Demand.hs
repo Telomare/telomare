@@ -1,12 +1,12 @@
 module Core.Demand
-  ( Mask(..), slots, need, loopMask
+  ( Mask(..), slots, need, loopMask, codeMask
   , Plan(..), GroupPolicy(..), infer, inferWith
   ) where
 
 import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
-import Core.Library (Code(..), Prim(..), compile)
-import Core.Term (Term(..))
+import Core.Library (Code(..), Prim(..), compile, primTerm)
+import Core.Term (Term)
 
 -- A leaf retains a single cap. A fork additionally describes both fields.
 data Mask = Leaf | Fork Mask Mask deriving (Eq, Show)
@@ -23,24 +23,30 @@ merge (Fork a b) (Fork c d) = Fork (merge a c) (merge b d)
 -- Pull output demands back to the input. Even a leaf output needs the
 -- projections used to calculate the term's own peak and root cap.
 need :: Term -> Mask -> Mask
-need Id out = out
-need Zero _ = Leaf
-need Fst out = Fork out Leaf
-need Snd out = Fork Leaf out
-need (Comp f g) out = need f (need g out)
-need (Pair f g) out = merge (need f l) (need g r)
+need = pullCode . compile False
+
+pullCode :: Code -> Mask -> Mask
+pullCode KZero _ = Leaf
+pullCode KFst out = Fork out Leaf
+pullCode KSnd out = Fork Leaf out
+pullCode (KSeq cs) out = foldr pullCode out cs
+pullCode (KPrim p) out = need (primTerm p) out
+pullCode (KPair f g) out = merge (pullCode f l) (pullCode g r)
   where (l,r) = case out of
           Leaf -> (Leaf, Leaf)
           Fork a b -> (a,b)
 -- Include zero and one trip for nested loops. This covers derived conditionals
 -- exactly for control flow. Longer loops use their own back-edge masks.
-need (Repeat h) out = Fork Leaf (merge out (need h (Fork Leaf out)))
+pullCode (KRepeat h) out = Fork Leaf (merge out (pullCode h (Fork Leaf out)))
 
 loopMask :: Term -> Mask
-loopMask h = Fork Leaf (grow direct)
+loopMask = codeMask . compile False
+
+codeMask :: Code -> Mask
+codeMask h = Fork Leaf (grow direct)
   where
     -- The body returns (flag, next state). The loop input is (fuel, state).
-    pull m = need h (Fork Leaf m)
+    pull m = pullCode h (Fork Leaf m)
     direct = pull Leaf
     -- Precision budget: allow twice the direct number of field splits.
     -- Each accepted change adds a split. Pure traversal cannot diverge here.

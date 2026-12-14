@@ -469,10 +469,17 @@ step (_, (s, i)) =
 | `Surface.Lower` | 11 | recursion to `repeat`: fuel, explicit stacks, threaded size bounds |
 | `Surface.Interp` | | direct interpreter of the intermediate form, for testing |
 
-The core loop `repeat(h)` passes only the state to `h`. Fuel exhaustion
-returns the current state. A zero flag stops immediately with the updated
-state. The reader expands legacy `iter(z, h)` into core terms (spec 3.6).
-Rebuild cost artifacts together with programs, since the expansion changes costs.
+The seven core forms are `id`, `zero`, `fst`, `snd`, pairing, composition
+and `iter(f)`. On `(fuel, state)`, the iterator applies `f` to the state
+once per right-spine node of fuel. For example, `iter(<zero,id>)`
+maps `(3,5)` to `8`. The body needs no continuation flag.
+
+Branches and early exit are [derived forms](src/Core/Term.hs). The compiler
+recognizes their canonical expansions and uses the same short-circuit
+instructions for evaluation and prediction (spec §6.0). A stopped state
+is a fixed point, so further iterations can be skipped. New files use unary
+`iter`. The reader still accepts `repeat(h)` and `iter(z,h)`. Rebuild
+cost artifacts together with programs.
 
 Recursion. Each group of mutually recursive functions becomes one `repeat`
 running a small machine, one transition per iteration. If every recursive

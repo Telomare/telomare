@@ -1,6 +1,7 @@
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
 -- | The core term grammar (spec item 3) and the derived forms of Appendix A.1.
 module Core.Term
-  ( Term (..)
+  ( Term (.., Repeat, IfZero)
   , (>>>), comps, canon, chain, termSize
   , one, suc, swap, cond, iter, go, stop, bool
   , natT
@@ -16,7 +17,7 @@ data Term
   | Pair Term Term      -- ^ @\<f, g\>@
   | Fst
   | Snd
-  | Repeat Term         -- ^ @repeat(h)@
+  | Iter Term           -- ^ @iter(f)@: once per right-spine node
   deriving (Eq, Ord, Show)
 
 infixr 1 >>>
@@ -34,11 +35,16 @@ canon :: Term -> Term
 canon t = case t of
   Comp a b -> canon a >>> canon b
   Pair a b -> Pair (canon a) (canon b)
-  Repeat h -> Repeat (canon h)
+  Iter h -> Iter (canon h)
   _        -> t
 
--- | The chain of a canonical composition.
+-- | Keep derived control forms together even in a reassociated chain.
+-- Match three factors at a time before simplification can erase the encoding.
 chain :: Term -> [Term]
+chain (Comp a (Comp b (Comp c r)))
+  | control t = t : chain r
+  where t = Comp a (Comp b c)
+chain t | control t = [t]
 chain (Comp a b) = a : chain b
 chain Id         = []
 chain t          = [t]
@@ -50,7 +56,7 @@ termSize :: Term -> Integer
 termSize t = case t of
   Comp a b -> 1 + termSize a + termSize b
   Pair a b -> 1 + termSize a + termSize b
-  Repeat h -> 1 + termSize h
+  Iter h -> 1 + termSize h
   _        -> 1
 
 one, suc, swap, bool :: Term
@@ -59,12 +65,38 @@ suc  = Pair Zero Id
 swap = Pair Snd Fst
 bool = cond Id Zero one
 
--- | @cond(p, f, g)@: f if @p x = 0@, else g.
+control :: Term -> Bool
+control (Repeat _) = True
+control (IfZero _ _ _) = True
+control _ = False
+
+-- A leading projection may be the entire composition after canonicalization.
+afterSnd :: Term -> Maybe Term
+afterSnd Snd = Just Id
+afterSnd (Comp Snd t) = Just t
+afterSnd _ = Nothing
+
+-- These patterns construct and recognize ordinary seven-form trees.
+-- Iter Zero preserves its seed only on empty fuel, so the first counter
+-- below is one iff the test is zero. Exactly one arm runs.
+pattern IfZero :: Term -> Term -> Term -> Term
+pattern IfZero p f g <-
+  Comp (Pair (Comp (Pair p (Pair Zero Zero)) (Iter Zero)) (Pair (Pair Zero Zero) Id))
+       (Comp (Iter (Pair Zero (afterSnd -> Just f))) (Iter g))
+  where IfZero p f g =
+          Pair (Pair p one >>> Iter Zero) (Pair one Id)
+          >>> Iter (stop (Snd >>> f)) >>> Iter g
+
 cond :: Term -> Term -> Term -> Term
--- The first loop leaves (1,x) or stops with (0,g x). Only the former runs f.
-cond p f g = Pair p (Pair one Id)
-          >>> Repeat (stop (Pair Zero (Snd >>> g)))
-          >>> Repeat (stop f)
+cond = IfZero
+
+-- A stopped tagged state is a fixed point. Project out the final payload.
+pattern Repeat :: Term -> Term
+pattern Repeat h <-
+  Comp (Pair Fst (Pair (Pair Zero Zero) Snd))
+       (Comp (Iter (IfZero Fst Id (afterSnd -> Just h))) Snd)
+  where Repeat h = Pair Fst (Pair one Snd)
+                   >>> Iter (cond Fst Id (Snd >>> h)) >>> Snd
 
 -- | Legacy iter as a derived term. Exhaustion leaves (0,s), early exit
 -- leaves (1,s'). Keep the unconsumed spine in the state for h.

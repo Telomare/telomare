@@ -228,21 +228,18 @@ intrinsic p = lam $ \x -> do
           dropped k (sucE (bitCount q)) productWork)
 
 translate :: GroupPolicy -> Mode -> Term -> Term
-translate policy mode = if mode == Intrinsics then tr . canon else tr
+translate policy mode = tr . compile (mode == Intrinsics)
   where
-    -- Same canonical chain and longest prefix selection as Core.Library.compile.
-    tr t | mode == Intrinsics, ts <- chain t, Just (p,n) <- matchPrim ts =
-      case drop n ts of
-        [] -> intrinsic p
-        rest -> sequenceD (intrinsic p) (tr (comps rest))
-    tr Id = lam $ \x -> pure (report x Z (fcap x) Z)
-    tr Zero = lam $ \x -> pure (report empty oneE (fcap x) Z)
-    tr Fst = lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z)
-    tr Snd = lam $ \x -> do
+    -- Predict exactly the plan used by evaluation, including loop fusion.
+    tr (KPrim p) = intrinsic p
+    tr (KSeq (c:cs)) = foldr1 sequenceD (map tr (c:cs))
+    tr (KSeq []) = lam $ \x -> pure (report x Z (fcap x) Z)
+    tr KZero = lam $ \x -> pure (report empty oneE (fcap x) Z)
+    tr KFst = lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z)
+    tr KSnd = lam $ \x -> do
       r <- share (Ap (splitD mode) x)
       pure (report (Fs r) (hi oneE (Sn r)) (hi (fcap x) (fcap (Fs r))) (Sn r))
-    tr (Comp f g) = sequenceD (tr f) (tr g)
-    tr (Pair f g) = lam $ \x -> do
+    tr (KPair f g) = lam $ \x -> do
       a <- share (Ap (tr f) x)
       b <- share (Ap (tr g) x)
       tot <- share (plus (alloc a) (alloc b))
@@ -252,9 +249,9 @@ translate policy mode = if mode == Intrinsics then tr . canon else tr
       q <- share (lo available (plus (fcap (Fs a)) (peak b)))
       pure (report (Fs z) (plus (plus (time a) (time b)) (Sn z))
                    (hi (hi p q) (fcap (Fs z))) (plus tot (Sn z)))
-    tr (Repeat h) = lam $ \x -> do
-      let plan = D.inferWith policy (compile (mode == Intrinsics) h)
-          mask = D.loopMask h
+    tr (KRepeat h) = lam $ \x -> do
+      let plan = D.inferWith policy h
+          mask = D.codeMask h
           limit = case plan of
             Nothing -> Z
             Just p -> Ap (groupCap mode p) (Fs (Ap (splitD mode) x))

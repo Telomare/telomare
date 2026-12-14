@@ -4,7 +4,7 @@
 -- > name = term          (abbreviations, 3.5; defined before use)
 -- > step = term          (the last definition is the term the file denotes)
 -- >
--- > term ::= id | zero | fst | snd | <t, t> | repeat(t) | t ; t | (t) | name
+-- > term ::= id | zero | fst | snd | <t, t> | iter(t) | t ; t | (t) | name
 --
 -- The printer names repeated subterms so that files stay proportional to
 -- the term's size as a DAG.
@@ -21,7 +21,7 @@ import qualified Data.Map.Strict as M
 import Core.Library
 import Core.Term
 
-data Node = NId | NZero | NFst | NSnd | NComp !Int !Int | NPair !Int !Int | NRepeat !Int
+data Node = NId | NZero | NFst | NSnd | NComp !Int !Int | NPair !Int !Int | NIter !Int
   deriving (Eq, Ord)
 
 data Dag = Dag { dIds :: !(M.Map Node Int), dNodes :: !(IM.IntMap Node), dUses :: !(IM.IntMap Int) }
@@ -34,7 +34,7 @@ intern t = case t of
   Snd -> node NSnd
   Comp a b -> two NComp a b
   Pair a b -> two NPair a b
-  Repeat h -> intern h >>= node . NRepeat
+  Iter h -> intern h >>= node . NIter
   where
     two c a b = do
       i <- intern a
@@ -77,7 +77,7 @@ printTerm name t0 = unlines (defs ++ [name ++ " = " ++ body root])
       where w n = case n of
               NComp a b -> 1 + weight IM.! a + weight IM.! b
               NPair a b -> 1 + weight IM.! a + weight IM.! b
-              NRepeat h -> 1 + weight IM.! h
+              NIter h -> 1 + weight IM.! h
               _ -> 1 :: Int
     primNames = IM.fromList [ (i, n) | (i, n) <- primIds, uses i > 0, i /= root ]
     names = IM.union primNames $ IM.fromList
@@ -97,7 +97,7 @@ printTerm name t0 = unlines (defs ++ [name ++ " = " ++ body root])
     atom n = case n of
       NId -> "id"; NZero -> "zero"; NFst -> "fst"; NSnd -> "snd"
       NPair a b -> "<" ++ ref a ++ ", " ++ ref b ++ ">"
-      NRepeat h -> "repeat(" ++ ref h ++ ")"
+      NIter h -> "iter(" ++ ref h ++ ")"
       NComp _ _ -> error "atom"
 
 -- Parsing -------------------------------------------------------------------
@@ -157,10 +157,15 @@ parseTerm src = do
         TId "repeat" : TSym '(' : r -> do
           put r; h <- term env; expect ')'
           pure (Repeat h)
-        -- Accept old files as an abbreviation, never emit iter.
+        -- Two arguments denote the legacy iterator.
         TId "iter" : TSym '(' : r -> do
-          put r; a <- term env; expect ','; b <- term env; expect ')'
-          pure (iter a b)
+          put r; a <- term env
+          rest <- get
+          case rest of
+            TSym ',' : more -> do
+              put more; b <- term env; expect ')'
+              pure (iter a b)
+            _ -> expect ')' >> pure (Iter a)
         TId w : r -> do
           put r
           case w of

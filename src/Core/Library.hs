@@ -64,13 +64,25 @@ compile intr = goT . canon
     goChain ts@(t : rest)
       | intr, Just (p, n) <- matchPrim ts
       = KPrim p : goChain (drop n ts)
+      | IfZero p f g <- t = branch p f g ++ goChain rest
       | otherwise = one' t : goChain rest
+    -- Keep the branch sequence flat for arena Choose recognition.
+    branch p f g =
+      [goT (Pair p (Pair one Id)), KRepeat (goT (stop (Pair Zero (Snd >>> g)))),
+       KRepeat (goT (stop f))]
     one' t = case t of
       Zero     -> KZero
       Fst      -> KFst
       Snd      -> KSnd
       Pair a b -> KPair (goT a) (goT b)
       Repeat h -> KRepeat (goT h)
+      Iter Id -> KSnd
+      Iter Zero -> KRepeat (goT (stop Zero))
+      Iter (IfZero Fst Id f) ->
+        -- Inactive states are fixed points. Test the updated state before
+        -- decrementing fuel, retaining the entire state on exit.
+        goT (cond (Snd >>> Fst) Snd (Repeat (f >>> Pair Fst Id)))
+      Iter f -> KRepeat (goT (go f))
       Id       -> KSeq []
       Comp _ _ -> goT t
 

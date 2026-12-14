@@ -371,12 +371,24 @@ calls embed finite defining terms. This also gives termination.
 
 ## 8. Implementation correspondence and evidence
 
-* [Library](../src/Core/Library.hs) and [CostProgram](../src/Core/CostProgram.hs)
-  must agree on the selected instructions. Both use canonical composition
-  order and the same primitive prefix matching for Digits. A match consumes
-  its prefix, otherwise translation proceeds through the unmatched atom.
-  Reference expands the library. Changing selection requires checking
-  this agreement again.
+* [Library](../src/Core/Library.hs) selects instructions once per
+  compilation. [CostProgram](../src/Core/CostProgram.hs) translates that
+  same Code representation. Digits enables primitive prefix matching,
+  and Reference expands library definitions. The loop rules above apply
+  to KRepeat instructions after selection.
+* To see why selection preserves values, induct on the right-spine
+  length. Repeating a body that always returns (one, f s) implements
+  counted iteration. Identity fixes every state and zero fixes its own
+  output. For the guarded rule in §6.0, states with first field zero
+  remain unchanged for every remaining count. From any other state
+  the next state is f s, and the machine tests its first field before
+  continuing. This proves the rule including zero fuel and atom states.
+  In the tagged repeat expansion the initial flag is one. Each active
+  step computes h on the payload and the last projection keeps only
+  the payload. The machine can therefore discard the tag on every
+  back edge after testing it. For cond, the two expansions in §§3.6
+  and 6.0 both execute exactly the arm selected by the test on the
+  original input. Costs refer to the selected machine instructions.
 * [Build](../src/Core/Build.hs) implements bindings by environment
   projections. Extending with (a,x) puts the new value on the left and
   the old environment on the right. Loops carry state with the environment.

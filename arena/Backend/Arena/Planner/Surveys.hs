@@ -5,7 +5,7 @@ module Backend.Arena.Planner.Surveys
 
 import Backend.Arena.Planner.PlanBuild
 import Core.Library
-import Core.Term (Term(Pair,Repeat),chain,comps)
+import Core.Term (Term(Pair,Repeat,IfZero,Iter),chain,comps)
 import Data.List (stripPrefix)
 import Numeric.Natural
 
@@ -70,6 +70,8 @@ withWidth = rewrite
     walk xs | Just rest <- stripPrefix patternTerms xs = replacement : walk rest
     walk (Pair a b:xs) = Pair (rewrite a) (rewrite b) : walk xs
     walk (Repeat a:xs) = Repeat (rewrite a) : walk xs
+    walk (IfZero p f g:xs) = IfZero (rewrite p) (rewrite f) (rewrite g) : walk xs
+    walk (Iter f:xs) = Iter (rewrite f) : walk xs
     walk (t:xs) = t : walk xs
 
 -- Input (exact nodes, spine length, value). Output (prefix, storage).

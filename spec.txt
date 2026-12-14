@@ -1,5 +1,5 @@
 LANGUAGE SPEC (working draft)
-Last updated: 2026-12-12
+Last updated: 2026-12-14
 
 Status: the reference space rules are settled. Prediction must terminate
 and return sound bounds (14.2-14.3). See the end for deferred guarantees,
@@ -50,38 +50,44 @@ by the compiler in src/Core/CostProgram.hs.
             | <t, t>                x -> (t1 x, t2 x)
             | fst                   (a, b) -> a ;  0 -> 0
             | snd                   (a, b) -> b ;  0 -> 0
-            | repeat(t)
+            | iter(t)
 
-3.3 repeat(h) x, where n = fst x and s = snd x:
+3.3 iter(f) x, where n = fst x and s = snd x:
 
         n = 0       ->  s
-        n = (a, b)  ->  let r = h s, c = fst r, s' = snd r
-                        if c = 0 then s'
-                        else repeat(h) (b, s')
+        n = (a, b)  ->  iter(f) (b, f s)
 
-    Only repeat branches on data. Its body receives the state alone. Fuel
-    with the same right-spine length gives the same result for fixed h and s,
-    though its representation may affect cost. A zero body result stops
-    with state zero by the projection rules.
+    The body receives only the state. The result is f applied to s once
+    per node of the right spine of n. There is no special return format.
+    The implementation may skip applications at a known fixed point (§6).
 
 3.4 Totality. Every term terminates on every value by induction on the term
-    and, for repeat, by induction on the right spine of n.
+    and, for iter, by induction on the right spine of n.
 
 3.5 Names are abbreviations for terms. They are not part of the core.
+    Files use unary iter. Readers also expand repeat(h) and the older
+    two-argument iter(z, h) according to §3.6.
 
-3.6 Derived forms (not normative):
+3.6 Derived forms:
 
         one           = <zero, zero>
         succ          = <zero, id>
         go(f)         = <one, f>
         stop(f)       = <zero, f>
-        cond(p, f, g) = <p, <one, id>>
-                      ; repeat(stop(<zero, snd ; g>))
-                      ; repeat(stop(f))
+        isZero(p)     = <p, one> ; iter(zero)
+        cond(p, f, g) = <isZero(p), <one, id>>
+                      ; iter(stop(snd ; f)) ; iter(g)
+        repeat(h)     = <fst, <one, snd>>
+                      ; iter(cond(fst, id, snd ; h)) ; snd
 
-    The first loop leaves (1, x) when p x is zero and (0, g x) otherwise.
-    The second loop therefore runs f only in the first case. Each loop
-    executes its body at most once.
+    isZero returns one exactly when p returns zero. Then the first arm
+    runs once, leaving (0, f x). Otherwise the last iterator gets (1, x)
+    and runs g once. Each arm receives the original x.
+
+    repeat starts with (1, s). A nonzero first field permits h to replace
+    the tagged state. A zero first field makes the state a fixed point.
+    The last projection returns the payload even on exhaustion. An atom
+    returned by h stops with zero, by the projection rules.
 
     For input (xs, acc), carry the remaining list explicitly in the state:
 
@@ -110,7 +116,7 @@ by the compiler in src/Core/CostProgram.hs.
     d. <fst, snd> is not id on 0. The laws for projecting out of a pair hold;
        the law for rebuilding a pair from its projections does not.
 
-(Item 4, rec, is folded into item 3: repeat replaces it.)
+(Item 4, rec, is folded into item 3: iter replaces it.)
 
 
 5. OBLIGATIONS
@@ -125,6 +131,31 @@ by the compiler in src/Core/CostProgram.hs.
 
 
 6. COST SEMANTICS (THE REFERENCE COST MODEL)
+
+6.0 Reference lowering. Measure the plan produced after reassociation
+    and identity elimination. Recognize complete §3.6 repeat and cond
+    expansions within a composition before descending into their parts.
+
+    The machine instruction repeat(h) consumes (n,s). Empty fuel returns s.
+    Otherwise compute r = h s. If fst r is zero, return snd r immediately.
+    Else continue on (snd n, snd r). The repeat abbreviation lowers to
+    this instruction. The conditional lowers to the following instructions:
+
+        <p, <one, id>> ; repeat(stop(<zero, snd ; g>)) ; repeat(stop(f))
+
+    For remaining iterators use these rules in order, with repeat on the
+    right denoting the machine instruction and cond lowered as above:
+
+        iter(id)                -> snd
+        iter(zero)              -> repeat(stop(zero))
+        iter(cond(fst, id, f))  -> cond(snd ; fst, snd, repeat(f ; <fst, id>))
+        iter(f)                 -> repeat(go(f))
+
+    Identity fixes every state. Zero fixes zero. The guarded rule returns an
+    initially inactive state unchanged and stops with the whole new state
+    when its first field becomes zero. Both preserve the counted result.
+    In the rest of §6 and Appendix B, repeat denotes the machine operation.
+    Prediction uses the same lowered plan as execution.
 
 6.1 Reference machine. The state is a heap of cells, a current value, and a
     stack of frames. The heap holds two kinds of cell:
@@ -683,8 +714,9 @@ A.1 Helpers.
         one           = <zero, zero>
         succ          = <zero, id>
         swap          = <snd, fst>
-        cond(p, f, g) = <p, <one, id>> ; repeat(stop(<zero, snd ; g>))
-                      ; repeat(stop(f))                  -- f if p x = 0, else g
+        isZero(p)     = <p, one> ; iter(zero)
+        cond(p, f, g) = <isZero(p), <one, id>> ; iter(stop(snd ; f)) ; iter(g)
+        repeat(h)     = <fst, <one, snd>> ; iter(cond(fst, id, snd ; h)) ; snd
         go(f)         = <one, f>                             -- continue with state f
         stop(f)       = <zero, f>                            -- stop with result f
         bool          = cond(id, zero, one)                  -- 0 -> 0, else 1

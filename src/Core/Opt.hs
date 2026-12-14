@@ -24,6 +24,8 @@ pass t = comps (goChain (subs (chain (canon t))))
     sub u = case u of
       Pair a b -> Pair (pass a) (pass b)
       Repeat h -> Repeat (pass h)
+      IfZero p f g -> cond (pass p) (pass f) (pass g)
+      Iter f -> Iter (pass f)
       _        -> u
 
 goChain :: [Term] -> [Term]
