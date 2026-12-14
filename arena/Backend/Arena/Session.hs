@@ -1,8 +1,9 @@
 -- Single-owner sessions. Callbacks must not re-enter the same session.
-module Backend.Arena.Session (Session,Step(..),Policy(..),open,openWith,initialize,advance
+module Backend.Arena.Session (Session,Step(..),Policy(..),open,openWith,initialize,initializeWith,advance
                              ,advanceGuarded,Attempt(..)) where
 
 import Backend.Arena.Machine
+import qualified Backend.Arena.ScalarMap as Map
 import Backend.Arena.Boundary
 import Control.Concurrent.MVar
 import Control.Exception (mask,onException)
@@ -13,7 +14,7 @@ import Control.Monad.Trans.Except
 import Data.Array.IO
 
 data Policy = Full | Prefix | Deferred | Indexed deriving (Eq,Show,Enum,Bounded)
-data Session = Session !Policy !Limits !Int !Flat !Heap !Parser !(MVar (V,V))
+data Session = Session !Policy !Limits !Int !Flat !(Maybe Map.Plan) !Heap !Parser !(MVar (V,V))
 data Step = Step { report :: !Report, retainedCells :: !Int,
                    inputPairs :: !Int, statePairs :: !Int } deriving Show
 
@@ -25,7 +26,11 @@ openWith policy mode limits steps flat = initialize policy mode limits steps fla
 
 initialize :: Policy -> Mode -> Limits -> Int -> Flat -> Maybe (IO (Maybe Char))
            -> IO (Either Failure Session)
-initialize policy mode limits steps flat seed = runExceptT $ do
+initialize = initializeWith Nothing
+
+initializeWith :: Maybe Map.Plan -> Policy -> Mode -> Limits -> Int -> Flat -> Maybe (IO (Maybe Char))
+               -> IO (Either Failure Session)
+initializeWith specialization policy mode limits steps flat seed = runExceptT $ do
   let d = parseSlots limits
   when (steps < 0 || inputBytes limits < 0 || outputBytes limits < 0 || d < 0 || d > maxBound `div` 8)
     (throwE InvalidCapacity)
@@ -45,7 +50,7 @@ initialize policy mode limits steps flat seed = runExceptT $ do
       st (pinState a (v,size))
       _ <- st (reclaim a [])
       pure (v,size)
-  Session policy limits steps flat a parser <$> lift (newMVar roots)
+  Session policy limits steps flat specialization a parser <$> lift (newMVar roots)
 
 -- The cache contains encoded numerals. A shared child contributes its
 -- cached count once per incoming edge. The explicit DFS visits it once.
@@ -109,7 +114,7 @@ data Attempt r a = StagingFailed Failure | Rejected r | Admitted a (Either Failu
 
 advanceGuarded :: (Heap -> V -> IO (Either r a)) -> Session
                -> IO (Maybe Char) -> (Char -> IO ()) -> IO () -> IO (Attempt r a)
-advanceGuarded gate (Session policy limits steps flat a parser lock) source sink finish = mask $ \restore ->
+advanceGuarded gate (Session policy limits steps flat specialization a parser lock) source sink finish = mask $ \restore ->
   modifyMVarMasked lock $ \old@(s,sz) -> do
     let defer = policy == Deferred || policy == Indexed
         settle roots = do
@@ -136,9 +141,16 @@ advanceGuarded gate (Session policy limits steps flat a parser lock) source sink
           sizes <- vm (hostPair a sz count)
           values <- vm (hostPair a s input)
           boundary <- vm (hostPair a sizes values)
-          pure (boundary,bytes,peak,ni)
-        execute boundary = runExceptT $ do
-          (result,_,depth) <- vm (dispatchWithin (Just steps) flat a boundary)
+          pure (boundary,input,bytes,peak,ni)
+        execute boundary input = runExceptT $ do
+          hit <- case specialization of
+            Nothing -> pure Nothing
+            Just plan -> vm (Map.execute plan steps a s input)
+          (result,depth) <- case hit of
+            Just v -> pure (v,0)
+            Nothing -> do
+              (v,_,d) <- vm (dispatchWithin (Just steps) flat a boundary)
+              pure (v,d)
           (candidate,output) <- staging [result] (vm (hostSplit a result))
           (nextSize,ns) <- staging [candidate,output] (countNodes a old candidate)
           if defer
@@ -151,12 +163,12 @@ advanceGuarded gate (Session policy limits steps flat a parser lock) source sink
           staged <- stage
           case staged of
             Left err -> pure (Left (StagingFailed err))
-            Right (boundary,bytes,peak,ni) -> do
+            Right (boundary,input,bytes,peak,ni) -> do
               decision <- restore (gate a boundary)
               case decision of
                 Left reason -> pure (Left (Rejected reason))
                 Right evidence -> do
-                  result <- execute boundary
+                  result <- execute boundary input
                   pure $ case result of
                     Left err -> Left (Admitted evidence (Left err))
                     Right (next,depth,total,seen,ns) ->

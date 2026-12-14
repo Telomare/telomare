@@ -122,6 +122,9 @@ main = withScratch $ \dir -> do
       ordered = concat (replicate 12 "14\n1\n2\n0\n")
   reject ["--jobs","0"] "--jobs"
   streaming (host ++ jobs)
+  check (["run","test/cases/ok_map_square.nl"] ++ jobs)
+    (concat (replicate 16 "[1,2,3]\n2\n")) ExitSuccess
+    (concat (replicate 16 "[4, 7, 12]\n[3, 3]\n")) []
   check (run ++ jobs ++ ["--state","5"]) "1\n2\n3" ExitSuccess "6\n8\n11\n" []
   check (["run","test/cases/ok_fib.nl"] ++ jobs) ordered ExitSuccess
     (concat (replicate 12 "377\n1\n1\n0\n")) ["warning:"]
@@ -191,6 +194,8 @@ main = withScratch $ \dir -> do
       series = "1\r\n \t\r\n20\n2"
   streaming checkedHost
   streaming (checkedHost ++ ["--jobs","3"])
+  check (["run","test/cases/ok_map_add.nl"] ++ ample ++ ["--show-demand"])
+    "[1,2]\n" ExitSuccess "[8, 9]\n" ["arena line 1 " ++ model,"instructions=79 "]
   forM_ [counter,saved] $ \file -> do
     check (["run"] ++ ample ++ [file,"--state","5"]) "1\r\n2\n3" ExitSuccess "6\n8\n11\n" []
     check (["run",file] ++ caps "11" "370" "5461357" ++ ["--state","5","--show-demand"])

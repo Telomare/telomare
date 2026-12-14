@@ -30,6 +30,7 @@ import qualified ReuseChecks
 import qualified DecimalChecks
 import qualified BoundaryChecks
 import qualified SessionChecks
+import qualified ScalarMapChecks
 import qualified GateChecks
 import qualified PlannerChecks
 import qualified ReclaimChecks
@@ -207,6 +208,7 @@ main = do
     term <- cStep <$> (compileFile path >>= either fail pure)
     unless (A.preservesState (A.prepare term) == expected) (fail ("state proof " ++ path))
   checkStepCounters
+  ScalarMapChecks.checks
   publicChecks
   ConformanceChecks.checks
   files <- sort . filter (\s -> take 1 s >= "a" && ".nl" `isSuffixOf` s) <$> listDirectory "test/cases"

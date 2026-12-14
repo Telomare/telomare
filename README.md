@@ -120,6 +120,31 @@ can perform multi-word arithmetic. These limits give no elapsed-time or
 process-memory guarantee. The interpreter retains its own `--cost`,
 `--measure`, `--budget`, `--model` and `--schema` options.
 
+### Scalar map specialization
+
+The unchecked arena recognizes whole steps that preserve state and return
+a map over the input. For example,
+
+~~~haskell
+step (_, (s, xs)) = (s, map (\x -> x * x + 3) xs)
+~~~
+
+The [matcher](arena/Backend/Arena/ScalarMap.hs) recognizes the two loops
+for `x + k`, `x < k` and `x * x + k` when the constant is built from
+zero and successive pairs. This works automatically for surface and
+saved core programs, including with `--jobs`. No native SIMD support
+is needed.
+
+For immediate naturals the arena computes each result once and builds
+the output in order using its existing traversal stack. A tagged element,
+wide tail, possible arithmetic overflow or insufficient headroom for the
+original tape selects ordinary execution. Checked sessions and forecasts
+continue to use the original tape. A specialized step reports actual
+arena allocations and zero active loop fuel slots.
+
+The [scalar map study](experiments/ScalarMapStudy.md) documents the
+resource checks and compares session times and pair counts.
+
 ### Multicore record processing
 
 Use `--jobs N` to request up to N arena workers, capped at the number

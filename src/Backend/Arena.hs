@@ -14,6 +14,7 @@ import Backend.Arena.Cost (Forecast(..), forecast, forecastModel)
 import qualified Backend.Arena.Graph as G
 import Backend.Arena.Machine (Failure(..), Stats(..))
 import qualified Backend.Arena.Machine as M
+import qualified Backend.Arena.ScalarMap as Map
 import Backend.Arena.Session (Session, Step(..), advance)
 import qualified Backend.Arena.Session as S
 import Core.Library (compile)
@@ -23,7 +24,7 @@ import qualified Data.IntSet as IS
 import Numeric.Natural (Natural)
 
 -- | Immutable code and root maps. A program can serve multiple sessions.
-data Program = Program !M.Flat !Bool | Invalid !Failure
+data Program = Program !M.Flat !Bool !(Maybe Map.Plan) | Invalid !Failure
 
 -- | Select intrinsics, lower branches and prepare a flat instruction tape.
 prepare :: Term -> Program
@@ -36,7 +37,8 @@ prepareForecast :: Term -> Either Failure (Program, Val -> Val -> Forecast)
 prepareForecast term = do
   let graph = G.lower G.Branch (compile True term)
   (plan,scheduled) <- M.prepareScheduled graph
-  pure (Program (M.flatten plan) (unchanged graph), forecast scheduled)
+  let tape = M.flatten plan
+  pure (Program tape (unchanged graph) (Map.recognize graph tape), forecast scheduled)
 
 -- | Conservative value-cell peak during dispatch, allowing no reclamation.
 dispatchCells :: Forecast -> Natural
@@ -74,15 +76,15 @@ openSeeded l program source = initialize l program (Just source)
 
 initialize :: Limits -> Program -> Maybe (IO (Maybe Char)) -> IO (Either Failure Session)
 initialize _ (Invalid err) _ = pure (Left err)
-initialize l (Program program _) seed =
-  S.initialize S.Deferred M.OnFull boundary (instructions l) program seed
+initialize l (Program program _ specialization) seed =
+  S.initializeWith specialization S.Deferred M.OnFull boundary (instructions l) program seed
   where
     boundary = B.Limits (cells l) (bankWords l) (inputBytes l) (parseSlots l) (outputBytes l)
 
 -- | True proves that every step returns its original state. False also
 -- covers programs for which the proof is inconclusive.
 preservesState :: Program -> Bool
-preservesState (Program _ same) = same
+preservesState (Program _ same _) = same
 preservesState (Invalid _) = False
 
 -- Before last-use slot reuse, SSA ref 0 is ((|s|,|i|),(s,i)).
