@@ -1,7 +1,7 @@
 -- One UTF-8 value in, one canonical ASCII value out. The callbacks do
 -- not have to retain either the input or the serialized result.
-module Backend.Arena.Boundary (Limits(..),Report(..),stream,Heap,Host,parse,vm,st,writeValue,
-                               Parser,newParser,parseWith) where
+module Backend.Arena.Boundary (Limits(..), Report(..), Heap, Host, vm, st, writeValue,
+                               Parser, newParser, parseWith) where
 
 import Backend.Arena.Machine
 import Control.Monad (when,unless)
@@ -38,9 +38,6 @@ newParser :: Limits -> Host Parser
 newParser limits = do
   let bounds = (0,parseSlots limits-1)
   lift (Parser limits <$> newArray bounds 0 <*> newArray bounds 0)
-
-parse :: Heap -> Limits -> IO (Maybe Char) -> Host (V,Int,Int)
-parse a limits source = newParser limits >>= \p -> parseWith p a source
 
 -- Stack entries are open delimiters or completed values. On close, fold
 -- the values right-to-left directly into the arena. No tree of tokens.
@@ -244,19 +241,6 @@ render a buf sink = start 0
         out ' '
         if ordinary b then descend d list b
           else number b >> out ')' >> resume (d-1)
-
-stream :: Mode -> Limits -> Flat -> IO (Maybe Char) -> (Char -> IO ()) -> IO (Either Failure Report)
-stream mode limits flat source sink = runExceptT $ do
-  let n = cells limits
-      w = bankWords limits
-      d = parseSlots limits
-  when (inputBytes limits < 0 || outputBytes limits < 0 || d < 0 || d > maxBound `div` 8)
-    (throwE InvalidCapacity)
-  a <- vm (startBoundary mode n w flat)
-  (x,bytes,high) <- parse a limits source
-  (v,stats,depth) <- vm (dispatchBoundary flat a x)
-  (total,seen) <- writeValue a limits v sink
-  pure (Report bytes high total seen stats depth)
 
 writeValue :: Heap -> Limits -> V -> (Char -> IO ()) -> Host (Int,Int)
 writeValue _ limits v sink | v < bit 63 = do

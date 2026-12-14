@@ -13,6 +13,7 @@ import System.Exit (exitFailure)
 import Core.Cost
 import Literal (plain)
 import Core.CostProgram
+import qualified Core.Demand as D
 import Core.Eval
 import qualified Core.Growth as G
 import Core.Library
@@ -131,7 +132,8 @@ main = do
                   Pair Id Id >>> early >>> suc, Repeat Zero, Repeat Id]
       huge = N (2^(256 :: Int))
   check "unary iter syntax" (parseTerm "t = iter(snd)" == Right (Iter Snd)) ""
-  check "legacy repeat" (parseTerm "t = repeat(id)" == Right (Repeat Id)) ""
+  check "legacy repeat rejected" (either (const True) (const False) (parseTerm "t = repeat(id)")) ""
+  check "legacy 2-arg iter rejected" (either (const True) (const False) (parseTerm "t = iter(id, snd)")) ""
   forM_ controls $ \t -> do
     let text = printTerm "t" t
     check "seven-form serialization" (not ("repeat(" `isInfixOf` text)
@@ -154,13 +156,9 @@ main = do
   check "early exit" (runLoop (stop suc) (natV 3) 5 == natV 6) ""
   check "opaque fuel" (runLoop (go suc) (listV [natV 9, natV 6]) 3 == natV 5) ""
   check "zero body result" (runLoop Zero (natV 2) 5 == zeroV) ""
-  check "legacy syntax" (parseTerm "t = iter(id, snd)" == Right (canon (iter Id Snd))) ""
   forM_ [zeroV, natV 1, natV 3, listV [natV 2, natV 4]] $ \n -> do
     let x = pairV n (natV 5)
-        expected = if isZero n then natV 6 else n
-    check "legacy early exit or base" (eval (iter suc (stop Fst)) x == expected) (show x)
-    check "legacy exhaustion" (eval (iter suc (go (Snd >>> suc))) x == natV (6 + spineLen n)) (show x)
-    let expensive = Pair (natT 100) Id >>> Repeat (go suc)
+        expensive = Pair (natT 100) Id >>> Repeat (go suc)
         branch = if isZero n then cond Fst Id expensive else cond Fst expensive Id
         (y, cost) = measure Reference branch x
     check "only selected branch runs" (y == x && costTime cost < 100) (show x)
@@ -202,9 +200,9 @@ main = do
   let named = controls ++ [suc, swap, bool, sumT, revT] ++ map primTerm allPrims
       prepare optimize t =
         let step = Snd >>> Snd >>> t
-            extended = optimize (R.reportTerm R.WithAllocation step)
-        in (t, step, compile True (costProgram step), compile True extended,
-            compile True (optimize (R.reportTermFor Digits R.WithAllocation step)))
+            extended = optimize (R.reportTerm Reference R.WithAllocation step)
+        in (t, step, compile True (costTerm Reference step), compile True extended,
+            compile True (optimize (R.reportTerm Digits R.WithAllocation step)))
       namedPrograms = map (prepare simplify) named
       one1 name (t, step, standard, extended, digitsCode) v = do
         let (r, Cost rt rs) = measure Reference t v
@@ -225,15 +223,15 @@ main = do
         -- Embed arbitrary inputs at the actual step boundary.
         let x = pairV (pairV zeroV (natV (nodeCount v))) (pairV zeroV v)
             (_, Cost stepTime stepSpace) = measure Reference step x
-            (_, Cost _ fresh) = measureFresh step x
+            (_, Cost _ fresh) = measureFresh Reference step x
             out = run standard x
             bt = fstV out
             bp = sndV out
             decoded = R.decodeReport R.WithAllocation (run extended x)
         let (_, Cost tw sw) = measure Digits step x
-            digitsPeak = costSpace (snd (measureFreshFor Digits step x))
+            digitsPeak = costSpace (snd (measureFresh Digits step x))
             reserve = costSpace (snd (measure Digits Id x))
-            actual = [("time",tw),("space",sw),("allocation",measureAllocationFor Digits step x)]
+            actual = [("time",tw),("space",sw),("allocation",measureAllocation Digits step x)]
         case R.decodeReport R.WithAllocation (run digitsCode x) of
           Left e -> check name False e
           Right report -> do
@@ -248,7 +246,7 @@ main = do
             check (name ++ ": same time and space")
               (R.lookupBound "time" report == asNat bt && R.lookupBound "space" report == asNat bp) ""
             check (name ++ ": allocation bound")
-              (maybe False (>= measureAllocation step x) (R.lookupBound "allocation" report)) (show report)
+              (maybe False (>= measureAllocation Reference step x) (R.lookupBound "allocation" report)) (show report)
         case (asNat bt, asNat bp) of
           (Just t2, Just p2) -> do
             check (name ++ ": time bound sound") (t2 >= stepTime) (show (t, showVal v, t2, stepTime))
@@ -287,13 +285,13 @@ main = do
       operands = mixed : pairV (natV 3) mixed : map natV [0,1,2,3,7,8,9,15,16,31,32]
   forM_ allPrims $ \prim -> do
     let t = Snd >>> primTerm prim
-        code = compile True (simplify (wrapper Intrinsics t))
+        code = compile True (simplify (wrapper Digits t))
     forM_ operands $ \a -> forM_ operands $ \b -> do
       let x = pairV (pairV (natV (nodeCount a)) (natV (nodeCount b))) (pairV a b)
           out = run code x
           (v, Cost work space) = measure Digits t x
           stats = fstV (sndV out)
-          allocated = measureAllocationFor Digits t x
+          allocated = measureAllocation Digits t x
       check ("digits " ++ primName prim)
         (fstV out == v && asNat (fstV stats) == Just work
          && maybe False (>= space) (asNat (sndV stats))
@@ -319,14 +317,14 @@ main = do
                      boundaryOf (pairV (N 1) (N huge)) (N 3)]
   forM_ allPrims $ \prim -> forM_ [R.Standard,R.WithAllocation] $ \s -> do
     let t = Snd >>> primTerm prim
-        p = R.predictorFor Digits s t
+        p = R.predictor Digits s t
     loaded <- either fail pure (R.parsePredictor (R.printPredictor p))
     let prepared = preparePredictor loaded
     forM_ largeInputs $ \x -> do
       let (_,Cost tw sw) = measure Digits t x
           expected = case s of
             R.Standard -> Nothing
-            R.WithAllocation -> Just (measureAllocationFor Digits t x)
+            R.WithAllocation -> Just (measureAllocation Digits t x)
           correct = case R.decodeReport s (prepared x) of
             Left _ -> False
             Right r -> R.lookupBound "time" r == Just tw
@@ -352,7 +350,7 @@ main = do
     forM_ [pairV k v | k <- map N [0..5] ++ [mixed], v <- spineCases] $ \x ->
       check "reserve traversal order" (prepared x == portable x) (show x)
   forM_ [Reference,Digits] $ \model -> forM_ [R.Standard,R.WithAllocation] $ \schema -> do
-    let p = R.predictorFor model schema Id
+    let p = R.predictor model schema Id
     loaded <- either fail pure (R.parsePredictor (R.printPredictor p))
     let predict = preparePredictor loaded
         expected x = pairV zeroV (case schema of
@@ -366,7 +364,7 @@ main = do
     -- The much smaller reserve cannot substitute for the logical width.
     let t = Snd >>> Snd >>> Snd
         x = boundaryOf zeroV (N huge)
-        out = preparePredictor (R.predictorFor model schema t) x
+        out = preparePredictor (R.predictor model schema t) x
     wide <- timeout 5000000 (evaluate (case R.decodeReport schema out of
       Left _ -> False
       Right report -> maybe False (>= digits (huge-1)) (R.lookupBound "time" report)))
@@ -383,39 +381,31 @@ main = do
         let build = stage (Pair (Pair one one) Zero) (Pair Fst (Pair item Snd)) >>> Snd
             visit = Pair Fst (stage (Pair Snd Zero) update >>> Snd)
         in Snd >>> Pair Fst build >>> visit >>> Pair Snd (stage Zero (Pair one Id))
-      oneShot = Repeat (stop move)
-      noGroups = wrapperWith Off Intrinsics
+      oneShot = compile True (stop move)
       groupInput = boundaryOf (listV (replicate 128 (N 1))) (N 1)
   check "one-shot skips group setup"
-    (wrapper Intrinsics oneShot == noGroups oneShot &&
-     wrapperWith Transfer Intrinsics oneShot /= noGroups oneShot) ""
+    (D.inferGroup True oneShot == Nothing && D.inferGroup False oneShot /= Nothing) ""
   forM_ allPrims $ \op -> do
     let newHead = Pair Fst one >>> primTerm op
-        insert = Repeat (go (Pair (Pair newHead Fst) Snd))
+        insert = compile True (go (Pair (Pair newHead Fst) Snd))
     check ("fresh head blocks grouping: " ++ primName op)
-      (wrapper Intrinsics insert == noGroups insert) ""
+      (D.inferGroup True insert == Nothing) ""
   forM_ [("shared",Fst),("distinct",Pair one one)] $ \(name,item) -> do
     let t = workload item move
-        live = costSpace (snd (measureFreshFor Digits t groupInput))
+        live = costSpace (snd (measureFresh Digits t groupInput))
         h = initial groupInput
-        control = evalWith True (noGroups t) groupInput
-        before = fstV (sndV control)
-        stats = sndV (sndV control)
-        p = R.predictorFor Digits R.WithAllocation t
+        p = R.predictor Digits R.WithAllocation t
     loaded <- either fail pure (R.parsePredictor (R.printPredictor p))
     report <- either fail pure (R.decodeReport R.WithAllocation (preparePredictor loaded groupInput))
     let space = R.lookupBound "space" report
     check (name ++ " covers fresh peak") (maybe False (>= h + live) space) (show report)
-    check (name ++ " preserves time and allocation")
-      (R.lookupBound "time" report == asNat (fstV before) &&
-       R.lookupBound "allocation" report == asNat (sndV stats)) (show report)
     when (name == "shared") $
       check "monus preserves the element union"
-        (live == 389 && space <= Just (h + 392) && space < asNat (sndV before)) (show report)
+        (live == 389 && space <= Just (h + 392)) (show report)
   section "cost model and report schemas (14.1)"
   let fails = either (const True) (const False)
   forM_ [Reference,Digits] $ \model -> forM_ [R.Standard, R.WithAllocation] $ \schema -> do
-    let p = R.predictorFor model schema (Pair Id Id)
+    let p = R.predictor model schema (Pair Id Id)
         src = R.printPredictor p
     check "predictor metadata round trip" (R.parsePredictor src == Right p) ""
     check "plain core reader" (parseTerm src == Right (canon (R.predictionTerm p))) ""
@@ -430,10 +420,10 @@ main = do
   check "missing subtree" (fails (R.decodeReport R.WithAllocation (natV 1))) ""
   check "non-numeral" (fails (R.decodeReport R.Standard (pairV (pairV (natV 1) zeroV) zeroV))) ""
   check "allocation excludes input and counts discarded cells"
-    (measureAllocation (Snd >>> Snd >>> Zero) (natV 9) == 7) ""
+    (measureAllocation Reference (Snd >>> Snd >>> Zero) (natV 9) == 7) ""
   section "cost program wrapper (B.4)"
   let step = Snd >>> Pair (Pair Fst Snd >>> addT) Fst   -- (s + i, s)
-      cp = costProgram step
+      cp = costTerm Reference step
   forM_ [(0, 0), (3, 4), (20, 7 :: Natural)] $ \(s, i) -> do
     let x = pairV (pairV (natV s) (natV i)) (pairV (natV s) (natV i))
         (_, Cost rt rs) = measure Reference step x
@@ -448,15 +438,15 @@ main = do
   let duplicate = Snd >>> Repeat (go (Pair Id Id))
       fuel = listV (replicate 128 (natV 1))
       boundary = pairV (pairV (natV (nodeCount fuel)) (natV 1)) (pairV fuel (natV 1))
-      predicted = evalWith True (simplify (costProgram duplicate)) boundary
-      actualFresh = costSpace (snd (measureFresh duplicate boundary))
+      predicted = evalWith True (simplify (costTerm Reference duplicate)) boundary
+      actualFresh = costSpace (snd (measureFresh Reference duplicate boundary))
   check "duplication fresh peak" (actualFresh == 130) (show actualFresh)
   check "duplication preserves sharing"
     (asNat (sndV predicted) == Just (costSpace (snd (measure Reference Id boundary)) + actualFresh)) (showVal predicted)
-  putStrLn ("   cost program for sum: " ++ show (termSize (costProgram sumT))
+  putStrLn ("   cost program for sum: " ++ show (termSize (costTerm Reference sumT))
             ++ " term nodes; sum itself: " ++ show (termSize sumT))
-  putStrLn ("   as a DAG: " ++ show (dagSize (costProgram sumT)) ++ " distinct subterms; simplified: "
-            ++ show (termSize (simplify (costProgram sumT))) ++ " nodes")
+  putStrLn ("   as a DAG: " ++ show (dagSize (costTerm Reference sumT)) ++ " distinct subterms; simplified: "
+            ++ show (termSize (simplify (costTerm Reference sumT))) ++ " nodes")
   check "cost program text round trip" (parseTerm (printTerm "cost" cp) == Right (canon cp)) ""
 
   section "main proof demand, intervals and exact retry"
@@ -512,7 +502,7 @@ main = do
                   _ -> False
                 _ -> False
           check (file ++ ": counted ascent") ascent "missing frame-driven Iter"
-        let digitsBound = preparePredictor (R.predictorFor Digits R.Standard (cStep c))
+        let digitsBound = preparePredictor (R.predictor Digits R.Standard (cStep c))
             loop _ [] = pure ()
             loop s ((inp, want) : more) = case parseVal inp of
               Left e -> check file False e
@@ -521,7 +511,7 @@ main = do
                     r0 = eval (cStep c) x
                     (r1, Cost rt rs) = measure Reference (cStep c) x
                     (r2, Cost dt ds) = measure Digits (cStep c) x
-                    bound = evalWith True (cCost c) x
+                    bound = evalWith True (R.predictionTerm (cPredictor c)) x
                     here = file ++ " on " ++ inp
                 check here (showVal (sndV r0) == want) ("got " ++ showVal (sndV r0) ++ ", want " ++ want)
                 check (here ++ ": reference machine") (r1 == r0) ""

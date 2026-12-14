@@ -30,7 +30,6 @@ long = do
 
 controls :: IO ()
 controls = do
-  stagingChecks
   wideFuel
   forM_ [0,1,8,64,512] $ \n -> do
     let flat = flatten (build (compile True (nest n)))
@@ -57,9 +56,9 @@ controls = do
       flat = flatten p
       x = pairV (listV [N 1,N 2]) (pairV big (pairV (N 1) (N 4)))
   forM_ [0..24] $ \n -> forM_ [0,1,3] $ \width -> do
-    let old = executeWithScratch EveryAllocation n width p x
-        (new,d) = executeFlat EveryAllocation n width 2 flat x
-    unless (old == new && d <= 2) (fail (show (n,width,old,new,d)))
+    let ((r1,_),d1) = executeFlat OnFull n width 2 flat x
+        ((r2,_),d2) = executeFlat EveryAllocation n width 2 flat x
+    unless (r1 == r2 && d1 <= 2 && d2 <= 2) (fail (show (n,width,r1,r2,d1,d2)))
   let ((result,_),peak) = executeFlat EveryAllocation 24 3 2 flat x
   unless (result == Right (evalWith True outer x) && peak == 2) (fail "nested fuel")
   -- At exit the old list fuel must stop being a root. Its reclaimed
@@ -68,8 +67,8 @@ controls = do
       input = pairV (listV (replicate 20 (N 1))) (N 18)
       after = build (compile True discard)
       ((got,counters),used) = executeFlat OnFull 22 0 1 (flatten after) input
-  unless (used == 1 && collections counters > 0 && got == Right (evalWith True discard input) &&
-          (got,counters) == executeWithScratch OnFull 22 0 after input) (fail "dead driver retained")
+  unless (used == 1 && collections counters > 0 && got == Right (evalWith True discard input))
+    (fail "dead driver retained")
   hPutStrLn stderr "Nesting, alternatives, capacity and forced GC passed"
 
 -- Compare the bounded driver with exact decrements on fresh heaps, down
@@ -82,10 +81,11 @@ wideFuel = do
         let limits = B.Limits capacity width 4096 128 4096
         source <- sourceFor raw
         heap <- stToIO (runExceptT (startBoundary OnFull capacity width tape))
-                  >>= either (fail . show) (stToIO . limitSweeps)
+                  >>= either (fail . show) pure
         buf <- newIORef []
         result <- runExceptT $ do
-          (x,_,_) <- B.parse heap limits source
+          parser <- B.newParser limits
+          (x,_,_) <- B.parseWith parser heap source
           (v,_,depth) <- B.vm (dispatchWithin budget tape heap x)
           _ <- B.writeValue heap limits v (\c -> modifyIORef' buf (c:))
           pure depth
@@ -108,23 +108,3 @@ wideFuel = do
   -- A double-width product can be too wide for the decrement scratch.
   compareRuns (Pair (Fst >>> Pair Id Id >>> mulT) Snd >>> countdown)
     (pairV (N (2^(128::Int)-1)) (N 3))
-
--- Empty arms still have moves. A fork after a projection must not
--- capture an earlier choice or any tests in a loop body.
-stagingChecks :: IO ()
-stagingChecks = do
-  let plan = build . compile True
-      nested = plan (cond Id Zero (cond Fst Id Snd))
-      stage = Fork () Whole (Fork () Child Whole)
-      reject p s = case flattenStaged p s of
-        Left _ -> pure ()
-        Right _ -> fail "accepted inconsistent terminal staging"
-  Right (flat,Fork outer Whole (Fork inner Child Whole)) <- pure (flattenStaged nested stage)
-  unless (outer == 0 && inner > outer) (fail "terminal test addresses")
-  forM_ [zeroV,N 2,pairV (N 1) (N 3)] $ \v ->
-    unless (executeFlat OnFull 32 4 0 flat v == executeFlat OnFull 32 4 0 (flatten nested) v)
-      (fail "staged lowering changed dispatch")
-  reject nested Whole
-  reject nested (Fork () Whole Whole)
-  reject (plan (cond Id Zero one >>> Snd)) (Fork () Whole Whole)
-  reject (plan (Repeat (go (cond Id Zero one)))) (Fork () Whole Whole)

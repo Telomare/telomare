@@ -1,14 +1,13 @@
--- Experimental fixed-size payload heap for the graph backend.
+-- Fixed-size payload heap and flat instruction dispatcher for the arena backend.
 module Backend.Arena.Machine
-  ( Plan, prepare, prepareChecked, prepareScheduled, rootProgram, Layout(..), layout, Mode(..), Failure(..), Stats(..), execute, executeWithScratch, defaultWords
+  ( Plan, prepare, prepareScheduled, rootProgram, Layout(..), layout, Mode(..), Failure(..), Stats(..), defaultWords
   , Actions(..), stepWith, Flat(..), flatten, fuelSlots, instructionCount, executeFlat
   , Arena, V, Context(Loading,Staging), work, cap, stack, marks, ordinary, address, left, right
-  , inputCons, loadBank, saveBank, startBoundary, dispatchBoundary
+  , inputCons, loadBank, saveBank, startBoundary
   , dispatchWithin, pinState, reclaim, beginStep, counters, hostPair, hostSplit, addSizes
-  , limitSweeps, indexCells, memoTable, clearMarks
-  , Stage(..), flattenStaged
+  , memoTable, clearMarks
   , snapshotBoundary, primitive, tailV, frame, fuels
-  , Pause(..), instrument, occupancy
+  , occupancy
   ) where
 
 import Control.Monad (forM_,when,unless)
@@ -30,7 +29,7 @@ import Backend.Arena.Workspace (Failure(..),VM,Bank(..))
 import qualified Backend.Arena.Workspace as W
 import Core.Library
 import Core.Value
-import Backend.Arena.Graph (Graph,Op(..),Release(Reuse),lastUse,frameSize,valid)
+import Backend.Arena.Graph (Graph,Op(..),lastUse,frameSize,valid)
 import qualified Backend.Arena.Roots as R
 
 -- Instructions retain site numbers, never the compiler's live sets.
@@ -76,15 +75,11 @@ tapeLength (Block ops _) = foldl' count 0 ops
     count k (_,Choice _ l r) = k+3+tapeLength l+tapeLength r
     count k (_,Loop _ _ _ _ b) = k+2+tapeLength b
 
--- Convenience entry point for standalone studies.
-prepare :: Graph -> Plan
-prepare = either (error . show) id . prepareChecked
-
 -- Choose a flat bit table or intern equal rows with 16-bit row indices.
 -- Include halt in the tape and allow a machine word per instruction
 -- pointer. The maximum fuel depth is bounded by the tape length.
-prepareChecked :: Graph -> Either Failure Plan
-prepareChecked = fmap fst . prepareScheduled
+prepare :: Graph -> Either Failure Plan
+prepare = fmap fst . prepareScheduled
 
 -- Return the exact slot schedule consumed by root-map encoding. A caller
 -- that only needs execution can discard it immediately.
@@ -95,7 +90,7 @@ prepareScheduled g
   | (tapeLength body+1)*8 > limit || allocation > limit = Left InvalidCapacity
   | otherwise = Right (Plan info bits ids body, physical)
   where
-    physical = lastUse Reuse g
+    physical = lastUse g
     size = frameSize physical
     width = (size+7) `div` 8
     (body,(n,rev)) = State.runState (encode (rootProgram physical)) (0,[])
@@ -120,10 +115,6 @@ data Mode = OnFull | EveryAllocation deriving Eq
 data Stats = Stats { pairCells :: !Int, limbCells :: !Int, highWater :: !Int,
                      collections :: !Int, marked :: !Int, swept :: !Int,
                      maxPending :: !Int } deriving (Eq,Show)
--- Optional diagnostic hook. The caller supplies a monotonic clock.
-data Pause = Pause { boundaryGC :: !Bool, elapsedNS :: !Word64, liveCells :: !Int,
-                     sweepSlots :: !Int, rootTests :: !Int, mapBytes :: !Int } deriving Show
-data Probe s = Probe (ST s Word64) (Pause -> ST s ())
 
 -- Allocation changes several counters together. Keep them unboxed and
 -- construct a Stats snapshot only when a caller asks for it.
@@ -149,9 +140,7 @@ data Arena s = Arena
   , first :: !(STUArray s Int V), second :: !(STUArray s Int V)
   , marks :: !(STUArray s Int Word8), stack :: !(STUArray s Int V)
   , fuels :: !(STUArray s Int V), deepest :: !(STRef s Int)
-  , frame :: !(STUArray s Int V), meters :: !(STUArray s Int Int), pinned :: !(STRef s (V,V))
-  , limited :: !Bool
-  , indexed :: !(Maybe (STUArray s Int Int,STUArray s Int V)), probe :: !(Maybe (Probe s)) }
+  , frame :: !(STUArray s Int V), meters :: !(STUArray s Int Int), pinned :: !(STRef s (V,V)) }
 
 -- 0..2^63-1 are immediate. Tags 10 and 11 address pairs and limbs.
 pairTag,limbTag :: V
@@ -175,16 +164,13 @@ newArena p m n wordsPerBank depth = do
   Arena scratch p n m <$> newArray range 0 <*> pure links <*> newArray range 0
     <*> newArray range 0 <*> newArray (0,depth-1) 0 <*> newSTRef 0
     <*> newArray (0,slots (layout p)-1) 0
-    <*> pure counts <*> newSTRef (0,0) <*> pure False <*> pure Nothing <*> pure Nothing
+    <*> pure counts <*> newSTRef (0,0)
 
 -- A cell is enqueued only once. The worklist fits in cap entries even
 -- when many parents share a child. No object moves during collection.
 collect :: Arena s -> Int -> Int -> [V] -> ST s ()
 collect a site active roots = do
   setMeter a Divisor 0
-  start <- case probe a of
-    Nothing -> pure 0
-    Just (Probe clock _) -> clock
   when (site < 0) (clearMarks a)
   let p = plan a
       width = (slots (layout p)+7) `div` 8
@@ -227,57 +213,28 @@ collect a site active roots = do
     scan bits
   live <- visit 0
   depth <- readSTRef maximumTop
-  upper <- activeRange a
+  upper <- readMeter a Upper
   let recycle i = do
         link <- readMeter a NextFree
         writeArray (second a) i (fromIntegral link)
         setMeter a NextFree i
-  case (indexed a,limited a) of
-    (Just (addresses,_),False) -> do
-      -- Compact only the index. Live cell addresses never change.
-      let sweep !i !j
-            | i > upper = when (j /= live) (error "arena index out of sync")
-            | otherwise = do
-                slot <- readArray addresses i
-                keep <- readArray (marks a) slot
-                if keep == 1 then do
-                  writeArray (marks a) slot 0
-                  writeArray addresses (j+1) slot
-                  sweep (i+1) (j+1)
-                else recycle slot >> sweep (i+1) j
-      sweep 1 0
-    (Nothing,False) -> do
-      setMeter a NextFree 0
-      forM_ [1..upper] $ \i -> do
+  -- All slots above upper are already linked in increasing order.
+  -- Prepend holes from high to low, preserving that suffix even
+  -- when the highest surviving address drops after a large step.
+  setMeter a NextFree (if upper == cap a then 0 else upper+1)
+  let sweep 0 !hi = setMeter a Upper hi
+      sweep i !hi = do
         keep <- readArray (marks a) i
-        if keep == 1 then writeArray (marks a) i 0 else recycle i
-    (_,True) -> do
-      -- All slots above upper are already linked in increasing order.
-      -- Prepend holes from high to low, preserving that suffix even
-      -- when the highest surviving address drops after a large step.
-      setMeter a NextFree (if upper == cap a then 0 else upper+1)
-      let sweep 0 !hi = setMeter a Upper hi
-          sweep i !hi = do
-            keep <- readArray (marks a) i
-            if keep == 1 then do
-              writeArray (marks a) i 0
-              sweep (i-1) (max hi i)
-            else recycle i >> sweep (i-1) hi
-      sweep upper 0
+        if keep == 1 then do
+          writeArray (marks a) i 0
+          sweep (i-1) (max hi i)
+        else recycle i >> sweep (i-1) hi
+  sweep upper 0
   setMeter a InUse live
   adjust a Passes (+1)
   adjust a Marks (+live)
   adjust a Sweeps (+upper)
   adjust a Pending (max depth)
-  forM_ (probe a) $ \(Probe clock record) -> do
-    finish <- clock
-    let bytes = if site < 0 then 0 else width
-        slotsRead = sum [popCount (table p U.! (row*width+j)) | j <- [0..bytes-1]]
-        tests = 2+length roots+active+slotsRead
-    record $! Pause (site < 0) (finish-start) live upper tests bytes
-
-instrument :: ST s Word64 -> (Pause -> ST s ()) -> Arena s -> Arena s
-instrument clock record a = a {probe=Just (Probe clock record)}
 
 occupancy :: Arena s -> ST s Int
 occupancy a = readMeter a InUse
@@ -308,12 +265,11 @@ installCell :: Arena s -> Int -> V -> V -> V -> ST s ()
 installCell a i tag x y = do
     link <- readArray (second a) i
     setMeter a NextFree (fromIntegral link)
-    when (limited a) (adjust a Upper (max i))
+    adjust a Upper (max i)
     writeArray (first a) i x
     writeArray (second a) i y
     k <- readMeter a InUse
     setMeter a InUse (k+1)
-    forM_ (indexed a) $ \(addresses,_) -> writeArray addresses (k+1) i
     adjust a (if tag == pairTag then Pairs else Limbs) (+1)
     adjust a Peak (max (k+1))
 
@@ -529,18 +485,6 @@ compute a !site !depth !dst op !src = do
       _ -> general
   else if x < pairTag then small 0 (x-min x 1) else general
 
-{-# INLINE simple #-}
-simple :: Arena s -> Context -> Op -> VM s V
-simple a ctx op = case op of
-  Const -> pure 0
-  LeftOf i -> do v <- get i
-                 if ordinary v then left a v else pure 0
-  RightOf i -> get i >>= tailV a ctx
-  Cons i j -> do x <- get i
-                 get j >>= cons a ctx x
-  Apply p i -> get i >>= primitive a ctx p
-  where get = lift . readArray (frame a)
-
 -- The code array contains all continuations. Indices in the fuel array
 -- are lexical loop depths. Choices and sequences need no dynamic slots.
 type PC = Int
@@ -566,39 +510,18 @@ instructionCount (Flat _ _ tape) = Arr.rangeSize (Arr.bounds tape)
 -- Build the tape at preparation time, including both arms of every
 -- choice. Forcing the jumps here avoids deferred compilation at dispatch.
 flatten :: Plan -> Flat
-flatten = fst . lowerPlan
-
--- The planner identifies the terminal choices. Lowering assigns their
--- test PCs while emitting the tape. No addresses enter portable reports.
-data Stage a = Whole | Child | Fork !a !(Stage a) !(Stage a) deriving (Eq,Show)
-
-flattenStaged :: Plan -> Stage () -> Either String (Flat,Stage Int)
-flattenStaged p stage = do
-  let (flat,link) = lowerPlan p
-  route <- link stage
-  pure (flat,route)
-
-type Link = Int -> Stage () -> Either String (Stage PC)
-
-lowerPlan :: Plan -> (Flat,Stage () -> Either String (Stage PC))
-lowerPlan p =
+flatten p =
   let b@(Block _ out) = code p
-      (end,depth,emit,link) = lowerBlock 0 0 b
+      (end,depth,emit) = lowerBlock 0 0 b
       jumps = emit [Halt out]
       tape = Arr.listArray (0,end) jumps
       metadata = p {code=Block [] out}
-      flat = foldl' (\() j -> j `seq` ()) () jumps `seq` Flat metadata depth tape
-  in (flat,link out)
+  in foldl' (\() j -> j `seq` ()) () jumps `seq` Flat metadata depth tape
 
--- Only a final choice returning the block result forwards its arms.
--- A later operation supersedes the link, including a repeat exit.
-lowerBlock :: Int -> PC -> Block a -> (PC,Int,[Jump] -> [Jump],Link)
-lowerBlock depth start (Block ops _) = foldl' step (start,depth,id,leaf) ops
+lowerBlock :: Int -> PC -> Block a -> (PC,Int,[Jump] -> [Jump])
+lowerBlock depth start (Block ops _) = foldl' step (start,depth,id) ops
   where
-    leaf _ Whole = Right Whole
-    leaf _ Child = Right Child
-    leaf _ Fork{} = Left "unexpected terminal choice"
-    step (!pc,!high,emit,_) (dst,ins) = case ins of
+    step (!pc,!high,emit) (dst,ins) = case ins of
       Simple op site ->
         let jump = case op of
               Const -> SetZero dst
@@ -606,24 +529,17 @@ lowerBlock depth start (Block ops _) = foldl' step (start,depth,id,leaf) ops
               RightOf i -> GetRight depth dst i site
               Cons i j -> MakePair depth dst i j site
               Apply p i -> Compute depth dst p i site
-        in (pc+1,high,emit . (jump :),leaf)
+        in (pc+1,high,emit . (jump :))
       Choice c yes@(Block _ y) no@(Block _ n) ->
-        let (left,dy,l,linkL) = lowerBlock depth (pc+1) yes
-            (right,dn,r,linkR) = lowerBlock depth (left+1) no
+        let (left,dy,l) = lowerBlock depth (pc+1) yes
+            (right,dn,r) = lowerBlock depth (left+1) no
             join = right+1
-            link result stage
-              | dst /= result = leaf result stage
-              | Fork () a b <- stage = Fork pc <$> linkL y a <*> linkR n b
-              | otherwise = Left "missing terminal choice"
         in (join,max high (max dy dn),emit . (Test c (left+1):) .
-            l . (Move dst y join:) . r . (Move dst n join:),link)
+            l . (Move dst y join:) . r . (Move dst n join:))
       Loop fuel state arg site body@(Block _ (flag,z)) ->
-        let (end,d,b,_) = lowerBlock (depth+1) (pc+1) body
+        let (end,d,b) = lowerBlock (depth+1) (pc+1) body
         in (end+1,max high d,emit . (Enter depth fuel state arg dst (end+1):) .
-            b . (Back depth flag z arg dst site (pc+1):),leaf)
-
-dispatch :: Arena s -> Arr.Array PC Jump -> VM s Int
-dispatch a tape = dispatchWith a tape Nothing
+            b . (Back depth flag z arg dst site (pc+1):))
 
 -- Only for bounded Back. With n >= 2 limbs and leading word >= 2,
 -- fuel is at least 2*S where S = 2^(64*(n-1)). Each decrement costs
@@ -652,7 +568,7 @@ bulkTail a ctx v = do
                 lift $ do
                   setMeter a NextFree slot
                   setMeter a InUse (used+n)
-                  when (limited a) (adjust a Upper (max hi))
+                  adjust a Upper (max hi)
                   adjust a Limbs (+n)
                   adjust a Peak (max (used+n))
                 pure acc
@@ -734,75 +650,32 @@ dispatchWith :: Arena s -> Arr.Array PC Jump -> Maybe Int -> VM s Int
 dispatchWith a tape limit = lift (setMeter a Divisor 0) >> drive (maybe (-1) id limit) 0
   where
     bounded = maybe False (>= 0) limit
-    noIndex = case indexed a of
-      Nothing -> True
-      Just _ -> False
     actions = Actions (pure ()) (\d -> lift (modifySTRef' (deepest a) (max (d+1))))
       (left a) (\site d -> tailV a (At site d []))
       (\site d -> cons a (At site d [])) (compute a) back
     -- The old fuel and next state must survive a collecting decrement.
     -- Enter and Back store only nonzero active fuel.
     back site depth state fuel
-      | fuel >= limbTag && mode a == OnFull && noIndex && bounded =
+      | fuel >= limbTag && mode a == OnFull && bounded =
           bulkTail a (At site depth [state]) fuel
       | otherwise = tailV a (At site depth [state]) fuel
     drive 0 !_ = throwE InstructionLimit
     drive !remaining !pc = stepWith actions (frame a) (fuels a) tape
       (drive (if remaining < 0 then remaining else remaining-1)) pc
 
-run :: Arena s -> [V] -> Block b -> VM s b
-run a drivers (Block ops out) = mapM_ step ops >> pure out
-  where
-    get = lift . readArray (frame a)
-    put i = lift . writeArray (frame a) i
-    step (dst,instr) = do
-      y <- case instr of
-        Simple op site -> simple a (At site 0 drivers) op
-        Choice c yes no -> do
-          v <- get c
-          run a drivers (if v == 0 then yes else no) >>= get
-        Loop n s arg site body -> do
-          let loop 0 !v = pure v
-              loop !fuel !v = do
-                put arg v
-                (k,z) <- run a (fuel:drivers) body
-                flag <- get k
-                next <- get z
-                if flag == 0 then pure next else do
-                  fuel' <- tailV a (At site 0 (next:fuel:drivers)) fuel
-                  loop fuel' next
-          fuel <- get n
-          get s >>= loop fuel
-      put dst y
-
-execute :: Mode -> Int -> Plan -> Val -> (Either Failure Val,Stats)
-execute m n = executeWithScratch m n (defaultWords n)
-
 -- One bank per input, plus two for quotient and remainder or product.
 defaultWords :: Int -> Int
 defaultWords n = 1 + max 1 (min n (maxBound `div` 32))
-
-executeWithScratch :: Mode -> Int -> Int -> Plan -> Val -> (Either Failure Val,Stats)
-executeWithScratch m n width p x = fst (evaluatePlan m n width p Nothing x)
 
 -- Reject undersized control storage before loading any input. Only the
 -- statically required prefix is reserved, even with a larger limit.
 executeFlat :: Mode -> Int -> Int -> Int -> Flat -> Val -> ((Either Failure Val,Stats),Int)
 executeFlat m n width limit (Flat p depth tape) x
-  | limit < 0 = rejected InvalidCapacity
-  | limit < depth = rejected ControlTooSmall
-  | otherwise = evaluatePlan m n width p (Just (depth,tape)) x
-
-rejected :: Failure -> ((Either Failure Val,Stats),Int)
-rejected reason = ((Left reason,Stats 0 0 0 0 0 0 0),0)
-
-evaluatePlan :: Mode -> Int -> Int -> Plan -> Maybe (Int,Arr.Array PC Jump)
-             -> Val -> ((Either Failure Val,Stats),Int)
-evaluatePlan m n width p flat x
-  | n < 0 || n > maxBound `div` 8 || width < 0 || width > maxBound `div` 32 =
+  | limit < 0 || n < 0 || n > maxBound `div` 8 || width < 0 || width > maxBound `div` 32 =
       rejected InvalidCapacity
+  | limit < depth = rejected ControlTooSmall
   | otherwise = runST $ do
-      a <- newArena p m n width (maybe 0 fst flat)
+      a <- newArena p m n width depth
       let load (N k) = number a Loading k
           load (P l r) = do
             u <- load l
@@ -815,13 +688,13 @@ evaluatePlan m n width p flat x
       result <- runExceptT $ do
         input <- load x
         lift (writeArray (frame a) 0 input)
-        dst <- case flat of
-          Nothing -> run a [] (code p)
-          Just (_,tape) -> dispatch a tape
+        dst <- dispatchWith a tape Nothing
         lift (readArray (frame a) dst) >>= unload
       stats' <- counters a
       peak <- readSTRef (deepest a)
       pure ((result,stats'),peak)
+  where
+    rejected reason = ((Left reason,Stats 0 0 0 0 0 0 0),0)
 
 -- Single-value streaming entry point. Keep arena addresses internal to
 -- the boundary adapter and stop allocating once the result is available.
@@ -830,9 +703,6 @@ startBoundary m n width (Flat p depth _)
   | n < 0 || n > maxBound `div` 8 || width < 1 || width > maxBound `div` 32 =
       throwE InvalidCapacity
   | otherwise = lift (newArena p m n width depth)
-
-dispatchBoundary :: Flat -> Arena s -> V -> VM s (V,Stats,Int)
-dispatchBoundary = dispatchWithin Nothing
 
 dispatchWithin :: Maybe Int -> Flat -> Arena s -> V -> VM s (V,Stats,Int)
 dispatchWithin limit (Flat _ _ tape) a x = do
@@ -855,15 +725,6 @@ inputCons a 0 suffix | suffix >= limbTag = do
           headSlot <- readMeter a NextFree
           writeArray (second a) (address ptr) (fromIntegral headSlot)
           setMeter a NextFree (address ptr)
-          forM_ (indexed a) $ \(addresses,_) -> do
-            n <- readMeter a InUse
-            -- Freshly parsed limbs are normally at the end in reverse
-            -- release order. Swap with the last entry if necessary.
-            let remove j = do
-                  slot <- readArray addresses j
-                  if slot == address ptr then readArray addresses n >>= writeArray addresses j
-                    else remove (j-1)
-            remove n
           adjust a InUse (subtract 1)
         release next
   release suffix
@@ -914,39 +775,18 @@ addSizes a l r
       W.increment (work a) A 1
       saveBank a Staging A
 
--- Enable only on a newly initialized arena with its original free list.
-limitSweeps :: Arena s -> ST s (Arena s)
-limitSweeps a = pure a {limited=True}
-
--- Alternative for sparse heaps. The two scratch tables used for sizes
--- and output lengths have disjoint lifetimes and share one allocation.
-indexCells :: Arena s -> ST s (Arena s)
-indexCells a = do
-  addresses <- newArray (1,cap a) 0
-  memo <- newArray (1,cap a) 0
-  pure a {indexed=Just (addresses,memo)}
-
-activeRange :: Arena s -> ST s Int
-activeRange a = case indexed a of
-  Just _ -> readMeter a InUse
-  Nothing -> if limited a then readMeter a Upper else pure (cap a)
-
 -- Copy a staged root without changing the live heap. Preserve addresses
--- and sharing. An indexed heap's active count is not an address bound.
--- The destination is private, unpinned, prefix-swept predictor scratch.
+-- and sharing. The destination is private, unpinned predictor scratch.
 snapshotBoundary :: Arena s -> Arena s -> V -> VM s Int
 snapshotBoundary src dst root = do
   pins <- lift (readSTRef (pinned dst))
-  when (first src == first dst || not (limited dst) || pins /= (0,0)) (throwE InvalidCapacity)
-  forM_ (indexed dst) (const (throwE InvalidCapacity))
-  high <- lift $ case indexed src of
-    Nothing -> activeRange src
-    Just _ -> pure (cap src)
+  when (first src == first dst || pins /= (0,0)) (throwE InvalidCapacity)
+  high <- lift (readMeter src Upper)
   when (high > cap dst) (throwE Exhausted)
   lift $ do
     -- Keep the prior prefix covered until reclaim has rebuilt its free
     -- list, even if a previous attempt was interrupted during the copy.
-    previous <- activeRange dst
+    previous <- readMeter dst Upper
     setMeter dst Upper (max high previous)
     forM_ [1..high] $ \i -> do
       readArray (first src) i >>= writeArray (first dst) i
@@ -956,17 +796,11 @@ snapshotBoundary src dst root = do
     pure high
 
 memoTable :: Arena s -> ST s (STUArray s Int V)
-memoTable a = case indexed a of
-  Just (_,memo) -> pure memo
-  Nothing -> do
-    upper <- activeRange a
-    newArray (1,upper) 0
+memoTable a = do
+  upper <- readMeter a Upper
+  newArray (1,upper) 0
 
 clearMarks :: Arena s -> ST s ()
 clearMarks a = do
-  upper <- activeRange a
-  case indexed a of
-    Just (addresses,_) -> forM_ [1..upper] $ \j -> do
-      i <- readArray addresses j
-      writeArray (marks a) i 0
-    Nothing -> forM_ [1..upper] $ \i -> writeArray (marks a) i 0
+  upper <- readMeter a Upper
+  forM_ [1..upper] $ \i -> writeArray (marks a) i 0

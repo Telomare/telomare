@@ -6,7 +6,7 @@ trap 'rm -rf "$work"' EXIT
 export HOME="$work/home"
 mkdir -p "$HOME"
 cp proofs/bend/{Machine,Spec,Budget,Charges}.bend "$work/"
-runghc -XGHC2021 -Wno-x-partial -isrc -iarena -itest proofs/bend/Fixtures.hs >"$work/Fixtures.bend"
+runghc -XGHC2021 -Wno-x-partial -isrc -itest proofs/bend/Fixtures.hs >"$work/Fixtures.bend"
 count=$(grep -c '^def selected_' "$work/Fixtures.bend")
 for group in source work allocated; do
     test "$count" -eq "$(grep -c "^def ${group}_" "$work/Fixtures.bend")"

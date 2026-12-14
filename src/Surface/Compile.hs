@@ -1,13 +1,14 @@
 -- | The compiler driver: source files in, core terms out.
 module Surface.Compile
   ( Loaded (..), loadProgram
-  , Compiled (..), cCost, compileFile, compileLoaded
+  , Compiled (..), compileFile, compileLoaded
   ) where
 
 import qualified Data.Map as M
 import System.Directory (doesFileExist)
 import System.FilePath (takeBaseName, takeDirectory, (</>), (<.>))
 
+import Core.Cost (Model(Reference))
 import Core.Report
 import Core.Term
 import Surface.Elab
@@ -58,9 +59,6 @@ data Compiled = Compiled
   , cRecursion :: Maybe P.Link -- ^ Optional metadata tied to this step.
   }
 
-cCost :: Compiled -> Term
-cCost = predictionTerm . cPredictor
-
 compileLoaded :: Loaded -> Either String Compiled
 compileLoaded l = do
   (prog, warns) <- elaborate (ldPrelude l) (ldModules l) (ldMain l)
@@ -72,8 +70,8 @@ compileLoaded l = do
     [] -> Right ()
     fs -> Left (unlines (map show fs) ++ "(spec 9.4: an obligation the compiler cannot prove is an error)")
   checkTermination linear prog
-  (step, warns', plan) <- lowerWithPlan linear erased
-  pure (Compiled step (predictor Standard step) (warns ++ warns') prog erased (P.Link step <$> plan))
+  (step, warns', plan) <- lower linear erased
+  pure (Compiled step (predictor Reference Standard step) (warns ++ warns') prog erased (P.Link step <$> plan))
 
 compileFile :: FilePath -> IO (Either String Compiled)
 compileFile path = do

@@ -25,7 +25,7 @@ checks = forM_ ["add","less","square","chain","composed","five","mixed","shared"
                        (A.parseSlots limits) (A.outputBytes limits)
         fast <- seed >>= A.openSeeded limits program >>= either (fail . show) pure
         src <- seed
-        plain <- S.initialize S.Deferred M.OnFull bounds (A.instructions limits) tape (Just src)
+        plain <- S.open Nothing M.OnFull bounds (A.instructions limits) tape (Just src)
                    >>= either (fail . show) pure
         forM_ records $ \(input,hit) -> do
           let capture advance depth = do

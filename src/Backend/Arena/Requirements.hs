@@ -1,7 +1,7 @@
--- | Shared definitions for native prediction and the portable report.
-module Backend.Arena.Requirements (requirementsModel, Demand(..), Result(..)) where
+-- | Shared definitions for checked arena requirements.
+module Backend.Arena.Requirements (requirementsModel, Demand(..)) where
 
-import Numeric.Natural
+import Numeric.Natural (Natural)
 
 -- | The identifier @arena-requirements-draft1@ for checked step reports. This model uses
 -- different staging and bank allowances from the dispatch forecast.
@@ -19,7 +19,4 @@ data Demand = Demand
   , fresh :: !Natural        -- ^ Cumulative value-cell allocation allowance during dispatch.
   , capacity :: !Natural     -- ^ Sufficient value cells including inherited storage and staging.
   , width :: !Natural        -- ^ Sufficient 64-bit words per arithmetic bank.
-  } deriving (Eq,Show)
-
--- Only comparison predictors can leave terminal storage unresolved.
-data Result = Exact !Demand | NeedCore !Demand !Demand deriving (Eq,Show)
+  } deriving (Eq, Show)

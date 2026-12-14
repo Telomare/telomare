@@ -154,18 +154,9 @@ parseTerm src = do
         TSym '<' : r -> do
           put r; a <- term env; expect ','; b <- term env; expect '>'
           pure (Pair a b)
-        TId "repeat" : TSym '(' : r -> do
-          put r; h <- term env; expect ')'
-          pure (Repeat h)
-        -- Two arguments denote the legacy iterator.
         TId "iter" : TSym '(' : r -> do
-          put r; a <- term env
-          rest <- get
-          case rest of
-            TSym ',' : more -> do
-              put more; b <- term env; expect ')'
-              pure (iter a b)
-            _ -> expect ')' >> pure (Iter a)
+          put r; a <- term env; expect ')'
+          pure (Iter a)
         TId w : r -> do
           put r
           case w of

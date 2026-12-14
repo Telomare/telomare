@@ -46,7 +46,7 @@ prepareForecast = prepareWith Nothing
 
 prepareWith :: Maybe Link -> Term -> Either Failure (Program, Val -> Val -> Forecast)
 prepareWith link term = do
-  let graph = G.lower G.Branch (compile True term)
+  let graph = G.lower (compile True term)
   (plan,scheduled) <- M.prepareScheduled graph
   let tape = M.flatten plan
       scalar p steps heap state input = B.vm (Map.execute p steps heap state input)
@@ -91,7 +91,7 @@ openSeeded l program source = initialize l program (Just source)
 initialize :: Limits -> Program -> Maybe (IO (Maybe Char)) -> IO (Either Failure Session)
 initialize _ (Invalid err) _ = pure (Left err)
 initialize l (Program program _ specialization) seed =
-  S.initializeWith specialization S.Deferred M.OnFull boundary (instructions l) program seed
+  S.open specialization M.OnFull boundary (instructions l) program seed
   where
     boundary = B.Limits (cells l) (bankWords l) (inputBytes l) (parseSlots l) (outputBytes l)
 

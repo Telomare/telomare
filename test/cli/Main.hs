@@ -107,9 +107,9 @@ main = withScratch $ \dir -> do
   unless (finished == Just ()) (fail "reader stalled on final CR")
   refuse ["--input-bytes","1"] "1\r\n2\r" "InputLimit" "1\n"
   refuse ["--input-bytes","4"] ("1\n" ++ replicate 100000 '9' ++ "\r\n2") "InputLimit" "1\n3\n"
-  check (run ++ ["--measure","--cost","--model","digits","--schema","allocation"])
+  check (run ++ ["--backend","interpreter","--measure","--cost","--model","digits","--schema","allocation"])
     "1\n" ExitSuccess "1\n" ["bound:","allocation","measured:","digits model"]
-  check (run ++ ["--budget","0"]) "1\n" ExitSuccess "" ["exceeds the budget"]
+  check (run ++ ["--backend","interpreter","--budget","0"]) "1\n" ExitSuccess "" ["exceeds the budget"]
   forM_ [("gcd","(12, 18)","6"),("sumlist","[1, 2, 3]","6"),
          ("tree","2","1"),("shapes","0","0")] $ \(name,input,output) ->
     check (["run","examples/" ++ name ++ ".nl"] ++ arena) input ExitSuccess (output ++ "\n") []
@@ -169,14 +169,16 @@ main = withScratch $ \dir -> do
   refuse ["--bank-words","1"] "1\n18446744073709551616\n2" "ScratchExhausted" "1\n3\n"
   refuse ["--output-bytes","1"] "1\n12\n2" "OutputLimit" "1\n3\n"
   refuse [] "1\n[\n2" "InvalidSyntax" "1\n"
-  writeFile spin "step = <snd;snd,<snd;snd,snd;fst>;repeat(<<zero,zero>,id>)>\n"
+  writeFile spin "step = <snd;snd,<snd;snd,snd;fst>;iter(<zero,id>;snd)>\n"
   check (["run",spin] ++ arena ++ ["--instructions","50"]) "3\n999\n1" failure
     "0\n3\n" ["line 2 (InstructionLimit)"]
   check (host ++ ["--input-bytes","1"]) (replicate 100000 ' ' ++ "\n2") ExitSuccess "2\n" []
   check (host ++ ["--instructions","0"]) "1" failure "" ["InstructionLimit"]
   check (host ++ ["--input-bytes","0"]) "\t\n" ExitSuccess "" []
   forM_ [["--cost"],["--measure"],["--budget","3"],["--model","digits"],["--schema","standard"]] $
-    \flags -> reject (arena ++ flags) "requires --backend interpreter"
+    \flags -> do
+      reject flags "requires --backend interpreter"
+      reject (arena ++ flags) "requires --backend interpreter"
   forM_ ["--jobs","--cells","--bank-words","--input-bytes","--parse-slots","--output-bytes","--instructions"] $
     \flag -> do
       reject ["--backend","interpreter",flag,"2"] "requires --backend arena"
@@ -236,7 +238,7 @@ main = withScratch $ \dir -> do
   check (run ++ caps (replicate 40 '9') "1000" "16000000") "1" ExitSuccess "1\n" []
   reject ["--backend","interpreter","--checked"] "requires --backend arena"
   reject ["--checked"] "requires --max-work"
-  reject ["--cells","2","--cost"] "requires --backend arena"
+  reject ["--cells","2","--cost"] "requires --backend interpreter"
   check (host ++ ample) "1" ExitSuccess "1\n" []
   reject (checked ++ ["--checked"]) "duplicate option"
   reject (arena ++ ample ++ ["--budget","1"]) "requires --backend interpreter"

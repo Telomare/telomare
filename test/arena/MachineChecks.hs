@@ -1,34 +1,64 @@
 module MachineChecks (build, tests) where
 
-import Control.Monad (forM_,unless)
+import Control.Monad (forM_, unless)
 import Core.Eval
 import Core.Library
 import Core.Term
 import Core.Value
 import qualified Backend.Arena.Graph as G
 import Backend.Arena.Machine
-import LifetimeChecks (smallCases, stress)
+import Numeric.Natural (Natural)
 import System.IO
 
 build :: Code -> Plan
-build = prepare . G.lower G.Branch
+build = either (error . show) id . prepare . G.lower
 
--- Require the bounded dispatcher to preserve every arena counter too.
-verified :: Mode -> Int -> Plan -> Val -> (Either Failure Val,Stats)
+verified :: Mode -> Int -> Plan -> Val -> (Either Failure Val, Stats)
 verified m n plan = \x ->
-  let old = execute m n plan x
-      (new,peak) = bounded x
-  in if old == new && peak <= depth then new else error (show (x,old,new,peak,depth))
+  let (res, peak) = bounded x
+  in if peak <= depth then res else error (show (x, res, peak, depth))
   where flat = flatten plan
         depth = fuelSlots flat
         bounded = executeFlat m n (defaultWords n) depth flat
 
+smallCases :: (Term -> Code -> [Val] -> IO ()) -> IO Int
+smallCases compareCode = do
+  let values = map N [0..7] ++ [pairV (N a) (N b) | a <- [1..3], b <- [0..3]]
+      atoms = [Zero, Id, Fst, Snd, one, swap, Pair Fst Snd, Repeat Id]
+      terms = atoms ++ [op a b | a <- atoms, b <- atoms,
+        op <- [Pair, Comp, \p q -> cond p q swap, \p q -> Repeat (Pair p q),
+               \p q -> Pair p q >>> Pair Fst Fst,
+               \p q -> Pair (cond Fst p q) (Pair Id Snd),
+               \p q -> Pair (Repeat (go (cond Id p q))) Id]]
+        ++ map primTerm allPrims
+  forM_ terms $ \t -> forM_ [True, False] $ \fast -> compareCode t (compile fast t) values
+  pure (length terms * length values * 2)
+
+-- Temporarily expand a numeral to an ordinary spine ending in (1,0).
+-- Multiplication by one reduces it back to a numeral one larger.
+expand, roundTrip :: Term
+expand = Pair (Pair one Zero) Id >>> addT
+roundTrip = expand >>> Pair Id one >>> mulT
+
+stress :: Natural -> String -> (Term, Val)
+stress size name = case name of
+  "chain" -> (comps (replicate 12 roundTrip), N size)
+  "stale" -> (foldr (\k acc -> Pair (natT k) acc >>> addT) (cond expand Zero Id) [2..9] >>> roundTrip, N size)
+  "taken" -> (branch, pairV zeroV (N size))
+  "skipped" -> (branch, pairV (N 1) (N size))
+  "early" -> (Repeat (stop roundTrip) >>> roundTrip, pairV (N 1000000) (N size))
+  "loop" -> (Repeat (go roundTrip), pairV (N 12) (N size))
+  _ -> error name
+  where branch = cond Fst (Snd >>> roundTrip) Snd >>> roundTrip
+
 check :: Code -> [Val] -> IO ()
-check c xs = forM_ [G.Basic,G.Branch] $ \mode -> do
-  let plan = prepare (G.lower mode c)
+check c xs = do
+  let g = G.lower c
+      plan = either (error . show) id (prepare g)
+  unless (G.valid g) (fail (show c))
   forM_ xs $ \v -> do
     let got = fst (verified EveryAllocation 512 plan v)
-    unless (got == Right (run c v)) (fail (show (c,v,got)))
+    unless (got == Right (run c v)) (fail (show (c, v, got)))
 
 tests :: IO ()
 tests = do

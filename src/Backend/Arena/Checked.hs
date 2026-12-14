@@ -17,10 +17,8 @@ import qualified Backend.Arena as A
 import qualified Backend.Arena.Boundary as B
 import qualified Backend.Arena.Graph as G
 import qualified Backend.Arena.Machine as M
-import qualified Backend.Arena.Planner as Planner
 import qualified Backend.Arena.Prediction as W
 import Backend.Arena.Requirements (requirementsModel, Demand(..))
-import qualified Backend.Arena.Requirements as D
 import qualified Backend.Arena.Session as S
 import Control.Monad (when)
 import Control.Monad.ST
@@ -30,8 +28,8 @@ import Core.Library (compile)
 import Core.Term (Term)
 import Numeric.Natural (Natural)
 
--- | Immutable step tape and storage decisions, shareable across sessions.
-data Program = Program !M.Flat !(M.Stage Int) !Natural
+-- | Immutable step tape and fixed array size, shareable across sessions.
+data Program = Program !M.Flat !Natural
 
 -- | Serialized access to one state and a private prediction workspace.
 -- A checked session can only be advanced through this module.
@@ -83,13 +81,13 @@ data Result
     -- ^ Execution was authorized. A failure preserves state and a successful step commits.
   deriving Show
 
--- | Compile a core step and link each terminal storage choice to its tape.
+-- | Compile a core step for checked execution.
 prepare :: Term -> Either OpenError Program
 prepare step = do
-  let graph = G.lower G.Branch (compile True step)
-  plan <- either (Left . PlanError . show) Right (M.prepareChecked graph)
-  (flat,route) <- either (Left . PlanError) Right (M.flattenStaged plan (Planner.staging graph))
-  pure (Program flat route (W.fixed plan flat))
+  let graph = G.lower (compile True step)
+  plan <- either (Left . PlanError . show) Right (M.prepare graph)
+  let flat = M.flatten plan
+  pure (Program flat (W.fixed plan flat))
 
 -- | Combined array payload allowance in bytes for one session. Includes
 -- the plan once, live and scratch arrays, parser, temporary memo tables
@@ -97,7 +95,7 @@ prepare step = do
 -- and runtime overhead. Compare this with a host allowance separately
 -- from the per-step 'maxSpace' limit.
 reservation :: Program -> A.Limits -> Scratch -> Either OpenError Natural
-reservation (Program flat@(M.Flat plan _ _) _ base) l (Scratch pc pw) = do
+reservation (Program flat@(M.Flat plan _ _) base) l (Scratch pc pw) = do
   let c = A.cells l
       p = A.parseSlots l
       w = A.bankWords l
@@ -121,14 +119,14 @@ openSeeded program l scratch allowance seed = initialize program l scratch allow
 
 initialize :: Program -> A.Limits -> Scratch -> Natural -> Maybe (IO (Maybe Char))
            -> IO (Either OpenError Session)
-initialize program@(Program flat route base) l scratch@(Scratch c w) allowance seed = runExceptT $ do
+initialize program@(Program flat base) l scratch@(Scratch c w) allowance seed = runExceptT $ do
   required <- except (reservation program l scratch)
   when (required > allowance) (throwE (ArraysRequired required))
   let limits = B.Limits (A.cells l) (A.bankWords l) (A.inputBytes l) (A.parseSlots l) (A.outputBytes l)
   ws <- withExceptT (const InvalidProfile) $
-    B.vm (W.forStep c w flat route base)
+    B.vm (W.forStep c w flat base)
   session <- withExceptT SeedFailure $ ExceptT $
-    S.initialize S.Deferred M.OnFull limits (A.instructions l) flat seed
+    S.open Nothing M.OnFull limits (A.instructions l) flat seed
   pure (Session session l ws)
 
 -- | Read a record up to 'Nothing', predict, then run the step only if all
@@ -160,8 +158,7 @@ advance (Session session l ws) (Budget t s k) source sink finish
           W.TooWide -> TooWide
           W.Capacity -> StorageFull
           W.BadBoundary -> Inconsistent
-        Right (D.NeedCore{},_,_) -> throwE (Incomplete Inconsistent)
-        Right (D.Exact r,_,_) -> pure r
+        Right d -> pure d
       let failed = [Work | work d > t] ++ [Space | space d > s] ++
             [Instructions | instructions d > fromIntegral (A.instructions l)] ++
             [Cells | capacity d > fromIntegral (A.cells l)] ++

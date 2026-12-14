@@ -32,7 +32,7 @@ usage = unlines
   , "                                   one output per line on stdout"
   , "      --backend NAME     arena (default) or interpreter"
   , "      --state VALUE      initial state (default 0)"
-  , "    Interpreter options (select interpreter when --backend is omitted)"
+  , "    Interpreter options (require --backend interpreter)"
   , "      --cost             print model bounds before each step"
   , "      --schema S         standard (default) or allocation for build and run"
   , "      --measure          print the step's exact cost under the model"
@@ -67,7 +67,7 @@ main = do
     "build" : rest -> do
       (file, output, model, schema) <- orDie (buildOptions rest)
       c <- loadSurface file
-      let p = predictorFor model schema (cStep c)
+      let p = predictor model schema (cStep c)
           dir = maybe (takeDirectory file) id output
           base = dir </> takeBaseName file
       createDirectoryIfMissing True dir
@@ -84,7 +84,7 @@ main = do
           arenaHost limits seed checked jobs program
         Interpreter model schema costs measured budget seed -> do
           step <- loadStep file
-          host step (predictorFor model schema step) costs measured budget seed
+          host step (predictor model schema step) costs measured budget seed
     ["--help"] -> putStr usage
     ["arena-cost",file,state,input] -> do
       term <- loadStep file
@@ -114,10 +114,6 @@ main = do
     ["ir", file] -> do
       c <- compileFile file >>= orDie
       putStr (ppProgram (cErased c))
-    ["ir-full", file] -> do
-      l <- loadProgram file >>= orDie
-      c <- orDie (compileLoaded l)
-      putStr (ppProgram (cIR c))
     _ -> putStr usage
 
 orDie :: Either String a -> IO a

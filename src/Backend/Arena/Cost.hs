@@ -2,8 +2,7 @@
 -- No runtime limits, measured occupancy or collector observations as inputs.
 module Backend.Arena.Cost
   ( Forecast(..), forecast, forecastModel
-  , Estimate(..), Envelope(..), predict, envelope, storage
-  , Charge(..), tailCost, consCost, primitive ) where
+  , Charge(..), primitive ) where
 
 import qualified Backend.Arena.ArithmeticRule as Rule
 import Backend.Arena.Graph
@@ -67,11 +66,8 @@ primitive p x y = Charge allocated width extra
     result = case y of
       N n -> let w = limbs n in Rule.Result w 0 w 0 0
       P q r -> Rule.Result 1 1 0 (root q) (numeric r)
-    (allocated,width,extra) = Rule.native p (root x) (Rule.Operand pa la (limbs la))
+    (allocated,width,extra) = Rule.charge p (root x) (Rule.Operand pa la (limbs la))
       (Rule.Operand pb lb (limbs lb)) result
-
-predict :: Graph -> Val -> Estimate
-predict graph = evaluate (lastUse Reuse graph)
 
 evaluate :: Graph -> Val -> Estimate
 evaluate scheduled input = runST $ do
@@ -145,9 +141,6 @@ countCost (P a b) = (n,l+r+limbs n)
     (x,l) = countCost a
     (y,r) = countCost b
     n = 1+x+y
-
-envelope :: Graph -> Val -> Envelope
-envelope graph = scheduledEnvelope (lastUse Reuse graph)
 
 scheduledEnvelope :: Graph -> Val -> Envelope
 scheduledEnvelope scheduled boundary = Envelope u e capacity host width bytes

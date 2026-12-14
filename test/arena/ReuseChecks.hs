@@ -37,16 +37,15 @@ runChecks record = do
         tape = flatten plan
     forM_ [2,3,5,8] $ \n -> forM_ (inputs n) $ \x -> do
       let expected = evalWith True term x
-      forM_ [OnFull,EveryAllocation] $ \mode ->
-        forM_ [n-1,n,2*n] $ \width ->
-          forM_ [2*n..9*n+5] $ \cells -> do
-            let row@(actual@(result,_),_) = executeFlat mode cells width (fuelSlots tape) tape x
-                -- The structured evaluator reloads both operands. Compare
-                -- refusals and arena statistics as well as successful values.
-                reference = executeWithScratch mode cells width plan x
-            unless (actual == reference) $
-              fail (show (term,x,mode == EveryAllocation,cells,width,reference,actual))
-            case result of
-              Right v -> unless (v == expected) (fail (show (x,term,v,expected)))
-              Left _ -> pure ()
-            record row
+      forM_ [n-1,n,2*n] $ \width ->
+        forM_ [2*n..9*n+5] $ \cells -> do
+          let row@(actual@(result,_),_) = executeFlat OnFull cells width (fuelSlots tape) tape x
+              -- EveryAllocation invalidates the weak division cache on every
+              -- allocation, exercising the full reload path against rotation.
+              ((forced,_),_) = executeFlat EveryAllocation cells width (fuelSlots tape) tape x
+          unless (result == forced) $
+            fail (show (term,x,cells,width,forced,actual))
+          case result of
+            Right v -> unless (v == expected) (fail (show (x,term,v,expected)))
+            Left _ -> pure ()
+          record row

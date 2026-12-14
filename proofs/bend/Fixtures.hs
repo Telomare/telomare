@@ -65,11 +65,11 @@ main = do
   putStrLn "import ./Budget.bend as B\nimport ./Charges.bend as C"
   forM_ (zip [0::Int ..] terms) $ \(i,t) -> do
     t' <- either fail pure (parseTerm (printTerm "t" t))
-    let flat = M.flatten (M.prepare (G.lower G.Branch (compile True t')))
+    let flat = M.flatten (either (error . show) id (M.prepare (G.lower (compile True t'))))
         arena x = fst (fst (M.executeFlat M.OnFull 1024 (M.defaultWords 1024) (M.fuelSlots flat) flat x))
         -- Supply the step boundary required by the actual cost program.
         step = Snd >>> Snd >>> t'
-        predict = preparePredictor (R.predictorFor Reference R.WithAllocation step)
+        predict = preparePredictor (R.predictor Reference R.WithAllocation step)
     forM_ (zip [0::Int ..] inputs) $ \(j,x) -> do
       let y = plain t x
       unless (all (== y) [eval t x,evalWith True t' x,eval (simplify t') x]
@@ -77,7 +77,7 @@ main = do
       let boundary = pairV (pairV zeroV (N (nodeCount x))) (pairV zeroV x)
           (_,Cost time space) = measure Reference step boundary
       report <- either fail pure (R.decodeReport R.WithAllocation (predict boundary))
-      forM_ [("time",time),("space",space),("allocation",measureAllocation step boundary)] $
+      forM_ [("time",time),("space",space),("allocation",measureAllocation Reference step boundary)] $
         \(field,actual) -> unless (maybe False (>= actual) (R.lookupBound field report))
           (fail (show (field,actual,report,t,x)))
       let emit label expr = putStrLn ("def " ++ label ++ "_" ++ show i ++ "_" ++ show j
@@ -89,4 +89,4 @@ main = do
             ++ "() -> {C.charge(" ++ selected ++ "," ++ tree x ++ ",C." ++ metric
             ++ "{},C.Measure{},S.Zero{}) == " ++ count n ++ " : B.Count}:\n  {==}")
       charge "work" "Time" (costTime (snd (measure Reference t' x)))
-      charge "allocated" "Allocation" (measureAllocation t' x)
+      charge "allocated" "Allocation" (measureAllocation Reference t' x)

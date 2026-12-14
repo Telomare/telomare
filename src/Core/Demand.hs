@@ -1,12 +1,11 @@
 module Core.Demand
-  ( Mask(..), slots, need, loopMask, codeMask
-  , Plan(..), GroupPolicy(..), infer, inferWith
+  ( Mask(..), codeMask
+  , Plan(..), inferGroup
   ) where
 
 import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
 import Core.Library (Code(..), Prim(..), compile, primTerm)
-import Core.Term (Term)
 
 -- A leaf retains a single cap. A fork additionally describes both fields.
 data Mask = Leaf | Fork Mask Mask deriving (Eq, Show)
@@ -20,17 +19,12 @@ merge Leaf b = b
 merge a Leaf = a
 merge (Fork a b) (Fork c d) = Fork (merge a c) (merge b d)
 
--- Pull output demands back to the input. Even a leaf output needs the
--- projections used to calculate the term's own peak and root cap.
-need :: Term -> Mask -> Mask
-need = pullCode . compile False
-
 pullCode :: Code -> Mask -> Mask
 pullCode KZero _ = Leaf
 pullCode KFst out = Fork out Leaf
 pullCode KSnd out = Fork Leaf out
 pullCode (KSeq cs) out = foldr pullCode out cs
-pullCode (KPrim p) out = need (primTerm p) out
+pullCode (KPrim p) out = pullCode (compile False (primTerm p)) out
 pullCode (KPair f g) out = merge (pullCode f l) (pullCode g r)
   where (l,r) = case out of
           Leaf -> (Leaf, Leaf)
@@ -38,9 +32,6 @@ pullCode (KPair f g) out = merge (pullCode f l) (pullCode g r)
 -- Include zero and one trip for nested loops. This covers derived conditionals
 -- exactly for control flow. Longer loops use their own back-edge masks.
 pullCode (KRepeat h) out = Fork Leaf (merge out (pullCode h (Fork Leaf out)))
-
-loopMask :: Term -> Mask
-loopMask = codeMask . compile False
 
 codeMask :: Code -> Mask
 codeMask h = Fork Leaf (grow direct)
@@ -94,10 +85,6 @@ joinFacts x y = Facts (Set.union (allCells x) (allCells y))
       (Just (a,b),Just (c,d)) -> Just (joinFacts a c,joinFacts b d)
       _ -> Nothing
 
--- Off and Opaque are conservative controls for the inference experiments.
--- Transfer analyzes every body. Recurrent skips one-shot group candidates.
-data GroupPolicy = Off | Opaque | Transfer | Recurrent deriving (Eq,Show)
-
 zero :: Facts
 zero = (unknownShape Set.empty) {knownZero = Just True}
 
@@ -123,17 +110,15 @@ transfer op x = case op of
           | otherwise = Facts (Set.insert New (allCells a)) (elementCells a) Nothing Nothing
 
 -- Both models follow the selected instructions. Reference code has no
--- KPrim nodes. An opaque operation can retain any input or add new cells.
-origins :: GroupPolicy -> Code -> Facts -> Facts
-origins policy = go
+-- KPrim nodes.
+origins :: Code -> Facts -> Facts
+origins = go
   where
     go KZero _ = zero
     go KFst x = first x
     go KSnd x = second x
     go (KPair a b) x = assembled (go a x) (go b x)
-    go (KPrim op) x
-      | policy == Opaque = unknownShape (Set.insert New (allCells x))
-      | otherwise = transfer op x
+    go (KPrim op) x = transfer op x
     go (KSeq cs) x = sequenceFacts cs x
     -- A syntactically zero flag permits at most one body run.
     go (KRepeat h@(KPair KZero _)) x = case knownZero (first x) of
@@ -177,14 +162,9 @@ proveGroup body arity = close Set.empty
       in if Set.member New used then Nothing
          else if next == pinned then Just (Plan arity pinned) else close next
 
--- Direct reference entry point for the analysis experiments.
-infer :: Term -> Maybe Plan
-infer = inferWith Transfer . compile False
-
--- Restrict group construction at the entry point only. Use the full
--- body when closing the invariant of an enclosing loop.
-inferWith :: GroupPolicy -> Code -> Maybe Plan
-inferWith Off _ = Nothing
-inferWith Recurrent (KPair KZero _) = Nothing
-inferWith policy h = listToMaybe [p | n <- [2..4], Just p <- [proveGroup body n]]
-  where body = origins policy h
+-- Restrict group construction at the entry point only when skipping
+-- one-shot repeats (Digits). Use the full body when closing enclosing loops.
+inferGroup :: Bool -> Code -> Maybe Plan
+inferGroup True (KPair KZero _) = Nothing
+inferGroup _ h = listToMaybe [p | n <- [2..4], Just p <- [proveGroup body n]]
+  where body = origins h

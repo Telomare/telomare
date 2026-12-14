@@ -2,7 +2,7 @@ module DecimalChecks (checks, main) where
 
 import Backend.Arena.Boundary
 import Backend.Arena.Machine
-import BoundaryChecks (prepareTerm)
+import BoundaryChecks (prepareTerm, stream)
 import Control.Monad (forM_, unless)
 import Core.Term (Term(Id))
 import Data.IORef

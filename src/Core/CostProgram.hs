@@ -1,17 +1,14 @@
 -- | Appendix B. Generate a core predictor with step-local storage bounds.
 module Core.CostProgram
-  ( costProgram, Mode(..), costTerm, wrapper, initialSpace, spineInfo
-  , GroupPolicy(..), wrapperWith
+  ( costTerm, wrapper, initialSpace, spineInfo
   ) where
 
 import qualified Core.Demand as D
-import Core.Demand (GroupPolicy(..))
 import qualified Data.Set as Set
 import Core.Build
+import Core.Cost (Model(..))
 import Core.Library
 import Core.Term
-
-data Mode = Prefix | PrefixNoGroup | Scan | Intrinsics deriving (Eq,Show)
 
 plus, lo, hi :: E -> E -> E
 plus = ap2 addT
@@ -57,39 +54,25 @@ pairWidth = lam $ \x -> do
   d <- share (IfZ (ap2 ltT (Sn (dt a)) (Sn (dt b))) (dt a) (dt b))
   pure (m :& bump m d)
 
--- Exact control experiment. Count zeros until the first nonzero head.
--- No representation access, but expensive on a long numeral.
-scanDigits :: Term
-scanDigits = lam $ \v -> do
-  let s = V "s"
-      w = Sn s
-      m = sucE (Fs w)
-      step = IfZ (Fs (Fs s)) (oneE :& (Sn (Fs s) :& (m :& bump m (Sn w)))) Z
-  pure (Fs (Sn (Sn (Loop v (v :& (Z :& (Z :& oneE))) ("s",step)))))
-
 -- Zero denotes no positive numeral. Prefix recognizes 1 and 2, ruling out a
 -- nonzero first or second head. For longer candidates use the width bound.
-price :: Mode -> E -> E -> E
-price Scan v _ = Ap scanDigits v
-price _ v d = IfZ v Z (IfZ (Fs v)
+price :: E -> E -> E
+price v d = IfZ v Z (IfZ (Fs v)
   (IfZ (Sn v) oneE (IfZ (Fs (Sn v)) (IfZ (Sn (Sn v)) (sucE oneE) d) Z)) Z)
 
 -- (description, allocation). In the ambiguous case cover both possible
 -- representations. A compressed list has zero element union.
-make :: Mode -> Term
-make mode = lam $ \x -> do
+make :: Term
+make = lam $ \x -> do
   let a = Fs (Sn x); b = Sn (Sn x)
   w <- share (Ap pairWidth (a :& b))
   v <- share (val a :& val b)
-  k <- share (price mode v (Fs (Sn w)))
+  k <- share (price v (Fs (Sn w)))
   ordinary <- share (sucE (lo (Fs x) (plus (fcap a) (fcap b))))
-  let eitherRep normal = case mode of
-        Scan -> IfZ k normal k
-        _ -> hi normal k
-  f <- share (eitherRep ordinary)
+  f <- share (hi ordinary k)
   u <- share (lo (Sn f) (plus (fcap a) (unionCap b)))
   h <- share (lo u (hi (fcap a) (hcap b)))
-  b' <- share (lo f (eitherRep (sucE (backbone b))))
+  b' <- share (lo f (hi (sucE (backbone b)) k))
   pure (node v w f h u b' (a :& b) :& hi oneE k)
 
 firstD :: Term
@@ -100,15 +83,15 @@ firstD = lam $ \x -> do
 -- Taking a numeral tail may create a fresh cell even when the original
 -- right child was inherited. Restore the logical child, then cover that
 -- possible new root in both F and B. The numeral has no nonzero heads.
-splitD :: Mode -> Term
-splitD mode = lam $ \x -> do
+splitD :: Term
+splitD = lam $ \x -> do
   v <- share (Sn (val x))
   ifz v (pure (empty :& Z)) $ do
     let b = Sn (backbone x)
     f <- share (lo (Sn (fcap x)) (plus b (unionCap x)))
     u <- share (lo (Sn f) (unionCap x))
     r <- share (IfZ (kids x) (node v (width x) f (lo u (hcap x)) u b Z) (Sn (kids x)))
-    k <- share (IfZ (Fs (val x)) (price mode v (costDigits r)) Z)
+    k <- share (IfZ (Fs (val x)) (price v (costDigits r)) Z)
     let update = node v (width r) (hi k (fcap r)) (hcap r) (unionCap r)
                       (hi k (backbone r)) (kids r)
     pure (IfZ k r update :& k)
@@ -123,14 +106,14 @@ trimD mask = lam $ \x -> do
 
 -- Compile a static provenance plan. Splits here are queries on the
 -- predictor, and do not charge the predicted program.
-groupCap :: Mode -> D.Plan -> Term
-groupCap mode (D.Plan arity pinned) = lam (goField 1)
+groupCap :: D.Plan -> Term
+groupCap (D.Plan arity pinned) = lam (goField 1)
   where
     field i = if Set.member i pinned then fcap else unionCap
     goField i x
       | i == arity = pure (field i x)
       | otherwise = do
-          r <- share (Fs (Ap (splitD mode) x))
+          r <- share (Fs (Ap splitD x))
           rest <- goField (i+1) r
           pure (plus (field i (Ap firstD x)) rest)
 
@@ -227,8 +210,8 @@ intrinsic p = lam $ \x -> do
           -- remainder spine is strictly shorter than the dividend.
           dropped k (sucE (bitCount q)) productWork)
 
-translate :: GroupPolicy -> Mode -> Term -> Term
-translate policy mode = tr . compile (mode == Intrinsics)
+translate :: Model -> Term -> Term
+translate model = tr . compile (model == Digits)
   where
     -- Predict exactly the plan used by evaluation, including loop fusion.
     tr (KPrim p) = intrinsic p
@@ -237,35 +220,35 @@ translate policy mode = tr . compile (mode == Intrinsics)
     tr KZero = lam $ \x -> pure (report empty oneE (fcap x) Z)
     tr KFst = lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z)
     tr KSnd = lam $ \x -> do
-      r <- share (Ap (splitD mode) x)
+      r <- share (Ap splitD x)
       pure (report (Fs r) (hi oneE (Sn r)) (hi (fcap x) (fcap (Fs r))) (Sn r))
     tr (KPair f g) = lam $ \x -> do
       a <- share (Ap (tr f) x)
       b <- share (Ap (tr g) x)
       tot <- share (plus (alloc a) (alloc b))
       available <- share (plus (fcap x) tot)
-      z <- share (Ap (make mode) (available :& (Fs a :& Fs b)))
+      z <- share (Ap make (available :& (Fs a :& Fs b)))
       p <- share (plus (fcap x) (lo (peak a) (alloc a)))
       q <- share (lo available (plus (fcap (Fs a)) (peak b)))
       pure (report (Fs z) (plus (plus (time a) (time b)) (Sn z))
                    (hi (hi p q) (fcap (Fs z))) (plus tot (Sn z)))
     tr (KRepeat h) = lam $ \x -> do
-      let plan = D.inferWith policy h
+      let plan = D.inferGroup (model == Digits) h
           mask = D.codeMask h
           limit = case plan of
             Nothing -> Z
-            Just p -> Ap (groupCap mode p) (Fs (Ap (splitD mode) x))
+            Just p -> Ap (groupCap p) (Fs (Ap splitD x))
           -- One extra fuel node accounts for the final test.
           step = lam $ \arg -> do
             let prev = Fs arg; cur = Fs prev
             n <- share (Ap firstD cur)
-            s <- share (Ap (splitD mode) cur)
+            s <- share (Ap splitD cur)
             t <- share (plus (sucE (time prev)) (Sn s))
             a <- share (plus (alloc prev) (Sn s))
             p <- share (hi (peak prev) (plus (fcap n) (fcap (Fs s))))
             ifz (val n) (pure (Z :& report (Fs s) t p a)) $ do
               body <- share (Ap (tr h) (Fs s))
-              next <- share (Ap (splitD mode) (Fs body))
+              next <- share (Ap splitD (Fs body))
               u <- share (case plan of
                 Nothing -> Fs next
                 Just proof -> Ap (refineD proof) (Sn arg :& Fs next))
@@ -273,9 +256,9 @@ translate policy mode = tr . compile (mode == Intrinsics)
               a' <- share (plus a (plus (alloc body) (Sn next)))
               p' <- share (hi p (plus (fcap n) (hi (peak body) (fcap u))))
               ifz (Fs (val (Fs body))) (pure (Z :& report u t' p' a')) $ do
-                b <- share (Ap (splitD mode) n)
+                b <- share (Ap splitD n)
                 available <- share (plus (fcap cur) (plus (Sn s) (plus (alloc body) (plus (Sn next) (Sn b)))))
-                z <- share (Ap (make mode) (available :& (Fs b :& u)))
+                z <- share (Ap make (available :& (Fs b :& u)))
                 t'' <- share (plus t' (plus (hi oneE (Sn b)) (Sn z)))
                 a'' <- share (plus a' (plus (Sn b) (Sn z)))
                 p'' <- share (hi p' (hi (plus (fcap (Fs b)) (fcap u)) (fcap (Fs z))))
@@ -319,28 +302,15 @@ initialSpace = lam $ \x -> do
         (pair (Sn p))
 
 -- The annotated boundary is inherited, including its size numerals.
-wrapper :: Mode -> Term -> Term
-wrapper mode = wrapperWith policy mode
-  where
-    policy = case mode of
-      PrefixNoGroup -> Off
-      Intrinsics -> Recurrent
-      _ -> Transfer
-
--- | Diagnostic variant for comparing group policies on the same model.
-wrapperWith :: GroupPolicy -> Mode -> Term -> Term
-wrapperWith policy mode t = lam $ \x -> do
+wrapper :: Model -> Term -> Term
+wrapper model t = lam $ \x -> do
   -- Node count of the entire boundary bounds all its spines.
   n <- share (plus (Fs (Fs x)) (Sn (Fs x)))
   logical <- share (sucE (sucE (sucE (plus n n))))
   w <- share (Ap initialWidth logical)
   initial <- share (Ap initialSpace (logical :& x))
-  r <- share (Ap (translate policy mode t) (node x w Z Z Z Z Z))
+  r <- share (Ap (translate model t) (node x w Z Z Z Z Z))
   pure (val (Fs r) :& ((time r :& plus initial (lo (peak r) (alloc r))) :& (peak r :& alloc r)))
 
-costTerm :: Mode -> Term -> Term
-costTerm mode t = wrapper mode t >>> Snd >>> Fst
-
--- | Given ((|s|,|i|),(s,i)), report (time,space) for the reference model.
-costProgram :: Term -> Term
-costProgram = costTerm Prefix
+costTerm :: Model -> Term -> Term
+costTerm model t = wrapper model t >>> Snd >>> Fst

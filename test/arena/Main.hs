@@ -2,7 +2,6 @@ module Main (main) where
 
 import qualified Backend.Arena as A
 import qualified Backend.Arena.Boundary as B
-import qualified Backend.Arena.Graph as G
 import qualified Backend.Arena.Machine as Machine
 import qualified Backend.Arena.Session as Session
 import Control.Monad (foldM, forM_, unless)
@@ -20,7 +19,6 @@ import Data.List (isPrefixOf, isSuffixOf, sort)
 import Surface.Compile (compileFile, cStep)
 import System.Directory (listDirectory)
 import System.IO.Error (tryIOError, ioeGetErrorString)
-import qualified LifetimeChecks
 import qualified MachineChecks
 import qualified ControlChecks
 import qualified ScratchChecks
@@ -33,7 +31,6 @@ import qualified SessionChecks
 import qualified ScalarMapChecks
 import qualified RecursiveChecks
 import qualified GateChecks
-import qualified PlannerChecks
 import qualified ReclaimChecks
 import qualified ConformanceChecks
 
@@ -63,13 +60,13 @@ checkFile file = do
     _ <- foldM oracle zeroV records
     forM_ [term,saved] $ \t -> do
       let program = A.prepare t
-          flat = Machine.flatten (Machine.prepare (G.lower G.Branch (compile True t)))
+          flat = Machine.flatten (MachineChecks.build (compile True t))
       forM_ profiles $ \limits -> do
         normal <- A.open limits program >>= either (fail . show) pure
         let boundary = B.Limits (A.cells limits) (A.bankWords limits) (A.inputBytes limits)
                          (A.parseSlots limits) (A.outputBytes limits)
-        forced <- Session.openWith Session.Deferred Machine.EveryAllocation boundary
-                    (A.instructions limits) flat >>= either (fail . show) pure
+        forced <- Session.open Nothing Machine.EveryAllocation boundary
+                    (A.instructions limits) flat Nothing >>= either (fail . show) pure
         forM_ records $ \(raw,want) -> do
           checkRecord require raw want (A.advance normal)
           checkRecord require raw want (Session.advance forced)
@@ -181,8 +178,7 @@ publicChecks = do
 checkStepCounters :: IO ()
 checkStepCounters = do
   actual <- stToIO $ runExceptT $ do
-    initial <- Machine.startBoundary Machine.OnFull 8 2 (BoundaryChecks.prepareTerm Id)
-    a <- lift (Machine.limitSweeps initial)
+    a <- Machine.startBoundary Machine.OnFull 8 2 (BoundaryChecks.prepareTerm Id)
     pair <- Machine.hostPair a 1 2
     wide <- Machine.hostPair a 0 (2^(63 :: Int) - 1)
     (before,reset) <- lift $ do
@@ -218,8 +214,6 @@ main = do
   unless (sum counts > 0) (fail "no successful cases")
   putStrLn (show (length (filter (>0) counts)) ++ " programs, " ++ show (sum counts) ++
             " records, " ++ show (length profiles * 4 * sum counts) ++ " arena checks passed")
-  LifetimeChecks.small
-  LifetimeChecks.poisonChecks
   MachineChecks.tests
   ControlChecks.controls
   ControlChecks.long
@@ -232,9 +226,8 @@ main = do
   BoundaryChecks.stress (\_ _ -> pure ())
   SessionChecks.regression
   GateChecks.checks
-  PlannerChecks.checks
   ReclaimChecks.checks
   ReclaimChecks.shrink
-  forM_ ReclaimChecks.policies SessionChecks.rollbackWith
+  SessionChecks.rollback
   forM_ [Machine.OnFull, Machine.EveryAllocation] $ \mode ->
-    SessionChecks.stress Session.Deferred mode (\_ _ _ -> pure ())
+    SessionChecks.stress mode (\_ _ _ -> pure ())

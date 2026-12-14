@@ -6,7 +6,7 @@ import qualified Backend.Arena.Session as S
 import BoundaryChecks (sourceFor)
 import Control.Concurrent
 import Control.Exception (AsyncException(ThreadKilled),fromException,throwIO)
-import Control.Monad (forM,forM_,unless,void,(>=>))
+import Control.Monad (forM,unless,void,(>=>))
 import Control.Monad.Trans.Except (runExceptT)
 import Core.Library (compile)
 import Core.Term
@@ -23,10 +23,10 @@ limits = B.Limits 64 4 256 32 256
 tape :: M.Flat
 tape = M.flatten (build (compile True (Pair (stateT >>> suc) (Pair stateT inputT))))
 
-start :: S.Policy -> Int -> Int -> IO S.Session
-start policy ticks bytes = do
+start :: Int -> Int -> IO S.Session
+start ticks bytes = do
   seed <- sourceFor "7"
-  Right h <- S.initialize policy M.OnFull (limits { B.outputBytes=bytes }) ticks tape (Just seed)
+  Right h <- S.open Nothing M.OnFull (limits { B.outputBytes=bytes }) ticks tape (Just seed)
   pure h
 
 unexpected :: IO a
@@ -44,9 +44,9 @@ inspect heap root = do
 output :: M.V -> M.V -> String
 output s i = showVal (pairV (N (fromIntegral s)) (N (fromIntegral i)))
 
-phases :: S.Policy -> IO ()
-phases policy = do
-  let allocate n = runExceptT (B.vm (M.startBoundary M.OnFull n 4 tape) >>= B.st . M.limitSweeps)
+phases :: IO ()
+phases = do
+  let allocate n = runExceptT (B.vm (M.startBoundary M.OnFull n 4 tape))
   Right small <- allocate 0
   Right scratch <- allocate 64
   let attempt h gate text = do
@@ -59,14 +59,14 @@ phases policy = do
         Left M.Exhausted <- copy small
         Right _ <- copy scratch
         Left <$> inspect scratch v
-  h <- start policy 100 256
+  h <- start 100 256
   S.StagingFailed M.InvalidSyntax <- attempt h (\_ _ -> unexpected) "("
   S.Rejected (7,3) <- attempt h refuse "3"
   void (accept h "2" (output 7 2))
-  blocked <- start policy 0 256
+  blocked <- start 0 256
   S.Rejected (7,3) <- attempt blocked refuse "3"
   S.Admitted (7,3) (Left M.InstructionLimit) <- attempt blocked admit "3"
-  short <- start policy 100 0
+  short <- start 100 0
   S.Admitted (7,3) (Left M.OutputLimit) <- attempt short admit "3"
   S.Rejected (7,4) <- attempt short refuse "4"
   pure ()
@@ -75,7 +75,7 @@ phases policy = do
 -- prediction should take is needed to test cancellation and lock release.
 cancel :: IO ()
 cancel = do
-  h <- start S.Deferred 100 256
+  h <- start 100 256
   ready <- newEmptyMVar
   wait <- newEmptyMVar
   done <- newEmptyMVar
@@ -90,7 +90,7 @@ cancel = do
 
 concurrent :: IO ()
 concurrent = do
-  h <- start S.Deferred 100 256
+  h <- start 100 256
   begin <- newEmptyMVar
   results <- forM [1..32] $ \i -> do
     done <- newEmptyMVar
@@ -119,6 +119,6 @@ concurrent = do
 
 checks :: IO ()
 checks = do
-  forM_ [minBound..maxBound] phases
+  phases
   Just () <- timeout 10000000 (cancel >> concurrent)
   pure ()

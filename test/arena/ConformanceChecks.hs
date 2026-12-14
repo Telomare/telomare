@@ -14,12 +14,12 @@ import Core.Value
 import SessionChecks (accept, call, inputT, stateT)
 
 plan :: Term -> M.Flat
-plan = M.flatten . M.prepare . G.lower G.Branch . compile True
+plan = M.flatten . either (error . show) id . M.prepare . G.lower . compile True
 
 open :: M.Flat -> Int -> Int -> Int -> Maybe Val -> IO S.Session
 open flat cells width steps initial = do
   seed <- traverse (sourceFor . showVal) initial
-  S.initialize S.Deferred M.OnFull (B.Limits cells width 256 32 256)
+  S.open Nothing M.OnFull (B.Limits cells width 256 32 256)
     steps flat seed >>= either (fail . show) pure
 
 refused :: S.Session -> String -> M.Failure -> IO ()

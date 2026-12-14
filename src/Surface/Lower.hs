@@ -6,7 +6,7 @@
 -- site can use a separate counted loop for unwinding. Entry fuel comes from
 -- the rule that accepted the recursion (11.2, 11.3); where that rule needs
 -- a node count, bounds are threaded alongside the values (11.7).
-module Surface.Lower (lower, lowerWithPlan, checkTermination, checkMeasureDependencies) where
+module Surface.Lower (lower, checkTermination, checkMeasureDependencies) where
 
 import Control.Monad (forM, guard, unless)
 import Control.Monad.State.Strict
@@ -44,13 +44,8 @@ data Group = Group
 
 -- | @lower linear program@: @linear@ holds the instances for which the
 -- prover established 11.3a. The program must already be erased.
-lower :: IS.IntSet -> Program -> Either String (Term, [String])
+lower :: IS.IntSet -> Program -> Either String (Term, [String], Maybe P.Plan)
 lower linear prog0 = do
-  (term,warns,_) <- lowerWithPlan linear prog0
-  pure (term,warns)
-
-lowerWithPlan :: IS.IntSet -> Program -> Either String (Term,[String],Maybe P.Plan)
-lowerWithPlan linear prog0 = do
   let reach = reachable prog0
       insts0 = IM.restrictKeys (progInsts prog0) reach
       sccs = stronglyConnComp

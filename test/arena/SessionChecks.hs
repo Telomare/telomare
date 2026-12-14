@@ -1,4 +1,4 @@
-module SessionChecks (loadStep, call, accept, inputT, stateT, regression, rollbackWith, stress) where
+module SessionChecks (loadStep, call, accept, inputT, stateT, regression, rollback, stress) where
 
 import Backend.Arena.Machine
 import MachineChecks (build)
@@ -25,7 +25,7 @@ loadStep path
   | otherwise = readFile path >>= either die pure . parseTerm
 
 session :: Mode -> Limits -> Term -> IO Session
-session mode limits t = open mode limits 1000000 (flatten (build (compile True t))) >>= either (die . show) pure
+session mode limits t = open Nothing mode limits 1000000 (flatten (build (compile True t))) Nothing >>= either (die . show) pure
 
 call :: Session -> String -> IO (Either Failure Step,String)
 call h s = do
@@ -100,7 +100,7 @@ reusedParser = do
       power b = 2 ^ (b :: Int) :: Integer
       wide = show (power 127)
   seed <- sourceFor ("[1,2," ++ wide ++ "]")
-  h <- initialize Deferred OnFull limits 100 tape (Just seed) >>= either (fail . show) pure
+  h <- open Nothing OnFull limits 100 tape (Just seed) >>= either (fail . show) pure
   let checkPeak input want peak = do
         info <- accept h input want
         unless (parserPeak (report info) == peak) (fail ("parser peak " ++ input))
@@ -123,11 +123,11 @@ reusedParser = do
   empty <- session OnFull limits{parseSlots=0} echo
   reject empty "0" ParseStackFull
 
-rollbackWith :: Policy -> IO ()
-rollbackWith policy = do
+rollback :: IO ()
+rollback = do
   let limits = Limits 32 2 16 6 10
       echo = Pair inputT (cond inputT stateT inputT)
-  h <- openWith policy EveryAllocation limits 1000000 (flatten (build (compile True echo))) >>= either (die . show) pure
+  h <- open Nothing EveryAllocation limits 1000000 (flatten (build (compile True echo))) Nothing >>= either (die . show) pure
   let old = "[1, 2]"
   _ <- accept h old old
   reject h "[3," InvalidSyntax
@@ -135,15 +135,15 @@ rollbackWith policy = do
   reject h "[1,2,3,4,5,6]" ParseStackFull
   reject h "12345678901" OutputLimit
   _ <- accept h "0" old
-  callbackFailures policy h old
+  callbackFailures h old
   let expansion = Pair (Pair one Zero) inputT >>> addT
   let expandStep = Pair inputT (cond inputT stateT expansion)
-  g <- openWith policy EveryAllocation limits 1000000 (flatten (build (compile True expandStep))) >>= either (die . show) pure
+  g <- open Nothing EveryAllocation limits 1000000 (flatten (build (compile True expandStep))) Nothing >>= either (die . show) pure
   _ <- accept g "1" (showVal (pairV zeroV (pairV (N 1) zeroV)))
   reject g "1000" Exhausted
   _ <- accept g "0" "1"
   let spin = Pair inputT (Pair inputT stateT >>> Repeat (go Id))
-      bounded k t = openWith policy OnFull limits k (flatten (build (compile True t))) >>= either (die . show) pure
+      bounded k t = open Nothing OnFull limits k (flatten (build (compile True t))) Nothing >>= either (die . show) pure
   timed <- bounded 50 spin
   _ <- accept timed "3" "0"
   reject timed "999999999999" InstructionLimit
@@ -152,20 +152,20 @@ rollbackWith policy = do
   _ <- accept exact "1" "2"
   none <- bounded 0 Id
   reject none "1" InstructionLimit
-  hPutStrLn stderr (show policy ++ " rollback checks passed")
+  hPutStrLn stderr "Rollback checks passed"
 
 -- Interrupt after parsing a pair, after two accepted characters, or at
 -- acknowledgement. The sink's visible prefix survives a state rollback.
 data Fault = ReadFault | WriteFault | FinishFault deriving (Eq,Show)
 
-callbackFailures :: Policy -> Session -> String -> IO ()
-callbackFailures policy h old = forM_ cases $ \(fault,expected,acks) -> do
+callbackFailures :: Session -> String -> IO ()
+callbackFailures h old = forM_ cases $ \(fault,expected,acks) -> do
   _ <- accept h old old
   source <- sourceFor "[8,9]"
   bytes <- newIORef []
   finishes <- newIORef (0 :: Int)
   attempts <- newIORef (0 :: Int)
-  let message = show (policy,fault)
+  let message = show fault
       broken = do
         modifyIORef' attempts (+1)
         ioError (userError message)
@@ -193,9 +193,9 @@ callbackFailures policy h old = forM_ cases $ \(fault,expected,acks) -> do
   where
     cases = [(ReadFault,"",0),(WriteFault,"[8",0),(FinishFault,"[8, 9]",1)]
 
-stress :: Policy -> Mode -> (String -> Int -> Step -> IO ()) -> IO ()
-stress policy mode line = do
-  let start limits t = openWith policy mode limits 1000000 (flatten (build (compile True t)))
+stress :: Mode -> (String -> Int -> Step -> IO ()) -> IO ()
+stress mode line = do
+  let start limits t = open Nothing mode limits 1000000 (flatten (build (compile True t))) Nothing
                        >>= either (fail . show) pure
   let size = Fst >>> Fst
       dup = cond inputT (Pair Zero (Pair one size)) (Pair (Pair stateT stateT) size)
@@ -204,7 +204,7 @@ stress policy mode line = do
     s <- accept h "1" (show (2^(i-1)-1::Integer))
     let sizeLimbs = if i < 64 then 0 else (i+63) `div` 64
     unless (statePairs s == min 1 (i-1) && retainedCells s == i-1+sizeLimbs)
-      (fail (show (policy,i,s)))
+      (fail (show (i,s)))
     when (i `elem` [1,64,128,256]) (line "doubling" i s)
   reject h "1" ScratchExhausted
   reset <- accept h "0" (showVal (pairV (N 1) (N (2^(256::Int)-1))))

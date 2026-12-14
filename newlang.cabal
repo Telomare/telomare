@@ -1,4 +1,4 @@
-cabal-version:      2.4
+cabal-version:      3.0
 name:               newlang
 version:            0.1.0.0
 synopsis:           Compiler for a total, cost-aware language with a point-free core
@@ -12,39 +12,25 @@ common shared
     ghc-options:      -Wall -Wno-name-shadowing -Wno-unused-do-bind -Wno-x-partial -O1
     build-depends:    base >=4.14 && <5, containers, mtl, directory, filepath, template-haskell
 
-common arena-internals
-    hs-source-dirs:   arena
-    build-depends:    array, transformers
-    other-modules:    Backend.Arena.Graph
-                      Backend.Arena.Roots
-                      Backend.Arena.Workspace
-                      Backend.Arena.Machine
-                      Backend.Arena.ArithmeticRule
-                      Backend.Arena.Cost
-                      Backend.Arena.Boundary
-                      Backend.Arena.Session
-                      Backend.Arena.ScalarMap
-                      Backend.Arena.Requirements
-                      Backend.Arena.Prediction
-                      Backend.Arena.Planner
-                      Backend.Arena.Planner.PlanBuild
-                      Backend.Arena.Planner.JoinPlan
-                      Backend.Arena.Planner.SurveyDemand
-                      Backend.Arena.Planner.Surveys
-                      Backend.Arena.Planner.BranchPlacement
-                      Backend.Arena.Planner.StatePlacement
-                      Backend.Arena.Planner.CutPlacement
-
-library
-    import:           shared, arena-internals
-    other-modules:    Core.Demand
-                      Surface.Linear
-                      Surface.Recursion
-                      Backend.Arena.Recursive
-                      Backend.Arena.Recursive.Analysis
+library internal
+    import:           shared
     hs-source-dirs:   src
+    build-depends:    array, transformers
     exposed-modules:  Backend.Arena
                       Backend.Arena.Checked
+                      Backend.Arena.ArithmeticRule
+                      Backend.Arena.Boundary
+                      Backend.Arena.Cost
+                      Backend.Arena.Graph
+                      Backend.Arena.Machine
+                      Backend.Arena.Prediction
+                      Backend.Arena.Recursive
+                      Backend.Arena.Recursive.Analysis
+                      Backend.Arena.Requirements
+                      Backend.Arena.Roots
+                      Backend.Arena.ScalarMap
+                      Backend.Arena.Session
+                      Backend.Arena.Workspace
                       Core.Term
                       Core.Growth
                       Core.Value
@@ -53,6 +39,7 @@ library
                       Core.Cost
                       Core.Build
                       Core.CostProgram
+                      Core.Demand
                       Core.Report
                       Core.Opt
                       Core.Text
@@ -66,7 +53,38 @@ library
                       Surface.Compile
                       Surface.Lower
                       Surface.Prove
+                      Surface.Linear
+                      Surface.Recursion
                       Surface.Interp
+
+library
+    default-language: GHC2021
+    build-depends:    newlang:internal
+    reexported-modules:
+                      Backend.Arena
+                    , Backend.Arena.Checked
+                    , Core.Term
+                    , Core.Growth
+                    , Core.Value
+                    , Core.Library
+                    , Core.Eval
+                    , Core.Cost
+                    , Core.Build
+                    , Core.CostProgram
+                    , Core.Report
+                    , Core.Opt
+                    , Core.Text
+                    , Surface.Syntax
+                    , Surface.Lexer
+                    , Surface.Parser
+                    , Surface.IR
+                    , Surface.Resolve
+                    , Surface.Elab
+                    , Surface.Prelude
+                    , Surface.Compile
+                    , Surface.Lower
+                    , Surface.Prove
+                    , Surface.Interp
 
 executable newlang
     import:           shared
@@ -82,21 +100,20 @@ test-suite newlang-test
     hs-source-dirs:   test
     other-modules:    Literal
     main-is:          Main.hs
-    build-depends:    newlang, directory
+    build-depends:    newlang:internal, directory
 
 test-suite linear-test
     import:           shared
     type:             exitcode-stdio-1.0
-    hs-source-dirs:   test/linear, src
+    hs-source-dirs:   test/linear
     main-is:          LinearChecks.hs
-    other-modules:    Surface.Linear
+    build-depends:    newlang:internal
 
 test-suite arena-test
-    import:           shared, arena-internals
+    import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/arena
-    other-modules:    LifetimeChecks
-                      MachineChecks
+    other-modules:    MachineChecks
                       ControlChecks
                       ScratchChecks
                       ArithmeticChecks
@@ -108,11 +125,10 @@ test-suite arena-test
                       ScalarMapChecks
                       RecursiveChecks
                       GateChecks
-                      PlannerChecks
                       ReclaimChecks
                       ConformanceChecks
     main-is:          Main.hs
-    build-depends:    newlang
+    build-depends:    newlang:internal, transformers
 
 test-suite checked-test
     import:           shared

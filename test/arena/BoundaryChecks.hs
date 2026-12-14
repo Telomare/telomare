@@ -1,9 +1,10 @@
-module BoundaryChecks (prepareTerm, sourceFor, tests, stress) where
+module BoundaryChecks (prepareTerm, sourceFor, stream, tests, stress) where
 
 import Backend.Arena.Machine
 import MachineChecks (build)
 import Backend.Arena.Boundary
-import Control.Monad (forM_)
+import Control.Monad (forM_, when)
+import Control.Monad.Trans.Except (runExceptT, throwE)
 import Core.Eval
 import Core.Library
 import Core.Term
@@ -22,6 +23,20 @@ sourceFor str = do
     case xs of
       [] -> pure Nothing
       c:cs -> writeIORef ref cs >> pure (Just c)
+
+stream :: Mode -> Limits -> Flat -> IO (Maybe Char) -> (Char -> IO ()) -> IO (Either Failure Report)
+stream mode limits flat source sink = runExceptT $ do
+  let n = cells limits
+      w = bankWords limits
+      d = parseSlots limits
+  when (inputBytes limits < 0 || outputBytes limits < 0 || d < 0 || d > maxBound `div` 8)
+    (throwE InvalidCapacity)
+  a <- vm (startBoundary mode n w flat)
+  parser <- newParser limits
+  (x,bytes,high) <- parseWith parser a source
+  (v,stats,depth) <- vm (dispatchWithin Nothing flat a x)
+  (total,seen) <- writeValue a limits v sink
+  pure (Report bytes high total seen stats depth)
 
 capture :: Limits -> Flat -> String -> IO (Either Failure Report,String)
 capture limits flat input = do

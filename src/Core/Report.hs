@@ -2,8 +2,8 @@
 -- closed layouts, so every published layout has time and space exactly once.
 module Core.Report
   ( parseModel, Schema(..), schemaName, parseSchema, Field(..), Layout(..), layout
-  , fieldName, meaning, unit, Report, decodeReport, lookupBound, fields
-  , Predictor, predictor, predictorFor, reportTerm, reportTermFor, predictionModel, schema, predictionTerm
+  , fieldName, Report, decodeReport, lookupBound, fields
+  , Predictor, predictor, reportTerm, predictionModel, schema, predictionTerm
   , printPredictor, parsePredictor
   ) where
 
@@ -12,7 +12,7 @@ import Data.List (isPrefixOf)
 import Numeric.Natural (Natural)
 
 import Core.Cost (Model(..), modelName)
-import Core.CostProgram (Mode(Prefix, Intrinsics), costTerm, wrapper)
+import Core.CostProgram (costTerm, wrapper)
 import Core.Opt (simplify)
 import Core.Term
 import Core.Text (parseTerm, printTerm)
@@ -41,39 +41,23 @@ layout :: Schema -> Layout
 layout Standard = Branch (Leaf Time) (Leaf Space)
 layout WithAllocation = Branch (Leaf Time) (Branch (Leaf Space) (Leaf Allocation))
 
-fieldName, meaning :: Field -> String
+fieldName :: Field -> String
 fieldName Time = "time"
 fieldName Space = "space"
 fieldName Allocation = "allocation"
-meaning Time = "computational work of the step"
-meaning Space = "peak live storage including the input boundary"
-meaning Allocation = "cumulative storage allocated during the step"
-unit :: Model -> Field -> String
-unit Reference Time = "reference work units (6.3)"
-unit Digits Time = "digits work units (Core.Cost.primCV)"
-unit _ _ = "storage units (6.1)"
 
 data Predictor = Predictor { predictionModel :: Model, schema :: Schema, predictionTerm :: Term }
   deriving (Eq, Show)
 
-predictor :: Schema -> Term -> Predictor
-predictor = predictorFor Reference
-
-predictorFor :: Model -> Schema -> Term -> Predictor
-predictorFor m s step = Predictor m s (simplify (reportTermFor m s step))
+predictor :: Model -> Schema -> Term -> Predictor
+predictor m s step = Predictor m s (simplify (reportTerm m s step))
 
 -- | Generate the report before the compiler simplification pass.
-reportTerm :: Schema -> Term -> Term
-reportTerm = reportTermFor Reference
-
-reportTermFor :: Model -> Schema -> Term -> Term
-reportTermFor model s step = case s of
-  Standard -> costTerm mode step
-  WithAllocation -> wrapper mode step >>> Snd >>> project (layout s)
+reportTerm :: Model -> Schema -> Term -> Term
+reportTerm model s step = case s of
+  Standard -> costTerm model step
+  WithAllocation -> wrapper model step >>> Snd >>> project (layout s)
   where
-    mode = case model of
-      Reference -> Prefix
-      Digits -> Intrinsics
     -- The diagnostic wrapper returns (value,((time,space),(peak,allocation))).
     project (Leaf Time) = Fst >>> Fst
     project (Leaf Space) = Fst >>> Snd

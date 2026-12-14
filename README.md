@@ -31,7 +31,7 @@ A separate check compares the model with the Haskell compiler and arena.
 `run` is a host in the sense of item 8: it holds the state, reads one input
 value per line, supplies exact node counts, and prints one output per line.
 
-    $ printf '(12, 18)\n(1000, 35)\n' | newlang run examples/gcd.nl --cost --measure --model digits
+    $ printf '(12, 18)\n(1000, 35)\n' | newlang run examples/gcd.nl --backend interpreter --cost --measure --model digits
     bound:    time 279, space 48  (digits model)
     measured: time 218, space 27  (digits model)
     6
@@ -45,10 +45,9 @@ any sharing graph. It keeps the logical size for fuel and arithmetic widths.
 
 By default, `run` uses the arena for both surface programs and saved core
 steps. Its [resource limits](#arena-backend) apply even without `--checked`.
-Use `--backend interpreter` for the previous behavior. For compatibility,
-any of `--cost`, `--measure`, `--model`, `--schema` or `--budget` selects the
-interpreter when you omit `--backend`. Mixing options from both backends
-is an error.
+Pass `--backend interpreter` to use the interpreter and its cost/budget
+options (`--cost`, `--measure`, `--model`, `--schema`, `--budget`). Mixing
+options from both backends is an error.
 
 The interpreter's `--cost` option prints the cost program's bound before each step,
 `--measure` prints the exact cost under the chosen model, `--model reference`
@@ -130,7 +129,7 @@ step (_, (s, xs)) =
   (s, map (\x -> x < 8) (map (\x -> x * x + 1) (map (\x -> x + 1) xs)))
 ~~~
 
-The [matcher](arena/Backend/Arena/ScalarMap.hs) combines the arithmetic
+The [matcher](src/Backend/Arena/ScalarMap.hs) combines the arithmetic
 into one sequence per element, avoiding intermediate lists. It also
 recognizes the equivalent single lambda
 `\x -> let t = x + 1 in t * t + 1 < 8`. Each operation must use the
@@ -270,13 +269,11 @@ work score and the separate storage and host fields. This draft does
 not provide a portable core cost program, physical guarantees or a
 budget decision.
 
-The forecast, experimental workspace predictor and portable generator
-share the [arithmetic charge rules](experiments/ArithmeticStudy.md) for
-all six intrinsics. Each computes operand sizes from its own value
-representation. The [native admission study](experiments/TerminalStudy.md)
-uses the planner’s result storage decision to check budgets without
-preparing a second program. The [checked session API](#checked-arena-sessions)
-uses this approach for opt-in budget checks.
+The forecast and checked session predictor share the
+[arithmetic charge rules](experiments/ArithmeticStudy.md) for all six
+intrinsics. Each computes operand sizes from its own value representation.
+The [checked session API](#checked-arena-sessions) uses native staging
+bounds directly without a separate portable arena planner.
 
 ### Haskell API
 
@@ -390,8 +387,8 @@ same model. When switching models, choose a budget in the new units.
 The `digits` predictor uses the same longest matching library terms as the
 evaluator. It prices `add`, `monus`, `mul`, `lt`, `eq` and `divmod` using
 `Core.Cost.primCV`. The generated file is still ordinary core. In Haskell,
-use `Core.Report.predictorFor Digits WithAllocation step` for the extended
-report. The original `predictor` entry point defaults to `Reference`.
+use `Core.Report.predictor Digits WithAllocation step` for the extended
+report.
 
 The host prepares either predictor once with `Core.Eval.preparePredictor`.
 It computes initial storage by walking compressed cells directly. The
@@ -403,7 +400,7 @@ length and work directly. Long ordinary lists still require a traversal.
 
 `newlang eval` uses this path for saved predictors with valid metadata.
 In Haskell, apply `preparePredictor` to the result of `parsePredictor` or
-`predictorFor` and reuse the resulting function across input boundaries.
+`predictor` and reuse the resulting function across input boundaries.
 Ordinary step evaluation and measurement are unchanged. When the helper
 is unrecognized the portable core scan still runs, which can be expensive
 for large numerals. See [the experiment](experiments/NumeralScans.md).
@@ -575,9 +572,8 @@ maps `(3,5)` to `8`. The body needs no continuation flag.
 Branches and early exit are [derived forms](src/Core/Term.hs). The compiler
 recognizes their canonical expansions and uses the same short-circuit
 instructions for evaluation and prediction (spec §6.0). A stopped state
-is a fixed point, so further iterations can be skipped. New files use unary
-`iter`. The reader still accepts `repeat(h)` and `iter(z,h)`. Rebuild
-cost artifacts together with programs.
+is a fixed point, so further iterations can be skipped. Core files use
+unary `iter`. Rebuild cost artifacts together with programs.
 
 Recursion. Each group of mutually recursive functions becomes one `repeat`
 running a small machine, one transition per iteration. If every recursive

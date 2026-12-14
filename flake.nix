@@ -17,7 +17,6 @@
         fileset = nixpkgs.lib.fileset.unions [
           ./newlang.cabal
           ./src
-          ./arena
           ./app
           ./test
           ./lib

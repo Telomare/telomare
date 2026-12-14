@@ -3,7 +3,7 @@
 module Core.Term
   ( Term (.., Repeat, IfZero)
   , (>>>), comps, canon, chain, termSize
-  , one, suc, swap, cond, iter, go, stop, bool
+  , one, suc, swap, cond, go, stop, bool
   , natT
   ) where
 
@@ -97,15 +97,6 @@ pattern Repeat h <-
        (Comp (Iter (IfZero Fst Id (afterSnd -> Just h))) Snd)
   where Repeat h = Pair Fst (Pair one Snd)
                    >>> Iter (cond Fst Id (Snd >>> h)) >>> Snd
-
--- | Legacy iter as a derived term. Exhaustion leaves (0,s), early exit
--- leaves (1,s'). Keep the unconsumed spine in the state for h.
-iter :: Term -> Term -> Term
-iter z h = Pair Fst Id >>> Repeat body >>> cond Fst (Snd >>> z) Snd
-  where
-    body = Pair h Fst >>> cond (Fst >>> Fst)
-             (stop (Pair one (Fst >>> Snd)))
-             (go (Pair (Snd >>> Snd) (Fst >>> Snd)))
 
 -- | Continue a loop with state f / stop it with result f.
 go, stop :: Term -> Term

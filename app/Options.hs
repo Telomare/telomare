@@ -75,9 +75,7 @@ runOptions args = do
         [] -> Right ()
         name:_ -> Left (name ++ " requires --backend " ++ backend)
       seed = lookup "--state" opts
-      -- Preserve existing cost commands without overriding an explicit backend.
-      defaultBackend = if any has (switches ++ pricing) then "interpreter" else "arena"
-  run <- case fromMaybe defaultBackend (lookup "--backend" opts) of
+  run <- case fromMaybe "arena" (lookup "--backend" opts) of
     "interpreter" -> do
       reject (resources ++ ["--checked","--show-demand"] ++ checks) "arena"
       (m,s) <- modelOptions opts

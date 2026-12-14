@@ -4,7 +4,7 @@
 module Core.Cost
   ( Model (..), modelName
   , Cost (..)
-  , measure, measureTime, measureFresh, measureFreshFor, measureAllocation, measureAllocationFor
+  , measure, measureFresh, measureAllocation
   ) where
 
 import Control.Monad (foldM, when)
@@ -229,12 +229,9 @@ runMachine mode model t v =
       (r, st) = runState act (St 0 0 0 (mode /= NoSpace) 0 0)
   in (unload r, st)
 
--- | Cumulative reference storage allocated after loading the boundary.
-measureAllocation :: Term -> Val -> Natural
-measureAllocation = measureAllocationFor Reference
-
-measureAllocationFor :: Model -> Term -> Val -> Natural
-measureAllocationFor model t = stAllocated . snd . runMachine NoSpace model t
+-- | Cumulative storage allocated after loading the boundary under the selected model.
+measureAllocation :: Model -> Term -> Val -> Natural
+measureAllocation model t = stAllocated . snd . runMachine NoSpace model t
 
 runM :: SpaceMode -> Model -> Term -> Val -> (Val, Cost)
 runM mode model t v =
@@ -245,15 +242,7 @@ runM mode model t v =
 measure :: Model -> Term -> Val -> (Val, Cost)
 measure = runM AllLive
 
--- | As 'measure', but without tracking space (much faster); space is 0.
-measureTime :: Model -> Term -> Val -> (Val, Cost)
-measureTime = runM NoSpace
-
--- | Reference peak restricted to cells allocated after loading the input.
--- Inherited cells are immutable, so none can point to a later allocation.
-measureFresh :: Term -> Val -> (Val, Cost)
-measureFresh = measureFreshFor Reference
-
 -- | Peak live storage allocated during the step under the selected model.
-measureFreshFor :: Model -> Term -> Val -> (Val, Cost)
-measureFreshFor = runM FreshOnly
+-- Inherited cells are immutable, so none can point to a later allocation.
+measureFresh :: Model -> Term -> Val -> (Val, Cost)
+measureFresh = runM FreshOnly
