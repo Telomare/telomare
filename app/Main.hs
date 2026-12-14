@@ -39,6 +39,7 @@ usage = unlines
   , "      --model M          reference (default) or digits for build and run"
   , "      --budget N         reject steps whose time bound exceeds N (15.5)"
   , "    Arena options"
+  , "      --jobs N           workers for state-preserving unchecked steps (default 1)"
   , "      --cells N          value arena capacity (65536)"
   , "      --bank-words N     64-bit words per scratch bank (256)"
   , "      --input-bytes N    UTF-8 bytes per record (1048576)"
@@ -79,7 +80,7 @@ main = do
       (file, opts) <- orDie (runOptions rest)
       step <- loadStep file
       case opts of
-        Arena limits seed checked -> arenaHost limits seed checked step
+        Arena limits seed checked jobs -> arenaHost limits seed checked jobs step
         Interpreter model schema costs measured budget seed ->
           host step (predictorFor model schema step) costs measured budget seed
     ["--help"] -> putStr usage

@@ -201,6 +201,11 @@ checkStepCounters = do
 
 main :: IO ()
 main = do
+  forM_ [("examples/gcd.nl",True),("examples/sumlist.nl",True),
+         ("test/cases/ok_fib.nl",True),("examples/tree.nl",False),
+         ("examples/counter.nl",False)] $ \(path,expected) -> do
+    term <- cStep <$> (compileFile path >>= either fail pure)
+    unless (A.preservesState (A.prepare term) == expected) (fail ("state proof " ++ path))
   checkStepCounters
   publicChecks
   ConformanceChecks.checks

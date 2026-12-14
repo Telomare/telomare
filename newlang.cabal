@@ -67,9 +67,10 @@ library
 executable newlang
     import:           shared
     hs-source-dirs:   app
-    other-modules:    Options, ArenaHost
+    other-modules:    Options, ArenaHost, ParallelHost
+    ghc-options:      -threaded
     main-is:          Main.hs
-    build-depends:    newlang, directory, filepath, text
+    build-depends:    newlang, directory, filepath, text, stm
 
 test-suite newlang-test
     import:           shared

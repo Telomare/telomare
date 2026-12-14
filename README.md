@@ -120,6 +120,38 @@ can perform multi-word arithmetic. These limits give no elapsed-time or
 process-memory guarantee. The interpreter retains its own `--cost`,
 `--measure`, `--budget`, `--model` and `--schema` options.
 
+### Multicore record processing
+
+Use `--jobs N` to request up to N arena workers, capped at the number
+of processors available to the runtime. The default is one.
+
+~~~sh
+newlang run examples/gcd.nl --jobs 4 < pairs.txt
+~~~
+
+The compiler checks whether the step always returns the original state,
+including both arms of a conditional. A step may read the state and its
+size. GCD and list sum qualify. The running counter and tree insertion
+run serially. The host also stays serial when the check is inconclusive
+or `--checked` is enabled. The same rules apply to saved core programs.
+Library callers can query `Backend.Arena.preservesState` on a prepared
+program.
+
+Workers share compiled code. Each opens its own session with the same
+seed and full per-session limits. Budget for N copies of the arena,
+parser and arithmetic workspace. The host queues at most 2N records
+including work in progress, plus a record being read and one being
+emitted. It buffers input up to the input limit plus one character to
+detect overflow and buffers each formatted output up to the output limit.
+Temporary character lists and runtime overhead also consume memory.
+
+The reader can run ahead while the host flushes outputs and reports
+refusals in input order. A fatal syntax error discards later results.
+The host never waits for a full batch. Parallelism improves throughput
+when records require enough computation to cover buffering and scheduling.
+For short records these costs can outweigh the benefit. Each individual
+step still runs on one worker.
+
 ### Checking arena budgets from the CLI
 
 Add `--checked` to `run` to predict each record before

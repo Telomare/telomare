@@ -12,7 +12,7 @@ import Text.Read (readMaybe)
 
 data Run
   = Interpreter Model Schema Bool Bool (Maybe Integer) Val
-  | Arena A.Limits (Maybe String) (Maybe Checked)
+  | Arena A.Limits (Maybe String) (Maybe Checked) Int
 
 data Checked = Checked C.Scratch Natural C.Budget Bool
 
@@ -67,7 +67,7 @@ runOptions args = do
       checks = ["--max-work","--max-space","--array-bytes","--prediction-fuel",
                 "--prediction-cells","--prediction-words"]
       pricing = ["--model","--schema","--budget"]
-      resources = ["--cells","--bank-words","--input-bytes","--parse-slots","--output-bytes","--instructions"]
+      resources = ["--jobs","--cells","--bank-words","--input-bytes","--parse-slots","--output-bytes","--instructions"]
   (file,opts) <- options ("--checked":"--show-demand":switches)
     (["--backend","--state"] ++ pricing ++ resources ++ checks) args
   let has name = any ((== name) . fst) opts
@@ -108,6 +108,7 @@ runOptions args = do
         else case filter has ("--show-demand":checks) of
           [] -> Right Nothing
           name:_ -> Left (name ++ " requires --checked")
-      pure (Arena limits seed checked)
+      jobs <- limit opts "--jobs" 1 maxBound 1
+      pure (Arena limits seed checked jobs)
     name -> Left ("unknown backend " ++ name)
   pure (file,run)

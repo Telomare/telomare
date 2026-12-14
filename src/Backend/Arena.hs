@@ -3,7 +3,7 @@
 -- experimental and provides no physical time or process memory guarantee.
 -- See "Backend.Arena.Checked" for sessions with per-record budget checks.
 module Backend.Arena
-  ( Program, prepare, Session, Limits(..), defaultLimits, open, openSeeded, advance
+  ( Program, prepare, preservesState, Session, Limits(..), defaultLimits, open, openSeeded, advance
   , prepareForecast, Forecast(..), forecastModel, dispatchCells
   , Failure(..), Step(..), Report(..), Stats(..)
   ) where
@@ -19,10 +19,11 @@ import qualified Backend.Arena.Session as S
 import Core.Library (compile)
 import Core.Term (Term)
 import Core.Value (Val)
+import qualified Data.IntSet as IS
 import Numeric.Natural (Natural)
 
 -- | Immutable code and root maps. A program can serve multiple sessions.
-data Program = Program !M.Flat | Invalid !Failure
+data Program = Program !M.Flat !Bool | Invalid !Failure
 
 -- | Select intrinsics, lower branches and prepare a flat instruction tape.
 prepare :: Term -> Program
@@ -33,8 +34,9 @@ prepare = either Invalid fst . prepareForecast
 -- logical path without session limits and may itself be expensive.
 prepareForecast :: Term -> Either Failure (Program, Val -> Val -> Forecast)
 prepareForecast term = do
-  (plan,scheduled) <- M.prepareScheduled (G.lower G.Branch (compile True term))
-  pure (Program (M.flatten plan), forecast scheduled)
+  let graph = G.lower G.Branch (compile True term)
+  (plan,scheduled) <- M.prepareScheduled graph
+  pure (Program (M.flatten plan) (unchanged graph), forecast scheduled)
 
 -- | Conservative value-cell peak during dispatch, allowing no reclamation.
 dispatchCells :: Forecast -> Natural
@@ -72,7 +74,30 @@ openSeeded l program source = initialize l program (Just source)
 
 initialize :: Limits -> Program -> Maybe (IO (Maybe Char)) -> IO (Either Failure Session)
 initialize _ (Invalid err) _ = pure (Left err)
-initialize l (Program program) seed =
+initialize l (Program program _) seed =
   S.initialize S.Deferred M.OnFull boundary (instructions l) program seed
   where
     boundary = B.Limits (cells l) (bankWords l) (inputBytes l) (parseSlots l) (outputBytes l)
+
+-- | True proves that every step returns its original state. False also
+-- covers programs for which the proof is inconclusive.
+preservesState :: Program -> Bool
+preservesState (Program _ same) = same
+preservesState (Invalid _) = False
+
+-- Before last-use slot reuse, SSA ref 0 is ((|s|,|i|),(s,i)).
+-- Track projections and results in scope. Branch-local facts cannot escape
+-- except through a result proved in both arms.
+unchanged :: G.Graph -> Bool
+unchanged = check IS.empty IS.empty IS.empty
+  where
+    check values states results (G.Block ops out) = go values states results ops
+      where
+        go _ _ rs [] = IS.member out rs
+        go vs ss rs ((r,instr):rest) = case instr of
+          G.Simple (G.RightOf 0) -> go (IS.insert r vs) ss rs rest
+          G.Simple (G.LeftOf v) | IS.member v vs -> go vs (IS.insert r ss) rs rest
+          G.Simple (G.Cons s _) | IS.member s ss -> proved
+          G.Choose _ l h | check vs ss rs l && check vs ss rs h -> proved
+          _ -> go vs ss rs rest
+          where proved = go vs ss (IS.insert r rs) rest

@@ -3,7 +3,10 @@ module ArenaHost (arenaHost) where
 import qualified Backend.Arena as A
 import qualified Backend.Arena.Checked as C
 import Options (Checked(..))
-import Control.Monad (when)
+import Control.Monad (when, replicateM)
+import Control.Concurrent (getNumCapabilities, setNumCapabilities)
+import GHC.Conc (getNumProcessors)
+import ParallelHost (runOrdered)
 import Core.Term (Term)
 import Data.IORef
 import qualified Data.Text as T
@@ -44,19 +47,22 @@ type Advance = Integer -> IO (Maybe Char) -> (Char -> IO ()) -> IO () -> IO (May
 initialization :: Show e => Either e a -> IO a
 initialization = either (\e -> die ("arena initialization failed (" ++ show e ++ ")")) pure
 
-openHost :: A.Limits -> Maybe String -> Maybe Checked -> Term -> IO Advance
-openHost limits seed Nothing step = do
-  let program = A.prepare step
+openSession :: A.Limits -> Maybe String -> A.Program -> IO A.Session
+openSession limits seed program = do
   initial <- case seed of
     Nothing -> A.open limits program
     Just raw -> newIORef raw >>= A.openSeeded limits program . pop
-  session <- initialization initial
-  pure $ \line source sink finish -> do
-    result <- A.advance session source sink finish
-    case result of
-      Right _ -> pure Nothing
-      Left err -> failure line err
-openHost limits seed (Just (Checked scratch bytes budget verbose)) step = do
+  initialization initial
+
+unchecked :: A.Session -> Advance
+unchecked session line source sink finish = do
+  result <- A.advance session source sink finish
+  case result of
+    Right _ -> pure Nothing
+    Left err -> failure line err
+
+openChecked :: A.Limits -> Maybe String -> Checked -> Term -> IO Advance
+openChecked limits seed (Checked scratch bytes budget verbose) step = do
   program <- initialization (C.prepare step)
   initial <- case seed of
     Nothing -> C.open program limits scratch bytes
@@ -84,50 +90,82 @@ demand d = unwords [C.requirementsModel,"work=" ++ show (C.work d),"space=" ++ s
                     "instructions=" ++ show (C.instructions d),"fresh-cells=" ++ show (C.fresh d),
                     "capacity-cells=" ++ show (C.capacity d),"bank-words=" ++ show (C.width d)]
 
-arenaHost :: A.Limits -> Maybe String -> Maybe Checked -> Term -> IO ()
-arenaHost limits seed checked step = do
-  advance <- openHost limits seed checked step
+arenaHost :: A.Limits -> Maybe String -> Maybe Checked -> Int -> Term -> IO ()
+arenaHost limits seed checked jobs step = do
   hSetEncoding stdin utf8
   hSetNewlineMode stdin noNewlineTranslation
   hSetEncoding stdout utf8
   hSetNewlineMode stdout noNewlineTranslation
   readChar <- newReader
-  -- Count blank prefixes without storing the line. Spaces and tabs have
-  -- equal UTF-8 width. At the limit any nonblank triggers InputLimit.
-  let scan !line !failed !blanks = do
-        next <- readChar
-        case next of
-          Nothing -> when failed exitFailure
-          Just '\n' -> scan (line+1) failed 0
-          Just c | c == ' ' || c == '\t' ->
-                     scan line failed (if blanks < A.inputBytes limits then blanks+1 else blanks)
-                 | otherwise -> do
-                     refused <- record readChar advance line (replicate blanks ' ' ++ [c])
-                     scan (line+1) (failed || refused) 0
-  scan 1 False 0
-
--- The parser can refuse before or after consuming the record delimiter.
--- A drain after a late refusal must never consume the next line.
-record :: IO (Maybe Char) -> Advance -> Integer -> String -> IO Bool
-record readChar advance line start = do
-  prefix <- newIORef start
-  ended <- newIORef False
-  let source = pop prefix >>= maybe readRest (pure . Just)
-      readRest = do
-        done <- readIORef ended
-        if done then pure Nothing else do
-          next <- readChar
-          case next of
-            Nothing -> stop
-            Just '\n' -> stop
-            _ -> pure next
-      stop = writeIORef ended True >> pure Nothing
-      drain = readRest >>= maybe (pure ()) (const drain)
+  failed <- newIORef False
+  let refuse line reason = do
+        hPutStrLn stderr ("arena refused line " ++ show line ++ " (" ++ reason ++ ")")
+        writeIORef failed True
       finish = putChar '\n' >> hFlush stdout
-  result <- advance line source putChar finish
-  case result of
-    Nothing -> pure False
-    Just reason -> do
-      hPutStrLn stderr ("arena refused line " ++ show line ++ " (" ++ reason ++ ")")
+      serial advance = scan limits readChar $ \line source -> do
+        result <- advance line source putChar finish
+        mapM_ (refuse line) result
+      parallel sessions = runOrdered sessions
+        (\submit -> scan limits readChar $ \line source ->
+          buffer (A.inputBytes limits) source >>= submit line)
+        (\line result -> case result of
+          Left err -> failure line err >>= mapM_ (refuse line)
+          Right txt -> TIO.hPutStr stdout txt >> finish)
+  case checked of
+    Just opts -> openChecked limits seed opts step >>= serial
+    Nothing -> do
+      let program = A.prepare step
+      count <- if jobs > 1 && A.preservesState program
+               then min jobs <$> getNumProcessors else pure 1
+      if count <= 1 then openSession limits seed program >>= serial . unchecked
+      else do
+        current <- getNumCapabilities
+        when (current /= count) (setNumCapabilities count)
+        replicateM count (openSession limits seed program) >>= parallel
+  readIORef failed >>= flip when exitFailure
+
+-- Keep one extra character to let the parser decide between InputLimit
+-- and an earlier error. Each character occupies at least one UTF-8 byte.
+buffer :: Int -> IO (Maybe Char) -> IO T.Text
+buffer limit source = go limit []
+  where
+    go !n acc = do
+      next <- source
+      case next of
+        Nothing -> done acc
+        Just c | n == 0 -> done (c:acc)
+               | otherwise -> go (n-1) (c:acc)
+    done acc = let !txt = T.pack (reverse acc) in pure txt
+
+-- Count blank prefixes without storing the line. Spaces and tabs have
+-- equal UTF-8 width. At the limit any nonblank triggers InputLimit.
+scan :: A.Limits -> IO (Maybe Char) -> (Integer -> IO (Maybe Char) -> IO ()) -> IO ()
+scan limits readChar accept = go 1 0
+  where
+    go !line !blanks = do
+      next <- readChar
+      case next of
+        Nothing -> pure ()
+        Just '\n' -> go (line+1) 0
+        Just c | c == ' ' || c == '\t' ->
+                   go line (if blanks < A.inputBytes limits then blanks+1 else blanks)
+               | otherwise -> do
+                   record line (replicate blanks ' ' ++ [c])
+                   go (line+1) 0
+    -- A late refusal must never drain the following line.
+    record line start = do
+      prefix <- newIORef start
+      ended <- newIORef False
+      let source = pop prefix >>= maybe readRest (pure . Just)
+          readRest = do
+            done <- readIORef ended
+            if done then pure Nothing else do
+              next <- readChar
+              case next of
+                Nothing -> stop
+                Just '\n' -> stop
+                _ -> pure next
+          stop = writeIORef ended True >> pure Nothing
+          drain = readRest >>= maybe (pure ()) (const drain)
+      accept line source
       drain
-      pure True

@@ -32,7 +32,10 @@ check args input status output messages = do
 -- Keep stdin open until both replies arrive. A whole-input reader would
 -- block here, as would a reader waiting for a full buffer on the pipe.
 streaming :: [String] -> IO ()
-streaming args = do
+streaming = exchangeLines "3"
+
+exchangeLines :: String -> [String] -> IO ()
+exchangeLines second args = do
   let command = (proc "newlang" args) {std_in=CreatePipe, std_out=CreatePipe}
   withCreateProcess command $ \input output _ child -> case (input,output) of
     (Just src,Just dst) -> do
@@ -43,11 +46,26 @@ streaming args = do
             reply <- timeout 5000000 (hGetLine dst)
             unless (reply == Just expected) (fail ("streaming reply " ++ show reply))
       exchange "1\n" "1"
-      exchange "2\r\n" "3"
+      exchange "2\r\n" second
       hClose src
       status <- waitForProcess child
       unless (status == ExitSuccess) (fail (show status))
     _ -> fail "missing CLI pipe"
+
+-- A fatal record must cancel a reader blocked on the next line.
+fatalOpenPipe :: [String] -> IO ()
+fatalOpenPipe args = do
+  let command = (proc "newlang" args) {std_in=CreatePipe, std_err=CreatePipe}
+  withCreateProcess command $ \input _ errors child -> case (input,errors) of
+    (Just src,Just err) -> do
+      hPutStrLn src "["
+      hFlush src
+      status <- timeout 5000000 (waitForProcess child)
+      unless (status == Just (ExitFailure 1)) (fail ("fatal pipe " ++ show status))
+      msg <- hGetLine err
+      unless ("line 1 (InvalidSyntax)" `isInfixOf` msg) (fail msg)
+    _ -> fail "missing CLI pipe"
+
 
 main :: IO ()
 main = withScratch $ \dir -> do
@@ -99,6 +117,25 @@ main = withScratch $ \dir -> do
   writeFile echo "unused = 3\nstep (_, (s, i)) = (s, i)\n"
   check (["run",echo] ++ arena ++ ["--input-bytes","4"]) "\"é\"\n\"漢\"\n9"
     failure "(233, 0)\n9\n" ["warning: unused","line 2 (InputLimit)"]
+  let jobs = ["--jobs","3"]
+      independent = ["run",echo] ++ jobs
+      ordered = concat (replicate 12 "14\n1\n2\n0\n")
+  reject ["--jobs","0"] "--jobs"
+  streaming (host ++ jobs)
+  check (run ++ jobs ++ ["--state","5"]) "1\n2\n3" ExitSuccess "6\n8\n11\n" []
+  check (["run","test/cases/ok_fib.nl"] ++ jobs) ordered ExitSuccess
+    (concat (replicate 12 "377\n1\n1\n0\n")) ["warning:"]
+  check (independent ++ ["--input-bytes","4"])
+    ("\t\r\n\"é\"\r\n\"漢\"\n" ++ replicate 100000 '9' ++ "\n9") failure "(233, 0)\n9\n"
+    ["line 3 (InputLimit)","line 4 (InputLimit)"]
+  check (independent ++ ["--output-bytes","1"]) "1\n10\n3" failure "1\n3\n" ["line 2 (OutputLimit)"]
+  check independent "1\n[\n2\n" failure "1\n" ["line 2 (InvalidSyntax)"]
+  writeFile echo "step (_, (s, i)) = (s, s + i)\n"
+  exchangeLines "2" independent
+  fatalOpenPipe independent
+  check (independent ++ ["--state","10"]) "1\n2\n3" ExitSuccess "11\n12\n13\n" []
+  writeFile echo "step (_, (s, i)) = if i then (s, i) else (1, s)\n"
+  check independent "0\n0\n0" ExitSuccess "0\n1\n1\n" []
   writeFile sizes "step = <snd;snd, fst;fst>\n"
   let resume s = ["run",sizes,"--state",s] ++ arena
   check (resume "[1,2]") "[3,4]\n0" ExitSuccess "5\n9\n" []
@@ -126,7 +163,7 @@ main = withScratch $ \dir -> do
   check (host ++ ["--input-bytes","0"]) "\t\n" ExitSuccess "" []
   forM_ [["--cost"],["--measure"],["--budget","3"],["--model","digits"],["--schema","standard"]] $
     \flags -> reject (arena ++ flags) "requires --backend interpreter"
-  forM_ ["--cells","--bank-words","--input-bytes","--parse-slots","--output-bytes","--instructions"] $
+  forM_ ["--jobs","--cells","--bank-words","--input-bytes","--parse-slots","--output-bytes","--instructions"] $
     \flag -> do
       reject ["--backend","interpreter",flag,"2"] "requires --backend arena"
       reject (arena ++ [flag,"-1"]) flag
@@ -153,6 +190,7 @@ main = withScratch $ \dir -> do
       spinRun = ["run",spin]
       series = "1\r\n \t\r\n20\n2"
   streaming checkedHost
+  streaming (checkedHost ++ ["--jobs","3"])
   forM_ [counter,saved] $ \file -> do
     check (["run"] ++ ample ++ [file,"--state","5"]) "1\r\n2\n3" ExitSuccess "6\n8\n11\n" []
     check (["run",file] ++ caps "11" "370" "5461357" ++ ["--state","5","--show-demand"])
