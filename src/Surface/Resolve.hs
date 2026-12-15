@@ -88,7 +88,8 @@ resolveProgram prelude mods mainName =
         | scc <- stronglyConnComp nodes ])
       used = S.unions (M.elems (rsEdges st))
       unused = [ show p ++ ": warning: " ++ n ++ " is defined but never used"
-               | (p, n, True) <- rsDefs st, not (p `S.member` used), n /= "step" ]
+               | (p, n, True) <- rsDefs st, not (p `S.member` used)
+               , n `notElem` ["step", "Input", "Output"] ]
   in Resolved recs (reverse (rsWarns st) ++ unused) (reverse (rsErrs st))
   where
     base = M.fromList [ (n, Nothing) | n <- builtinNames ]

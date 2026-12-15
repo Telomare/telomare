@@ -20,6 +20,7 @@
           ./app
           ./test
           ./lib
+          ./runtime
           ./examples
           # The checked-test suite shares these modules with the arena studies.
           ./experiments/CheckedStudy.hs

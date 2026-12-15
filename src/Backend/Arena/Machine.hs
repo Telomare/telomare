@@ -1,9 +1,9 @@
 -- Fixed-size payload heap and flat instruction dispatcher for the arena backend.
 module Backend.Arena.Machine
-  ( Plan, prepare, prepareScheduled, rootProgram, Layout(..), layout, Mode(..), Failure(..), Stats(..), defaultWords
-  , Actions(..), stepWith, Flat(..), flatten, fuelSlots, instructionCount, executeFlat
+  ( Plan(..), prepare, prepareScheduled, rootProgram, Layout(..), Mode(..), Failure(..), Stats(..), defaultWords
+  , Actions(..), stepWith, Flat(..), Jump(..), flatten, fuelSlots, instructionCount, executeFlat
   , Arena, V, Context(Loading,Staging), work, cap, stack, marks, ordinary, address, left, right
-  , inputCons, loadBank, saveBank, startBoundary
+  , inputCons, loadBank, saveBank, loadVal, unloadVal, startBoundary
   , dispatchWithin, pinState, reclaim, beginStep, counters, hostPair, hostSplit, addSizes
   , memoTable, clearMarks
   , snapshotBoundary, primitive, tailV, frame, fuels
@@ -666,6 +666,20 @@ dispatchWith a tape limit = lift (setMeter a Divisor 0) >> drive (maybe (-1) id 
 -- One bank per input, plus two for quotient and remainder or product.
 defaultWords :: Int -> Int
 defaultWords n = 1 + max 1 (min n (maxBound `div` 32))
+
+-- Load a canonical Val directly into the arena (no GC during loading).
+loadVal :: Arena s -> Val -> VM s V
+loadVal a (N k) = number a Loading k
+loadVal a (P l r) = do
+  u <- loadVal a l
+  v <- loadVal a r
+  cons a Loading u v
+
+-- Read an arena value directly into a canonical Val.
+unloadVal :: Arena s -> V -> VM s Val
+unloadVal a v
+  | ordinary v = P <$> (left a v >>= unloadVal a) <*> (right a v >>= unloadVal a)
+  | otherwise = N <$> readNum a v
 
 -- Reject undersized control storage before loading any input. Only the
 -- statically required prefix is reserved, even with a larger limit.

@@ -9,9 +9,15 @@ import System.FilePath (takeBaseName, takeDirectory, (</>), (<.>))
 import System.IO
 import ArenaHost (arenaHost)
 import qualified Backend.Arena as A
-import Options (Run(..), buildOptions, runOptions)
+import qualified Backend.Arena.Graph as G
+import qualified Backend.Arena.Machine as M
+import Bindgen.C (defaultPrefix, generateC)
+import Bindgen.Haskell (defaultModuleName, generateHaskell)
+import Bindgen.Schema (Schema(..), extractSchema)
+import Options (BindLang(..), Run(..), bindgenOptions, buildOptions, runOptions)
 
 import Core.Cost
+import Core.Library (compile)
 import Core.Report
 import Core.Eval
 import Core.Term
@@ -25,6 +31,7 @@ usage = unlines
   [ "newlang: compiler for a total language with a point-free core"
   , ""
   , "  newlang build FILE.nl [-o DIR] [--schema S] [--model M]   compile to FILE.core and FILE.cost.core"
+  , "  newlang bindgen FILE.nl --lang haskell|c [-o DIR] [--name N]  generate host bindings"
   , "  newlang check FILE.nl            compile, report errors and warnings only"
   , "  newlang arena-cost FILE STATE INPUT    forecast one arena step (experimental)"
   , "  newlang run FILE [options]       run a program (.nl or .core) as a host:"
@@ -76,6 +83,36 @@ main = do
       putStrLn (base <.> "core" ++ ": " ++ show (termSize (cStep c)) ++ " term nodes")
       putStrLn (base <.> "cost.core" ++ ": " ++ show (termSize (predictionTerm p)) ++ " term nodes, "
                 ++ show (dagSize (predictionTerm p)) ++ " distinct")
+    "bindgen" : rest -> do
+      (file, lang, output, nameOpt) <- orDie (bindgenOptions rest)
+      loaded <- loadProgram file >>= orDie
+      sc <- orDie (extractSchema loaded)
+      let dir = maybe (takeDirectory file) id output
+      createDirectoryIfMissing True dir
+      case lang of
+        BindHaskell -> do
+          let modName = maybe (defaultModuleName (scName sc)) id nameOpt
+              outPath = dir </> modName <.> "hs"
+          writeFile outPath (generateHaskell modName sc)
+          putStrLn outPath
+        BindC -> do
+          mFlat <- if scHasStep sc
+            then do
+              c <- orDie (compileLoaded loaded)
+              mapM_ (hPutStrLn stderr) (cWarnings c)
+              let graph = G.lower (compile True (cStep c))
+              plan <- either (die . show) pure (M.prepare graph)
+              pure (Just (M.flatten plan))
+            else pure Nothing
+          let pfx = maybe (defaultPrefix (scName sc)) id nameOpt
+              hdrName = pfx <.> "h"
+              hdrPath = dir </> hdrName
+              srcPath = dir </> pfx <.> "c"
+              (hdr, src) = generateC pfx hdrName sc mFlat
+          writeFile hdrPath hdr
+          writeFile srcPath src
+          putStrLn hdrPath
+          putStrLn srcPath
     "run" : rest -> do
       (file, opts) <- orDie (runOptions rest)
       case opts of
@@ -100,7 +137,7 @@ main = do
         , ("capacity-cells",A.capacityCells f), ("bank-words",A.scratchWords f)
         , ("output-bytes",A.resultBytes f) ]
     "arena-cost" : _ -> die "usage: newlang arena-cost FILE STATE INPUT"
-    _ | any ("--" `isPrefixOf`) args -> die "options are supported only for run and build"
+    _ | any ("--" `isPrefixOf`) args -> die "options are supported only for run, build and bindgen"
     ["check", file] -> do
       _ <- loadSurface file
       putStrLn "ok"

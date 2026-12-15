@@ -12,6 +12,11 @@ data Bool = False | True
 List p [] = 1
 List p (x : xs) = p x && List p xs
 
+-- Unicode scalar values (valid UTF-8 code points): 0..0xD7FF and 0xE000..0x10FFFF.
+Char c = Nat c && c <= 1114111 && (c < 55296 || c > 57343)
+
+Text xs = List Char xs
+
 Pair p q (a, b) = p a && q b
 Pair p q _ = 0
 

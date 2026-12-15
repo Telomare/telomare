@@ -3,7 +3,7 @@
 -- experimental and provides no physical time or process memory guarantee.
 -- See "Backend.Arena.Checked" for sessions with per-record budget checks.
 module Backend.Arena
-  ( Program, prepare, prepareCompiled, preservesState, Session, Limits(..), defaultLimits, open, openSeeded, advance
+  ( Program, prepare, prepareCompiled, preservesState, Session, Limits(..), defaultLimits, open, openSeeded, advance, advanceVal
   , prepareForecast, Forecast(..), forecastModel, dispatchCells
   , Failure(..), Step(..), Report(..), Stats(..)
   ) where
@@ -16,7 +16,7 @@ import Backend.Arena.Machine (Failure(..), Stats(..))
 import qualified Backend.Arena.Machine as M
 import qualified Backend.Arena.Recursive as Recursive
 import qualified Backend.Arena.ScalarMap as Map
-import Backend.Arena.Session (Session, Step(..), advance)
+import Backend.Arena.Session (Session, Step(..), advance, advanceVal)
 import qualified Backend.Arena.Session as S
 import Control.Applicative ((<|>))
 import Core.Library (compile)

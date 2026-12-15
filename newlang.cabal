@@ -4,8 +4,13 @@ version:            0.1.0.0
 synopsis:           Compiler for a total, cost-aware language with a point-free core
 build-type:         Simple
 extra-source-files: lib/prelude.nl
+                    runtime/c/*.h
+                    runtime/c/*.c
                     test/cases/*.nl
                     examples/*.nl
+                    examples/tictactoe-hs/*.hs
+                    examples/tictactoe-c/*.h
+                    examples/tictactoe-c/*.c
 
 common shared
     default-language: GHC2021
@@ -31,6 +36,9 @@ library internal
                       Backend.Arena.ScalarMap
                       Backend.Arena.Session
                       Backend.Arena.Workspace
+                      Bindgen.Schema
+                      Bindgen.Haskell
+                      Bindgen.C
                       Core.Term
                       Core.Growth
                       Core.Value
@@ -63,6 +71,9 @@ library
     reexported-modules:
                       Backend.Arena
                     , Backend.Arena.Checked
+                    , Bindgen.Schema
+                    , Bindgen.Haskell
+                    , Bindgen.C
                     , Core.Term
                     , Core.Growth
                     , Core.Value
@@ -92,7 +103,7 @@ executable newlang
     other-modules:    Options, ArenaHost, ParallelHost
     ghc-options:      -threaded
     main-is:          Main.hs
-    build-depends:    newlang, directory, filepath, text, stm
+    build-depends:    newlang:internal, directory, filepath, text, stm
 
 test-suite newlang-test
     import:           shared
@@ -146,3 +157,11 @@ test-suite cli-test
     main-is:          Main.hs
     build-tool-depends: newlang:newlang
     build-depends:    process
+
+test-suite bindgen-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/bindgen, examples/tictactoe-hs
+    other-modules:    TicTacToe
+    main-is:          Main.hs
+    build-depends:    newlang:internal, text, process

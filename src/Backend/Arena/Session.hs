@@ -1,6 +1,6 @@
 -- Single-owner sessions with deferred reclamation. Callbacks must not re-enter the same session.
 module Backend.Arena.Session
-  ( Session, Specialization, Step(..), open, advance, advanceGuarded, Attempt(..)
+  ( Session, Specialization, Step(..), open, advance, advanceVal, advanceGuarded, Attempt(..)
   ) where
 
 import Backend.Arena.Boundary
@@ -11,6 +11,7 @@ import Control.Monad (when)
 import Control.Monad.ST (stToIO)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except
+import Core.Value (Val)
 import Data.Array.IO
 
 -- Called after staging with the tape budget, live heap, state and input.
@@ -80,6 +81,52 @@ countNodes a (old, oldSize) root
               st (writeArray (marks a) (address v) 3)
               resume (d - 1) seen
       visit 0 0 root
+
+-- Direct in-process value marshalling without ASCII parsing or formatting.
+-- Preserves atomic rollback, cell/scratch/instruction limits, and specialization.
+advanceVal :: Session -> Val -> IO (Either Failure (Val, Step))
+advanceVal (Session _ steps flat specialization a _ lock) inputVal = mask $ \_ ->
+  modifyMVarMasked lock $ \old@(s, sz) -> do
+    let settle roots = do
+          stToIO (pinState a roots)
+          stToIO (reclaim a [])
+        rollback = settle old >> pure ()
+        staging roots action = catchE action $ \err -> case err of
+          Exhausted -> st (reclaim a roots) >> action
+          _ -> throwE err
+        attempt = runExceptT $ do
+          st (beginStep a)
+          input <- vm (loadVal a inputVal)
+          before <- st (counters a)
+          (count, ni) <- countNodes a old input
+          after <- st (counters a)
+          if limbCells before /= limbCells after
+            then st (reclaim a [input, count]) >> pure ()
+            else when (ni > 0) (st (clearMarks a))
+          sizes <- vm (hostPair a sz count)
+          values <- vm (hostPair a s input)
+          boundary <- vm (hostPair a sizes values)
+          hit <- case specialization of
+            Nothing -> pure Nothing
+            Just executePlan -> executePlan steps a s input
+          (result, depth) <- case hit of
+            Just v -> pure (v, 0)
+            Nothing -> do
+              (v, _, d) <- vm (dispatchWithin (Just steps) flat a boundary)
+              pure (v, d)
+          (candidate, output) <- staging [result] (vm (hostSplit a result))
+          (nextSize, ns) <- staging [candidate, output] (countNodes a old candidate)
+          when (ns > 0) (st (clearMarks a))
+          outVal <- vm (unloadVal a output)
+          pure ((candidate, nextSize), outVal, depth, ni, ns)
+    outcome <- attempt `onException` rollback
+    case outcome of
+      Left err -> rollback >> pure (old, Left err)
+      Right (next, outVal, depth, ni, ns) -> do
+        n <- settle next
+        stats <- stToIO (counters a)
+        let step = Step (Report 0 0 0 0 stats depth) n ni ns
+        pure (next, Right (outVal, step))
 
 -- One source supplies exactly one input. Finish acknowledges the sink
 -- (including framing and flush, if required). Exceptions propagate after

@@ -23,6 +23,8 @@ A separate check compares the model with the Haskell compiler and arena.
     nix develop               # shell with ghc, cabal and HLS; then `cabal build`, `cabal test`
 
     newlang build FILE.nl [-o DIR]   # writes FILE.core and FILE.cost.core
+    newlang bindgen FILE.nl --lang haskell|c [-o DIR] [--name N]
+                                     # generate host bindings from Input/Output types
     newlang check FILE.nl            # errors and warnings only
     newlang run FILE.nl [options]    # act as a host (also accepts a .core file)
     newlang eval FILE.core VALUE     # apply any core term to a value
@@ -305,6 +307,37 @@ limits before opening a session. The instruction limit covers flat
 dispatch. Arena counters and limits do not provide a time or space
 report under the language's cost models.
 
+For in-process callers that want to skip ASCII value parsing and
+formatting, `A.advanceVal session inputVal` loads a `Core.Value.Val`
+directly into arena cells and reads the output `Val` back with the same
+limits and atomic rollback.
+
+### Host bindings (Haskell and C)
+
+An ordinary `.nl` module can double as its own host interface schema by
+defining `Input` and `Output` (either as `data` declarations or aliases
+such as `Output xs = List Action xs`), using `Nat`, `Bool`, `Char`
+(Unicode scalar value: `0..0xD7FF` or `0xE000..0x10FFFF`), `Text`
+(`List Char`, marshalled as UTF-8), `Any`, `List`, `Pair`,
+and user `data` types. Only types transitively reachable from `Input`
+and `Output` are exported; internal state types remain private.
+
+    newlang bindgen examples/tictactoe.nl --lang haskell -o examples/tictactoe-hs --name TicTacToe
+    newlang bindgen examples/tictactoe.nl --lang c       -o examples/tictactoe-c  --name tictactoe
+
+- **Haskell** ([Bindgen.Haskell](src/Bindgen/Haskell.hs)): generates native
+  ADTs, `Val` codecs, and a typed session wrapper over `Backend.Arena.advanceVal`.
+  Run the example host with `cabal exec --offline -- runghc -iexamples/tictactoe-hs examples/tictactoe-hs/Main.hs`.
+- **C99** ([Bindgen.C](src/Bindgen/C.hs) + [newlang_arena.c](runtime/c/newlang_arena.c)):
+  generates `<name>.h` and `<name>.c` with structs/enums/tagged unions,
+  direct arena-cell marshalling (with a session-owned decode bump arena),
+  and the compiled flat arena tape embedded as static C tables — no
+  Haskell runtime required:
+
+      cc -std=c99 -O2 -Iruntime/c -Iexamples/tictactoe-c \
+        examples/tictactoe-c/main.c examples/tictactoe-c/tictactoe.c \
+        runtime/c/newlang_arena.c -o tictactoe && ./tictactoe
+
 ### Checked arena sessions
 
 Use [Backend.Arena.Checked](src/Backend/Arena/Checked.hs) to check a
@@ -538,7 +571,7 @@ step (_, (s, i)) =
   `-` is monus. Nonzero is true.
 * Declarations: clauses, `name :: A -> B`, `name args requires e ensures e
   decreasing e`, `data`, `import Module` (the file `Module.nl` alongside).
-* The prelude is `lib/prelude.nl`: `Nat`, `Any`, `List`, `Pair`, `Bool`,
+* The prelude is `lib/prelude.nl`: `Nat`, `Any`, `List`, `Char`, `Text`, `Pair`, `Bool`,
   `not`, `min`, `max`, `mod`, `div`, `length`, `map`, `filter`, `foldr`,
   `foldl`, `append`, `reverse`, `sum`, `same`, `fixedBy`, `id`, `const`,
   `compose`.
