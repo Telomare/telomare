@@ -31,12 +31,14 @@ usage :: String
 usage = unlines
   [ "newlang: compiler for a total language with a point-free core"
   , ""
-  , "  newlang build FILE.nl [-o DIR] [--schema S] [--model M]   compile to FILE.core and FILE.cost.core"
+  , "  Source files use .surface"
+  , "  newlang types FILE.surface       print the public interface"
+  , "  newlang build FILE [-o DIR] [--schema S] [--model M]   compile to FILE.core and FILE.cost.core"
   , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm] [--name N]  compile to x86-64 native code"
-  , "  newlang bindgen FILE.nl --lang haskell|c [-o DIR] [--name N]  generate host bindings"
-  , "  newlang check FILE.nl            compile, report errors and warnings only"
+  , "  newlang bindgen FILE.surface --lang haskell|c [-o DIR] [--name N]  generate host bindings"
+  , "  newlang check FILE               compile, report errors and warnings only"
   , "  newlang arena-cost FILE STATE INPUT    forecast one arena step (experimental)"
-  , "  newlang run FILE [options]       run a program (.nl or .core) as a host:"
+  , "  newlang run FILE [options]       run a program (.surface or .core) as a host:"
   , "                                   one input value per line on stdin,"
   , "                                   one output per line on stdout"
   , "      --backend NAME     arena (default) or interpreter"
@@ -64,7 +66,7 @@ usage = unlines
   , "      --prediction-words N scratch bank width (defaults to --bank-words)"
   , "      --show-demand        report successful steps on stderr"
   , "  newlang eval FILE.core VALUE     apply a core term to a value"
-  , "  newlang ir FILE.nl               show the first-order intermediate form"
+  , "  newlang ir FILE                  show the first-order intermediate form"
   , ""
   , "Values: 12, (a, b), [a, b, c], \"text\"."
   ]
@@ -152,7 +154,7 @@ main = do
       (file, opts) <- orDie (runOptions rest)
       case opts of
         Arena limits seed checked jobs -> do
-          program <- if ".nl" `isSuffixOf` file then Right <$> loadSurface file else Left <$> loadStep file
+          program <- if sourceFile file then Right <$> loadSurface file else Left <$> loadStep file
           arenaHost limits seed checked jobs program
         Interpreter model schema costs measured budget seed -> do
           step <- loadStep file
@@ -173,8 +175,12 @@ main = do
         , ("output-bytes",A.resultBytes f) ]
     "arena-cost" : _ -> die "usage: newlang arena-cost FILE STATE INPUT"
     _ | any ("--" `isPrefixOf`) args -> die "options are supported only for run, build, compile and bindgen"
+    ["types", file] -> do
+      (_,api) <- loadTyped file >>= orDie
+      mapM_ putStrLn api
     ["check", file] -> do
-      _ <- loadSurface file
+      warnings <- checkFile file >>= orDie
+      mapM_ (hPutStrLn stderr) warnings
       putStrLn "ok"
     ["eval", file, v] -> do
       src <- readFile file
@@ -198,9 +204,12 @@ loadSurface file = do
   mapM_ (hPutStrLn stderr) (cWarnings c)
   pure c
 
+sourceFile :: FilePath -> Bool
+sourceFile file = ".surface" `isSuffixOf` file
+
 loadStep :: FilePath -> IO Term
 loadStep file
-  | ".nl" `isSuffixOf` file = cStep <$> loadSurface file
+  | sourceFile file = cStep <$> loadSurface file
   | otherwise = readFile file >>= orDie . parseTerm
 
 -- Interpreter host. Measurement executes the selected cost machine.

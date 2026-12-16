@@ -130,10 +130,10 @@ pressure name t s i = when (name `elem` ["grow32","tree32","nestedFuel","nested"
         [w,A.instructions step,A.bank step,S.attempts f,S.checks f,S.live f,A.instructions cost]))
 
 sources :: IO [(String,Term,Val,Val)]
-sources = forM [("reverse","test/cases/ok_local_rev.nl",listV (map N [1..8])),
-                  ("gcd","examples/gcd.nl",pairV (N 34) (N 21)),
-                  ("sum","examples/sumlist.nl",listV (map N [1..6])),
-                  ("fib","test/cases/ok_fib.nl",N 5)] $ \(name,file,x) -> do
+sources = forM [("reverse","test/cases/ok_local_rev.surface",listV (map N [1..8])),
+                  ("gcd","examples/gcd.surface",pairV (N 34) (N 21)),
+                  ("sum","examples/sumlist.surface",listV (map N [1..6])),
+                  ("fib","test/cases/ok_fib.surface",N 5)] $ \(name,file,x) -> do
     t <- loadStep file
     pure (name,t,N 1,x)
 

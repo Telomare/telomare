@@ -1,0 +1,10 @@
+export (Edit, keep, set, replace, equalEdit)
+import Equality
+
+data Edit a = Keep | Set a | Replace a a
+
+keep = Keep
+set = Set
+replace = Replace
+
+equalEdit = equal (structure Edit)

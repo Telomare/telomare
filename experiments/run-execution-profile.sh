@@ -45,12 +45,12 @@ profile() {
   cmp "$out/expected" "$out/$name.output"
   jq -r --arg case "$name" --argjson records "$n" -f experiments/ExecutionCentres.jq "$out/$name.prof"
 }
-profile reverse64 6000 test/cases/ok_local_rev.nl "[$(seq -s, 1 64)]"
-profile fib7 10000 test/cases/ok_fib.nl 7
-profile fib14 350 test/cases/ok_fib.nl 14
-profile fib7tight 10000 test/cases/ok_fib.nl 7 --cells 128
+profile reverse64 6000 test/cases/ok_local_rev.surface "[$(seq -s, 1 64)]"
+profile fib7 10000 test/cases/ok_fib.surface 7
+profile fib14 350 test/cases/ok_fib.surface 14
+profile fib7tight 10000 test/cases/ok_fib.surface 7 --cells 128
 cmp "$out/fib7.output" "$out/fib7tight.output"
-profile sum16 12000 examples/sumlist.nl "[$(seq -s, 1 16)]"
-profile gcd 100000 examples/gcd.nl '(55,34)'
-profile counter 150000 examples/counter.nl 1
-profile gcdWide 12000 examples/gcd.nl '(340282366920938463463374607431768211455,18446744073709551617)'
+profile sum16 12000 examples/sumlist.surface "[$(seq -s, 1 16)]"
+profile gcd 100000 examples/gcd.surface '(55,34)'
+profile counter 150000 examples/counter.surface 1
+profile gcdWide 12000 examples/gcd.surface '(340282366920938463463374607431768211455,18446744073709551617)'

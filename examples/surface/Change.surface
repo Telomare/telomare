@@ -1,0 +1,19 @@
+-- The shape is shared. Each client chooses its own field policy.
+data Change a = Keep | Set a | Replace a a
+
+equalChange = deriveEq (structure Change)
+mapChange = deriveMap (structure Change)
+everyChange = deriveAll (structure Change)
+
+exact = equalChange (==)
+byParity = equalChange (\x y -> x % 2 == y % 2)
+
+law mapIdentity x y = exact (mapChange id (Replace x y)) (Replace x y)
+law compareFields x y z = iff (exact (Replace x y) (Replace x z)) (y == z)
+law allFields x y = iff (everyChange even (Replace x y)) (even x && even y)
+
+compareChanges a b = (exact a b, byParity a b)
+
+step (_, (s,i)) = case i of
+  RawPair a b -> (s, compareChanges (Set (readNat 0 a)) (Set (readNat 0 b)))
+  RawZero -> (s, compareChanges Keep Keep)

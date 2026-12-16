@@ -46,6 +46,7 @@ data Oblig = Oblig { obPos :: Pos, obWhat :: String }
 
 data Stmt
   = SLet Name Rhs
+  | SUniversal Name                         -- ^ fresh input in an interface proof only
   | SOblig Oblig Block                      -- ^ the block's value must be proven nonzero (12.1)
   | SAssume Block                           -- ^ the block's value may be assumed nonzero
   | SFail Oblig                             -- ^ must be proven unreachable
@@ -109,6 +110,7 @@ dce b = fst (go b S.empty)
         | otherwise -> (acc, live)
       SOblig _ b -> (s : acc, S.union (freeVarsBlock b) live)
       SAssume b -> (s : acc, S.union (freeVarsBlock b) live)
+      SUniversal x -> (s : acc, S.delete x live)
       SFail _ -> (s : acc, live)
       SDecr _ _ _ a b -> (s : acc, addAtom a (addAtom b live))
     goRhs rhs live = case rhs of
@@ -144,6 +146,7 @@ freeVarsStmts ss r = foldr step (atomS r) ss
       SLet x rhs -> S.union (rhsFree rhs) (S.delete x live)
       SOblig _ b -> S.union (freeVarsBlock b) live
       SAssume b -> S.union (freeVarsBlock b) live
+      SUniversal x -> S.delete x live
       SFail _ -> live
       SDecr _ _ _ a b -> S.union (atoms [a, b]) live
     rhsFree rhs = case rhs of
@@ -182,6 +185,7 @@ ppBlock ind (Block ss r) = concatMap stmt ss ++ pad ++ "=> " ++ ppAtom r ++ "\n"
       SLet x rhs -> pad ++ x ++ " = " ++ rhsS rhs ++ "\n"
       SOblig o b -> pad ++ "prove   -- " ++ obWhat o ++ "\n" ++ ppBlock (ind + 4) b
       SAssume b -> pad ++ "assume\n" ++ ppBlock (ind + 4) b
+      SUniversal x -> pad ++ "arbitrary " ++ x ++ "\n"
       SFail o -> pad ++ "unreachable   -- " ++ obWhat o ++ "\n"
       SDecr _ _ g a b -> pad ++ "decreases " ++ ppAtom a ++ " < " ++ ppAtom b
                            ++ "   -- call to #" ++ show g ++ "\n"

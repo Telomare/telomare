@@ -5,7 +5,7 @@
 -- unfolded; each recursive definition becomes one instance per distinct
 -- shape of its function-valued arguments (10.5). Pattern matching becomes
 -- zero tests, and contracts become proof obligations in the IR (item 9).
-module Surface.Elab (elaborate) where
+module Surface.Elab (elaborate, elaborateProof) where
 
 import Control.Monad
 import Control.Monad.State.Strict
@@ -60,7 +60,8 @@ data CodeKey = KDef Pos | KLam Pos | KOp String | KProj Bool | KCon String | KSu
 data Err = Err String | FunBranch
 
 data ES = ES
-  { esNext :: !Int
+  { esProof :: Bool
+  , esNext :: !Int
   , esBlock :: [Stmt]                    -- ^ current block, reversed
   , esInsts :: IM.IntMap Inst
   , esKeys :: M.Map Shape Int
@@ -217,6 +218,12 @@ arity c = case c of
 
 eval :: Env -> Expr -> [V] -> M V
 eval env e args = case e of
+  EVar p "@universal" -> do
+    proof <- gets esProof
+    unless proof (errAt p "symbolic input outside an interface proof")
+    x <- freshName "arbitrary"
+    emit (SUniversal x)
+    apply (VAtom (AVar x) Nothing) args
   EVar p x -> do
     modify (\s -> s { esPos = p })
     v <- lookupVar env p x
@@ -754,13 +761,21 @@ moduleEnv p name = do
 -- | Elaborate a program: the prelude, all modules by name, and the name of
 -- the main module, whose @step@ is the entry point (13.10).
 elaborate :: Module -> M.Map String Module -> String -> Either String (Program, [String])
-elaborate prelude mods mainName = do
+elaborate = elaborateWith False
+
+-- Each application of an unknown callback can have a different result.
+-- The synthetic host containing these inputs is discarded after proving.
+elaborateProof :: Module -> M.Map String Module -> String -> Either String Program
+elaborateProof prelude mods mainName = fst <$> elaborateWith True prelude mods mainName
+
+elaborateWith :: Bool -> Module -> M.Map String Module -> String -> Either String (Program,[String])
+elaborateWith proof prelude mods mainName = do
   let res = resolveProgram prelude mods mainName
   unless (null (resErrors res)) $ Left (unlines (resErrors res))
   let stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == "step" ] of
         p : _ -> p
         [] -> noPos
-      st0 = ES 0 [] IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
+      st0 = ES proof 0 [] IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
                mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)

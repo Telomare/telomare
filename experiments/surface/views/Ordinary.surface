@@ -1,0 +1,16 @@
+import Edits
+import Weight
+import First
+import Transform
+import Equality
+import Label
+
+one x = 1
+width = weight (structure Edit) one
+leading = first (structure Edit)
+title = label (structure Edit)
+same = equal (structure Edit)
+change = transform (structure Edit)
+keep = Keep
+set = Set
+replace = Replace

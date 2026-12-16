@@ -15,7 +15,7 @@ def run(root, repeat=False, candidates=("exact", "bounded"), sums=False):
     engines = ["base", *candidates]
     counts = {60: 2500, 128: 1200, 256: 700, 512: 350, 1024: 150}
     widths = (60, *WIDTHS) if repeat or sums else WIDTHS
-    program = "examples/sumlist.nl" if sums else "examples/gcd.nl"
+    program = "examples/sumlist.surface" if sums else "examples/gcd.surface"
     for seed in ((5, 6) if repeat else (3, 4)):
         for width in (widths if seed % 2 else reversed(widths)):
             if sums:

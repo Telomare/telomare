@@ -1,0 +1,9 @@
+measured rank visit x decreasing rank x
+measured rank visit x = visit (measured rank visit) x
+
+rankBySecond (a,b) = b
+euclid next (a,b) = if b == 0 then a else next (b, a % b)
+
+step (_, (s,i)) = case i of
+  RawPair x y -> (s, measured rankBySecond euclid (readNat 0 x, readNat 0 y))
+  RawZero -> (s, 0)

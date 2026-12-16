@@ -86,7 +86,7 @@ excluding 13 synthetic cases.
 | Host allocation during opening | 240,341,896 B | 6,896,332 B |
 
 All 26 opened faster locally. The median of individual time ratios was
-4.60×. The largest case, ok_tree.nl, still took 352 ms and allocated
+4.60×. The largest case, ok_tree.surface, still took 352 ms and allocated
 246 MB cumulatively while opening. There is still work in the survey
 probe and description planning. These figures do not measure throughput
 or peak resident memory.

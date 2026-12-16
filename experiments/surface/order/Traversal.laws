@@ -1,0 +1,2 @@
+law p x y . equal p x y = fromLeft p x y
+law p x y . visit p x y = fromLeft p x y

@@ -16,13 +16,13 @@ def workload(name, seed):
         rows = list(pairs(name, seed)) * (2 if name == "small" else 4)
         raw = "".join(f"({a},{b})\n" for a,b in rows).encode()
         expected = "".join(f"{gcd(a,b)}\n" for a,b in rows).encode()
-        return "examples/gcd.nl", raw, expected
+        return "examples/gcd.surface", raw, expected
     if name in ("product", "mixed"):
         _,raw,expected = batch(name,1024,seed)
-        return f"experiments/Division{name.title()}.nl",raw,expected
+        return f"experiments/Division{name.title()}.surface",raw,expected
     if name in ("gcd128","gcd512"):
         _,raw,expected = batch("gcd",int(name[3:]),seed)
-        return "examples/gcd.nl",raw,expected
+        return "examples/gcd.surface",raw,expected
     return inputs("gcd1024" if name == "tight" else name,seed)
 
 

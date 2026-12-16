@@ -1,0 +1,3 @@
+-- expect-error: must satisfy its annotation
+p x = assert (\y -> False) True
+step (_, (s, i)) = (s, assert p i)

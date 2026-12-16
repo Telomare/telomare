@@ -1,0 +1,2 @@
+-- A running total: the state is the sum of the inputs so far.
+step (_, (s, i)) = (rawAdd s i, rawAdd s i)

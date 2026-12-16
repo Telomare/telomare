@@ -1,0 +1,6 @@
+import Edits
+import Every
+
+inspect = every (structure Edit)
+positive x = x > 0
+test = inspect positive (set 1)

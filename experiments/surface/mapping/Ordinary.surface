@@ -1,0 +1,10 @@
+import Edits
+import Transform
+import Equality
+
+fmap = transform (structure Edit)
+related = equal (structure Edit)
+
+keep = Keep
+set = Set
+replace = Replace

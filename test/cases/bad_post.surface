@@ -1,0 +1,4 @@
+-- expect-error: cannot unify List a with Nat
+wrap :: Nat -> Nat
+wrap x = [x]
+step (_, (s, i)) = (s, if Nat i then wrap i else 0)

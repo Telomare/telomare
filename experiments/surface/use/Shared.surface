@@ -1,0 +1,8 @@
+visit = derive unit both choice named
+
+unit _ _ = True
+both f g (x,y) (u,v) = let answer = f x u in answer && answer && g y v
+choice f _ (L x) (L y) = f x y
+choice _ g (R x) (R y) = g x y
+choice _ _ _ _ = False
+named _ f = f

@@ -1,0 +1,8 @@
+triple = derive unit both choice named
+
+unit _ _ _ = True
+both f g (x,y) (a,b) (u,v) = f x a u && f a x u && g y b v
+choice f _ (L x) (L a) (L u) = f x a u
+choice _ g (R y) (R b) (R v) = g y b v
+choice _ _ _ _ _ = False
+named _ f = f

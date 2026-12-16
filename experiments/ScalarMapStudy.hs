@@ -36,7 +36,7 @@ main :: IO ()
 main = do
   putStrLn "map,elements,tape_ns,scalar_ns,tape_pairs,scalar_pairs"
   forM_ ["add","less","square","chain","composed","mixed","five"] $ \name -> do
-    term <- cStep <$> (compileFile ("test/cases/ok_map_" ++ name ++ ".nl") >>= either fail pure)
+    term <- cStep <$> (compileFile ("test/cases/ok_map_" ++ name ++ ".surface") >>= either fail pure)
     let tape = M.flatten (M.prepare (G.lower G.Branch (compile True term)))
         l = A.defaultLimits
         limits = B.Limits (A.cells l) (A.bankWords l) (A.inputBytes l) (A.parseSlots l) (A.outputBytes l)

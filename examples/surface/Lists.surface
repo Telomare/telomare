@@ -1,0 +1,12 @@
+first (x:_) = x
+heads = map first
+
+divisor x = (12 % x) == 0
+divisors = map divisor
+
+safe :: Nat -> Bool
+safe n = if n > 0 then divisor n else False
+
+step (_, (state,input)) =
+  let n = readNat 0 input
+  in (state, (safe n, heads [[n,1], [2]]))

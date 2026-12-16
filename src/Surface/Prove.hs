@@ -86,6 +86,7 @@ data Cx = Cx
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
   , cxIntervals :: Bool               -- ^ literal alternatives in the first step proof
+  , cxUnfolded :: IM.IntMap Int       -- ^ known constructors on the current unfolding path
   }
 
 newtype PM a = PM { unPM :: W -> G -> ([(a, W)], G) }
@@ -443,6 +444,9 @@ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
         SLet x rhs -> do
           v <- evalRhs env rhs
           go (M.insert x v env) rest
+        SUniversal x -> do
+          v <- SAt <$> freshAtom
+          go (M.insert x v env) rest
         SAssume b -> do
           v <- execBlock cx mode self env b
           assumeNZ cx v
@@ -498,6 +502,17 @@ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
 
 -- | Arithmetic guards can hide which parameters a function tests.
 -- A fully concrete argument list also permits bounded evaluation.
+-- A known pair can package two entirely unknown numerals. Rebuilding
+-- that pair after arithmetic does not give another constructor to
+-- inspect. Summarize such calls instead of unfolding the same shape
+-- again until the global evaluation budget is exhausted.
+knownSize :: [SV] -> Int
+knownSize = sum . map count
+  where
+    count (SP x y) = 1 + count x + count y
+    count (SNum n) | Just _ <- isConst n = 1
+    count _ = 0
+
 shouldUnfold :: Cx -> Int -> [SV] -> PM Bool
 shouldUnfold cx i args = do
   g <- getG
@@ -509,7 +524,8 @@ shouldUnfold cx i args = do
       ground (SP a b) = ground a && ground b
       ground v = known v
       knownTests = not (null scrut) && all (\k -> known (args !! k)) scrut
-  pure (gUnfolds g > 0 && (knownTests || all ground args))
+      smaller = maybe True (knownSize args <) (IM.lookup i (cxUnfolded cx))
+  pure (gUnfolds g > 0 && ((knownTests && smaller) || all ground args))
 
 call :: Cx -> Int -> [SV] -> PM SV
 call cx i args0 = do
@@ -621,6 +637,9 @@ applyPost cx post args result = case post of
 expressionInduction :: Cx -> Env -> Block -> PM Bool
 expressionInduction cx env original
   | Just _ <- cxLemma cx = pure False
+  -- Erasing a fresh callback result leaves a free name with no argument
+  -- slot. Such an expression cannot be replayed as an induction lemma.
+  | not (all (`M.member` env) names) = pure False
   | not (all total (IS.toList (blockCalls b))) = pure False
   | otherwise = do
       w <- getW
@@ -644,7 +663,8 @@ expressionInduction cx env original
     b = erase original
     names = S.toList (freeVarsBlock b)
     total i = let f = cxInsts cx IM.! i
-              in instName f == "length" && posFile (instPos f) == "<prelude>"
+              in (instName f,posFile (instPos f)) `elem`
+                   [("length","<prelude>"),("@Prelude.length","<lib/Prelude.surface>")]
 
 -- | Verify an instance's body against a lemma. Hypotheses that recursive
 -- calls fail to re-establish are dropped and the proof is retried.
@@ -701,7 +721,8 @@ unfold cx i args = do
   let inst = cxInsts cx IM.! i
       -- a callee that relies on its caller is checked in place
       mode = if cxSite cx && i `IS.member` cxBad cx then Verify else Inline
-  execBlock cx mode i (M.fromList (zip (instParams inst) args)) (instBody inst)
+      inside = cx { cxUnfolded = IM.insert i (knownSize args) (cxUnfolded cx) }
+  execBlock inside mode i (M.fromList (zip (instParams inst) args)) (instBody inst)
 
 -- | After a world learns something, folded calls may become computable.
 wake :: Cx -> PM ()
@@ -759,6 +780,7 @@ slice n (Block ss r) = (Block kept result, inputs)
         SDecr _ _ _ a b -> keep s (M.union (want Whole a) (want Whole b))
         SOblig ob b -> check (SOblig ob) b
         SAssume b -> check SAssume b
+        SUniversal x -> (s:rest,M.delete x live)
         SLet x rhs ->
           let need = M.findWithDefault Unused x live
               earlier = M.delete x live
@@ -809,7 +831,7 @@ prove prog =
                          | otherwise -> []
         | (k, scc) <- zip [0 :: Int ..] sccs ])
       insts = progInsts prog
-      cx0 = Cx insts groups (IM.map scrutinized einsts) IS.empty False Nothing False
+      cx0 = Cx insts groups (IM.map scrutinized einsts) IS.empty False Nothing False IM.empty
       budget = 400000
       g0 = G 0 S.empty budget 2000 False IS.empty M.empty
       fresh g = g { gBudget = budget, gUnfolds = 2000, gNonLinear = False, gFails = S.empty }

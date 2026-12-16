@@ -647,8 +647,14 @@ codegen groupOf prog =
 candidate :: IM.IntMap Group -> Program -> Maybe P.Plan
 candidate groups prog = do
   let (_,_,s,i) = progInputs prog
-  Block [SLet y (RCall g [input] _ Nothing),SLet z (RPair state result)] out <- pure (progMain prog)
-  guard (input == AVar i && state == AVar s && result == AVar y && out == AVar z)
+  -- The fast path admits only numeral inputs. Converting such an input
+  -- to its spine length leaves the value unchanged.
+  let Block stmts out = progMain prog
+      (arg,bodyStmts) = case stmts of
+        SLet v (RPrim PAdd (ANat 0) a):rest | a == AVar i -> (AVar v,rest)
+        _ -> (AVar i,stmts)
+  [SLet y (RCall g [input] _ Nothing),SLet z (RPair state result)] <- pure bodyStmts
+  guard (input == arg && state == AVar s && result == AVar y && out == AVar z)
   Group [_] (KMeasure linear) <- IM.lookup g groups
   inst <- IM.lookup g (progInsts prog)
   let body = evalState (toTail (IS.singleton g) (instBody inst)) 0

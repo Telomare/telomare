@@ -1,0 +1,9 @@
+-- input: [1, 2]
+-- output: 2
+-- input: 0
+-- output: 0
+carry x [] = x
+carry x (_ : xs) = carry (x + 1) xs
+step (_, (s, i)) =
+  let x = spine s
+  in (s, assert (\r -> r == x + spine i) (carry x (rawList i)))

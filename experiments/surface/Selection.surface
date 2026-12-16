@@ -1,0 +1,7 @@
+-- A specialized selection law remains available to callers.
+keep xs ensures \ys -> all nonempty ys
+keep [] = []
+keep (x:xs) = if nonempty x then x : keep xs else keep xs
+
+heads rows = mapMaybe headMaybe (keep rows)
+step (_, (s,rows)) = (s, heads (map rawList (rawList rows)))

@@ -43,9 +43,9 @@ cases =
 
 main :: IO ()
 main = do
-  pre <- either fail pure (parseModule "<prelude>" preludeSource)
+  pre <- either fail pure (parseModule "<prelude>" (kernelSource ++ "not x = x == 0\n"))
   let compile src = do
-        m <- either fail pure (parseModule "Probe.nl" src)
+        m <- either fail pure (parseModule "<probe>" src)
         pure (compileLoaded (Loaded pre (M.singleton "Probe" m) "Probe"))
       check valid src = do
         compiled <- compile src

@@ -43,7 +43,7 @@ probes =
 
 compareCases :: [Mode] -> [Term] -> IO ()
 compareCases modes probes = do
-  surface <- loadStep "experiments/BranchStep.nl"
+  surface <- loadStep "experiments/BranchStep.surface"
   let cases = surface : probes
   let big = N (bit 128)
       vals = [zeroV,N 1,N 4,N (bit 63),big,listV [N 1,N 2,N 1],

@@ -44,7 +44,7 @@ def compare(root):
                     digits = name == "digits"
                     binary = root / ("base" if digits else name) / "check"
                     flags = ["--model", "digits"] if digits else ["--backend", "arena"]
-                    cmd = [binary, "run", "examples/gcd.nl", *flags]
+                    cmd = [binary, "run", "examples/gcd.surface", *flags]
                     elapsed = measure(root, cmd, raw, expected)
                     out.writerow([width, len(rows), seed, i, pos, name, elapsed])
                 sys.stdout.flush()
@@ -106,7 +106,7 @@ def profile(root):
             rows, raw, expected = inputs(width, 3, 1)
             n = len(rows)
             print(width, *sorted(rows, key=steps)[n // 2], file=cases)
-            cmd = [root / "app", "run", "examples/gcd.nl", "--backend", "arena",
+            cmd = [root / "app", "run", "examples/gcd.surface", "--backend", "arena",
                    "+RTS", "-pj", "-i0.0001", f"-po{root / str(width)}", "-RTS"]
             measure(root, cmd, raw, expected)
             data = json.loads((root / f"{width}.prof").read_text())

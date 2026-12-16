@@ -77,10 +77,10 @@ measure() {
   done
 }
 echo program,records,round,engine,elapsed_ns
-measure gcd examples/gcd.nl 12000 '(55,34)'
-measure gcdWide examples/gcd.nl 5000 '(340282366920938463463374607431768211455,18446744073709551617)'
-measure gcdMixed examples/gcd.nl 1500 '(6277101735386680763835789423207666416102355444464033278329,170141183460469231731687303715884182271)'
-measure gcdFib examples/gcd.nl 500 '(3691087032412706639440686994833808526209,2281217241465037496128651402858212007295)'
-measure sum examples/sumlist.nl 3000 "[$(seq -s, 1 16)]"
-measure reverse test/cases/ok_local_rev.nl 2000 "[$(seq -s, 1 64)]"
-measure fib14 test/cases/ok_fib.nl 300 14
+measure gcd examples/gcd.surface 12000 '(55,34)'
+measure gcdWide examples/gcd.surface 5000 '(340282366920938463463374607431768211455,18446744073709551617)'
+measure gcdMixed examples/gcd.surface 1500 '(6277101735386680763835789423207666416102355444464033278329,170141183460469231731687303715884182271)'
+measure gcdFib examples/gcd.surface 500 '(3691087032412706639440686994833808526209,2281217241465037496128651402858212007295)'
+measure sum examples/sumlist.surface 3000 "[$(seq -s, 1 16)]"
+measure reverse test/cases/ok_local_rev.surface 2000 "[$(seq -s, 1 64)]"
+measure fib14 test/cases/ok_fib.surface 300 14

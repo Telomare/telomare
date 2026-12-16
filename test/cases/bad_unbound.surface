@@ -1,0 +1,2 @@
+-- expect-error: unknown or private name foo
+step (_, (s, i)) = (s, foo i)

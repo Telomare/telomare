@@ -99,7 +99,7 @@ study = do
       && isLeft (decode Standard (pairV (pairV (N 1) zeroV) zeroV))
       && decode Standard (N 1) == Right [("time",0),("space",0)]) "bad metadata or shape"
   putStrLn "case,savedBytes,tape,time,space,instructions,fresh,capacity,nativeCapacity,bankWords,nativeWords,hostGC"
-  files <- sort . filter (\s -> take 1 s >= "a" && ".nl" `isSuffixOf` s) <$> listDirectory "test/cases"
+  files <- sort . filter (\s -> take 1 s >= "a" && ".surface" `isSuffixOf` s) <$> listDirectory "test/cases"
   forM_ files $ \name -> do
     let file = "test/cases/" ++ name
     ls <- lines <$> readFile file

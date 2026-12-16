@@ -1,0 +1,3 @@
+-- expect-error: cannot bound the recursion of @bad_proof_cycle.f
+f n = assert (\x -> if f n then True else True) True
+step (_, (s, i)) = (s, f (spine i))

@@ -1,0 +1,3 @@
+-- expect-error: cannot bound the recursion of @bad_loop.loop
+loop x = loop x
+step (_, (s, i)) = (s, loop i)

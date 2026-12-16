@@ -10,6 +10,7 @@ import System.IO
 import System.Process (CreateProcess(..), StdStream(CreatePipe), proc,
                        readProcessWithExitCode, waitForProcess, withCreateProcess)
 import System.Timeout (timeout)
+import Typed (typedTests)
 
 withScratch :: (FilePath -> IO a) -> IO a
 withScratch = bracket make removeDirectoryRecursive
@@ -69,7 +70,8 @@ fatalOpenPipe args = do
 
 main :: IO ()
 main = withScratch $ \dir -> do
-  let counter = "examples/counter.nl"
+  typedTests dir
+  let counter = "examples/counter.surface"
       run = ["run",counter]
       arena = ["--backend","arena"]
       host = run ++ arena
@@ -78,7 +80,7 @@ main = withScratch $ \dir -> do
       refuse flags input reason result =
         check (host ++ flags) input failure result ["line 2 (" ++ reason ++ ")"]
       saved = dir </> "counter.core"
-      echo = dir </> "echo.nl"
+      echo = dir </> "echo.surface"
       sizes = dir </> "sizes.core"
       spin = dir </> "spin.core"
   -- Exercise the real build artifact, the default arena and both
@@ -112,9 +114,9 @@ main = withScratch $ \dir -> do
   check (run ++ ["--backend","interpreter","--budget","0"]) "1\n" ExitSuccess "" ["exceeds the budget"]
   forM_ [("gcd","(12, 18)","6"),("sumlist","[1, 2, 3]","6"),
          ("tree","2","1"),("shapes","0","0")] $ \(name,input,output) ->
-    check (["run","examples/" ++ name ++ ".nl"] ++ arena) input ExitSuccess (output ++ "\n") []
+    check (["run","examples/" ++ name ++ ".surface"] ++ arena) input ExitSuccess (output ++ "\n") []
 
-  writeFile echo "unused = 3\nstep (_, (s, i)) = (s, i)\n"
+  writeFile echo "step (_, (s, i)) = let unused = 3 in (s, i)\n"
   check (["run",echo] ++ arena ++ ["--input-bytes","4"]) "\"é\"\n\"漢\"\n9"
     failure "(233, 0)\n9\n" ["warning: unused","line 2 (InputLimit)"]
   let jobs = ["--jobs","3"]
@@ -122,33 +124,33 @@ main = withScratch $ \dir -> do
       ordered = concat (replicate 12 "14\n1\n2\n0\n")
   reject ["--jobs","0"] "--jobs"
   streaming (host ++ jobs)
-  check (["run","test/cases/ok_map_chain.nl"] ++ jobs ++ ["--state","[2,3]"])
+  check (["run","test/cases/ok_map_chain.surface"] ++ jobs ++ ["--state","[2,3]"])
     (concat (replicate 16 "[0,1,2,3]\n2\n")) ExitSuccess
     (concat (replicate 16 "(1, 1, 2)\n[1, 1]\n")) []
-  check (["run","test/cases/ok_map_square.nl"] ++ jobs)
+  check (["run","test/cases/ok_map_square.surface"] ++ jobs)
     (concat (replicate 16 "[1,2,3]\n2\n")) ExitSuccess
     (concat (replicate 16 "[4, 7, 12]\n[3, 3]\n")) []
   check (run ++ jobs ++ ["--state","5"]) "1\n2\n3" ExitSuccess "6\n8\n11\n" []
-  check (["run","test/cases/ok_fib.nl"] ++ jobs) ordered ExitSuccess
+  check (["run","test/cases/ok_fib.surface"] ++ jobs) ordered ExitSuccess
     (concat (replicate 12 "377\n1\n1\n0\n")) ["warning:"]
   -- Sharing must preserve the tape's refusal and the next record,
   -- including when records are dispatched across independent sessions.
-  let fib = "test/cases/ok_fib.nl"
+  let fib = "test/cases/ok_fib.surface"
   (built,_,_) <- readProcessWithExitCode "newlang" ["build",fib,"-o",dir] ""
   unless (built == ExitSuccess) (fail "build Fibonacci")
   forM_ [fib,dir </> "ok_fib.core"] $ \file ->
-    check (["run",file,"--instructions","147"] ++ jobs) "2\n3\n2\n"
+    check (["run",file,"--instructions","149"] ++ jobs) "2\n3\n2\n"
       failure "1\n1\n" ["line 2 (InstructionLimit)"]
   check (independent ++ ["--input-bytes","4"])
     ("\t\r\n\"é\"\r\n\"漢\"\n" ++ replicate 100000 '9' ++ "\n9") failure "(233, 0)\n9\n"
     ["line 3 (InputLimit)","line 4 (InputLimit)"]
   check (independent ++ ["--output-bytes","1"]) "1\n10\n3" failure "1\n3\n" ["line 2 (OutputLimit)"]
   check independent "1\n[\n2\n" failure "1\n" ["line 2 (InvalidSyntax)"]
-  writeFile echo "step (_, (s, i)) = (s, s + i)\n"
+  writeFile echo "step (_, (s, i)) = (s, rawAdd s i)\n"
   exchangeLines "2" independent
   fatalOpenPipe independent
   check (independent ++ ["--state","10"]) "1\n2\n3" ExitSuccess "11\n12\n13\n" []
-  writeFile echo "step (_, (s, i)) = if i then (s, i) else (1, s)\n"
+  writeFile echo "step (_, (s, i)) = if isPair i then (s, i) else (rawNat 1, s)\n"
   check independent "0\n0\n0" ExitSuccess "0\n1\n1\n" []
   writeFile sizes "step = <snd;snd, fst;fst>\n"
   let resume s = ["run",sizes,"--state",s] ++ arena
@@ -207,7 +209,7 @@ main = withScratch $ \dir -> do
       series = "1\r\n \t\r\n20\n2"
   streaming checkedHost
   streaming (checkedHost ++ ["--jobs","3"])
-  check (["run","test/cases/ok_map_add.nl"] ++ ample ++ ["--show-demand"])
+  check (["run","test/cases/ok_map_add.surface"] ++ ample ++ ["--show-demand"])
     "[1,2]\n" ExitSuccess "[8, 9]\n" ["arena line 1 " ++ model,"instructions=79 "]
   forM_ [counter,saved] $ \file -> do
     check (["run"] ++ ample ++ [file,"--state","5"]) "1\r\n2\n3" ExitSuccess "6\n8\n11\n" []

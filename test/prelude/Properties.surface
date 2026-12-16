@@ -1,0 +1,45 @@
+-- Check the open mapping operation by induction over an arbitrary input.
+mapped f xs ensures \ys -> length ys == length xs
+mapped f xs = map f xs
+law mapLength f xs = length (mapped f xs) == length xs
+
+-- Executable laws. Each input supplies a fresh finite list.
+sameList = equalBy (==)
+square n = n * n
+functor xs =
+  sameList (map id xs) xs &&
+  sameList (map (compose succ square) xs) (map succ (map square xs))
+
+monoid xs ys zs =
+  sameList (append [] xs) xs && sameList (append xs []) xs &&
+  sameList (append (append xs ys) zs) (append xs (append ys zs))
+
+folds xs =
+  sameList (foldr Cons [] xs) xs &&
+  sameList (reverse (reverse xs)) xs &&
+  sum xs == foldr (+) 0 xs &&
+  sum xs == last (scanl (+) 0 xs)
+
+selection xs =
+  let pieces = splitAt 2 xs
+      parts = partition even xs
+  in sameList (uncurry append pieces) xs &&
+     all even (fst parts) && all odd (snd parts) &&
+     length xs == length (fst parts) + length (snd parts)
+
+traversals xs =
+  case sequenceMaybe (map Just xs) of
+    Nothing -> False
+    Just ys -> sameList ys xs && case traverseEither Right xs of
+      Left _ -> False
+      Right zs -> sameList zs xs
+
+sorted xs =
+  let ys = sort xs
+  in sameList (sort ys) ys && sum ys == sum xs &&
+     and (zipWith (<=) ys (drop 1 ys))
+
+step (_, (s,input)) =
+  let xs = map spine (rawList input)
+  in (s, and [functor xs, monoid xs [2,1] [0], folds xs, selection xs,
+              traversals xs, sorted xs])

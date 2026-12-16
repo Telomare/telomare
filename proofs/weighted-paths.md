@@ -60,10 +60,10 @@ weights. The certificate argument above and the translation from surface
 IR remain paper arguments.
 
 The Cabal tests check successful certificates against evaluated named and
-generated terms. On the [branch fixture](../test/cases/ok_weighted_paths.nl)
+generated terms. On the [branch fixture](../test/cases/ok_weighted_paths.surface)
 the compiler at 5907e11 used exponential fuel and generated 688 term nodes.
 Weighted paths give linear fuel and 576 nodes. On the [reconstructed
-pair](../test/cases/ok_weighted_pair.nl) the term shrank from 567 nodes
-to 515. The [overlap fixture](../test/cases/ok_weighted_overlap.nl)
+pair](../test/cases/ok_weighted_pair.surface) the term shrank from 567 nodes
+to 515. The [overlap fixture](../test/cases/ok_weighted_overlap.surface)
 exercises both the fallback and unequal disjoint depths. These are term
 sizes for specific fixtures, with no general runtime guarantee.

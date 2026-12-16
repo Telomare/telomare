@@ -1,0 +1,6 @@
+identity x = x
+compose g f x = g (f x)
+through p f g x y = p (f x) (g y)
+flipped p x y = p y x
+diagonal p x = p x x
+never x = False

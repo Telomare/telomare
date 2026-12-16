@@ -1,0 +1,57 @@
+-- The fold construction in surface-binding.md.
+-- Input is a pair of Trees. Each result is (fold equality, direct equality).
+import TreeLayer
+
+-- The count includes leaves. This is a fold over the first tree.
+zeroCount _ = 0
+addCounts a b (x,y) = a x + b y
+addCounts _ _ _ = 0
+pickCount a _ (L x) = a x
+pickCount _ b (R y) = b y
+pickCount _ _ _ = 0
+ignoreName _ p = p
+countLayer = derive zeroCount addCounts pickCount ignoreName
+children = countLayer (structure Tree) zeroCount id
+count = foldTree (\xs -> 1 + children xs)
+
+-- The work list contains pairs of trees still to compare.
+data Work = Failed | Pending (List (Tree,Tree))
+
+unit _ _ w = w
+field eq x y w = if eq x y then w else Failed
+child x y (Pending rest) = Pending ((x,y) : rest)
+child _ _ _ = Failed
+both a b (x,y) (u,v) w = a x u (b y v w)
+both _ _ _ _ _ = Failed
+choice a _ (L x) (L y) w = a x y w
+choice _ b (R x) (R y) w = b x y w
+choice _ _ _ _ _ = Failed
+
+-- Specialization for one layer of Tree, 1 + (R × (Nat × R)).
+matchLayer = derive unit both choice ignoreName
+matchAt eq x y w =
+  matchLayer (structure Tree) (field eq) child (layer (structure Tree) x) (layer (structure Tree) y) w
+
+advance match (Pending ((x,y) : rest)) = match x y (Pending rest)
+advance _ _ = Failed
+
+done (Pending []) = True
+done _ = False
+
+compareBy sizeOf match x y =
+  done (foldr (\_ w -> advance match w) (Pending [(x,y)]) (replicate (sizeOf x) Unit))
+
+-- Independent reference, with direct structural recursion.
+direct eq Leaf Leaf = True
+direct eq (Node l x r) (Node m y s) =
+  eq x y && direct eq l m && direct eq r s
+direct eq _ _ = False
+
+equalNat x y = x == y
+sameParity x y = (x % 2) == (y % 2)
+
+trial eq x y = (compareBy count (matchAt eq) x y, direct eq x y)
+
+step (_, (state, input)) = case decodePair input of
+  Just (x,y) -> (state, [trial equalNat x y, trial sameParity x y])
+  Nothing -> (state, [])

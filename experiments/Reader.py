@@ -14,15 +14,15 @@ from GCDScaling import measure
 def inputs(label,seed):
     if label == "counter":
         n = 25000
-        return "examples/counter.nl", b"1\n"*n, "".join(f"{i}\n" for i in range(1,n+1)).encode()
+        return "examples/counter.surface", b"1\n"*n, "".join(f"{i}\n" for i in range(1,n+1)).encode()
     if label == "utf8":
-        return "experiments/DivisionDiscard.nl", ('"' + "é中🍐"*220 + '"\r\n').encode()*750, b"0\n"*750
+        return "experiments/DivisionDiscard.surface", ('"' + "é中🍐"*220 + '"\r\n').encode()*750, b"0\n"*750
     name = "gcd" if label.startswith("gcd") else "sum"
     bits = 256 if label.endswith("256") else 1024
     rows,raw,expected = batch(name,bits,seed)
     if label == "discard":
-        return "experiments/DivisionDiscard.nl",raw,b"0\n"*len(rows)
-    return ("examples/gcd.nl" if name == "gcd" else "examples/sumlist.nl"),raw,expected
+        return "experiments/DivisionDiscard.surface",raw,b"0\n"*len(rows)
+    return ("examples/gcd.surface" if name == "gcd" else "examples/sumlist.surface"),raw,expected
 
 
 def time_readers(root,layouts,standalone):
@@ -75,7 +75,7 @@ def residency(root):
             src = root/"in"
             src.write_bytes(raw)
             with src.open("rb") as inp:
-                p = subprocess.run([root/"baseReader/newlang","run","experiments/DivisionDiscard.nl",
+                p = subprocess.run([root/"baseReader/newlang","run","experiments/DivisionDiscard.surface",
                                     "--backend","arena","+RTS","-s"],env=dict(os.environ,ARENA_READER=mode),
                                    stdin=inp,capture_output=True,check=True)
             if p.stdout != b"0\n"*(128*size):
@@ -96,7 +96,7 @@ def rejected(root):
             stream.write(b"\r\n2\n")
         for name in ("Original","Buffered"):
             with src.open("rb") as inp:
-                p = subprocess.run([root/("reader"+name)/"newlang","run","examples/counter.nl",
+                p = subprocess.run([root/("reader"+name)/"newlang","run","examples/counter.surface",
                                     "--backend","arena","--input-bytes","4","+RTS","-s"],
                                    stdin=inp,capture_output=True,timeout=15)
             if (p.returncode != 1 or p.stdout != b"1\n3\n" or

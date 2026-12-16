@@ -1,0 +1,7 @@
+import Edits
+
+exact = equalEdit (==)
+parity x y = (x % 2) == (y % 2)
+byParity = equalEdit parity
+
+example x y = (exact (set x) (replace x x), byParity (set x) (set y))

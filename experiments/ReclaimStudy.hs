@@ -46,7 +46,7 @@ main = do
   hSetBuffering stdout LineBuffering
   checks
   mapM_ rollbackWith policies
-  counter <- loadStep "examples/counter.nl"
+  counter <- loadStep "examples/counter.surface"
   let item = "[1, 2, 3, 4, 5]"
       echo = Pair inputT inputT
       wide = "[" ++ intercalate ", " (replicate 200 "1") ++ "]"

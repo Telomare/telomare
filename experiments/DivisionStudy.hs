@@ -15,7 +15,7 @@ main = do
   let p :: Int -> Natural
       p = (2^)
       input a b = pairV (N a) (N b)
-      gcdCase name a b = Profile.sourceCase name "examples/gcd.nl" zeroV (input a b)
+      gcdCase name a b = Profile.sourceCase name "examples/gcd.surface" zeroV (input a b)
       fib = 0 : 1 : zipWith (+) fib (tail fib)
   gcdCase "gcd" 55 34
   gcdCase "gcdWide" (p 128-1) (p 64+1)

@@ -164,9 +164,9 @@ proves the claim.
 
 Run `cabal test --offline`. The surface cases cover mutual recursion,
 disjoint trees, overlapping calls, measured chains, splitting and
-exponential branching. `ok_fuel_join.nl` combines a branch continuation
-with a zero-rank sibling. `bad_circular_measure.nl` checks the order of
-descent and postcondition use. `bad_fuel_cycle.nl` checks indirect
+exponential branching. `ok_fuel_join.surface` combines a branch continuation
+with a zero-rank sibling. `bad_circular_measure.surface` checks the order of
+descent and postcondition use. `bad_fuel_cycle.surface` checks indirect
 dependence of a measure on its own group.
 
 Tests compare observable results and do not trace every stop flag.

@@ -1,0 +1,4 @@
+law p f g x y . equal p (transform f x) (transform g y) = equal (through p f g) x y
+law p f x . every p (transform f x) = every (compose p f) x
+law p x . equal p x x = every (diagonal p) x
+law p x y . equal p x y = equal (flipped p) y x

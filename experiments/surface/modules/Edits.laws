@@ -1,0 +1,11 @@
+law p         . equalEdit p keep          keep          = True
+law p c       . equalEdit p keep          (set c)       = False
+law p c d     . equalEdit p keep          (replace c d) = False
+
+law p a       . equalEdit p (set a)       keep          = False
+law p a c     . equalEdit p (set a)       (set c)       = p a c
+law p a c d   . equalEdit p (set a)       (replace c d) = False
+
+law p a b     . equalEdit p (replace a b) keep          = False
+law p a b c   . equalEdit p (replace a b) (set c)       = False
+law p a b c d . equalEdit p (replace a b) (replace c d) = p a c && p b d

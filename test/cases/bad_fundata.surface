@@ -1,0 +1,2 @@
+-- expect-error: cannot store a -> a as data
+step (_, (s, i)) = (s, [id, id])

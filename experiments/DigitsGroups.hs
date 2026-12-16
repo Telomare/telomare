@@ -147,7 +147,7 @@ main = do
           putStrLn (name ++ "," ++ show policy ++ "," ++ show measured ++ "," ++ show n
                     ++ "," ++ show work ++ "," ++ show (termSize term))
   forM_ exampleCases $ \(name,x) -> do
-    t <- compileFile ("examples/" ++ name ++ ".nl") >>= either fail (pure . cStep)
+    t <- compileFile ("examples/" ++ name ++ ".surface") >>= either fail (pure . cStep)
     bench name t x
   forM_ (take 3 cases) $ \(name,h) -> bench name (workload Fst h) (input 128)
   blocks <- forM trials $ \t -> check False t inputs

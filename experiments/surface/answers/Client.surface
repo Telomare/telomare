@@ -1,0 +1,4 @@
+import Boxes
+import Policy
+
+trial x y = if x + y > 0 then route choose (box x) (box y) (box 0) else False

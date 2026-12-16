@@ -20,10 +20,10 @@ I/O are excluded.
 | x + 7 | 274.2 | 141.9 | 1.93× | 6,918 | 2,050 |
 | x < 8 | 276.1 | 130.2 | 2.12× | 6,918 | 2,050 |
 | x * x + 3 | 279.9 | 147.2 | 1.90× | 7,686 | 2,050 |
-| [Three maps ending in a comparison](../test/cases/ok_map_chain.nl) | 527.6 | 132.0 | 4.00× | 20,238 | 2,050 |
-| [Same operations in one lambda](../test/cases/ok_map_composed.nl) | 323.0 | 133.6 | 2.42× | 9,990 | 2,050 |
-| [Three maps ending in addition](../test/cases/ok_map_mixed.nl) | 600.6 | 133.6 | 4.49× | 19,470 | 2,050 |
-| [Five maps of x² + 1](../test/cases/ok_map_five.nl) | 923.2 | 245.9 | 3.75× | 36,118 | 2,050 |
+| [Three maps ending in a comparison](../test/cases/ok_map_chain.surface) | 527.6 | 132.0 | 4.00× | 20,238 | 2,050 |
+| [Same operations in one lambda](../test/cases/ok_map_composed.surface) | 323.0 | 133.6 | 2.42× | 9,990 | 2,050 |
+| [Three maps ending in addition](../test/cases/ok_map_mixed.surface) | 600.6 | 133.6 | 4.49× | 19,470 | 2,050 |
+| [Five maps of x² + 1](../test/cases/ok_map_five.surface) | 923.2 | 245.9 | 3.75× | 36,118 | 2,050 |
 
 Pair counts include staging. Speedups combine specialization and fusion.
 The three-map comparison and single lambda run the same scalar operations

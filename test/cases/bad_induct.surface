@@ -1,0 +1,4 @@
+-- expect-error: must satisfy its annotation
+step (_, (s, i)) =
+  let xs = rawList i
+  in if all Nat xs then (s, assert (all Nat) (map (\x -> listRaw [x,x]) xs)) else (s, [])

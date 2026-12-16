@@ -10,7 +10,7 @@ main = do
   let p :: Int -> Integer
       p = (2^)
       fib = 0 : 1 : zipWith (+) fib (tail fib)
-      gcdCase name x y = Profile.sourceCase name "examples/gcd.nl" zeroV
+      gcdCase name x y = Profile.sourceCase name "examples/gcd.surface" zeroV
                             (pairV (N (fromInteger x)) (N (fromInteger y)))
       loop = Snd >>> Pair Fst (Pair Snd Fst >>> Repeat (Pair Id Snd) >>> Fst)
   gcdCase "gcdMixed" (p 192-1234567) (p 127+76543)

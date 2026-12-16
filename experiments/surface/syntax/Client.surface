@@ -1,0 +1,18 @@
+import Edits
+import Equality
+import Every
+
+equalEdit = equal (structure Edit)
+
+parity x y = (x % 2) == (y % 2)
+positive x = x > 0
+
+exact = equalEdit (==)
+byParity = equalEdit parity
+valid = every (structure Edit) positive
+
+example = (exact (Set 1) (Set 3), byParity (Set 1) (Set 3))
+
+dividesTwelve x = (12 % x) == 0
+allDivide = every (structure Edit) dividesTwelve
+divisors = (allDivide Keep, allDivide (Replace 3 4))

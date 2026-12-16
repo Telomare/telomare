@@ -34,7 +34,7 @@ def run(root, host):
         for label, data, count in cases[::1 if i % 2 == 0 else -1]:
             records = data.count(b"\n")
             for j, engine in enumerate(engines[i:] + engines[:i]):
-                cmd = [root / engine / "check", "run", "experiments/DivisionDiscard.nl", "--backend", "arena"]
+                cmd = [root / engine / "check", "run", "experiments/DivisionDiscard.surface", "--backend", "arena"]
                 elapsed = measure(root, cmd, data, b"0\n"*records)
                 print(i,j,engine,label,count,len(data),elapsed,records,sep=",",flush=True)
 
@@ -46,7 +46,7 @@ def relink(root):
     for i in range(8):
         rows, raw, expected = batch("sum",1024,9+i%2)
         for j, engine in enumerate(names[i:] + names[:i]):
-            cmd = [root / engine / "check","run","examples/sumlist.nl","--backend","arena"]
+            cmd = [root / engine / "check","run","examples/sumlist.surface","--backend","arena"]
             elapsed = measure(root,cmd,raw,expected)
             print(i,j,engine,"sum1024",32,len(raw),elapsed,len(rows),sep=",",flush=True)
 
@@ -74,7 +74,7 @@ def library(root):
             for j in range(4):
                 v = names[(i+j+k)%4]
                 engine = engines[v,address]
-                cmd = [root / engine / "check","run","examples/sumlist.nl","--backend","arena"]
+                cmd = [root / engine / "check","run","examples/sumlist.surface","--backend","arena"]
                 elapsed = measure(root,cmd,raw,expected)
                 print(i,pos,engine,"sum1024",32,len(raw),elapsed,len(rows),sep=",",flush=True)
                 pos += 1
@@ -87,8 +87,8 @@ def programs(root):
         if i == 4:
             names.reverse()
         j = i % 4
-        for label, path, tokens in [("sum","examples/sumlist.nl",32),
-                                    ("gcd","examples/gcd.nl",2)]:
+        for label, path, tokens in [("sum","examples/sumlist.surface",32),
+                                    ("gcd","examples/gcd.surface",2)]:
             for width in (256,1024):
                 rows, raw, expected = batch(label, width, 9 + i//4)
                 for k, engine in enumerate(names[j:] + names[:j]):

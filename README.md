@@ -7,10 +7,16 @@ whose compiler emits two artifacts for every program — the program, and a
 
 The pipeline has the three stages of `rough_design.txt`:
 
-    surface language (.nl)  ->  core term (.core)  ->  run on a backend
-                                core cost term (.cost.core)
+    source (.surface)  ->  core term (.core)  ->  run on a backend
+                       core cost term (.cost.core)
 
 The compiler is written in Haskell and built with nix.
+
+The [typed surface language](surface-language.md) supports parametric data,
+generic library operations, abstract modules and checked recursion. See
+the [runnable programs](examples/surface) and [design studies](surface-design.md).
+Every program gets the [prelude](prelude.md) implicitly. Its [source](lib/Prelude.surface)
+includes checked laws alongside the functions they describe.
 
 The [Bend proofs](proofs/bend/README.md) cover core iteration, branching,
 loop fusion, structural lowering and modeled Reference time and allocation.
@@ -22,23 +28,24 @@ A separate check compares the model with the Haskell compiler and arena.
     nix flake check           # compiler tests plus Bend proofs on x86_64 Linux
     nix develop               # shell with ghc, cabal and HLS; then `cabal build`, `cabal test`
 
-    newlang build FILE.nl [-o DIR]   # writes FILE.core and FILE.cost.core
-    newlang bindgen FILE.nl --lang haskell|c [-o DIR] [--name N]
+    newlang types FILE.surface       # show inferred public types and contracts
+    newlang build FILE [-o DIR]      # writes FILE.core and FILE.cost.core
+    newlang bindgen FILE.surface --lang haskell|c [-o DIR] [--name N]
                                      # generate host bindings from Input/Output types
-    newlang check FILE.nl            # errors and warnings only
-    newlang run FILE.nl [options]    # act as a host (also accepts a .core file)
+    newlang check FILE               # errors and warnings only
+    newlang run FILE [options]       # act as a host (also accepts a .core file)
     newlang eval FILE.core VALUE     # apply any core term to a value
-    newlang ir FILE.nl               # show the first-order intermediate form
+    newlang ir FILE                  # show the first-order intermediate form
 
 `run` is a host in the sense of item 8: it holds the state, reads one input
 value per line, supplies exact node counts, and prints one output per line.
 
-    $ printf '(12, 18)\n(1000, 35)\n' | newlang run examples/gcd.nl --backend interpreter --cost --measure --model digits
-    bound:    time 279, space 48  (digits model)
-    measured: time 218, space 27  (digits model)
+    $ printf '(12, 18)\n(1000, 35)\n' | newlang run examples/gcd.surface --backend interpreter --cost --measure --model digits
+    bound:    time 282, space 45  (digits model)
+    measured: time 251, space 33  (digits model)
     6
-    bound:    time 501, space 72  (digits model)
-    measured: time 347, space 37  (digits model)
+    bound:    time 507, space 71  (digits model)
+    measured: time 401, space 53  (digits model)
     5
 
 The predictor reserves the compressed size of the entire boundary for the
@@ -87,7 +94,7 @@ Use `--backend arena` to select the default explicitly. Both backends accept
 `--state VALUE`. The arena parses the seed under the input and storage
 limits and computes its exact size before reading stdin.
 
-    $ printf '1\n2\n3\n' | newlang run examples/counter.nl --state 5
+    $ printf '1\n2\n3\n' | newlang run examples/counter.surface --state 5
     6
     8
     11
@@ -153,7 +160,7 @@ resource checks and compares session times and pair counts.
 
 ### Sharing recursive calls
 
-When running a `.nl` file, the unchecked arena can combine repeated
+When running a `.surface` file, the unchecked arena can combine repeated
 calls within one record. For example, this program evaluates just 19
 distinct recursive cases for input 20.
 
@@ -189,7 +196,7 @@ Use `--jobs N` to request up to N arena workers, capped at the number
 of processors available to the runtime. The default is one.
 
 ~~~sh
-newlang run examples/gcd.nl --jobs 4 < pairs.txt
+newlang run examples/gcd.surface --jobs 4 < pairs.txt
 ~~~
 
 The compiler checks whether the step always returns the original state,
@@ -223,7 +230,7 @@ and the third applies when opening the session.
 
 ~~~sh
 printf '1\n18446744073709551616\n2\n' |
-  newlang run examples/counter.nl --backend arena --checked \
+  newlang run examples/counter.surface --backend arena --checked \
     --max-work 11 --max-space 370 --array-bytes 16777216 --show-demand
 ~~~
 
@@ -258,10 +265,10 @@ Pass a program, previous state and input to the experimental native
 forecaster. It accepts both source and saved step files.
 
 ~~~sh
-newlang arena-cost examples/gcd.nl 0 '(55,34)'
+newlang arena-cost examples/gcd.surface 0 '(55,34)'
 ~~~
 
-For this example the step takes 125 flat instructions including halt.
+For this example the step takes 129 flat instructions including halt.
 The forecast allows 36 value cells and one 64-bit word per arithmetic
 bank. It follows the full logical computation without session limits,
 so forecasting itself can be expensive. It never commits a step.
@@ -314,16 +321,20 @@ limits and atomic rollback.
 
 ### Host bindings (Haskell and C)
 
-An ordinary `.nl` module can double as its own host interface schema by
-defining `Input` and `Output` (either as `data` declarations or aliases
-such as `Output xs = List Action xs`), using `Nat`, `Bool`, `Char`
-(Unicode scalar value: `0..0xD7FF` or `0xE000..0x10FFFF`), `Text`
-(`List Char`, marshalled as UTF-8), `Any`, `List`, `Pair`,
-and user `data` types. Only types transitively reachable from `Input`
-and `Output` are exported; internal state types remain private.
+An ordinary `.surface` module can double as its own host interface schema by
+defining `Input` and `Output` as data declarations or wire aliases such as
+`wire Output = List Action`. Bindings support `Nat`, `Bool`, `Char`, `Text`,
+`Raw`, lists, pairs and monomorphic data. Only types reachable from
+`Input` and `Output` appear in the generated API. The host validates
+Unicode scalar values and marshals text as UTF-8.
 
-    newlang bindgen examples/tictactoe.nl --lang haskell -o examples/tictactoe-hs --name TicTacToe
-    newlang bindgen examples/tictactoe.nl --lang c       -o examples/tictactoe-c  --name tictactoe
+The [game](examples/tictactoe.surface) implements `decodeInput` and
+`encodeAction` at its raw boundary. Generated bindings use the stable
+tag-and-field-list format described in section 9.3 of the spec. Internal
+data uses the structural representation, so keep these adapters explicit.
+
+    newlang bindgen examples/tictactoe.surface --lang haskell -o examples/tictactoe-hs --name TicTacToe
+    newlang bindgen examples/tictactoe.surface --lang c       -o examples/tictactoe-c  --name tictactoe
 
 - **Haskell** ([Bindgen.Haskell](src/Bindgen/Haskell.hs)): generates native
   ADTs, `Val` codecs, and a typed session wrapper over `Backend.Arena.advanceVal`.
@@ -541,40 +552,24 @@ continues to consider every repeat. See the [policy comparison](experiments/Digi
 
 ## The surface language
 
-The spec leaves the concrete grammar open. This one is Haskell-like, with a
-simplified offside rule (`let` and `of` open blocks).
+Here is a complete program. It accepts a list of raw trees, keeps the
+numerals and returns their sum. A raw input always has a finite right
+spine, so `rawList` can give us all the elements. `decodeNat` returns
+`Nothing` for a malformed numeral.
 
 ```haskell
--- data: constructors and a generated predicate (9.3)
-data Shape = Circle Nat | Rect Nat Nat
+total xs = sum (mapMaybe decodeNat xs)
+law emptyTotal = total [] == 0
+law singletonTotal n = total [rawNat n] == n
 
--- a contract in arrow form (9.2); the match need not be exhaustive (9.5)
-area :: Shape -> Nat
-area (Circle r) = 3 * r * r
-area (Rect w h) = w * h
-
--- a stated measure (11.3) and a contract in long form
-gcd a b decreasing b
-gcd a 0 = a
-gcd a b = gcd b (a mod b)
-
--- the entry point (8.2, 13.10): step ((|s|, |i|), (s, i)) = (s', o)
-step (_, (s, i)) =
-  if List Shape i                    -- input is validated explicitly (8.5, 12.3)
-    then (s, map area i)
-    else (s, 0)
+step (_, (s,i)) = (s, total (rawList i))
 ```
 
-* Expressions: numerals, `(a, b)`, `[a, b]`, `x : xs`, strings, `\x -> e`,
-  application, `let`, `if`, `case`, `e :: p`, and the operators
-  `+ - * / % == /= < <= > >= && ||`, plus infix `mod` and `div`.
-  `-` is monus. Nonzero is true.
-* Declarations: clauses, `name :: A -> B`, `name args requires e ensures e
-  decreasing e`, `data`, `import Module` (the file `Module.nl` alongside).
-* The prelude is `lib/prelude.nl`: `Nat`, `Any`, `List`, `Char`, `Text`, `Pair`, `Bool`,
-  `not`, `min`, `max`, `mod`, `div`, `length`, `map`, `filter`, `foldr`,
-  `foldl`, `append`, `reverse`, `sum`, `same`, `fixedBy`, `id`, `const`,
-  `compose`.
+See the [language guide](surface-language.md) for signatures, contracts,
+module exports, derived operations and recursion. The [prelude guide](prelude.md)
+covers total list operations, explicit policies, and the distinction between
+a proved law and an executable property. Inspect the full inferred interface
+with `newlang types lib/Prelude.surface`.
 
 ## How it is put together
 
@@ -686,7 +681,8 @@ with each optimization in isolation. Both include reproduction instructions.
   these checks and collect timing data separately.
 * `cabal test cli-test` launches the executable to check backend selection,
   saved steps, state initialization, record framing and recovery after
-  resource refusals.
+  resource refusals. It also checks prelude laws, rejects false laws and
+  exercises the [prelude examples](test/prelude) on both backends.
 * Surface programs in `test/cases`: expected outputs or expected compile
   errors; cost bounds against both models on each step; and 60 random steps
   each, comparing the compiled term with the direct interpreter, which also
@@ -699,15 +695,14 @@ to check intermediate descriptions and peak storage with retained inputs.
 
 ## Decisions the spec left open
 
-* **`::` for `e : p`.** The spec uses `:` both for cons (`x : xs`) and for
-  annotations (`e : p`). Here cons keeps `:` and annotations use `::`.
-* **`==` is the library `eq`**: it compares numerals, and on other trees the
-  lengths of their right spines (A.4). Structural equality (2.4) is the
-  prelude function `same`, which is tree recursion and therefore needs size
-  bounds; `fixedBy` (9.7) uses it.
-* **Constructor layout** is the provisional `(tag, [fields])` of 9.3a. A
-  consequence worth knowing: `Leaf` in `data Tree = Leaf | Node ...` is
-  `(0, [])`, the numeral 1, not 0, so the initial state 0 is not a `Tree`.
+* **Annotations** use `::` to check a domain or refinement. Use
+  `assert p e` to prove a local condition and return `e`.
+* **Equality** uses `==` for naturals and `same` for raw trees. For
+  declared data, `deriveEq` takes a description and explicit field
+  comparisons. See [Change](examples/surface/Change.surface).
+* **Constructor layout** at the host boundary uses `(tag, [fields])`
+  for tagged sums. The [game](examples/tictactoe.surface) decodes host
+  inputs and encodes outputs explicitly.
 * **The step's parameter** is taken to have the shape `((ns, ni), (s, i))`
   with `ns` and `ni` numerals, since the host guarantees it (8.2, 8.4).
   Nothing is assumed about `s` and `i`.
@@ -726,10 +721,11 @@ to check intermediate descriptions and peak storage with retained inputs.
 
 ## Not implemented
 
-* Stores as compile-time values passed to functions (13.6) and contracts on
-  required names (13.9). Modules, imports and `let` stores are implemented.
-* Measure inference beyond the guaranteed classes (11.5): the error asks for
-  a `decreasing` clause.
+* First-class modules. Use imports and pass individual operations as
+  static arguments.
+* General inference for computed measures. The checker tries structural
+  descent and natural argument projections. Use `decreasing` for a
+  computed rank.
 * Implicit preconditions (9.5) propagate through unfolded (non-recursive)
   callers and one level of recursive function; a recursive caller that
   relies on a callee's partial match needs a stated contract.

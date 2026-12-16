@@ -1,0 +1,20 @@
+import TreeLayer
+
+always _ = True
+
+conjoin a b (x,y) = a x && b y
+conjoin _ _ _ = False
+
+branch a _ (L x) = a x
+branch _ b (R y) = b y
+branch _ _ _ = False
+
+ignoreName _ p = p
+
+every = derive always conjoin branch ignoreName
+allTree p = foldTree (every (structure Tree) p id)
+
+positive x = x > 0
+
+step (_, (s,t)) =
+  (s, maybe False (allTree positive) (decodeTree t))

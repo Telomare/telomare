@@ -27,7 +27,7 @@ case ${1:-check} in
         gcd) record='(55,34)' ;;
         sumlist) record='[1,2,3,4,5,6,7,8]' ;;
       esac
-      file=examples/$program.nl
+      file=examples/$program.surface
       for records in 1 20000; do
         awk -v n="$records" -v r="$record" 'BEGIN {for(i=0;i<n;i++) print r}' > "$out/input"
         for round in 0 1 2 3 4 5 6; do

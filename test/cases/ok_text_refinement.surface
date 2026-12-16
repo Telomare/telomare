@@ -1,0 +1,16 @@
+-- input: 65
+-- output: 65
+-- input: 200
+-- output: 63
+
+safeAscii :: Nat -> Nat
+safeAscii n ensures isChar
+safeAscii n = if n < 128 then n else 63
+
+checkText :: Text -> Bool
+checkText xs requires isText xs
+checkText _ = True
+
+step (_, (s, i)) =
+  let c = if Nat i then safeAscii i else 63
+  in if checkText "hi!" then (s, c) else (s, 0)

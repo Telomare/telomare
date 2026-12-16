@@ -21,7 +21,7 @@ import System.IO.Error (ioeGetErrorString)
 
 loadStep :: FilePath -> IO Term
 loadStep path
-  | ".nl" `isSuffixOf` path = compileFile path >>= either die (pure . cStep)
+  | ".surface" `isSuffixOf` path = compileFile path >>= either die (pure . cStep)
   | otherwise = readFile path >>= either die pure . parseTerm
 
 session :: Mode -> Limits -> Term -> IO Session
@@ -73,9 +73,9 @@ compareSteps mode t inputs = do
 
 regression :: IO ()
 regression = do
-  counter <- loadStep "examples/counter.nl"
-  rev <- loadStep "test/cases/ok_local_rev.nl"
-  tree <- loadStep "examples/tree.nl"
+  counter <- loadStep "examples/counter.surface"
+  rev <- loadStep "test/cases/ok_local_rev.surface"
+  tree <- loadStep "examples/tree.surface"
   let mixed = [zeroV,N 1,N 9,N (2^(128::Int)),listV [N 3,N 0,N 1],pairV (N 2) (N 5)]
       tasks = [(counter,map N [1..100]),(rev,concat (replicate 10 (map (\x -> listV [x,N 1]) mixed))),
                (tree,map N [6,2,3,4,1,8,5,0]),(Pair inputT Fst,concat (replicate 10 mixed)),

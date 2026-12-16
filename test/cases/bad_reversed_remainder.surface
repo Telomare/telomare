@@ -1,0 +1,6 @@
+-- expect-error: must satisfy its annotation
+multiple x y = x % y == 0
+step (_, (s, i)) =
+  let a = spine i + 1
+      b = spine s + 1
+  in (s, if multiple a b then assert (\x -> multiple x a) b else 0)

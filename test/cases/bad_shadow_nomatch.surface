@@ -1,0 +1,3 @@
+-- expect-error: no alternative of this case matches
+step (_, (s, i)) = case rawList i of
+  [a, b] -> (s, rawAdd a b)

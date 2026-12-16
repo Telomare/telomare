@@ -23,9 +23,9 @@ for name in baseline demand product join production; do
     -Wno-unused-do-bind -Wno-x-partial -rtsopts -with-rtsopts=-T -i"$d" -outputdir "$d" \
     experiments/ProverPerformance.hs -o "$d/bench" -v0
   echo "$name"
-  "$d/bench" --report test/cases/ok*.nl test/cases/bad*.nl examples/*.nl >"$d/proofs"
+  "$d/bench" --report test/cases/ok*.surface test/cases/bad*.surface examples/*.surface >"$d/proofs"
   diff -u "$out/baseline/proofs" "$d/proofs"
-  "$d/bench" --suite test/cases/ok*.nl examples/*.nl
+  "$d/bench" --suite test/cases/ok*.surface examples/*.surface
   "$d/bench" --shared
   "$d/bench" --branches 5 9 12 15 >"$d/results.csv"
   if [ "$name" = join ] || [ "$name" = production ]; then

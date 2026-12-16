@@ -16,8 +16,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as S
 import qualified Data.Text as T
 import Surface.Compile
-import Surface.Parser (parseModule)
-import Surface.Prelude (preludeSource)
+import Surface.Parser (parseTyped)
 import System.Directory (createDirectory, findExecutable, removeDirectoryRecursive, removeFile, getTemporaryDirectory)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..))
@@ -55,14 +54,13 @@ findCC = do
 
 parseLoaded :: String -> String -> IO Loaded
 parseLoaded name src = do
-  pre <- either fail pure (parseModule "<prelude>" preludeSource)
-  m <- either fail pure (parseModule (name ++ ".nl") src)
-  pure (Loaded pre (Map.singleton name m) name)
+  m <- either fail pure (parseTyped (name ++ ".surface") src)
+  fst <$> either fail pure (fromSources (Map.singleton name m) name)
 
 schemaTests :: IO ()
 schemaTests = do
   -- Tic-Tac-Toe schema excludes internal state types (Cell, Board, Game).
-  loaded <- loadProgram "examples/tictactoe.nl" >>= either fail pure
+  loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)
   unless (map tdName (scDefs sc) == ["Input", "Action"]) $
     fail ("unexpected TicTacToe defs: " ++ show (map tdName (scDefs sc)))
@@ -73,8 +71,8 @@ schemaTests = do
   recMod <- parseLoaded "Rec" $ unlines
     [ "data Color = Red | Green | Blue"
     , "data Tree = Leaf | Node Tree Nat Tree"
-    , "Input = Pair Color (Pair Bool (Pair Char (Pair Text Tree)))"
-    , "Output x = Pair Tree (List Nat) x"
+    , "wire Input = (Color, Bool, Char, Text, Tree)"
+    , "wire Output = (Tree, List Nat)"
     , "step (_, (s, i)) = (s, (Leaf, []))"
     ]
   recSc <- either fail pure (extractSchema recMod)
@@ -87,13 +85,22 @@ schemaTests = do
       unless (not (tdBare t) && tdCycleGroup t == S.singleton "Tree") (fail "Tree should be recursive")
     _ -> fail "missing Color or Tree"
 
+  -- The wire format must not reveal another module's private constructors.
+  provider <- either fail pure (parseTyped "Secret.surface" "export (Box)\ndata Box = Box Nat")
+  client <- either fail pure (parseTyped "Client.surface"
+              "import Secret\nwire Input = Box\nwire Output = Nat")
+  (hidden,_) <- either fail pure (fromSources (Map.fromList [("Secret",provider),("Client",client)]) "Client")
+  case extractSchema hidden of
+    Left msg | "Box" `isInfixOf` msg -> pure ()
+    other -> fail ("exposed private wire format " ++ show other)
+
   -- Missing Input/Output and unsupported predicates fail cleanly.
   bad1 <- parseLoaded "Bad1" "step (_, (s, i)) = (s, i)\n"
   case extractSchema bad1 of
     Left msg | "Input" `isInfixOf` msg -> pure ()
     other -> fail ("expected missing Input error, got " ++ show other)
 
-  bad2 <- parseLoaded "Bad2" "Input x = x < 5\nOutput = Nat\nstep (_, (s, i)) = (s, 0)\n"
+  bad2 <- parseLoaded "Bad2" "Input x = x < 5\nwire Output = Nat\nstep (_, (s, i)) = (s, 0)\n"
   case extractSchema bad2 of
     Left _ -> pure ()
     Right sc' -> fail ("expected unsupported predicate error, got " ++ show sc')
@@ -109,19 +116,19 @@ schemaTests = do
   checkCompile True "ValidBeforeSurr" "(55295 :: Char)"
   checkCompile True "ValidAfterSurr" "(57344 :: Char)"
   checkCompile True "ValidMax" "(1114111 :: Char)"
-  checkCompile True "ValidUtf8Text" "(\"héλ🙂\" :: Text)"
+  checkCompile True "ValidUtf8Text" "(assert isText \"héλ🙂\")"
   checkCompile False "BadSurrLo" "(55296 :: Char)"
   checkCompile False "BadSurrHi" "(57343 :: Char)"
   checkCompile False "BadAboveMax" "(1114112 :: Char)"
-  checkCompile False "BadTextSurr" "([65, 55296] :: Text)"
-  checkCompile False "BadTextRange" "([65, 1114112] :: Text)"
+  checkCompile False "BadTextSurr" "(assert isText [65, 55296])"
+  checkCompile False "BadTextRange" "(assert isText [65, 1114112])"
 
   putStrLn "Schema IR tests passed"
 
 directArenaAndHaskellTests :: IO ()
 directArenaAndHaskellTests = do
   -- Direct advanceVal rollback on InstructionLimit.
-  c <- compileFile "examples/counter.nl" >>= either fail pure
+  c <- compileFile "examples/counter.surface" >>= either fail pure
   let prog = A.prepareCompiled c
   s <- A.open A.defaultLimits{A.instructions = 200} prog >>= either (fail . show) pure
   Right (N 5, _) <- A.advanceVal s (N 5)
@@ -130,14 +137,14 @@ directArenaAndHaskellTests = do
   Right (N 12, _) <- A.advanceVal s (N 7)
 
   -- Verify generated TicTacToe.hs matches current generator output.
-  loaded <- loadProgram "examples/tictactoe.nl" >>= either fail pure
+  loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)
   checkedIn <- readFile "examples/tictactoe-hs/TicTacToe.hs"
   unless (checkedIn == generateHaskell "TicTacToe" sc) $
     fail "examples/tictactoe-hs/TicTacToe.hs is out of sync with bindgen"
 
   -- Play a full game (X win + invalid + taken + reset + draw + quit) via generated Haskell API.
-  tProg <- TTT.loadProgram "examples/tictactoe.nl" >>= either fail pure
+  tProg <- TTT.loadProgram "examples/tictactoe.surface" >>= either fail pure
   sess <- TTT.open A.defaultLimits tProg >>= either (fail . show) pure
   let run inp = TTT.step sess inp >>= either (fail . show) pure
       hasText needle acts = any (\a -> case a of
@@ -178,7 +185,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   let ccFlags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2"]
 
   -- 1. Verify checked-in C bindings match generator output and compile/run identically to Haskell.
-  loaded <- loadProgram "examples/tictactoe.nl" >>= either fail pure
+  loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)
   comp <- either fail pure (compileLoaded loaded)
   plan <- either (fail . show) pure (M.prepare (G.lower (compile True (cStep comp))))
@@ -200,7 +207,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   unless (code2 == ExitSuccess && null err2) (fail ("C TicTacToe run failed: " ++ show (code2, err2)))
 
   -- Compare C host stdout against running the exact same transcript through the Haskell bindings.
-  tProg <- TTT.loadProgram "examples/tictactoe.nl" >>= either fail pure
+  tProg <- TTT.loadProgram "examples/tictactoe.surface" >>= either fail pure
   sess <- TTT.open A.defaultLimits tProg >>= either (fail . show) pure
   let parseLine raw = case reverse (dropWhile isSpace (reverse (dropWhile isSpace raw))) of
         "q" -> TTT.Quit
@@ -215,36 +222,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   unless (outC == outHs) (fail ("C vs Haskell TicTacToe output mismatch"))
 
   -- 2. Rich schema test in C: enums, Bool, Char, UTF-8 Text, Pair, List, recursive Tree, wide arithmetic, GC & rollback.
-  let richSrc = unlines
-        [ "data Mode = Echo | SumTree | WideMul | ReverseText"
-        , "data Tree = Leaf | Node Tree Nat Tree"
-        , "data Input = Req Mode Bool Char Text Tree (List Nat)"
-        , "data Output = Res Bool Char Text Tree Nat (Pair Nat Nat)"
-        , ""
-        , "treeSum Leaf = 0"
-        , "treeSum (Node l v r) = v + treeSum l + treeSum r"
-        , "treeSum _ = 0"
-        , ""
-        , "mirror Leaf = Leaf"
-        , "mirror (Node l v r) = Node (mirror r) v (mirror l)"
-        , "mirror _ = Leaf"
-        , ""
-        , "handle acc (Req Echo flag ch txt tr _) = (acc, Res flag ch txt (mirror tr) acc (acc, length txt))"
-        , "handle acc (Req SumTree flag ch txt tr xs) ="
-        , "  let total = acc + treeSum tr + sum xs"
-        , "  in (total, Res (not flag) ch txt tr total (treeSum tr, sum xs))"
-        , "handle acc (Req WideMul flag ch txt tr xs) ="
-        , "  let big = (10000000000 * 10000000000) / 10000000000"
-        , "  in (acc, Res flag ch txt tr big (big % 97, length xs))"
-        , "handle acc (Req ReverseText flag ch txt tr _) ="
-        , "  (acc, Res flag ch (reverse txt) tr (length txt) (acc, 0))"
-        , "handle acc _ = (acc, Res False 65 \"\" Leaf acc (0, 0))"
-        , ""
-        , "step (_, (s, i)) ="
-        , "  let acc = if Nat s then s else 0"
-        , "  in handle acc i"
-        ]
-  richLoaded <- parseLoaded "rich" richSrc
+  richLoaded <- loadProgram "test/bindgen/Rich.surface" >>= either fail pure
   richSc <- either fail pure (extractSchema richLoaded)
   richComp <- either fail pure (compileLoaded richLoaded)
   richPlan <- either (fail . show) pure (M.prepare (G.lower (compile True (cStep richComp))))

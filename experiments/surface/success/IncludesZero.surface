@@ -1,0 +1,2 @@
+factor n d requires d > 0
+factor n d = mod n d == 0

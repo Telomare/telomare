@@ -1,0 +1,4 @@
+-- expect-error: cannot bound the recursion of @bad_erased_call.f
+f n ensures \r -> False
+f n = if f n then True else True
+step (_, (s, i)) = (s, f (spine i))

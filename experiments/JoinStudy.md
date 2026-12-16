@@ -78,7 +78,7 @@ fixed order. Small timing differences are inconclusive.
 ## Verification and next step
 
 The [driver](JoinStudy.hs) checked 21,504 serialized cases across
-four new modes, 28 steps including a [surface program](BranchStep.nl),
+four new modes, 28 steps including a [surface program](BranchStep.surface),
 64 boundaries and three window settings. Results and resource reports
 were compared on the intrinsic interpreter and flat arena against the
 Haskell predictors. Small probes also ran without intrinsics. All 125

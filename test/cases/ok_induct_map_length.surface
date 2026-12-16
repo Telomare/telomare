@@ -1,0 +1,7 @@
+-- input: [1, 2, 3]
+-- output: [2, 3, 4]
+-- input: 0
+-- output: 0
+step (_, (s, i)) =
+  let xs = rawList i
+  in (s, assert (\r -> length r == length xs) (map (\x -> rawAdd x (rawNat 1)) xs))

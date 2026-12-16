@@ -37,7 +37,7 @@ row name kind t = do
 
 main :: IO ()
 main = do
-  files <- sort . filter (".nl" `isSuffixOf`) <$> listDirectory "examples"
+  files <- sort . filter (".surface" `isSuffixOf`) <$> listDirectory "examples"
   putStrLn "file,kind,termNodes,distinctTerms,tagUses,rightProjections,testOnlyRights"
   mapM_ (\name -> do
     c <- compileFile ("examples/" ++ name) >>= either fail pure

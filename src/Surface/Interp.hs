@@ -30,6 +30,7 @@ block prog self env0 (Block ss r) = go env0 ss
   where
     go env [] = Right (atom env r)
     go env (s : rest) = case s of
+      SUniversal _ -> Left "cannot execute an interface proof"
       SLet v rhs -> do
         val <- rhsV env rhs
         go (M.insert v val env) rest

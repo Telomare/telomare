@@ -1,0 +1,2 @@
+law p a b c . route p (box a) (box b) (box c) = if p a b then (if p a b then p a c else False) else p c b
+law p a b c d . compareBoth p (box a) (box b) (box c) (box d) = if p a b then p c d else (if p c d then False else False)

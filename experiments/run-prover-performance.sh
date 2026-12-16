@@ -15,9 +15,9 @@ for name in baseline production; do
   cabal exec --offline -- ghc -package newlang -O1 -Wall -Werror -Wno-name-shadowing \
     -Wno-unused-do-bind -Wno-x-partial -rtsopts -with-rtsopts=-T -i"$d" -outputdir "$d" \
     experiments/ProverPerformance.hs -o "$d/bench" -v0
-  "$d/bench" --report test/cases/ok*.nl test/cases/bad*.nl examples/*.nl >"$d/proofs"
+  "$d/bench" --report test/cases/ok*.surface test/cases/bad*.surface examples/*.surface >"$d/proofs"
   "$d/bench" --budget-check
-  "$d/bench" test/cases/ok*.nl examples/*.nl >"$d/results.csv"
+  "$d/bench" test/cases/ok*.surface examples/*.surface >"$d/results.csv"
   echo "$name"
   cat "$d/results.csv"
 done

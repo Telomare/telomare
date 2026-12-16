@@ -1,0 +1,7 @@
+-- input: 2
+-- output: 2
+-- input: (1, 0)
+-- output: 0
+-- Matching s at zero makes the abstract sum equal to i.
+step (_, (s, i)) =
+  if Nat (rawAdd i s) then (s, if isPair s then RawZero else assert Nat (rawAdd i s)) else (s, RawZero)

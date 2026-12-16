@@ -8,11 +8,11 @@ from time import perf_counter_ns
 
 root = Path(sys.argv[1])
 cases = [
-    ("counter", "examples/counter.nl", "1", 40000),
-    ("gcd", "examples/gcd.nl", "(55,34)", 20000),
-    ("sum", "examples/sumlist.nl", "[1,2,3,4,5,6,7,8]", 10000),
-    ("reverse", "test/cases/ok_local_rev.nl", str(list(range(1, 65))), 2000),
-    ("fib", "test/cases/ok_fib.nl", "7", 2000),
+    ("counter", "examples/counter.surface", "1", 40000),
+    ("gcd", "examples/gcd.surface", "(55,34)", 20000),
+    ("sum", "examples/sumlist.surface", "[1,2,3,4,5,6,7,8]", 10000),
+    ("reverse", "test/cases/ok_local_rev.surface", str(list(range(1, 65))), 2000),
+    ("fib", "test/cases/ok_fib.surface", "7", 2000),
 ]
 flags = ["--checked", "--max-work", "1000000", "--max-space", "1048576",
          "--array-bytes", "16777216"]

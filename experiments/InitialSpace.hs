@@ -145,7 +145,7 @@ main = do
   unless (shared == boundary zeroV (last specials) && live == 29 &&
           initial shared == 1551 && exact shared == 1551) (fail "sharing")
   putStrLn ("shared and unshared " ++ show (live,initial shared))
-  c <- compileFile "examples/gcd.nl" >>= either fail pure
+  c <- compileFile "examples/gcd.surface" >>= either fail pure
   let step = cStep c
       p = predictorFor Digits Standard step
   new <- either fail pure (parsePredictor (printPredictor p))

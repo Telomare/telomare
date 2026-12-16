@@ -1,0 +1,7 @@
+label = derive unit both choice named
+
+unit _ = ""
+both f g (x,y) = append (f x) (g y)
+choice f _ (L x) = f x
+choice _ g (R y) = g y
+named name _ _ = name

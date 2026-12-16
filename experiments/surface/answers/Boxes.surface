@@ -1,0 +1,13 @@
+export (Box, box, both, eitherTest, route, mixed, again)
+import Equality
+
+data Box a = Wrap a
+box = Wrap
+
+test = equal (structure Box)
+
+both p x y z = if test p x y then test p x z else False
+eitherTest p x y z = if test p x y then True else test p z y
+route p x y z = if test p x y then test p x z else test p z y
+mixed p x y z = if test p x y then True else (if test p z y then test p z y else False)
+again p x y z = if test p x y then (if test p x y then True else test p z z) else False

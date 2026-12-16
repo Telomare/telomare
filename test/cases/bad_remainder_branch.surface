@@ -1,0 +1,5 @@
+-- expect-error: must satisfy its annotation
+even x = x % 2 == 0
+step (_, (s, i)) =
+  let n = spine i
+  in if even n then (s, assert even n) else (s, assert even n)

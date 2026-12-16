@@ -25,10 +25,10 @@ def batch(name, bits, seed):
 def run(root, discard, workspace):
     print("round,position,engine,program,bits,ns,records")
     cases = [(name, path, bits) for bits in (256, 1024) for name, path in [
-        ("sum", "examples/sumlist.nl"), ("product", "experiments/DivisionProduct.nl"),
-        ("mixed", "experiments/DivisionMixed.nl"), ("gcd", "examples/gcd.nl")]]
+        ("sum", "examples/sumlist.surface"), ("product", "experiments/DivisionProduct.surface"),
+        ("mixed", "experiments/DivisionMixed.surface"), ("gcd", "examples/gcd.surface")]]
     if discard:
-        cases = [(name, "experiments/DivisionDiscard.nl", bits)
+        cases = [(name, "experiments/DivisionDiscard.surface", bits)
                  for name, _, bits in cases if name in ("sum", "mixed")]
     names = ["base", "rotate", "work" if workspace else "split"]
     for offset, seed in [(0, 7), (6, 8)]:

@@ -1,0 +1,5 @@
+export (Bundle, left, right)
+data Bundle a = Three a a a
+
+left x y = Three x x y
+right x y = Three x y y

@@ -18,7 +18,7 @@ stats = root / "stats"
 
 def run(program, variant, source, output, rts=()):
     binary = {"ordinary": "current", "checked": "current"}.get(variant, variant)
-    args = [root / binary, "run", f"examples/{program}.nl", "--backend", "arena"]
+    args = [root / binary, "run", f"examples/{program}.surface", "--backend", "arena"]
     if variant != "ordinary":
         args.extend(limits)
     with source.open("rb") as data, output.open("wb") as dest:

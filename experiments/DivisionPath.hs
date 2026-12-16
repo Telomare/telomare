@@ -16,8 +16,8 @@ import Surface.Compile (compileFile,cStep)
 
 main :: IO ()
 main = forM_ [256,1024 :: Int] $ \bits ->
-  forM_ [("sum","examples/sumlist.nl",32),("product","experiments/DivisionProduct.nl",8),
-         ("mixed","experiments/DivisionMixed.nl",32)] $ \(name,path,n) -> do
+  forM_ [("sum","examples/sumlist.surface",32),("product","experiments/DivisionProduct.surface",8),
+         ("mixed","experiments/DivisionMixed.surface",32)] $ \(name,path,n) -> do
     term <- compileFile path >>= either fail (pure . cStep)
     let tape = M.flatten (M.prepare (G.lower G.Branch (compile True term)))
         input = listV [N (2^bits - 1 - i * 7919) | i <- [1..n]]

@@ -12,7 +12,7 @@ a saved step term. This example uses a four-byte input limit.
 
 ```sh
 printf '1\n2\n1234567890123\n4\n' |
-  sh experiments/run-host-study.sh run examples/counter.nl 32 2 4 10 8 1000
+  sh experiments/run-host-study.sh run examples/counter.surface 32 2 4 10 8 1000
 ```
 
 Standard output contains 1, 3 and 7 on separate lines. The third input

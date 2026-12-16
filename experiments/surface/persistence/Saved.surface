@@ -1,0 +1,1 @@
+data Saved a = Unchanged | Assigned a | Replaced a a

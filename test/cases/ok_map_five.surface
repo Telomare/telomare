@@ -1,0 +1,4 @@
+-- input: 0
+-- output: 0
+f x = rawAdd (rawMul x x) (rawNat 1)
+step (_, (s, xs)) = (s, map f (map f (map f (map f (map f (rawList xs))))))

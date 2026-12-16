@@ -1,0 +1,56 @@
+data Mode = Echo | SumTree | WideMul | ReverseText
+data Tree = Leaf | Node Tree Nat Tree
+data Input = Req Mode Bool Char Text Tree (List Nat)
+data Output = Res Bool Char Text Tree Nat (Nat, Nat)
+
+treeSum Leaf = 0
+treeSum (Node l v r) = v + treeSum l + treeSum r
+mirror Leaf = Leaf
+mirror (Node l v r) = Node (mirror r) v (mirror l)
+
+handle acc (Req Echo flag ch txt tr _) = (acc, Res flag ch txt (mirror tr) acc (acc, length txt))
+handle acc (Req SumTree flag ch txt tr xs) =
+  let total = acc + treeSum tr + sum xs
+  in (total, Res (not flag) ch txt tr total (treeSum tr, sum xs))
+handle acc (Req WideMul flag ch txt tr xs) =
+  let big = (10000000000 * 10000000000) / 10000000000
+  in (acc, Res flag ch txt tr big (big % 97, length xs))
+handle acc (Req ReverseText flag ch txt tr _) =
+  (acc, Res flag ch (reverse txt) tr (length txt) (acc, 0))
+
+-- The host stores a tag and a list of fields. Reject the entire tree
+-- if any subtree or label is malformed.
+decodeTree (RawPair RawZero RawZero) = Just Leaf
+decodeTree (RawPair (RawPair RawZero RawZero) (RawPair l (RawPair v (RawPair r RawZero)))) =
+  if Nat v then node (decodeTree l) v (decodeTree r) else Nothing
+decodeTree _ = Nothing
+
+node (Just l) v (Just r) = Just (Node l v r)
+node _ _ _ = Nothing
+
+encodeTree Leaf = RawPair RawZero RawZero
+encodeTree (Node l v r) = RawPair (rawNat 1) (listRaw [encodeTree l, rawNat v, encodeTree r])
+
+mode 1 = SumTree
+mode 2 = WideMul
+mode 3 = ReverseText
+mode _ = Echo
+
+decode (RawPair RawZero fields) = case rawList fields of
+  [m,b,c,t,tr,xs] ->
+    let n = readNat 0 c
+        ch = if isChar n then (n :: Char) else (63 :: Char)
+        tree = fromMaybe Leaf (decodeTree tr)
+    in Just (Req (mode (spine m)) (isPair b) ch (map spine (rawList t)) tree (map spine (rawList xs)))
+  _ -> Nothing
+decode _ = Nothing
+
+encode (Res flag ch txt tr total (x,y)) =
+  RawPair RawZero (listRaw [rawBool flag, rawNat ch, listRaw (map rawNat txt),
+                           encodeTree tr, rawNat total, RawPair (rawNat x) (rawNat y)])
+
+step (_, (s,i)) =
+  let acc = readNat 0 s
+  in case decode i of
+    Just req -> second encode (handle acc req)
+    Nothing -> (acc, RawZero)

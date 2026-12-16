@@ -41,8 +41,8 @@ main = do
     forM_ ["0","1","(3,0)","(3,7)",wide,"(1," ++ wide ++ ")"] $ \raw ->
       exercise term raw 24
   exercise (Repeat (go chain)) "(3,1)" 32
-  forM_ [("examples/gcd.nl","((0,3),(0,(55,34)))"),
-         ("test/cases/ok_local_rev.nl","((0,9),(0,[1,2,3,4]))"),
-         ("test/cases/ok_fib.nl","((0,1),(0,3))")] $ \(file,input) -> do
+  forM_ [("examples/gcd.surface","((0,3),(0,(55,34)))"),
+         ("test/cases/ok_local_rev.surface","((0,9),(0,[1,2,3,4]))"),
+         ("test/cases/ok_fib.surface","((0,1),(0,3))")] $ \(file,input) -> do
     term <- compileFile file >>= either fail (pure . cStep)
     exercise term input 180

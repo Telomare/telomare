@@ -1,0 +1,4 @@
+-- expect-error: must satisfy its annotation
+ones [] = 1
+ones (_ : xs) = ones xs
+step (_, (s, i)) = (s, assert (\r -> r == spine s) (ones (rawList i)))

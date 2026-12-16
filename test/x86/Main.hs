@@ -140,10 +140,10 @@ encodingAndElfTests dir = do
         (fail ("unexpected readelf output:\n" ++ out))
   putStrLn "x86-64 encoder and ELF64 object checks passed"
 
--- 2. Differential parity across ALL passing test/cases/*.nl fixtures.
+-- 2. Differential parity across ALL passing test/cases/*.surface fixtures.
 fixtureTests :: LinkEnv -> FilePath -> IO ()
 fixtureTests env dir = do
-  files <- sort . filter (\s -> take 1 s >= "a" && ".nl" `isSuffixOf` s) <$> listDirectory "test/cases"
+  files <- sort . filter (\s -> take 1 s >= "a" && ".surface" `isSuffixOf` s) <$> listDirectory "test/cases"
   let checkOne file = do
         let path = "test/cases" </> file
         src <- readFile path
@@ -257,8 +257,8 @@ edgeCaseTests env dir = do
 -- 4. Tight-arena GC stress, instruction limit, refusal rollback, and --state seeding.
 gcAndRollbackTests :: LinkEnv -> FilePath -> IO ()
 gcAndRollbackTests env dir = do
-  -- Tight GC stress on examples/counter.nl, examples/sumlist.nl, examples/tree.nl, test/cases/ok_fib.nl
-  counterTerm <- cStep <$> (compileFile "examples/counter.nl" >>= either fail pure)
+  -- Tight GC stress on examples/counter.surface, examples/sumlist.surface, examples/tree.surface, test/cases/ok_fib.surface
+  counterTerm <- cStep <$> (compileFile "examples/counter.surface" >>= either fail pure)
   counterArt  <- either (fail . show) pure (X86.compileTerm "nl_main" counterTerm)
   counterExe  <- linkFast env dir "counter_gc" counterArt
 
@@ -281,7 +281,7 @@ gcAndRollbackTests env dir = do
   expect [] "1\n[\n2\n" (ExitFailure 1) "1\n" ["line 2 (InvalidSyntax)"]
 
   -- Tight GC stress on map_square (allocates pairs inside loops repeatedly!) with tiny --cells 64.
-  mapTerm <- cStep <$> (compileFile "test/cases/ok_map_square.nl" >>= either fail pure)
+  mapTerm <- cStep <$> (compileFile "test/cases/ok_map_square.surface" >>= either fail pure)
   mapArt  <- either (fail . show) pure (X86.compileTerm "nl_main" mapTerm)
   mapExe  <- linkFast env dir "map_gc" mapArt
   let mapInput = unlines (replicate 40 "[1, 2, 3, 4, 5, 6]")
@@ -290,8 +290,8 @@ gcAndRollbackTests env dir = do
   unless (mc == ExitSuccess && mo == mapWant && null me) $
     fail ("tight GC map_square failed: " ++ show (mc, take 200 mo, me))
 
-  -- Tight GC stress on examples/tictactoe.nl (complex state machine, text, lists, deep branches).
-  tttTerm <- cStep <$> (compileFile "examples/tictactoe.nl" >>= either fail pure)
+  -- Tight GC stress on examples/tictactoe.surface (complex state machine, text, lists, deep branches).
+  tttTerm <- cStep <$> (compileFile "examples/tictactoe.surface" >>= either fail pure)
   tttArt  <- either (fail . show) pure (X86.compileTerm "nl_main" tttTerm)
   tttExe  <- linkFast env dir "ttt_gc" tttArt
   let tttInputs = "(0, 0)\n(1, [5])\n(1, [1])\n(1, [5])\n(1, [3])\n(1, [7])\n(1, [9])\n(1, [4])\n(1, [0])\n(2, 0)\n"
@@ -299,12 +299,12 @@ gcAndRollbackTests env dir = do
   unless (tc == ExitSuccess && null te && length (lines to) == 10) $
     fail ("tight GC tictactoe failed: " ++ show (tc, to, te))
   -- Compare exact output against `newlang run --backend arena`!
-  (ac, ao, ae) <- readProcessWithExitCode "newlang" ["run", "examples/tictactoe.nl", "--backend", "arena"] tttInputs
+  (ac, ao, ae) <- readProcessWithExitCode "newlang" ["run", "examples/tictactoe.surface", "--backend", "arena"] tttInputs
   unless (ac == ExitSuccess && null ae && to == ao) $
     fail ("tictactoe x86 vs arena mismatch!")
 
   -- InstructionLimit refusal mid-loop preserves state.
-  gcdTerm <- cStep <$> (compileFile "examples/gcd.nl" >>= either fail pure)
+  gcdTerm <- cStep <$> (compileFile "examples/gcd.surface" >>= either fail pure)
   gcdArt  <- either (fail . show) pure (X86.compileTerm "nl_main" gcdTerm)
   gcdExe  <- linkFast env dir "gcd_lim" gcdArt
   -- Consecutive Fibonacci numbers (F40, F39) take 39 Euclid steps (> 30 instructions).
@@ -319,7 +319,7 @@ cliAndCLinkTests :: FilePath -> IO ()
 cliAndCLinkTests dir = do
   -- Test `newlang compile --emit exe` end-to-end (using embedded C runtime via TH!).
   let gcdBin = dir </> "gcd_cli"
-  (c1, o1, e1) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.nl", "-o", gcdBin] ""
+  (c1, o1, e1) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.surface", "-o", gcdBin] ""
   unless (c1 == ExitSuccess && null e1 && "bytes x86-64" `isInfixOf` o1) $
     fail ("newlang compile exe failed: " ++ show (c1, o1, e1))
   (c2, o2, e2) <- readProcessWithExitCode gcdBin [] "(48, 18)\n(1071, 462)\n"
@@ -329,7 +329,7 @@ cliAndCLinkTests dir = do
   -- Test `newlang compile` on a `.core` file!
   let coreFile = dir </> "counter.core"
       coreBin  = dir </> "counter_core"
-  counterTerm <- cStep <$> (compileFile "examples/counter.nl" >>= either fail pure)
+  counterTerm <- cStep <$> (compileFile "examples/counter.surface" >>= either fail pure)
   writeFile coreFile (printTerm "step" counterTerm)
   (c3, _, e3) <- readProcessWithExitCode "newlang" ["compile", coreFile, "-o", coreBin] ""
   unless (c3 == ExitSuccess && null e3) (fail ("compile .core failed: " ++ e3))
@@ -337,7 +337,7 @@ cliAndCLinkTests dir = do
   unless (c4 == ExitSuccess && o4 == "15\n22\n" && null e4) (fail ("core bin failed: " ++ show (c4, o4, e4)))
 
   -- Test `newlang compile --emit asm`.
-  (c5, o5, e5) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.nl", "--emit", "asm", "--name", "my_gcd"] ""
+  (c5, o5, e5) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.surface", "--emit", "asm", "--name", "my_gcd"] ""
   unless (c5 == ExitSuccess && null e5 && "my_gcd_dispatch:" `isInfixOf` o5 && "div rcx" `isInfixOf` o5) $
     fail ("compile --emit asm failed: " ++ show (c5, take 200 o5, e5))
 
@@ -345,7 +345,7 @@ cliAndCLinkTests dir = do
   let objPath = dir </> "my_sum.o"
       drvC    = dir </> "c_driver.c"
       drvBin  = dir </> "c_driver"
-  (c6, _, e6) <- readProcessWithExitCode "newlang" ["compile", "examples/sumlist.nl", "--emit", "obj", "--name", "my_sum", "-o", objPath] ""
+  (c6, _, e6) <- readProcessWithExitCode "newlang" ["compile", "examples/sumlist.surface", "--emit", "obj", "--name", "my_sum", "-o", objPath] ""
   unless (c6 == ExitSuccess && null e6) (fail ("compile --emit obj failed: " ++ e6))
   writeFile drvC $ unlines
     [ "#include \"newlang_arena.h\""
@@ -381,7 +381,7 @@ cliAndCLinkTests dir = do
     fail ("C driver run failed: " ++ show (c8, o8, e8))
 
   -- Test CLI error handling.
-  (cBad, _, eBad) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.nl", "--emit", "bogus"] ""
+  (cBad, _, eBad) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.surface", "--emit", "bogus"] ""
   unless (cBad == ExitFailure 1 && "unknown --emit target" `isInfixOf` eBad) $
     fail ("expected unknown --emit error, got: " ++ show (cBad, eBad))
 

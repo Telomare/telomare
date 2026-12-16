@@ -1,0 +1,20 @@
+-- The tree update from examples/tree.surface using the same driver as equality.
+import TreeLayer
+
+place _ _ (L _) x = Node Leaf x Leaf
+place original call (R (l,(v,r))) x =
+  if x < v then Node (call l x) v (original r)
+           else Node (original l) v (call r x)
+place _ _ _ _ = Leaf
+
+insert x t = descend (structure Tree) place t x
+
+size Leaf = 0
+size (Node l _ r) = 1 + size l + size r
+size _ = 0
+
+step (_, (s,i)) =
+  let t = fromMaybe Leaf (decodeTree s)
+  in if Nat i
+       then let t' = insert i t in (encodeTree t', size t')
+       else (encodeTree Leaf, 0)

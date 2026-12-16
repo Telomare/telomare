@@ -1,0 +1,9 @@
+import Edits
+
+always x y = True
+sameForm = equalEdit always
+
+recognised e sample =
+  if sameForm e keep then True
+  else if sameForm e (set sample) then True
+  else sameForm e (replace sample sample)

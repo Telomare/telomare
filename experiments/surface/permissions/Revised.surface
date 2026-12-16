@@ -1,0 +1,8 @@
+export (Box, box, route, compareBoth)
+import Equality
+data Box a = Store a
+box = Store
+test = equal (structure Box)
+
+route p x y z = if test p x y then test p x z else test p z y
+compareBoth p x y z w = if test p z w then test p x y else (if test p x y then False else False)

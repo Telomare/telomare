@@ -1,0 +1,6 @@
+import Edits
+import Every
+
+dividesTwelve x = (12 % x) == 0
+allDivide = every (structure Edit) dividesTwelve
+broken = allDivide (Replace 3 0)

@@ -10,7 +10,7 @@ in a temporary directory to build the earlier executable for comparison.
 ~~~sh
 experiments/run-checked-cli.sh check
 printf '1\n18446744073709551616\n2\n' |
-  experiments/run-checked-cli.sh run examples/counter.nl --backend arena --checked \
+  experiments/run-checked-cli.sh run examples/counter.surface --backend arena --checked \
     --max-work 11 --max-space 370 --array-bytes 16777216 --show-demand
 experiments/run-checked-cli.sh profile
 ~~~

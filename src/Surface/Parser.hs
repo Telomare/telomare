@@ -1,5 +1,5 @@
 -- | Parser for the surface language.
-module Surface.Parser (parseModule) where
+module Surface.Parser (parseModule, parseTyped, TypedModule(..)) where
 
 import Control.Monad (when)
 import Data.Char (ord)
@@ -7,45 +7,48 @@ import Data.Char (ord)
 import Surface.Lexer
 import Surface.Syntax
 
-newtype P a = P { runP :: [Token] -> Either String (a, [Token]) }
+newtype P a = P { runP :: Bool -> [Token] -> Either String (a, [Token]) }
 
 instance Functor P where
-  fmap f (P g) = P (\ts -> case g ts of
+  fmap f (P g) = P (\mode ts -> case g mode ts of
     Left e -> Left e
     Right (a, r) -> Right (f a, r))
 
 instance Applicative P where
-  pure a = P (\ts -> Right (a, ts))
-  P f <*> P g = P (\ts -> case f ts of
+  pure a = P (\_ ts -> Right (a, ts))
+  P f <*> P g = P (\mode ts -> case f mode ts of
     Left e -> Left e
-    Right (h, r) -> case g r of
+    Right (h, r) -> case g mode r of
       Left e -> Left e
       Right (a, r') -> Right (h a, r'))
 
 instance Monad P where
-  P g >>= f = P (\ts -> case g ts of
+  P g >>= f = P (\mode ts -> case g mode ts of
     Left e -> Left e
-    Right (a, r) -> runP (f a) r)
+    Right (a, r) -> runP (f a) mode r)
+
+typed :: P Bool
+typed = P (\mode ts -> Right (mode,ts))
 
 peek :: P Tok
-peek = P (\ts -> Right (tok (head ts), ts))
+peek = P (\_ ts -> Right (tok (head ts), ts))
 
 peek2 :: P Tok
-peek2 = P (\ts -> Right (case ts of
+peek2 = P (\_ ts -> Right (case ts of
   _ : t : _ -> tok t
   _ -> TEOF, ts))
 
 here :: P Pos
-here = P (\ts -> Right (tokPos (head ts), ts))
+here = P (\_ ts -> Right (tokPos (head ts), ts))
 
 advance :: P ()
-advance = P (\ts -> Right ((), case ts of
+advance = P (\_ ts -> Right ((), case ts of
   [t] -> [t]
   _ : r -> r
   [] -> []))
 
 failP :: String -> P a
-failP msg = P (\ts -> Left (show (tokPos (head ts)) ++ ": " ++ msg ++ ", found " ++ showTok (tok (head ts))))
+failP msg = P (\_ ts -> Left (show (tokPos (head ts)) ++ ": " ++ msg ++ ", found " ++ showTok (tok (head ts))))
 
 showTok :: Tok -> String
 showTok t = case t of
@@ -82,15 +85,65 @@ block item = do
   loop []
 
 parseModule :: String -> String -> Either String Module
-parseModule file src = do
-  toks <- lexSource file src
-  (items, _) <- runP (block topItem <* expect TEOF) toks
-  let imports = [ i | TopImport i <- items ]
-      datas = [ d | TopData d <- items ]
-  defs <- groupDefs [ d | TopDecl d <- items ]
-  pure (Module imports datas defs)
+parseModule file src = typedBody <$> parse False file src
 
-data Top = TopImport (Pos, String) | TopData DataDecl | TopDecl Decl
+-- Keep type parameters and the export list until the typed pass has
+-- checked the module. Only its erased body reaches the old elaborator.
+data TypedModule = TypedModule
+  { typedBody :: Module
+  , parameters :: [(String,[String])]
+  , wireAliases :: [(Pos,String,Expr)]
+  , exports :: Maybe [(Pos,String)]
+  } deriving Show
+
+parseTyped :: String -> String -> Either String TypedModule
+parseTyped = parse True
+
+parse :: Bool -> String -> String -> Either String TypedModule
+parse mode file src = do
+  toks <- lexSource file src
+  (items, _) <- runP (block topItem <* expect TEOF) mode toks
+  let imports = [ i | TopImport i <- items ]
+      datas = [ d | TopData _ d <- items ]
+      params = [ (ddName d,vs) | TopData vs d <- items ]
+  shown <- case [ xs | TopExport xs <- items ] of
+    [] -> Right Nothing
+    [xs] -> Right (Just xs)
+    _ -> Left (file ++ ": duplicate export list")
+  defs <- groupDefs mode (concatMap declarations items)
+  let aliases = [(p,n,e) | TopWire p n e <- items]
+  mapM_ (\(p,n,_) -> when (n `elem` map ddName datas || length [() | (_,k,_) <- aliases,k == n] > 1)
+          (Left (show p ++ ": duplicate wire declaration " ++ n))) aliases
+  pure (TypedModule (Module imports datas defs) params aliases shown)
+
+-- A law is a private Boolean definition with an identity postcondition.
+-- Give closed propositions a dummy argument so they use the same proof
+-- path as universally quantified ones.
+declarations :: Top -> [Decl]
+declarations (TopDecl d) = [d]
+declarations (TopLaw n (Clause p args body)) =
+  [DHeader key (Header p ps Nothing (Just post) Nothing),DClause key (Clause p ps body)]
+  where
+    key = "@law." ++ n
+    ps = if null args then [PWild] else args
+    post = ELam p [PVar p "@result"] (EVar p "@result")
+declarations _ = []
+
+data Top = TopImport (Pos, String) | TopData [String] DataDecl | TopDecl Decl
+         | TopWire Pos String Expr | TopLaw String Clause | TopExport [(Pos,String)]
+
+exportName :: P (Pos,String)
+exportName = do
+  p <- here
+  t <- peek
+  case t of
+    TVar kind | kind `elem` ["structure","constructor"] -> do
+      advance
+      n <- conName
+      pure (p,kind ++ " " ++ n)
+    TVar v -> advance >> pure (p,v)
+    TCon v -> advance >> pure (p,v)
+    _ -> failP "expected an exported name"
 
 data Decl
   = DClause String Clause
@@ -101,7 +154,29 @@ topItem :: P Top
 topItem = do
   t <- peek
   p <- here
+  mode <- typed
   case t of
+    TVar "wire" | mode -> do
+      advance
+      n <- conName
+      when (notElem n ["Input","Output"]) (failP "expected Input or Output")
+      expect (TOp "=")
+      TopWire p n <$> domainApp
+    TVar "law" | mode -> do
+      advance
+      d <- decl
+      case d of
+        DClause n c | all variable (clPats c) -> pure (TopLaw n c)
+        _ -> failP "expected law name variables = proposition"
+      where
+        variable PVar{} = True
+        variable _ = False
+    TVar "export" | mode -> do
+      advance
+      expect (TSym '(')
+      empty <- accept (TSym ')')
+      if empty then pure (TopExport []) else
+        TopExport <$> commaSep exportName <* expect (TSym ')')
     TKw "import" -> do
       advance
       n <- peek
@@ -111,6 +186,12 @@ topItem = do
     TKw "data" -> do
       advance
       n <- conName
+      let params = do
+            t' <- peek
+            case t' of
+              TVar v | mode -> advance >> ((v :) <$> params)
+              _ -> pure []
+      vs <- params
       expect (TOp "=")
       let con = do
             c <- conName
@@ -120,7 +201,7 @@ topItem = do
             c <- con
             more <- accept (TOp "|")
             if more then (c :) <$> cons else pure [c]
-      TopData . DataDecl p n <$> cons
+      TopData vs . DataDecl p n <$> cons
     _ -> TopDecl <$> decl
 
 conName :: P String
@@ -134,6 +215,32 @@ many' :: (Tok -> Bool) -> P a -> P [a]
 many' start p = do
   t <- peek
   if start t then (:) <$> p <*> many' start p else pure []
+
+-- Types share the variable, application and pair nodes. An arrow
+-- inside a domain is distinct from an expression-level operator.
+domain :: P Expr
+domain = do
+  t <- domainApp
+  arrow <- accept (TOp "->")
+  if arrow then EApp (EApp (EVar noPos "@arrow") t) <$> domain else pure t
+
+domainApp :: P Expr
+domainApp = foldl EApp <$> atom <*> many' start atom
+  where
+    start (TVar _) = True
+    start (TCon _) = True
+    start (TSym '(') = True
+    start _ = False
+    atom = do
+      t <- peek
+      case t of
+        TSym '(' -> do
+          advance
+          empty <- accept (TSym ')')
+          if empty then pure (EVar noPos "Unit")
+            else foldr1 EPair <$> commaSep domain <* expect (TSym ')')
+        _ | start t -> aexpr
+        _ -> failP "expected a domain"
 
 decl :: P Decl
 decl = do
@@ -153,8 +260,9 @@ decl = do
   case t1 of
     TOp "::" -> do
       advance
+      mode <- typed
       let sig = do
-            e <- appExpr
+            e <- if mode then domainApp else appExpr
             more <- accept (TOp "->")
             if more then (e :) <$> sig else pure [e]
       DSig name p <$> sig
@@ -176,8 +284,8 @@ decl = do
           DHeader name <$> clauses (Header p pats Nothing Nothing Nothing)
         _ -> failP "expected '=' or a contract clause"
 
-groupDefs :: [Decl] -> Either String [Def]
-groupDefs ds = do
+groupDefs :: Bool -> [Decl] -> Either String [Def]
+groupDefs mode ds = do
   let names = dedup [ n | d <- ds, let n = declName d ]
   mapM build names
   where
@@ -207,7 +315,7 @@ groupDefs ds = do
           Left (show (hdPos h) ++ ": contract of " ++ n ++ " has the wrong number of arguments")
         _ -> Right ()
       case sigs of
-        (sp, s) : _ | length s /= ar + 1 ->
+        (sp, s) : _ | not mode && length s /= ar + 1 ->
           Left (show sp ++ ": signature of " ++ n ++ " does not match its " ++ show ar ++ " arguments")
         _ -> Right ()
       pure (Def n p clauses (case headers of h : _ -> Just h; [] -> Nothing)
@@ -227,6 +335,7 @@ apatStart t = case t of
 
 apat :: P Pat
 apat = do
+  mode <- typed
   p <- here
   t <- peek
   case t of
@@ -234,21 +343,23 @@ apat = do
     TVar v -> advance >> pure (PVar p v)
     TCon c -> advance >> pure (PCon p c [])
     TNat n -> advance >> pure (PNat n)
-    TStr s -> advance >> pure (foldr (PPair . PNat . fromIntegral . ord) (PNat 0) s)
+    TStr s -> do
+      advance
+      let cons c rest = if mode then PCon p "Cons" [c,rest] else PPair c rest
+      pure (foldr (cons . PNat . fromIntegral . ord) (if mode then PCon p "Nil" [] else PNat 0) s)
     TSym '(' -> do
       advance
       close <- accept (TSym ')')
-      if close then pure (PNat 0) else do
+      if close then pure (if mode then PCon p "Unit" [] else PNat 0) else do
         ps <- commaSep pat
         expect (TSym ')')
         pure (foldr1 PPair ps)
     TSym '[' -> do
       advance
       close <- accept (TSym ']')
-      if close then pure (PNat 0) else do
-        ps <- commaSep pat
-        expect (TSym ']')
-        pure (foldr PPair (PNat 0) ps)
+      ps <- if close then pure [] else commaSep pat <* expect (TSym ']')
+      pure (if mode then foldr (\x xs -> PCon p "Cons" [x,xs]) (PCon p "Nil" []) ps
+                    else foldr PPair (PNat 0) ps)
     _ -> failP "expected a pattern"
 
 commaSep :: P a -> P [a]
@@ -265,7 +376,8 @@ pat = do
     TCon c -> advance >> PCon p c <$> many' apatStart apat
     _ -> apat
   cons <- accept (TOp ":")
-  if cons then PPair lhs <$> pat else pure lhs
+  mode <- typed
+  if cons then (if mode then \r -> PCon p "Cons" [lhs,r] else PPair lhs) <$> pat else pure lhs
 
 -- Expressions ---------------------------------------------------------------
 
@@ -274,7 +386,8 @@ expr = do
   e <- opExpr 0
   p <- here
   ann <- accept (TOp "::")
-  if ann then EAnn p e <$> opExpr 1 else pure e
+  mode <- typed
+  if ann then EAnn p e <$> (if mode then domainApp else opExpr 1) else pure e
 
 -- Binary operators by precedence level: (operators, right associative?).
 levels :: [([String], Bool)]
@@ -291,6 +404,7 @@ opExpr :: Int -> P Expr
 opExpr lvl
   | lvl >= length levels = operand
   | otherwise = do
+      mode <- typed
       let (ops, rassoc) = levels !! lvl
           isMul = lvl == length levels - 1
           nextOp = do
@@ -314,18 +428,19 @@ opExpr lvl
             case o of
               Nothing -> pure lhs
               Just (p, name)
-                | rassoc -> mkOp p name lhs <$> opExpr lvl
+                | rassoc -> mkOp mode p name lhs <$> opExpr lvl
                 | otherwise -> do
                     rhs <- opExpr (lvl + 1)
-                    loop (mkOp p name lhs rhs)
+                    loop (mkOp mode p name lhs rhs)
       lhs <- opExpr (lvl + 1)
       loop lhs
 
-mkOp :: Pos -> String -> Expr -> Expr -> Expr
-mkOp p o a b = case o of
-  ":"  -> EPair a b
-  "&&" -> EIf p a b (ENat 0)
-  "||" -> EIf p a (ENat 1) b
+mkOp :: Bool -> Pos -> String -> Expr -> Expr -> Expr
+mkOp mode p o a b = case o of
+  ":"  | mode -> EApp (EApp (EVar p "Cons") a) b
+       | otherwise -> EPair a b
+  "&&" -> EIf p a b (if mode then EVar p "False" else ENat 0)
+  "||" -> EIf p a (if mode then EVar p "True" else ENat 1) b
   _    -> EApp (EApp (EVar p o) a) b
 
 operand :: P Expr
@@ -343,8 +458,9 @@ operand = do
       ds <- block decl
       expect (TKw "in")
       body <- expr
-      case groupDefs ds of
-        Left e -> P (const (Left e))
+      mode <- typed
+      case groupDefs mode ds of
+        Left e -> P (\_ _ -> Left e)
         Right defs -> pure (ELet p defs body)
     TKw "if" -> do
       advance
@@ -391,19 +507,23 @@ appExpr = do
 
 aexpr :: P Expr
 aexpr = do
+  mode <- typed
   p <- here
   t <- peek
   case t of
     TVar v -> advance >> pure (EVar p v)
     TCon c -> advance >> pure (EVar p c)
-    TNat n -> advance >> pure (ENat n)
-    TStr s -> advance >> pure (foldr (EPair . ENat . fromIntegral . ord) (ENat 0) s)
+    TNat n -> advance >> pure (if mode then EApp (EVar p "@literal") (ENat n) else ENat n)
+    TStr s -> do
+      advance
+      let cons x xs = if mode then EApp (EApp (EVar p "Cons") x) xs else EPair x xs
+      pure (foldr (cons . ENat . fromIntegral . ord) (if mode then EVar p "Nil" else ENat 0) s)
     TSym '(' -> do
       advance
       t1 <- peek
       t2 <- peek2
       case (t1, t2) of
-        (TSym ')', _) -> advance >> pure (ENat 0)
+        (TSym ')', _) -> advance >> pure (if mode then EVar p "Unit" else ENat 0)
         (TOp o, TSym ')') -> advance >> advance >> pure (EVar p o)
         _ -> do
           es <- commaSep expr
@@ -412,8 +532,7 @@ aexpr = do
     TSym '[' -> do
       advance
       close <- accept (TSym ']')
-      if close then pure (ENat 0) else do
-        es <- commaSep expr
-        expect (TSym ']')
-        pure (foldr EPair (ENat 0) es)
+      es <- if close then pure [] else commaSep expr <* expect (TSym ']')
+      pure (if mode then foldr (\x xs -> EApp (EApp (EVar p "Cons") x) xs) (EVar p "Nil") es
+                    else foldr EPair (ENat 0) es)
     _ -> failP "expected an expression"

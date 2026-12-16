@@ -62,6 +62,8 @@ lexSource file src = layout <$> raw 1 1 src
     str l c s p acc = case s of
       '"' : r -> (Token p (TStr (reverse acc)) :) <$> raw l (c + 1) r
       '\\' : 'n' : r -> str l (c + 2) r p ('\n' : acc)
+      '\\' : 't' : r -> str l (c + 2) r p ('\t' : acc)
+      '\\' : 'r' : r -> str l (c + 2) r p ('\r' : acc)
       '\\' : x : r -> str l (c + 2) r p (x : acc)
       x : r | x /= '\n' -> str l (c + 1) r p (x : acc)
       _ -> Left (show p ++ ": unterminated string")

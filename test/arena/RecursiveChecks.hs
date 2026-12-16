@@ -7,8 +7,7 @@ import Core.Value (Val(N))
 import Data.IORef
 import qualified Data.Map as Map
 import Surface.Compile
-import Surface.Parser (parseModule)
-import Surface.Prelude (preludeSource)
+import Surface.Parser (parseTyped)
 
 -- Compare a surface session to the same core term without metadata.
 -- The recursion loop always enters on the tape, including base cases.
@@ -44,15 +43,15 @@ boundary c n cells = do
 
 compileBody :: String -> IO Compiled
 compileBody body = either fail pure $ do
-  prelude <- parseModule "<prelude>" preludeSource
-  m <- parseModule "test.nl" (unlines ["work n decreasing n","work n = " ++ body,
-                                      "step (_, (s, i)) = (s, work i)"])
-  compileLoaded (Loaded prelude (Map.singleton "test" m) "test")
+  m <- parseTyped "test.surface" (unlines ["work n decreasing n","work n = " ++ body,
+                                      "step (_, (s, i)) = (s, work (spine i))"])
+  (loaded,_) <- fromSources (Map.singleton "test" m) "test"
+  compileLoaded loaded
 
 checks :: IO ()
 checks = do
-  fib <- compileFile "test/cases/ok_fib.nl" >>= either fail pure
-  spread <- compileFile "test/cases/ok_split.nl" >>= either fail pure
+  fib <- compileFile "test/cases/ok_fib.surface" >>= either fail pure
+  spread <- compileFile "test/cases/ok_split.surface" >>= either fail pure
   compareRuns fib limits "0" ([(show n,n>=2) | n <- [0..18::Int]] ++
     [("(1,0)",False),("22",False),("20",True)])
   compareRuns fib limits "3" [("10",False)]

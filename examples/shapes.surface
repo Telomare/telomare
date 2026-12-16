@@ -1,0 +1,17 @@
+-- Data, predicates and input validation (spec 9.3, 12.3).
+data Shape = Circle Nat | Rect Nat Nat
+
+area :: Shape -> Nat
+area (Circle r) = 3 * r * r
+area (Rect w h) = w * h
+
+addAll n xs = map (\x -> x + n) xs
+
+decodeShape (RawPair RawZero (RawPair r RawZero)) = fmapMaybe Circle (decodeNat r)
+decodeShape (RawPair (RawPair RawZero RawZero) (RawPair w (RawPair h RawZero))) =
+  if Nat w then fmapMaybe (Rect w) (decodeNat h) else Nothing
+decodeShape _ = Nothing
+
+step (_, (s, i)) =
+  let shapes = map decodeShape (rawList i)
+  in if all isJust shapes then (s, addAll 1 (map area (catMaybes shapes))) else (s, [])

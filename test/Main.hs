@@ -24,8 +24,7 @@ import Core.Text
 import Core.Value
 import Surface.Compile
 import Surface.Interp
-import Surface.Parser (parseModule)
-import Surface.Prelude (preludeSource)
+import Surface.Parser (parseTyped)
 
 -- A tiny deterministic generator (no dependencies).
 newtype Gen = Gen Integer
@@ -450,30 +449,30 @@ main = do
   check "cost program text round trip" (parseTerm (printTerm "cost" cp) == Right (canon cp)) ""
 
   section "main proof demand, intervals and exact retry"
-  pre <- either fail pure (parseModule "<prelude>" preludeSource)
   let compileStep expr = do
-        m <- parseModule "Branch.nl" ("step ((a,b), (s,i)) = (s, " ++ expr ++ ")")
-        compileLoaded (Loaded pre (M.singleton "Branch" m) "Branch")
+        m <- parseTyped "Branch.surface" ("step ((a,b), (s,i)) = (s, " ++ expr ++ ")")
+        (loaded,_) <- fromSources (M.singleton "Branch" m) "Branch"
+        compileLoaded loaded
       verifyErasure name expr predicate =
-        case (compileStep ("(" ++ expr ++ " :: (" ++ predicate ++ "))"), compileStep expr) of
+        case (compileStep ("assert (" ++ predicate ++ ") (" ++ expr ++ ")"), compileStep expr) of
           (Right c, Right plain) -> check name (cStep c == cStep plain) "proof changed core step"
           (Left msg, _) -> check name False msg
           (_, Left msg) -> check name False msg
       flags arms = "[" ++ intercalate ","
         ["if (a + " ++ show j ++ ") * b > 2 then " ++ arms | j <- [1..32 :: Int]] ++ "]"
   -- Nonliteral arms need slicing. Inspecting every flag needs intervals.
-  verifyErasure "spine-only proof" (flags "a else b") "\\xs -> xs == 32"
-  verifyErasure "element intervals" (flags "1 else 0") "List (\\h -> h < 2)"
-  verifyErasure "guard correlation" "if a then 1 else 0"
-    "\\v -> if a then v == 1 else v == 0"
-  forM_ ["(1 :: (\\v -> 0)) else 0", "1 else (0 :: (\\v -> 0))"] $ \arms ->
-    case compileStep ("([if a then " ++ arms ++ "] :: (\\xs -> xs == 1))") of
+  verifyErasure "spine-only proof" (flags "rawNat a else rawNat b") "\\xs -> spine (listRaw xs) == 32"
+  verifyErasure "element intervals" (flags "1 else 0") "all (\\h -> h < 2)"
+  verifyErasure "guard correlation" "if a > 0 then 1 else 0"
+    "\\v -> if a > 0 then v == 1 else v == 0"
+  forM_ ["assert (\\v -> False) 1 else 0", "1 else assert (\\v -> False) 0"] $ \arms ->
+    case compileStep ("assert (\\xs -> length xs == 1) [if a > 0 then " ++ arms ++ "]") of
       Left msg -> check "nested obligation" ("must satisfy its annotation" `isInfixOf` msg) msg
       Right _ -> check "nested obligation" False "dropped a failing check in a list head"
 
   section "surface programs (test/cases, examples)"
   -- capitalized files are modules that the cases import
-  cases <- sort . filter (\f -> ".nl" `isSuffixOf` f && take 1 f >= "a")
+  cases <- sort . filter (\f -> ".surface" `isSuffixOf` f && take 1 f >= "a")
              <$> listDirectory "test/cases"
   forM_ cases $ \file -> do
     src <- readFile ("test/cases/" ++ file)
@@ -490,9 +489,9 @@ main = do
         check file (length inputs == length outputs && not (null inputs)) "bad test directives"
         check (file ++ ": core text round trip")
               (parseTerm (printTerm "step" (cStep c)) == Right (canon (cStep c))) ""
-        when (file == "ok_weighted_paths.nl" || file == "ok_dup.nl") $
+        when (file == "ok_weighted_paths.surface" || file == "ok_dup.surface") $
           check (file ++ ": structural fuel")
-            (any ("exponential" `isInfixOf`) (cWarnings c) == (file == "ok_dup.nl"))
+            (any ("exponential" `isInfixOf`) (cWarnings c) == (file == "ok_dup.surface"))
             (show (cWarnings c))
         -- Both variants must actually select the two-phase lowering.
         when ("ok_two_phase" `isPrefixOf` file) $ do
@@ -543,7 +542,7 @@ main = do
               let (z, g'') = pick 5 g'
               rounds (k - 1) (if z == 0 then zeroV else fstV got) g''
         rounds 60 zeroV (Gen (fromIntegral (length src)))
-  examples <- sort . filter (".nl" `isSuffixOf`) <$> listDirectory "examples"
+  examples <- sort . filter (".surface" `isSuffixOf`) <$> listDirectory "examples"
   forM_ examples $ \file -> do
     r <- compileFile ("examples/" ++ file)
     check ("examples/" ++ file) (either (const False) (const True) r) (either id (const "") r)

@@ -1,0 +1,190 @@
+module Surface.Typed.Environment where
+
+import Control.Monad (forM, unless)
+import qualified Data.IntSet as IS
+import qualified Data.Map.Strict as M
+import Surface.Syntax
+import Surface.Typed.Data
+import Surface.Typed.Types
+
+-- The checker sees only exported entries. The erased program uses unique
+-- symbols so a private binding in another import cannot shadow a public one.
+data Entry = Entry { symbol :: String, scheme :: Scheme, constructor :: Maybe Constructor }
+
+data Constructor = Constructor
+  { branch :: Int
+  , arities :: [Int]
+  , unpack :: [Pat] -> Pat
+  }
+
+data Env = Env
+  { guarded :: Bool
+  , terms :: M.Map String Entry
+  , domains :: Domains
+  , descriptions :: M.Map String Description
+  }
+
+empty :: Env
+empty = Env False M.empty M.empty M.empty
+
+union :: Env -> Env -> Env
+union a b = Env (guarded a || guarded b) (join terms) (join domains) (join descriptions)
+  where join field = M.union (field a) (field b)
+
+binding :: String -> Type -> Entry
+binding name t = Entry name (mono t) Nothing
+
+extend :: Env -> [(String,Entry)] -> Env
+extend env entries = env {terms = M.union (M.fromList entries) (terms env)}
+
+find :: Env -> Pos -> String -> Infer Entry
+find env p n = case M.lookup n (terms env) of
+  Just e -> pure e
+  Nothing -> reject (show p ++ ": unknown or private name " ++ n)
+
+-- Templates use numbered slots. Opening them once and generalizing avoids
+-- sharing inference variables between clients or between imports.
+closed :: Type -> Infer Scheme
+closed t = open t >>= generalize IS.empty
+
+declaration :: Description -> Infer [(String,Entry)]
+declaration d = do
+  let cs = alternatives d
+      ns = map (length . snd) cs
+      shape = ("structure " ++ short, binding (shapeName d) (T "@shape" [T (identity d) []]))
+      short = reverse (takeWhile (/='.') (reverse (identity d)))
+  cons <- forM (zip [0..] cs) $ \(i,(n,args)) -> do
+    sig <- closed (foldr (~>) (nameOf d) args)
+    pure (n,Entry (constructorName d n) sig
+              (Just (Constructor i ns (constructorPat i (length cs)))))
+  pure (shape:cons)
+
+-- The ordinary prelude implements these bindings. Raw is confined to
+-- explicit boundary operations. There is no unconstrained observation
+-- such as a : a -> Bool that tests the encoding of its argument.
+standard :: Infer Env
+standard = do
+  let a = Slot 0
+      b = Slot 1
+      arithmetic = [(op,nat ~> nat ~> nat) | op <- ["+","-","*"]] ++
+                   [(op,nat ~> positive ~> nat) | op <- ["/","%","mod","div"]]
+      orders = [(op,nat ~> nat ~> bool) | op <- ["==","/=","<","<=",">",">="]]
+      functions =
+        [ ("fst",pair a b ~> a), ("snd",pair a b ~> b)
+        , ("Nat",raw ~> bool), ("readNat",nat ~> raw ~> nat)
+        , ("spine",raw ~> nat), ("same",raw ~> raw ~> bool), ("nonempty",list a ~> bool)
+        , ("rawNat",nat ~> raw), ("rawBool",bool ~> raw)
+        , ("rawList",raw ~> list raw), ("listRaw",list raw ~> raw)
+        , ("rawFst",raw ~> raw), ("rawSnd",raw ~> raw)
+        , ("rawLt",raw ~> raw ~> bool) ] ++
+        [(op,raw ~> raw ~> raw) | op <- ["rawAdd","rawSub","rawMul"]]
+      nullary v = const (PNat v)
+      binary ps = case ps of
+        [x,y] -> PPair x y
+        _ -> PWild
+      ctors =
+        [ ("False",bool,0,[0,0],nullary 0)
+        , ("True",bool,1,[0,0],nullary 1)
+        , ("Unit",unit,0,[0],nullary 0)
+        , ("Nil",list a,0,[0,2],nullary 0)
+        , ("Cons",a ~> list a ~> list a,1,[0,2],binary)
+        , ("RawZero",raw,0,[0,2],nullary 0)
+        , ("RawPair",raw ~> raw ~> raw,1,[0,2],binary)
+        , ("L",a ~> plus a b,0,[1,1],constructorPat 0 2)
+        , ("R",b ~> plus a b,1,[1,1],constructorPat 1 2) ]
+      types = [(n,(n,0)) | n <- ["Nat","Positive","Bool","Raw","Unit","Text","Char"]] ++
+              [("List",("List",1)),("NonEmpty",("NonEmpty",1)),("Sum",("+",2))]
+  fs <- forM (arithmetic ++ orders ++ functions) $ \(n,t) -> do
+    s <- closed t
+    let actual = case n of
+          "mod" -> "%"
+          "div" -> "/"
+          "nonempty" -> "@nonempty"
+          "rawFst" -> "fst"
+          "rawSnd" -> "snd"
+          "rawAdd" -> "+"
+          "rawSub" -> "-"
+          "rawMul" -> "*"
+          "rawLt" -> "<"
+          _ | n `elem` ["rawNat","rawBool","rawList","listRaw"] -> "@identity"
+            | otherwise -> n
+    pure (n,Entry actual s Nothing)
+  cs <- forM ctors $ \(n,t,i,ns,pat) -> do
+    s <- closed t
+    pure (n,Entry n s (Just (Constructor i ns pat)))
+  pure (Env False (M.fromList (fs ++ cs)) (M.fromList types) M.empty)
+
+-- These small definitions are erased/specialized by the normal elaborator.
+-- Only type-checked source can refer to the internal descent and derive
+-- combinators. Their names are not in the surface environment.
+extraPrelude :: String
+extraPrelude = unlines
+  [ "", "Unit = 0", "Nil = 0", "Cons x xs = (x,xs)"
+  , "RawZero = 0", "RawPair x y = (x,y)"
+  , "L x = (0,x)", "R x = (1,x)"
+  , "spine x = 0 + x", "isPositive n = n > 0", "hasHead xs = if xs then True else False"
+  , "readNat fallback x = if Nat x then x else fallback"
+  , "interpretStructure u b c n shape = shape u b c n"
+  , "descendLayer visit tree p = visit id (descendLayer visit) tree p"
+  ]
+
+-- Constructor coverage is checked before erasure. In the erased tree
+-- representation some bit patterns are impossible for a typed caller.
+-- A wildcard row discharges those paths only for a total pattern matrix.
+covers :: Env -> [[Pat]] -> Bool
+covers _ [] = False
+covers _ ([]:_) = True
+covers env rows = case [p | p:_ <- rows, not (wild p)] of
+  [] -> defaults
+  PPair{}:_ -> specialize 0 2
+  PCon _ c _:_ -> case M.lookup c (terms env) >>= constructor of
+    Nothing -> False
+    Just form -> and [specialize i n | (i,n) <- zip [0..] (arities form)]
+  _ -> defaults
+  where
+    defaults = covers env [rest | p:rest <- rows,wild p]
+    wild PVar{} = True
+    wild PWild = True
+    wild _ = False
+    specialize i n = covers env [args ++ rest | x:rest <- rows, args <- match x]
+      where
+        match x | wild x = [replicate n PWild]
+        match (PPair a b) = [[a,b]]
+        match (PCon _ name ps)
+          | Just k <- M.lookup name (terms env) >>= constructor, branch k == i = [ps]
+        match _ = []
+
+patternEnv :: Env -> [(Pat,Type)] -> Infer (Env,[Pat])
+patternEnv env ps = do
+  results <- mapM match ps
+  let names = concatMap fst results
+  unless (length names == M.size (M.fromList names)) (reject "duplicate pattern binding")
+  pure (extend env names,map snd results)
+  where
+    match (p@(PVar _ n),t) = pure ([(n,binding n t)],p)
+    match (PWild,_) = pure ([],PWild)
+    match (p@(PNat _),t) = unify t nat >> pure ([],p)
+    match (PPair a b,t) = do
+      l <- fresh
+      r <- fresh
+      unify t (pair l r)
+      children makePair [(a,l),(b,r)]
+    match (PCon p c xs,t) = at p ("in pattern " ++ c) $ do
+      e <- find env p c
+      case constructor e of
+        Nothing -> reject (c ++ " is not a constructor")
+        Just form -> do
+          let n = arities form !! branch form
+          unless (length xs == n) (reject (c ++ " expects " ++ show n ++ " fields"))
+          args <- mapM (const fresh) xs
+          target <- resolve t
+          let domain = case target of
+                T "NonEmpty" [a] | c == "Cons" -> list a
+                _ -> target
+          instantiate (scheme e) >>= unify (foldr (~>) domain args)
+          children (unpack form) (zip xs args)
+    children make fields = do
+      results <- mapM match fields
+      pure (concatMap fst results,make (map snd results))
+    makePair [a,b] = PPair a b
+    makePair _ = PWild

@@ -1,0 +1,2 @@
+law p e y . equalEdit p (restore (save e)) y = equalEdit p e y
+law p e y . equalEdit p y (restore (save e)) = equalEdit p y e

@@ -1,12 +1,12 @@
 -- | The compiler driver: source files in, core terms out.
 module Surface.Compile
-  ( Loaded (..), loadProgram
+  ( Loaded (..), loadProgram, loadTyped, fromSources, checkFile
   , Compiled (..), compileFile, compileLoaded
   ) where
 
 import qualified Data.Map as M
 import System.Directory (doesFileExist)
-import System.FilePath (takeBaseName, takeDirectory, (</>), (<.>))
+import System.FilePath (takeBaseName, takeDirectory, takeExtension, (</>), (<.>))
 
 import Core.Cost (Model(Reference))
 import Core.Report
@@ -16,37 +16,66 @@ import Surface.IR
 import Surface.Lower
 import qualified Surface.Recursion as P
 import Surface.Parser
-import Surface.Prelude
 import Surface.Prove
 import Surface.Syntax
+import Surface.Typed (Interface, checkModules, typedPrelude)
 
 data Loaded = Loaded
   { ldPrelude :: Module
   , ldModules :: M.Map String Module
   , ldMain :: String
   }
+  | CheckedSources
+  { ldPrelude :: Module
+  , ldModules :: M.Map String Module
+  , ldMain :: String
+  , ldSources :: M.Map String TypedModule
+  }
 
--- | Parse a file and everything it imports. A module @Foo@ is the file
--- @Foo.nl@ next to the main file.
+-- | A source file and all of its imports use the same language.
+-- Resolve imports next to the main file, with no ambient search path.
+loadSources :: FilePath -> IO (Either String (M.Map String TypedModule))
+loadSources path = go M.empty [(takeBaseName path,path)]
+  where
+    go mods [] = pure (Right mods)
+    go mods ((name,file):rest)
+      | M.member name mods = go mods rest
+      | otherwise = do
+          ok <- doesFileExist file
+          if not ok then pure (Left ("cannot find " ++ file)) else do
+            src <- readFile file
+            case parseTyped file src of
+              Left err -> pure (Left err)
+              Right m -> go (M.insert name m mods)
+                (rest ++ [(i,takeDirectory path </> i <.> "surface") | (_,i) <- modImports (typedBody m)])
+
+loadTyped :: FilePath -> IO (Either String (Loaded,Interface))
+loadTyped path | takeExtension path /= ".surface" = pure (Left "expected a .surface source file")
+loadTyped path = do
+  sources <- loadSources path
+  pure (sources >>= flip fromSources (takeBaseName path))
+
+fromSources :: M.Map String TypedModule -> String -> Either String (Loaded,Interface)
+fromSources sources mainName = do
+  (modules,api) <- checkModules sources mainName
+  prelude <- typedPrelude mainName
+  pure (CheckedSources prelude modules mainName sources,api)
+
 loadProgram :: FilePath -> IO (Either String Loaded)
-loadProgram path = case parseModule "<prelude>" preludeSource of
-  Left e -> pure (Left ("prelude: " ++ e))
-  Right prelude -> do
-    let mainName = takeBaseName path
-        dir = takeDirectory path
-        go mods [] = pure (Right mods)
-        go mods ((name, file) : rest)
-          | name `M.member` mods = go mods rest
-          | otherwise = do
-              ok <- doesFileExist file
-              if not ok then pure (Left ("cannot find " ++ file)) else do
-                src <- readFile file
-                case parseModule file src of
-                  Left e -> pure (Left e)
-                  Right m -> go (M.insert name m mods)
-                               (rest ++ [ (i, dir </> i <.> "nl") | (_, i) <- modImports m ])
-    r <- go M.empty [(mainName, path)]
-    pure (fmap (\mods -> Loaded prelude mods mainName) r)
+loadProgram path = fmap (fmap fst) (loadTyped path)
+
+-- Check libraries as well as programs. A temporary empty step lets the
+-- prover check closed bindings without manufacturing an executable entry.
+checkFile :: FilePath -> IO (Either String [String])
+checkFile path = do
+  result <- loadProgram path
+  pure $ do
+    loaded <- result
+    let key = ldMain loaded
+        ensure m | any ((== "step") . defName) (modDefs m) = m
+                 | otherwise = m {modDefs = dummy : modDefs m}
+        dummy = Def "step" noPos [Clause noPos [PWild] (EPair (ENat 0) (ENat 0))] Nothing Nothing
+    cWarnings <$> compileLoaded loaded {ldModules = M.adjust ensure key (ldModules loaded)}
 
 -- | The two artifacts of compilation (spec 1.1), and what was learned on
 -- the way.

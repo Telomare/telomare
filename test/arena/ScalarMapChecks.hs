@@ -15,7 +15,7 @@ import Surface.Compile (compileFile,cStep)
 -- on the plain path, so activeFuel distinguishes successful fast paths.
 checks :: IO ()
 checks = forM_ ["add","less","square","chain","composed","five","mixed","shared","reuse"] $ \name -> do
-  term <- cStep <$> (compileFile ("test/cases/ok_map_" ++ name ++ ".nl") >>= either fail pure)
+  term <- cStep <$> (compileFile ("test/cases/ok_map_" ++ name ++ ".surface") >>= either fail pure)
   saved <- either fail pure (parseTerm (printTerm "step" term))
   let tape = prepareTerm term
       normal = A.defaultLimits { A.cells = 4096, A.parseSlots = 1024 }

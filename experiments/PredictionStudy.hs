@@ -87,7 +87,7 @@ record (g,f) s i = do
 
 fixtures :: IO ()
 fixtures = do
-  files <- sort . filter (\s -> "ok_" `isPrefixOf` s && ".nl" `isSuffixOf` s)
+  files <- sort . filter (\s -> "ok_" `isPrefixOf` s && ".surface" `isSuffixOf` s)
            <$> listDirectory "test/cases"
   counts <- mapM file files
   hPutStrLn stderr (show (length files,sum counts) ++ " fixture programs and records")

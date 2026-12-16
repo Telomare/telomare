@@ -1,0 +1,5 @@
+-- input: [1, 2]
+-- output: [[2, 3], 5, 10]
+step (_, (s, xs)) =
+  let ys = map (\x -> rawAdd x (rawNat 1)) (rawList xs)
+  in (s, (ys, map (\x -> rawAdd (rawMul x x) (rawNat 1)) ys))

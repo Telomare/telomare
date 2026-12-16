@@ -1,0 +1,10 @@
+export (Edit, keep, set, replace, equalEdit)
+import Equality
+
+-- A client can choose a field policy without access to this layout.
+data Edit a = Change a a | Idle | Write a
+keep = Idle
+set = Write
+replace old new = Change new old
+
+equalEdit = equal (structure Edit)

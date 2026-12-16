@@ -1,0 +1,3 @@
+-- The typed driver accepts only calls at a strictly smaller rank.
+byMeasure rank visit x decreasing rank x
+byMeasure rank visit x = visit (byMeasure rank visit) x

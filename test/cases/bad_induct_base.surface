@@ -1,0 +1,4 @@
+-- expect-error: must satisfy its annotation
+ones [] = 0
+ones (_ : xs) = ones xs
+step (_, (s, i)) = (s, assert (\r -> r == 1) (ones (rawList i)))

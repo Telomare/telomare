@@ -1,0 +1,3 @@
+-- input: [0, 1, 2, 3]
+-- output: (1, 1, 2)
+step (_, (s, xs)) = (s, map (\x -> rawLt x (rawNat 8)) (map (\x -> rawAdd (rawMul x x) (rawNat 1)) (map (\x -> rawAdd x (rawNat 1)) (rawList xs))))

@@ -55,10 +55,10 @@ cases :: [(String, IO Term, Natural -> Val, [Natural])]
 cases =
   [ ("ignore-list",constant,ones,large)
   , ("ignore-num",constant,N . (*2),large)
-  , ("reverse",source "test/cases/ok_local_rev.nl",ones,[8,16,32,64,128,256])
-  , ("sum",source "examples/sumlist.nl",ones,[4,8,16,32,64,128])
-  , ("gcd",source "examples/gcd.nl",adjacent,[4,6,8,10,12])
-  , ("fib",source "test/cases/ok_fib.nl",N,[3,5,7,9,11]) ]
+  , ("reverse",source "test/cases/ok_local_rev.surface",ones,[8,16,32,64,128,256])
+  , ("sum",source "examples/sumlist.surface",ones,[4,8,16,32,64,128])
+  , ("gcd",source "examples/gcd.surface",adjacent,[4,6,8,10,12])
+  , ("fib",source "test/cases/ok_fib.surface",N,[3,5,7,9,11]) ]
   where
     constant = pure (Pair Zero Zero)
     ones n = listV (replicate (fromIntegral n) (N 1))

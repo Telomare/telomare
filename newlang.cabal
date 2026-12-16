@@ -3,11 +3,14 @@ name:               newlang
 version:            0.1.0.0
 synopsis:           Compiler for a total, cost-aware language with a point-free core
 build-type:         Simple
-extra-source-files: lib/prelude.nl
+extra-source-files: lib/Prelude.surface
                     runtime/c/*.h
                     runtime/c/*.c
-                    test/cases/*.nl
-                    examples/*.nl
+                    test/cases/*.surface
+                    test/bindgen/*.surface
+                    test/prelude/*.surface
+                    examples/*.surface
+                    examples/surface/*.surface
                     examples/tictactoe-hs/*.hs
                     examples/tictactoe-c/*.h
                     examples/tictactoe-c/*.c
@@ -59,6 +62,14 @@ library internal
                       Core.Report
                       Core.Opt
                       Core.Text
+                      Surface.Typed
+                      Surface.Typed.Types
+                      Surface.Typed.Family
+                      Surface.Typed.Data
+                      Surface.Typed.Environment
+                      Surface.Typed.Check
+                      Surface.Typed.Conditions
+                      Surface.Typed.Verify
                       Surface.Syntax
                       Surface.Lexer
                       Surface.Parser
@@ -163,6 +174,7 @@ test-suite cli-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/cli
+    other-modules:    Typed
     main-is:          Main.hs
     build-tool-depends: newlang:newlang
     build-depends:    process

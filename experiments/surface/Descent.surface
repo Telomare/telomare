@@ -1,0 +1,27 @@
+-- A structural call with one changing argument. Only the driver recurs.
+import TreeLayer
+
+-- Generic Boolean comparison of one layer.
+agree _ _ = True
+both a b (x,y) (u,v) = a x u && b y v
+both _ _ _ _ = False
+choice a _ (L x) (L y) = a x y
+choice _ b (R x) (R y) = b x y
+choice _ _ _ _ = False
+ignoreName _ f = f
+equal = derive agree both choice ignoreName
+compareLayer = equal (structure Tree)
+
+-- Check tags and all fields before making any structural calls.
+compareAt eq _ call left other = withLayer (compareLayers eq call left) other
+compareLayers eq call left right =
+  compareLayer eq agree left right && compareLayer agree call left right
+
+derived eq = descend (structure Tree) (compareAt eq)
+
+equalNat x y = x == y
+sameParity x y = (x % 2) == (y % 2)
+
+step (_, (state, input)) = case decodePair input of
+  Just (x,y) -> (state, [derived equalNat x y, derived sameParity x y])
+  Nothing -> (state, [])

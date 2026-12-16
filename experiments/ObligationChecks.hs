@@ -28,12 +28,13 @@ sources =
 
 main :: IO ()
 main = do
-  pre <- either fail pure (parseModule "<prelude>" preludeSource)
+  pre <- either fail pure (parseModule "<prelude>" (kernelSource ++
+    "map _ [] = []\nmap f (x:xs) = f x : map f xs\n"))
   let vals = concatMap trees [0..3] ++ map natV [4,7,8]
       boundaries = [pairV (pairV (natV (nodeCount s)) (natV (nodeCount i))) (pairV s i)
                    | s <- vals, i <- vals]
   counts <- forM sources $ \src -> do
-    m <- either (fail . (++ src)) pure (parseModule "Check.nl" src)
+    m <- either (fail . (++ src)) pure (parseModule "<check>" src)
     case compileLoaded (Loaded pre (M.singleton "Check" m) "Check") of
       Left _ -> pure (0 :: Int)
       Right c -> do

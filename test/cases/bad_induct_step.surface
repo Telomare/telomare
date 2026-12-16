@@ -1,0 +1,4 @@
+-- expect-error: must satisfy its annotation
+carry x [] = x
+carry x (_ : xs) = carry (x + 1) xs
+step (_, (s, i)) = (s, assert (\r -> r == spine s) (carry (spine s) (rawList i)))

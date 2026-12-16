@@ -82,5 +82,5 @@ cabal test --offline all
 cabal build --offline exe:newlang
 bash experiments/run-default-study.sh > /tmp/execution-current.csv
 awk 'BEGIN {for(i=0;i<30000;i++) print 1}' |
-  "$(cabal list-bin --offline exe:newlang)" run examples/counter.nl --backend arena +RTS -s > /dev/null
+  "$(cabal list-bin --offline exe:newlang)" run examples/counter.surface --backend arena +RTS -s > /dev/null
 ~~~

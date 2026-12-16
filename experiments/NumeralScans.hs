@@ -155,7 +155,7 @@ main = do
   bench "add" (Snd >>> addT) [boundary (N n) (N 3) | n <- sizes]
   bench "mixed" (Snd >>> monusT) [boundary (pairV (N 1) (N n)) (N 3) | n <- sizes]
   bench "list" (Snd >>> ltT) [boundary (listV (replicate n (N 1))) (N 3) | n <- [8,128,2048]]
-  gcdStep <- compileFile "examples/gcd.nl" >>= either fail (pure . cStep)
+  gcdStep <- compileFile "examples/gcd.surface" >>= either fail (pure . cStep)
   bench "gcd" gcdStep [boundary zeroV (pairV (N n) (N b)) | (n,b) <- [(12,18),(1000,35),(16384,35)]]
   putStrLn "cpu,batch,stockMs,preparedMs"
   let gcdInputs start count = [boundary zeroV (pairV (N n) (N 35)) | n <- [start..start+count-1]]

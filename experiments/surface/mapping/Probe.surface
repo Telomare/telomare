@@ -1,0 +1,10 @@
+import Client
+
+positive x = x > 0
+flag b = if b then 1 else 0
+matches x b = if b then positive x else x == 0
+
+mask = fmap positive
+bits x = fmap flag (mask x)
+
+trial x y = (related matches x (mask y), related (==) (bits x) y)

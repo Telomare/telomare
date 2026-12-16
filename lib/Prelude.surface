@@ -1,0 +1,269 @@
+-- Functions and products
+id x = x
+const x _ = x
+apply f x = f x
+compose f g x = f (g x)
+flip f x y = f y x
+on op f x y = op (f x) (f y)
+curry f x y = f (x,y)
+uncurry f (x,y) = f x y
+swap (x,y) = (y,x)
+first f (x,y) = (f x,y)
+second f (x,y) = (x,f y)
+both f g (x,y) = (f x,g y)
+
+law identity n = id n == n
+law constant x y = const x y == x
+law swapTwice x y = fst (swap (swap (x,y))) == x && snd (swap (swap (x,y))) == y
+
+-- Truth and order
+bool no yes b = if b then yes else no
+not b = if b then False else True
+iff a b = if a then b else not b
+xor a b = not (iff a b)
+implies a b = not a || b
+
+data Ordering = LT | EQ | GT
+compare x y = if x < y then LT else if x == y then EQ else GT
+comparing f = on compare f
+min a b = if a < b then a else b
+max a b = if a < b then b else a
+clamp low high x = max low (min high x)
+
+law doubleNegation b = iff (not (not b)) b
+law deMorgan a b = iff (not (a && b)) (not a || not b)
+law excludedMiddle b = b || not b
+law minimumBound a b = min a b <= a && min a b <= b
+law maximumBound a b = a <= max a b && b <= max a b
+law clampBounds l h x = implies (l <= h) (l <= clamp l h x && clamp l h x <= h)
+
+-- Missing values and explicit errors
+data Maybe a = Nothing | Just a
+maybe z _ Nothing = z
+maybe _ f (Just x) = f x
+fromMaybe z = maybe z id
+isJust = maybe False (const True)
+isNothing x = not (isJust x)
+fmapMaybe f = maybe Nothing (compose Just f)
+bindMaybe x f = maybe Nothing f x
+orElse x y = maybe y Just x
+
+data Either a b = Left a | Right b
+either f _ (Left x) = f x
+either _ g (Right y) = g y
+mapLeft f = either (compose Left f) Right
+mapRight g = either Left (compose Right g)
+bindRight x f = either Left f x
+mapBoth f g = either (compose Left f) (compose Right g)
+isLeft = either (const True) (const False)
+isRight x = not (isLeft x)
+
+traverseMaybe _ [] = Just []
+traverseMaybe f (x:xs) = case f x of
+  Nothing -> Nothing
+  Just y -> fmapMaybe (Cons y) (traverseMaybe f xs)
+sequenceMaybe = traverseMaybe id
+traverseEither _ [] = Right []
+traverseEither f (x:xs) = case f x of
+  Left e -> Left e
+  Right y -> mapRight (Cons y) (traverseEither f xs)
+sequenceEither = traverseEither id
+
+law defaultMissing n = fromMaybe n Nothing == n
+law defaultPresent n x = fromMaybe n (Just x) == x
+law maybeIdentity x = fromMaybe 0 (fmapMaybe id (Just x)) == x
+law maybeBind x = fromMaybe 0 (bindMaybe (Just x) Just) == x
+law eitherLeft x = either id (const 0) (Left x) == x
+law eitherRight x = either (const 0) id (Right x) == x
+
+-- Naturals. Subtraction saturates at zero.
+succ n = n + 1
+pred n = n - 1
+even n = n % 2 == 0
+odd n = not (even n)
+quotRem n d = if d == 0 then Nothing else Just (n / d,n % d)
+gcd a b decreasing b
+gcd a 0 = a
+gcd a b = gcd b (a % b)
+lcm a b = let d = gcd a b in if d == 0 then 0 else (a / d) * b
+quot = div
+rem = mod
+divMod = quotRem
+power x 0 = 1
+power x n = x * power x (n - 1)
+
+law predSucc n = pred (succ n) == n
+law additiveIdentity n = n + 0 == n && 0 + n == n
+law additiveAssociativity x y z = x + (y + z) == (x + y) + z
+law additiveCommutativity x y = x + y == y + x
+law subtractSelf n = n - n == 0
+law parity n = xor (even n) (odd n)
+law remainderBound n d = if d == 0 then True else n % d < d
+
+-- Finite lists
+null xs = not (nonempty xs)
+singleton x = [x]
+uncons [] = Nothing
+uncons (x:xs) = Just (x,xs)
+head (x:_) = x
+tail (_:xs) = xs
+headMaybe xs = fmapMaybe fst (uncons xs)
+tailMaybe xs = fmapMaybe snd (uncons xs)
+atMay _ [] = Nothing
+atMay 0 (x:_) = Just x
+atMay n (_:xs) = atMay (n - 1) xs
+lastMaybe xs = foldl (\_ x -> Just x) Nothing xs
+
+map _ [] = []
+map f (x:xs) = f x : map f xs
+filter p xs ensures \ys -> length ys <= length xs
+filter _ [] = []
+filter p (x:xs) = if p x then x : filter p xs else filter p xs
+foldr _ z [] = z
+foldr f z (x:xs) = f x (foldr f z xs)
+foldl _ z [] = z
+foldl f z (x:xs) = foldl f (f z x) xs
+foldl1 f (x:xs) = foldl f x xs
+foldlMaybe _ [] = Nothing
+foldlMaybe f (x:xs) = Just (foldl f x xs)
+foldMap combine zero f = foldr (\x acc -> combine (f x) acc) zero
+scanl _ z [] = [z]
+scanl f z (x:xs) = z : scanl f (f z x) xs
+append xs ys ensures \zs -> length zs == length xs + length ys
+append [] ys = ys
+append (x:xs) ys = x : append xs ys
+concat xs = foldr append [] xs
+concatMap f = foldMap append [] f
+reverse xs = foldl (flip Cons) [] xs
+length [] = 0
+length (_:xs) = 1 + length xs
+sum xs = foldl (+) 0 xs
+product xs = foldl (*) 1 xs
+any _ [] = False
+any p (x:xs) = p x || any p xs
+all _ [] = True
+all p (x:xs) = p x && all p xs
+and = all id
+or = any id
+maximum = foldl1 max
+minimum = foldl1 min
+maximumMaybe = foldlMaybe max
+minimumMaybe = foldlMaybe min
+last = foldl1 (flip const)
+initMaybe xs = fmapMaybe reverse (tailMaybe (reverse xs))
+
+take 0 _ = []
+take _ [] = []
+take n (x:xs) = x : take (n - 1) xs
+drop 0 xs = xs
+drop _ [] = []
+drop n (_:xs) = drop (n - 1) xs
+splitAt n xs = (take n xs,drop n xs)
+takeWhile _ [] = []
+takeWhile p (x:xs) = if p x then x : takeWhile p xs else []
+dropWhile _ [] = []
+dropWhile p (x:xs) = if p x then dropWhile p xs else x:xs
+span p xs = (takeWhile p xs,dropWhile p xs)
+break p = span (compose not p)
+replicate 0 _ = []
+replicate n x = x : replicate (n - 1) x
+range lo hi = map (\i -> lo + i) (indices (hi - lo))
+indices n = reverse (countDown n)
+countDown 0 = []
+countDown n = (n - 1) : countDown (n - 1)
+zipWith _ [] _ = []
+zipWith _ _ [] = []
+zipWith f (x:xs) (y:ys) = f x y : zipWith f xs ys
+zip = zipWith (\x y -> (x,y))
+unzip xs = (map fst xs,map snd xs)
+partition p xs = (filter p xs,filter (compose not p) xs)
+find _ [] = Nothing
+find p (x:xs) = if p x then Just x else find p xs
+elemBy eq x = any (eq x)
+elem = elemBy (==)
+notElem x xs = not (elem x xs)
+lookupBy eq k xs = fmapMaybe snd (find (compose (eq k) fst) xs)
+lookup = lookupBy (==)
+equalBy _ [] [] = True
+equalBy eq (x:xs) (y:ys) = eq x y && equalBy eq xs ys
+equalBy _ _ _ = False
+maybeToList = maybe [] singleton
+listToMaybe = headMaybe
+mapMaybe f = concatMap (compose maybeToList f)
+catMaybes = mapMaybe id
+lefts = concatMap (either singleton (const []))
+rights = concatMap (either (const []) singleton)
+
+-- Stable insertion sort. Equal elements keep their original order.
+insertBy _ x [] = [x]
+insertBy cmp x (y:ys) = case cmp x y of
+  GT -> y : insertBy cmp x ys
+  _ -> x : y : ys
+sortBy cmp = foldr (insertBy cmp) []
+sort = sortBy compare
+sortOn key = sortBy (comparing key)
+
+law appendLength xs ys = length (append xs ys) == length xs + length ys
+law filterBound p xs = length (filter p xs) <= length xs
+law singletonLength n = length (singleton n) == 1
+law singletonHead n = head (singleton n) == n
+law emptySum = sum [] == 0
+law emptyProduct = product [] == 1
+law emptyAll = all even []
+law emptyAny = not (any odd [])
+law lookupHere k v = fromMaybe 0 (lookup k [(k,v)]) == v
+
+-- Text is a list of natural code points.
+isChar c = c <= 1114111 && (c < 55296 || c > 57343)
+isText = all isChar
+isDigit c = 48 <= c && c <= 57
+isSpace c = c == 32 || (9 <= c && c <= 13)
+intersperse _ [] = []
+intersperse sep (x:xs) = x : concatMap (\y -> [sep,y]) xs
+intercalate sep xs = concat (intersperse sep xs)
+unwords = intercalate " "
+unlines = concatMap (\s -> append s "\n")
+
+-- A final newline terminates the last line. Adjacent newlines keep
+-- their empty lines. Words split on runs of ASCII whitespace.
+splitBefore separator c [] = if separator c then [[]] else [[c]]
+splitBefore separator c (s:ss) =
+  if separator c then [] : s : ss else (c:s) : ss
+lines = foldr (splitBefore (\c -> c == 10)) []
+words xs = filter nonempty (foldr (splitBefore isSpace) [] xs)
+
+showNat n decreasing n
+showNat n = if n < 10 then [48 + n] else append (showNat (n / 10)) [48 + n % 10]
+parseNat [] = Nothing
+parseNat xs =
+  if all isDigit xs then Just (foldl (\n c -> 10 * n + (c - 48)) 0 xs) else Nothing
+
+-- Host trees. Arithmetic on Raw is only for applications that deliberately
+-- use spine arithmetic. Use readNat or decodeNat to validate a numeral.
+decodeNat x = if Nat x then Just x else Nothing
+isPair x = nonempty (rawList x)
+fixedBy f x = same (f x) x
+
+-- Generic interpretations. Choose all field operations explicitly.
+-- Each set of handlers is local to the library interface.
+deriveEq = derive eqUnit eqProduct eqChoice eqLabel
+eqUnit _ _ = True
+eqProduct f g (x,y) (u,v) = f x u && g y v
+eqChoice f _ (L x) (L y) = f x y
+eqChoice _ g (R x) (R y) = g x y
+eqChoice _ _ _ _ = False
+eqLabel _ op = op
+
+deriveMap = derive mapUnit mapProduct mapChoice mapLabel
+mapUnit u = u
+mapProduct f g (x,y) = (f x,g y)
+mapChoice f _ (L x) = L (f x)
+mapChoice _ g (R y) = R (g y)
+mapLabel _ op = op
+
+deriveAll = derive allUnit allProduct allChoice allLabel
+allUnit _ = True
+allProduct f g (x,y) = f x && g y
+allChoice f _ (L x) = f x
+allChoice _ g (R y) = g y
+allLabel _ op = op

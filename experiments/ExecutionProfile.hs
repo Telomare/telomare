@@ -131,13 +131,13 @@ main = do
   hSetBuffering stdout LineBuffering
   putStrLn "program,session_cells,instructions,dispatch_pairs,dispatch_limbs,session_collections,session_swept,digits_ns,digits_bytes,flat_ns,flat_bytes,session_ns,session_bytes"
   let rev = map N [1..64]
-  sourceCase "reverse64" "test/cases/ok_local_rev.nl" (listV (reverse rev)) (listV rev)
-  sourceCase "fib7" "test/cases/ok_fib.nl" zeroV (N 7)
-  sourceCase "fib14" "test/cases/ok_fib.nl" zeroV (N 14)
-  sourceCase "sum16" "examples/sumlist.nl" zeroV (listV (map N [1..16]))
-  sourceCase "gcd" "examples/gcd.nl" zeroV (pairV (N 55) (N 34))
-  sourceCase "counter" "examples/counter.nl" (N 1000) (N 1)
-  sourceCase "gcdWide" "examples/gcd.nl" zeroV (pairV (N (2^(128::Int)-1)) (N (2^(64::Int)+1)))
+  sourceCase "reverse64" "test/cases/ok_local_rev.surface" (listV (reverse rev)) (listV rev)
+  sourceCase "fib7" "test/cases/ok_fib.surface" zeroV (N 7)
+  sourceCase "fib14" "test/cases/ok_fib.surface" zeroV (N 14)
+  sourceCase "sum16" "examples/sumlist.surface" zeroV (listV (map N [1..16]))
+  sourceCase "gcd" "examples/gcd.surface" zeroV (pairV (N 55) (N 34))
+  sourceCase "counter" "examples/counter.surface" (N 1000) (N 1)
+  sourceCase "gcdWide" "examples/gcd.surface" zeroV (pairV (N (2^(128::Int)-1)) (N (2^(64::Int)+1)))
   -- The initial one also supplies the continue flag. This leaves
   -- Back alone, or one Cons followed by Back, in the hot loop.
   forM_ [("back",Id),("compressed",Pair Zero Id),("pairs",Pair one Id)] $ \(name,update) ->

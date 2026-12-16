@@ -11,8 +11,8 @@ schema. Building uses the local GHC toolchain.
 
 ~~~sh
 experiments/run-arena-report.sh
-experiments/run-arena-report.sh examples/gcd.nl standard > /tmp/gcd-standard.core
-experiments/run-arena-report.sh examples/gcd.nl resources > /tmp/gcd-resources.core
+experiments/run-arena-report.sh examples/gcd.surface standard > /tmp/gcd-standard.core
+experiments/run-arena-report.sh examples/gcd.surface resources > /tmp/gcd-resources.core
 ~~~
 
 ## Contract

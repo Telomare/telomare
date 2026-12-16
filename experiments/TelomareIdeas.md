@@ -21,9 +21,9 @@ Mixed lists of length 128 cycle through 1, 2, 3, 4. Each cell shows current → 
 
 | Workload | Arena instructions | Fresh cell upper bound | Digits peak | Portable predictor work |
 |---|---:|---:|---:|---:|
-| [Sum](../examples/sumlist.nl) | 4,777 → 2,837 | 1,031 → 643 | 468 → 396 | 10,246,349 → 4,843,903 |
-| [Map](../test/cases/ok_induct_map_length.nl) | 4,905 → 2,965 | 1,161 → 773 | 500 → 460 | 9,058,655 → 4,004,057 |
-| [Higher-order pipeline](../test/cases/ok_hof.nl) | 29,690 → 21,962 | 5,668 → 3,920 | 1,322 → 895 | 56,730,116 → 34,961,090 |
+| [Sum](../examples/sumlist.surface) | 4,777 → 2,837 | 1,031 → 643 | 468 → 396 | 10,246,349 → 4,843,903 |
+| [Map](../test/cases/ok_induct_map_length.surface) | 4,905 → 2,965 | 1,161 → 773 | 500 → 460 | 9,058,655 → 4,004,057 |
+| [Higher-order pipeline](../test/cases/ok_hof.surface) | 29,690 → 21,962 | 5,668 → 3,920 | 1,322 → 895 | 56,730,116 → 34,961,090 |
 
 [All 30 paired cases](TwoPhaseStudy.csv) include all-zero lists and lengths 0, 1, 8, 32 and 128. No recorded metric increased. Arena counts come from the forecast. Digits work, including work to run the portable predictor, uses abstract units. Wall time and compiler memory remain unmeasured. For each variant the prepared and portable predictions agreed and covered the measured Digits work and peak.
 

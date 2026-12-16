@@ -1,0 +1,7 @@
+import Edits
+import Views
+import Transform
+import Equality
+
+fmap f x = rebuild (transform (structure View) f (project x))
+related p x y = equal (structure View) p (project x) (project y)

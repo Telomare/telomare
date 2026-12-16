@@ -1,0 +1,15 @@
+import TreeLayer
+
+emptyText _ = ""
+beside a b (x,y) = append (a x) (append ", " (b y))
+beside _ _ _ = ""
+eitherText a _ (L x) = a x
+eitherText _ b (R y) = b y
+eitherText _ _ _ = ""
+nameText label p x = append label (append "(" (append (p x) ")"))
+
+render = derive emptyText beside eitherText nameText
+renderTree showField = foldTree (render (structure Tree) showField id)
+
+step (_, (s,x)) =
+  (s, maybe "" (renderTree (const "_")) (decodeTree x))

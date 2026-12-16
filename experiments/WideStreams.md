@@ -59,7 +59,7 @@ long after the arithmetic operands shrink.
 ## Method
 
 [WideStreams.py](WideStreams.py) generates deterministic input files for
-[Euclid's algorithm](../examples/gcd.nl). Each process reads a varied
+[Euclid's algorithm](../examples/gcd.surface). Each process reads a varied
 batch. The timed interval includes startup, parsing, execution, collection
 and output. Input generation, output comparison and compilation are outside
 the timer. All five engines use the same file in a round. Every engine

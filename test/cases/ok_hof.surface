@@ -1,0 +1,15 @@
+-- input: [1, 2, 3, 4]
+-- output: (22, [3, 4], 4)
+-- input: []
+-- output: 2
+-- Higher-order functions are specialized away (item 10).
+twice f = compose f f
+
+step (_, (s, input)) =
+  let i = map spine (rawList input)
+  in if all Nat (rawList input)
+    then let total = sum (map (twice (\x -> x + x)) (filter (\x -> x < 3) i))
+                     + foldr (+) 0 i + 4 * length (filter (\x -> x > 4) i)
+             large = map rawNat (filter (\x -> x > 2) i)
+         in (s, RawPair (rawNat total) (RawPair (listRaw large) (rawNat (length i))))
+    else (s, RawZero)

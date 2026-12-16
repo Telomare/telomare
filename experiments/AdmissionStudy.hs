@@ -150,7 +150,7 @@ main = do
   hSetBuffering stdout LineBuffering
   putStrLn "case,predictorCells,work,space,stepTicks,sessionBytes,predictionBytes,copied,predictionTicks,predictionPeak,predictionGC,snapshotGCWork,dispatchGCWork"
   controls
-  names <- sort . filter (\s -> take 1 s >= "a" && ".nl" `isSuffixOf` s) <$> listDirectory "test/cases"
+  names <- sort . filter (\s -> take 1 s >= "a" && ".surface" `isSuffixOf` s) <$> listDirectory "test/cases"
   forM_ names $ \name -> do
     let file = "test/cases/" ++ name
         prefix = "-- input: "

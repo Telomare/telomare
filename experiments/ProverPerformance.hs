@@ -19,7 +19,7 @@ import Surface.Elab (elaborate)
 import Surface.Interp (interp)
 import Surface.IR (Program)
 import Surface.Parser (parseModule)
-import Surface.Prelude (preludeSource)
+import Surface.Prelude (kernelSource)
 import Surface.Prove (prove)
 
 load :: Loaded -> IO Program
@@ -27,8 +27,8 @@ load l = either fail (pure . fst) (elaborate (ldPrelude l) (ldModules l) (ldMain
 
 source :: String -> IO Program
 source s = do
-  pre <- either fail pure (parseModule "<prelude>" preludeSource)
-  m <- either fail pure (parseModule "Perf.nl" s)
+  pre <- either fail pure (parseModule "<prelude>" kernelSource)
+  m <- either fail pure (parseModule "<performance probe>" s)
   load (Loaded pre (M.singleton "Perf" m) "Perf")
 
 branches :: Int -> Bool -> String
@@ -78,14 +78,16 @@ checkBudget = do
     ([],_) -> putStrLn "15 checks completed"
     (fs,_) -> do
       let msg = unlines (map show fs)
-      unless ("Perf.nl:1:1: cannot prove: the prover gave up on step" `isInfixOf` msg) (fail msg)
+      unless ("<performance probe>:1:1: cannot prove: the prover gave up on step" `isInfixOf` msg) (fail msg)
       putStrLn "15 checks reached the budget with a located diagnostic"
 
 report :: FilePath -> IO ()
 report path = do
-  loaded <- loadProgram path >>= either fail pure
-  putStrLn (path ++ " " ++ either id (show . prove . fst)
-            (elaborate (ldPrelude loaded) (ldModules loaded) (ldMain loaded)))
+  result <- loadProgram path
+  let checked = do
+        loaded <- result
+        elaborate (ldPrelude loaded) (ldModules loaded) (ldMain loaded)
+  putStrLn (path ++ " " ++ either id (show . prove . fst) checked)
 
 main :: IO ()
 main = do
@@ -170,7 +172,7 @@ benchmark paths = do
   programs <- mapM (\path -> loadProgram path >>= either fail load) paths
   putStrLn "case,cpu_ms,allocated_KiB,batch,checksum"
   bench "suite" programs
-  forM_ ["test/cases/ok_tree.nl","test/cases/ok_induct_map_length.nl","examples/gcd.nl"] $ \p ->
+  forM_ ["test/cases/ok_tree.surface","test/cases/ok_induct_map_length.surface","examples/gcd.surface"] $ \p ->
     loadProgram p >>= either fail load >>= bench p . pure
   forM_ [5,8,11,13] $ \n -> forM_ [False,True] $ \checked ->
     source (branches n checked) >>= bench ((if checked then "checked-" else "output-") ++ show n) . pure

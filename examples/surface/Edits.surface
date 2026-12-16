@@ -1,0 +1,1 @@
+data Edit a = Keep | Set a | Replace a a

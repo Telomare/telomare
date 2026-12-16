@@ -11,8 +11,8 @@ The earlier [cumulative draft](ArenaReport.md) retains its model name
 and meanings. Each reader rejects the other model's header.
 
 ~~~sh
-experiments/run-arena-report.sh --requirements examples/gcd.nl standard > /tmp/basic.core
-experiments/run-arena-report.sh --requirements examples/gcd.nl resources > /tmp/detail.core
+experiments/run-arena-report.sh --requirements examples/gcd.surface standard > /tmp/basic.core
+experiments/run-arena-report.sh --requirements examples/gcd.surface resources > /tmp/detail.core
 experiments/run-management-study.sh --reservations
 ~~~
 

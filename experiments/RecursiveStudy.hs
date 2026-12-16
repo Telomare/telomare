@@ -24,7 +24,7 @@ main :: IO ()
 main = do
   putStrLn "program,input,tape_ns,shared_ns,tape_pairs,shared_pairs"
   forM_ [("fib",[2,7,12,17,20,21]),("split",[2,16,128,1027,4096])] $ \(name,ns) -> do
-    c <- compileFile ("test/cases/ok_" ++ name ++ ".nl") >>= either fail pure
+    c <- compileFile ("test/cases/ok_" ++ name ++ ".surface") >>= either fail pure
     let open p = A.open A.defaultLimits p >>= either (fail . show) pure
     tape <- open (A.prepare (cStep c))
     shared <- open (A.prepareCompiled c)

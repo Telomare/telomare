@@ -1,0 +1,8 @@
+import Edits
+
+save = foldEdit Unchanged Assigned Replaced
+restore = foldSaved keep set replace
+
+mapSet f x = set (f x)
+mapReplace f x y = replace (f x) (f y)
+mapEdit f = foldEdit keep (mapSet f) (mapReplace f)

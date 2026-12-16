@@ -1,0 +1,10 @@
+import Private
+
+exact = equalEdit (==)
+parity x y = (x % 2) == (y % 2)
+byParity = equalEdit parity
+
+step (_, (state, input)) =
+  let a = set (readNat 0 input)
+      b = set 3
+  in (state, (exact a b, byParity a b))

@@ -1,0 +1,11 @@
+import Edits
+
+always x y = True
+opposite p x y = if p x y then False else True
+
+miss p e sample =
+  if equalEdit always e (set sample)
+  then if equalEdit p e (set sample) then False else True
+  else False
+
+trial p x y = (miss p (restore x y) x, equalEdit (opposite p) (restore x y) (set x))

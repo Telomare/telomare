@@ -1,0 +1,8 @@
+import Edits
+import Transform
+
+fmap = transform (structure Edit)
+
+keep = Keep
+set = Set
+replace = Replace

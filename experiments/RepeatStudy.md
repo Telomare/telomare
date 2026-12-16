@@ -107,9 +107,9 @@ transition from an ordinary pair to a compressed suffix. Two continuing
 steps at fuel 2¹²⁸ required a three-word bank and four attempted cells.
 Stopping immediately on that fuel required no decrement allocations.
 
-The 104 benchmark rows include compiled [reverse](../test/cases/ok_local_rev.nl),
-[GCD](../examples/gcd.nl), [sum](../examples/sumlist.nl) and
-[Fibonacci](../test/cases/ok_fib.nl) steps. They compare the intrinsic
+The 104 benchmark rows include compiled [reverse](../test/cases/ok_local_rev.surface),
+[GCD](../examples/gcd.surface), [sum](../examples/sumlist.surface) and
+[Fibonacci](../test/cases/ok_fib.surface) steps. They compare the intrinsic
 interpreter and flat arena with the Haskell dispatch and survivor models,
 check bank and cell sufficiency, and verify success at the predicted
 instruction limit and refusal one below. Small probes also run without

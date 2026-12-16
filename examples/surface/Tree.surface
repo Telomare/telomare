@@ -1,0 +1,25 @@
+import Equality
+import Transform
+
+data Tree a = Leaf | Node (Tree a) a (Tree a)
+
+-- The library compares one layer. Only the traversal chooses to recurse.
+sameTree eq = descend (structure Tree) (visit eq)
+visit eq original call here other =
+  equal (structure Tree) eq call here (layer (structure Tree) other)
+
+-- A fold uses exactly the same description. Leave the fields alone
+-- and replace each child with the result of the recursive call.
+foldTree combine tree = descend (structure Tree) (foldAt combine) tree Unit
+foldAt combine _ call here arg =
+  combine (transform (structure Tree) id (\child -> call child arg) here)
+
+count (L _) = 0
+count (R (left, (_, right))) = 1 + left + right
+size = foldTree count
+
+sample x = Node (Node Leaf x Leaf) 1 Leaf
+
+step (_, (state, input)) =
+  let t = sample (readNat 0 input)
+  in (state, (size t, sameTree (==) t (sample 3)))

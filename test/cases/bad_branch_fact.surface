@@ -1,0 +1,2 @@
+-- expect-error: must satisfy its annotation
+step (_, (s, i)) = if Nat i then (s, assert Nat (rawNat i)) else (s, assert Nat i)

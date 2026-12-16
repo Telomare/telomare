@@ -91,7 +91,7 @@ loses the information that the next projections could reuse.
 ## Checks and next experiment
 
 The [driver](BranchStudy.hs) compared 14,976 serialized cases across
-six modes, 13 steps including a [compiled surface step](BranchStep.nl),
+six modes, 13 steps including a [compiled surface step](BranchStep.surface),
 64 boundaries and three capacity and allowance settings. It checks the
 intrinsic interpreter and flat arena against the Haskell dispatch and
 survivor predictions, plus the original step value. Small inputs also

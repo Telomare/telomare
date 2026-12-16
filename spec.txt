@@ -1,11 +1,37 @@
 LANGUAGE SPEC (working draft)
-Last updated: 2026-12-14
+Last updated: 2026-12-15
 
 Status: the reference space rules are settled. Prediction must terminate
 and return sound bounds (14.2-14.3). See the end for deferred guarantees,
 provisional syntax and reserved extensions. The compiler and tests are in src/
 and test/Main.hs. Appendix B describes the reference construction used
 by the compiler in src/Core/CostProgram.hs.
+
+
+SURFACE LANGUAGE DESIGN PRINCIPLES
+
+These guide the typed surface language implemented for .surface sources.
+See surface-language.md for the grammar and checked interfaces, and
+surface-design.md and surface-calculus.md for rationale and experiments.
+Sections 9-13 describe checking and specialization. Library definitions
+and checked laws are in lib/Prelude.surface.
+
+ 1. Simplicity. Keep the number of independent language mechanisms small.
+ 2. Expressivity. Make those mechanisms general and composable.
+ 3. Constraints liberate. Grant an implementation only the observations
+    it needs. A client can rely on the distinctions it cannot make.
+ 4. Automatic inference. Whenever a programmer must supply information,
+    ask whether the compiler could reasonably infer it.
+ 5. Declarative verification. Programmers state the properties they care
+    about. The compiler discharges the proof obligations.
+ 6. Structural programming. Expose and exploit the algebraic structure of
+    data and computation wherever the interface permits it.
+ 7. Library extensibility. Prefer ordinary library definitions for derived
+    functionality. Apply the test in 9.3 to operations on data declarations.
+ 8. Representation independence. Let an implementation change its private
+    representation while preserving the behavior its interface promises.
+ 9. Erasure. Remove purely static abstractions during compilation.
+10. Totality. Preserve termination and sound resource prediction.
 
 
 1. COST PROGRAM REQUIREMENT
@@ -361,40 +387,53 @@ by the compiler in src/Core/CostProgram.hs.
 
 9. TYPES (SURFACE)
 
-9.1 The surface has no type system. It has one construct:
+9.1 Domains and assertions. Every source term has a statically checked
+    domain. The compiler infers function arguments and results, and checks
+    explicit signatures such as area :: Shape -> Nat. A conditional tests
+    a Bool. An annotation e :: T checks that e supplies T, including any
+    required refinement such as Positive, NonEmpty a or Char.
 
-        e : p
+        assert p e
 
-    where p is any one-argument function. It means p e is nonzero, and the
-    compiler must prove it.
+    Here p must take the domain of e to Bool. The compiler proves p e.
+    The resulting term has the value and domain of e.
 
-9.2 Contracts. A function may state a precondition over its arguments and a
-    postcondition over its arguments and result:
+9.2 Contracts. A function may state a precondition on its arguments and
+    a postcondition on its result.
 
-        mod a b requires b > 0
-                ensures \r -> r < b
+        remainder a b requires b > 0
+                      ensures \r -> r < b
+        remainder a b = a % b
 
-        map f xs ensures \r -> length r == length xs
+    Callers prove the precondition. The body assumes it and proves the
+    postcondition. Callers can rely on the postcondition. Signatures with
+    explicit variables are universal promises. Verification checks an
+    open definition independently of its clients.
 
-    Callers must prove the precondition; the body may assume it; the body must
-    prove the postcondition; callers may assume it.
-
-    f : A -> B  is sugar for the simple case: the precondition is A of the
-    argument and the postcondition is B of the result alone. The arrow is
-    contract syntax only, since functions are not values.
-    (The requires/ensures syntax is provisional.)
-
-9.3 A data declaration generates constructors and a predicate.
+9.3 Data and wire formats.
 
         data Shape = Circle Nat | Rect Nat Nat
 
-    a. A constructor is a numeral tag paired with the list of its fields.
-       (Provisional layout: (tag, [f1, ..., fn]). To be fixed with the surface
-       grammar.)
-    b. A type whose constructors all have no fields is a bare numeral:
-       False = 0, True = 1.
-    c. The generated predicate Shape returns nonzero exactly on well-formed
-       Shapes.
+    a. A declaration introduces a domain and its constructors. Its visible
+       layer is a right-associated sum of constructor payloads, each a
+       right-associated product of fields. An empty payload is Unit.
+    b. The binding generator uses a distinct host format. An enumeration
+       uses bare numeral tags. Other constructors use (tag, [fields]).
+       Tags start at zero in declaration order. Input and Output may be
+       data declarations or wire aliases such as wire Output = List Action.
+    c. The step receives Raw state and input and explicitly decodes them.
+       A program can use ordinary functions to validate, reject or supply
+       defaults for malformed data before calling a typed operation.
+
+    Design principle. Whenever we find ourselves adding special support for
+    some operation on data declarations, we should first see whether an
+    ordinary library can express it using the structural interface.
+
+    In .surface files, structure selects a visible description and derive
+    combines library handlers for unit, product, sum and constructor names.
+    The library receives the field operations as ordinary parameters. A
+    module can export a derived operation while keeping its description
+    private. See surface-language.md for syntax and limits.
 
 9.4 Static only. An obligation the compiler cannot prove is a compile error.
     No runtime checks are inserted.
@@ -406,20 +445,28 @@ by the compiler in src/Core/CostProgram.hs.
     something proves it. At the top it meets the step's input, which can be any
     tree (8.5), so the program must handle bad input explicitly there.
 
-9.6 No type variables and no inference. Polymorphic code is unannotated code.
-    List Shape is ordinary application of one predicate to another, removed by
-    specialization (item 10).
+9.6 Inference. Mutually recursive definitions share monomorphic assumptions
+    during checking. Generalize free type variables at the boundary of
+    each group. A restriction to data persists across instantiation.
+    An abstract parameter grants only the operations the caller supplies.
 
-9.7 Quotients. A quotient is given by a normalizer n, an ordinary function.
-        n x                     the canonical representative of x
-        x : fixedBy n           x is canonical, where
-        fixedBy t = \x -> t x == x
-    Equality on the quotient is structural equality of canonical forms (2.4).
-    Only quotients with a computable canonical form are expressible.
+9.7 Quotients. A normalizer n chooses a canonical representative. For Raw
+    values, assert (fixedBy n) x checks that n x equals x structurally.
+    For an abstract domain use its own explicit comparison operation.
 
-9.8 Consequence of 9.6: a polymorphic library function cannot state its own
-    contract. Such facts are proven at each use, by the analysis looking
-    through the call.
+9.8 Laws. A declaration such as
+
+        law cancel n = pred (succ n) == n
+
+    requires a Boolean body and proof for arbitrary arguments. A closed
+    law has no parameters. Each law is checked even when unreferenced.
+    A law supplies neither executable code nor an axiom. Use ensures to
+    publish a result property at a call boundary. Passing a finite suite
+    of examples does not discharge a law.
+
+9.9 Every module receives the checked exports of lib/Prelude.surface
+    implicitly. The prelude itself is checked against the primitive
+    environment. Its definitions obey the same rules as client code.
 
 
 10. HIGHER-ORDER FUNCTIONS (SURFACE)
@@ -523,7 +570,7 @@ by the compiler in src/Core/CostProgram.hs.
 12. DISCHARGING OBLIGATIONS (SURFACE)
 
 12.1 Every obligation has one shape: given some facts, show that an expression
-     is nonzero. This covers e : p, contracts, match coverage and measure
+     is nonzero. This covers assertions, laws, contracts, matches and measure
      decrease. Check nested obligations even when the enclosing expression
      has a known nonzero result.
 
@@ -575,15 +622,19 @@ by the compiler in src/Core/CostProgram.hs.
 
 13.2 Resolution is purely lexical and happens right after parsing.
 
-13.3 Names and lambda variables are separate namespaces.
+13.3 Parameters and local definitions have lexical scope. Data domains
+     have their own namespace. An unresolved reference is an error.
 
-13.4 All shadowing warns. There are diagnostics for unbound requirements and
-     for unused keys.
+13.4 An export list selects public names. A domain, its constructors and
+     its structural description can be exposed separately. A public
+     signature or contract cannot reveal private implementation names.
 
-13.5 let is sugar for a binder. A module is a store. An import is a binder.
+13.5 A let introduces a local store. An import brings the exported
+     bindings of a sibling .surface file into scope. Cyclic imports and
+     ambiguous imported names are errors.
 
-13.6 Stores are compile-time only, like function values (10.2). Passing a store
-     of functions gives rudimentary type classes through specialization.
+13.6 Stores exist only at compile time. Operations passed as function
+     arguments specialize according to 10.2.
 
 13.7 Recursive stores. The definitions in one store are mutually visible,
      including to themselves. Recursion among them is handled by item 11.
@@ -594,10 +645,8 @@ by the compiler in src/Core/CostProgram.hs.
 
         f x = let y = expensive x in (y, y)      -- expensive x runs once
 
-13.9 Contracts on required names. A term may state a contract for a name it
-     requires. The binder that supplies the definition must prove it meets the
-     contract; uses of the name rely on the contract through rule 4 of 12.2.
-     (Syntax to be fixed.)
+13.9 Public signatures and contracts are checked in the provider.
+     Specialization and proof of the closed program follow linking.
 
 13.10 Entry point. The program is the definition that the outermost store
       gives for the name `step` (8.1).

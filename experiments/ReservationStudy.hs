@@ -140,7 +140,7 @@ main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
   putStrLn "case,profile,needCells,needWords,parserAllowance,space,cells,words,slots,reserved,staticTotal,historyTotal,meterTotal,high,tempObserved,gcObserved,gcMeterBound,gcStaticBound,parserPeak"
-  files <- sort . filter (\s -> take 1 s >= "a" && ".nl" `isSuffixOf` s) <$> listDirectory "test/cases"
+  files <- sort . filter (\s -> take 1 s >= "a" && ".surface" `isSuffixOf` s) <$> listDirectory "test/cases"
   forM_ files $ \name -> do
     let file = "test/cases/" ++ name
         prefix = "-- input: "

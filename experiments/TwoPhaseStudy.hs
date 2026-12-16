@@ -68,7 +68,7 @@ small = concatMap trees [0..5]
 
 main :: IO ()
 main = do
-  files <- sort . filter (\f -> "ok_" `isPrefixOf` f && ".nl" `isSuffixOf` f) <$> listDirectory "test/cases"
+  files <- sort . filter (\f -> "ok_" `isPrefixOf` f && ".surface" `isSuffixOf` f) <$> listDirectory "test/cases"
   forM_ files $ \f -> do
     let path = "test/cases/" ++ f
         prefix = "-- input: "
@@ -80,8 +80,8 @@ main = do
       mapM_ (check a b s) small
     hPutStrLn stderr (unwords [f,show (a /= b),show (length inputs)])
   putStrLn "program,variant,length,instructions,dispatchWork,freshCells,digitsTime,digitsSpace,boundTime,boundSpace,termNodes,predictionTime"
-  forM_ [("sum","examples/sumlist.nl"),("map","test/cases/ok_induct_map_length.nl"),
-         ("hof","test/cases/ok_hof.nl")] $ \(name,path) -> do
+  forM_ [("sum","examples/sumlist.surface"),("map","test/cases/ok_induct_map_length.surface"),
+         ("hof","test/cases/ok_hof.surface")] $ \(name,path) -> do
     (a,b) <- load path
     unless (a /= b) (fail ("no change in " ++ path))
     forM_ [("mixed",cycle (map N [1,2,3,4])),("zero",repeat zeroV)] $ \(kind,heads) -> do

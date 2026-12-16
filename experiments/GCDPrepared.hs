@@ -10,5 +10,5 @@ main = do
   putStrLn "program,session_cells,instructions,dispatch_pairs,dispatch_limbs,session_collections,session_swept,digits_ns,digits_bytes,flat_ns,flat_bytes,session_ns,session_bytes"
   cases <- lines <$> getContents
   forM_ cases $ \line -> case words line of
-    [name,a,b] -> Profile.sourceCase name "examples/gcd.nl" zeroV (pairV (N (read a)) (N (read b)))
+    [name,a,b] -> Profile.sourceCase name "examples/gcd.surface" zeroV (pairV (N (read a)) (N (read b)))
     _ -> fail "expected a width and two operands"

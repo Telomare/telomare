@@ -99,7 +99,7 @@ a refused record on another engine.
 | Request | Behavior |
 |---|---|
 | `run FILE` or `--backend interpreter` | Preserve current interpreter options and behavior |
-| `run FILE --backend arena` | Run .nl or .core steps with the streaming session |
+| `run FILE --backend arena` | Run .surface or .core steps with the streaming session |
 | Arena plus `--cost`, `--budget`, `--measure`, `--model` or `--schema` | Reject before reading stdin and explain the interpreter-only option |
 | Arena plus `--state VALUE` | Parse and count the seed before the first record |
 | Arena resource flags on the interpreter | Reject explicitly |
