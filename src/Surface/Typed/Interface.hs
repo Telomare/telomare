@@ -13,6 +13,7 @@ import qualified Data.Map.Strict as M
 import Surface.Parser
 import Surface.Syntax
 import Surface.Typed.Data (parseType, signature, slotKinds)
+import qualified Surface.Typed.Data as D
 import Surface.Typed.Equation
 import Surface.Typed.Environment
 import Surface.Typed.Types
@@ -52,41 +53,58 @@ equationsOf eqs =
 -- The hidden packer is the only introduction form for an interface.
 -- Its source name cannot be spelled by a program.
 implementation :: String -> Env -> Implementation -> Infer ((String,Entry),Def,[Def],[(String,Type)])
-implementation owner env (Implementation p name iface carrier bodies) =
+implementation owner env (Implementation p name params iface carrier bodies) =
   at p ("in implementation " ++ name) $ do
     alg <- case M.lookup iface (domains env) >>= \(k,_) -> M.lookup k (algebras env) of
       Nothing -> reject ("unknown interface " ++ iface)
       Just a -> pure a
-    t <- if isFamily (identity alg)
-      then do
-        headType <- signature (domains env) [EApp (EVar p iface) carrier]
-        case headType of
-          T _ [x@(T "@constructor" _)] | not (any snd (slotKinds x)) -> pure x
-          _ -> reject "an implementation needs a named data constructor with ordinary parameters"
-      else do x <- parseType (domains env) [] carrier
-              value x
-              pure x
+    let openBody = not (null params)
+        namesOf = map fst params
+        ps = map (PVar p) namesOf
+        result = EApp (EVar p iface) carrier
+        split 0 t = ([],t)
+        split i (T "->" [a,b]) = let (xs,r) = split (i-1) b in (a:xs,r)
+        split _ t = ([],t)
+    when (length namesOf /= length (nub namesOf)) (reject "duplicate implementation argument")
+    sig <- signature (domains env) (map snd params ++ [result])
+    let (inputs,out) = split (length params) sig
+    let family = isFamily (identity alg)
+        witness (T k [_]) = M.member k (algebras env) && isFamily k == family
+        witness _ = False
+    unless (all witness inputs) $
+      reject (if family then "expected constructor interface arguments" else "expected ordinary interface arguments")
+    t <- case out of
+      T _ [x] | openBody -> do
+        unless family (value x)
+        pure x
+      T _ [x@(T "@constructor" _)] | family, not (any snd (slotKinds x)) -> pure x
+      _ | family -> reject "an implementation needs a named data constructor with ordinary parameters"
+        | otherwise -> do x <- parseType (domains env) [] carrier
+                          value x
+                          pure x
     let names = map fst bodies
         ms = methods alg
         fields = [m | (_,m,_) <- ms]
         private m = "@impl." ++ name ++ "." ++ m
         pack = "@pack." ++ name
         packed = "@" ++ owner ++ "." ++ pack
-        signatures = [(private m,methodType t r) | (_,m,r) <- ms]
+        signatures = [(name,sig) | openBody] ++
+                     [(private m,foldr (~>) (methodTypeAt (length (indices sig)) t r) inputs) | (_,m,r) <- ms]
         var = EVar p
         args = map ("@field." ++) fields
         packPos = p {posFile = "<pack " ++ show p ++ ">"}
         packBody = foldl EApp (var "@select") (map var args)
         factory = Def packed packPos
           [Clause packPos (map (PVar p) (args ++ ["@select"])) packBody] Nothing Nothing
-        bundle = Def name p [Clause p [] (foldl EApp (var pack) (map (var . private) fields))] Nothing Nothing
+        field m = foldl EApp (var (private m)) (map var namesOf)
+        bundle = Def name p [Clause p ps (foldl EApp (var pack) (map field fields))] Nothing Nothing
     when (length names /= length (nub names)) (reject "duplicate method definition")
     unless (all (`elem` fields) names) (reject ("unknown method in " ++ iface))
     defs <- forM ms $ \(_,m,r) -> case lookup m bodies of
       Nothing -> reject ("missing method " ++ m)
       Just c -> do
         when (length (clPats c) > arity r) (reject ("too many parameters for " ++ m))
-        pure (Def (private m) (clPos c) [c] Nothing Nothing)
+        pure (Def (private m) (clPos c) [c {clPats = ps ++ clPats c}] Nothing Nothing)
     -- Open each field independently. The separate promises below check
     -- universality before the hidden packer can use any of these fields.
     arg <- open t
@@ -100,9 +118,22 @@ implementation owner env (Implementation p name iface carrier bodies) =
               term (Op "@if" [c,a,b]) = EIf q (term c) (term a) (term b)
               term (Op m []) | m `elem` ["True","False"] = EVar q m
               term (Op m ts) = foldl EApp (EVar q (private m)) (map term ts)
-              equal domain x y
+              equal = compareFields [] (512 :: Int)
+              compareFields seen fuel domain x y
                 | domain == nat = EApp (EApp (EVar q "@natEq") x) y
                 | domain == bool = EIf q x y (EIf q y (EVar q "False") (EVar q "True"))
+                | fuel > 0, Just (d,u) <- D.productLayer (descriptions env) domain,
+                  D.identity d `notElem` seen =
+                    let short = reverse (takeWhile (/='.') (reverse (D.identity d)))
+                        view = EApp (var "layer") (EApp (var "structure") (var short))
+                    in compareFields (D.identity d:seen) (fuel-1) u (EApp view x) (EApp view y)
+                | fuel > 0, T "," [a,b] <- domain =
+                    let field = compareFields seen (fuel `div` 2)
+                        pat l r = PPair (PVar q l) (PVar q r)
+                        testPair = EIf q (field a (var "@x") (var "@u"))
+                                     (field b (var "@y") (var "@v")) (var "False")
+                        comparePair = ELam q [pat "@x" "@y",pat "@u" "@v"] testPair
+                    in EApp (EApp comparePair x) y
                 | otherwise = EApp (EApp (EVar q "@treeEq") x) y
               test (Equal a b) = equal (if predicates alg && booleanTerm a then bool else t) (term a) (term b)
               test (Distinct a b) = EIf q (test (Equal a b)) (EVar q "False") (EVar q "True")
@@ -113,7 +144,8 @@ implementation owner env (Implementation p name iface carrier bodies) =
               hdr = Header q ps Nothing (Just post) Nothing
           in Def ("@law." ++ name ++ "." ++ law) q
                [Clause q ps (foldr given (test goal) guards)] (Just hdr) (Just sig)
-    pure ((pack,Entry packed packSig Nothing),factory,bundle : defs ++ map obligation (rules alg),signatures)
+    let concrete = if openBody then [] else map obligation (rules alg)
+    pure ((pack,Entry packed packSig Nothing),factory,bundle : defs ++ concrete,signatures)
 
 -- Project by declaration, not by a prefix of the bundle. In a diamond
 -- the second parent can have its fields interleaved with the first's.

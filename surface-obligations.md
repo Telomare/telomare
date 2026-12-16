@@ -54,15 +54,19 @@ distinguishable naturals.
 1. Check the signatures and totality of the operations. Prove
    every declared and inherited law using the provider definitions.
    An implementation cannot assume its own pending laws. A structural
-   induction hypothesis may be used only for a strict child.
+   induction hypothesis may be used only for a strict child. When a
+   mapping takes implementation parameters, a recursive call must also
+   pass the same witnesses in the same order to use that hypothesis.
 2. A client can instantiate a public law with suitably typed values and
    total functions. Each method occurrence refers to the **same bound
    implementation** throughout that instantiation. Restricting a bundle
    to a parent preserves that identity. Two parameters of the same
    interface and type can still denote different implementations.
-3. A generic construction can establish a new contract using the
-   contracts of its inputs. A caller supplies evidence for the inputs,
-   with no need to repeat the generic derivation.
+   A checked [composition](surface-composition.md) retains its builder
+   and ordered input identities even across a module boundary.
+3. A [generic implementation](surface-construction.md) can establish a
+   new contract using the contracts of its inputs. A caller supplies
+   evidence for the inputs, with no need to repeat the generic derivation.
 4. Check the link against the actual definitions that discharged the
    obligations. Keep proof information out of executable data. A
    failed proof rejects the claim. Equality of values gives no permission
@@ -211,6 +215,10 @@ eight inputs with each natural order. It expects eight rejections.
 
 ## Current limits
 
+* For unconditional client equalities the [equational calculus](surface-equations.md)
+  can combine laws from distinct implementations, including carrier and
+  mapping laws in one proof. For instance, `fmap m (combine n (empty n)) === id`
+  uses left identity for `n` and mapping identity for `m`.
 * Constructor interfaces can declare either or both mapping equations.
   Recognition uses their shape, the polymorphic method signature and
   the prelude `id` and `compose`. The interface, method, binders and
@@ -229,4 +237,8 @@ eight inputs with each natural order. It expects eight rejections.
   one million axiom evaluations. A binary order fits for three variables.
   Exceeding a limit rejects the proof.
 
-See [spec sections 9.10–9.14](spec.txt) for the boundary rules.
+* Open carrier implementations support unconditional equalities. Products
+  and visible single-constructor payloads can have independent proofs
+  for their fields. Each scalar proof can use one input implementation.
+
+See [spec sections 9.10–9.16](spec.txt) for the boundary rules.

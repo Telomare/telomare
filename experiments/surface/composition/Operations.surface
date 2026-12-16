@@ -1,0 +1,27 @@
+-- Methods on the payload of Compose f g a. The ordinary compiler
+-- checks their full polymorphic signatures and the two mapping laws.
+nestedMap :: Functor f -> Functor g -> (a -> b) -> f (g a) -> f (g b)
+nestedMap outer inner h = fmap outer (fmap inner h)
+
+law preserveIdentity outer inner xs = nestedMap outer inner id xs === xs
+law preserveComposition outer inner p q xs =
+  nestedMap outer inner q (nestedMap outer inner p xs) === nestedMap outer inner (compose q p) xs
+
+nestedPure :: Applicative f -> Applicative g -> a -> f (g a)
+nestedPure outer inner x = pure outer (pure inner x)
+
+nestedLift :: Apply f -> Apply g -> (a -> b -> c) -> f (g a) -> f (g b) -> f (g c)
+nestedLift outer inner h = liftA2 outer (liftA2 inner h)
+
+-- A product can be tested on two independent fields today.
+pairMap :: Functor f -> Functor g -> (a -> b) -> (f a,g a) -> (f b,g b)
+pairMap left right h (x,y) = (fmap left h x,fmap right h y)
+law pairIdentity l r x y = pairMap l r id (x,y) === (x,y)
+law pairComposition l r p q x y =
+  pairMap l r q (pairMap l r p (x,y)) === pairMap l r (compose q p) (x,y)
+
+-- Use the same equation experiment on ordinary carriers.
+oppositeEmpty :: Monoid a -> a
+oppositeEmpty m = empty m
+oppositeCombine :: Monoid a -> a -> a -> a
+oppositeCombine m x y = combine m y x

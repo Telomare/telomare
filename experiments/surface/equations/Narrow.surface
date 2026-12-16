@@ -1,0 +1,4 @@
+-- Valid at this signature. Erasing the result type before trying to
+-- prove the composition equation would reduce both sides to xs.
+unchanged :: Functor f -> (a -> b) -> f a -> f a
+unchanged m h xs = xs

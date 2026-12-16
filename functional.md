@@ -81,6 +81,35 @@ implementation box :: Functor Box where
   fmap = deriveMap (structure Box)
 ```
 
+## Composing implementations
+
+Import [Composition](lib/Composition.surface) for the wrapper
+`Compose f g a` and its builders. Each layer can have a different
+constructor. Its argument supplies the operations to use there.
+
+```haskell
+import Composition
+
+rows = Compose [Just 2, Nothing, Just 3]
+mapped = runCompose (fmap (composeFunctor listOps maybeOps) succ rows)
+total = sumWith (composeFoldable listOps maybeOps) rows
+```
+
+`mapped` is `[Just 3, Nothing, Just 4]` and `total` is `5`. The fold
+requires only two `Foldable` arguments. `composeApplicative` and
+`composeTraversable` build the corresponding bundles. For two independent
+fields use `Product f g a`. For example, `Product [2,3] (Just 4)` has
+type `Product List Maybe Nat`. Use `productFunctor` to map both fields.
+
+Run `printf '2\n' | newlang run examples/surface/Composed.surface` to
+see `([3, 4], 7)`. The [example](examples/surface/Composed.surface)
+also proves identity and composition using the imported builder.
+
+The compiler checks the inherited mapping laws. The additional laws
+about `pure` and `liftA2` in the [composition study](surface-composition.md)
+remain experimental. The study also shows why sequencing two lists is
+insufficient to construct a lawful composed monad.
+
 ## Laws and evidence
 
 Every `Functor` implementation proves identity and composition. The

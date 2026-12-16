@@ -1,0 +1,32 @@
+-- A field of Compose carries one nested value. Select a bundle for
+-- each layer explicitly and require only what the operation needs.
+data Compose f g a = Compose (f (g a))
+
+composeFunctor :: Functor f -> Functor g -> Functor (Compose f g)
+composeFunctor outer inner = implementation
+  fmap h (Compose xs) = Compose (fmap outer (fmap inner h) xs)
+
+runCompose (Compose xs) = xs
+
+composeApplicative :: Applicative f -> Applicative g -> Applicative (Compose f g)
+composeApplicative outer inner = implementation
+  fmap = fmap (composeFunctor outer inner)
+  pure x = Compose (pure outer (pure inner x))
+  liftA2 h (Compose xs) (Compose ys) = Compose (liftA2 outer (liftA2 inner h) xs ys)
+
+composeFoldable :: Foldable f -> Foldable g -> Foldable (Compose f g)
+composeFoldable outer inner = implementation
+  foldRight op z (Compose xs) = foldRight outer (\row rest -> foldRight inner op rest row) z xs
+
+composeTraversable :: Traversable f -> Traversable g -> Traversable (Compose f g)
+composeTraversable outer inner = implementation
+  fmap = fmap (composeFunctor outer inner)
+  foldRight = foldRight (composeFoldable outer inner)
+  traverse app h (Compose xs) = fmap app Compose (traverse outer app (traverse inner app h) xs)
+
+-- A product keeps the two fields independent.
+data Product f g a = Product (f a) (g a)
+
+productFunctor :: Functor f -> Functor g -> Functor (Product f g)
+productFunctor m n = implementation
+  fmap h (Product x y) = Product (fmap m h x) (fmap n h y)

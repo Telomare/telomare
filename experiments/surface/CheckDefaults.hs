@@ -176,7 +176,7 @@ main = do
     (step (scope "using (Monoid xorGroup) (reduce [2,3])"))
   reject "missing law" "does not supply Monoid"
     (step "using (Foldable listOps, Monoid smallest) (reduce [2,3])")
-  reject "no mixed witnesses in a proof" "one abstract interface parameter" (unlines
+  reject "wrong implementation supplies the unit" "cannot prove equation" (unlines
     ["finish :: Monoid a -> Monoid a -> a -> a",
      "finish m n x = using (Magma m, UnitalMagma n) (merge x unit)",
      "law wrong m n x = finish m n x === x",step "finish addition multiplication 3"])

@@ -94,8 +94,9 @@ standard = do
         , ("RawPair",raw ~> raw ~> raw,1,[0,2],binary)
         , ("L",a ~> plus a b,0,[1,1],constructorPat 0 2)
         , ("R",b ~> plus a b,1,[1,1],constructorPat 1 2) ]
-      types = [(n,(n,0)) | n <- ["Nat","Positive","Bool","Raw","Unit","Text","Char"]] ++
-              [("List",("List",1)),("NonEmpty",("NonEmpty",1)),("Sum",("+",2))]
+      types = [(n,(n,[])) | n <- ["Nat","Positive","Bool","Raw","Unit","Text","Char"]] ++
+              [("List",("List",[Ordinary])),("NonEmpty",("NonEmpty",[Ordinary])),
+               ("Sum",("+",[Ordinary,Ordinary]))]
   fs <- forM (arithmetic ++ orders ++ functions) $ \(n,t) -> do
     s <- closed t
     let actual = case n of

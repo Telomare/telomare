@@ -1,0 +1,17 @@
+import Composition
+
+-- These proofs use only the laws of the imported builder's result.
+law unit m n x = fmap (composeFunctor m n) id x === x
+law composition m n p q x =
+  fmap (composeFunctor m n) q (fmap (composeFunctor m n) p x) === fmap (composeFunctor m n) (compose q p) x
+
+-- Apply an increment inside both layers, then traverse and sum.
+nests = composeTraversable listOps maybeOps
+values = composeApplicative listOps maybeOps
+
+step (_, (s,i)) =
+  let x = readNat 0 i
+      xs = Compose [Just x,Nothing,Just 3]
+      ys = liftA2 values (+) xs (pure values 1)
+      zs = traverse nests maybeOps (\v -> Just (succ v)) xs
+  in (s,(catMaybes (runCompose ys), maybe 0 (sumWith nests) zs))

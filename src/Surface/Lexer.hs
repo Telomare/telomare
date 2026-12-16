@@ -72,8 +72,8 @@ lexSource file src = layout <$> raw 1 1 src
 data Ctx = Implicit Bool Int   -- ^ opened by let?, column
          | Bracket
 
--- | A simplified offside rule. Blocks open after @of@, @where@ and @let@ and at the
--- top of the file; a line starting at the block's column begins a new item,
+-- | A simplified offside rule. Blocks open after @of@, @where@, @let@,
+-- @= implementation@ and at the top of the file. A line starting at the block's column begins a new item,
 -- a line starting to its left closes the block. @in@, closing brackets and
 -- commas also close the blocks opened inside them.
 layout :: [Token] -> [Token]
@@ -99,6 +99,14 @@ layout toks = case toks of
           ln = posLine p
           close = Token p TVClose
       in case tok t of
+        -- Only the expression form opens a block here. The declaration
+        -- implementation name :: ... where still opens it at "where".
+        TOp "=" | [Implicit False outer] <- ctx,
+                  intro : nx : more <- rest, tok intro == TVar "implementation",
+                  posCol (tokPos nx) > outer,
+                  posLine (tokPos nx) > posLine (tokPos intro), tok nx /= TEOF ->
+          t : intro : Token (tokPos nx) TVOpen
+            : go (Implicit False (posCol (tokPos nx)) : ctx) (posLine (tokPos nx)) (nx:more)
         TKw "in" ->
           let (closed, ctx') = closeLet ctx
           in replicate closed close ++ t : go ctx' ln rest

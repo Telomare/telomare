@@ -69,7 +69,11 @@ library internal
                       Surface.Typed.Environment
                       Surface.Typed.Check
                       Surface.Typed.Equation
+                      Surface.Typed.Calculus
+                      Surface.Typed.Proof
                       Surface.Typed.Mapping
+                      Surface.Typed.Product
+                      Surface.Typed.Symbolic
                       Surface.Typed.Interface
                       Surface.Typed.Conditions
                       Surface.Typed.Verify

@@ -28,6 +28,16 @@ different identities for an empty collection. The inferred type of
 without supporting `fmap`. The local `reduce` fixes the collection once
 and leaves the monoid open.
 
+To compute both totals in one fold, combine the two choices with
+[`productMonoid`](surface-construction.md).
+
+```haskell
+bothTotals = mapFold (productMonoid addition multiplication) (\x -> (x,x))
+```
+
+`bothTotals [2,3,4]` gives `(9,24)` and `bothTotals []` gives `(0,1)`.
+The prelude proves the product laws once for arbitrary monoids.
+
 | Everyday call | Explicit choice |
 | --- | --- |
 | `map f xs` | `fmap listOps f xs` |
@@ -87,7 +97,7 @@ to select successful results from a list.
 | Task | Useful bindings |
 | --- | --- |
 | Combine functions | `id`, `const`, `apply`, `compose`, `flip`, `on`, `curry`, `uncurry` |
-| Work with products | `fst`, `snd`, `swap`, `first`, `second`, `both` |
+| Work with products | `fst`, `snd`, `swap`, `first`, `second`, `both`, `zipPairWith`, `productMonoid` |
 | Logic and order | `bool`, `not`, `iff`, `xor`, `implies`, `compare`, `comparing`, `min`, `max`, `clamp` |
 | Optional values | `maybe`, `isJust`, `isNothing`, `fromMaybe`, `orElse`, `bindMaybe`, `catMaybes`, `sequenceMaybe` |
 | Results with errors | `either`, `mapLeft`, `mapRight`, `mapBoth`, `bindRight`, `lefts`, `rights`, `sequenceEither` |

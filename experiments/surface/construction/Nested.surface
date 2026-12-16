@@ -1,0 +1,15 @@
+-- Ordinary functions can use the composition without naming a new type.
+nested outer inner f = fmap outer (fmap inner f)
+law identity f g xs = nested f g id xs === xs
+law composition f g p q xs =
+  nested f g q (nested f g p xs) === nested f g (compose q p) xs
+
+-- A concrete wrapper can already carry the verified mapping.
+data Rows a = Rows (List (Maybe a))
+implementation rows :: Functor Rows where
+  fmap f (Rows xs) = Rows (nested listOps maybeOps f xs)
+
+observe (Rows xs) = catMaybes xs
+step (_, (s,i)) =
+  let n = readNat 0 i
+  in (s, observe (fmap rows succ (Rows [Just n, Nothing, Just 3])))

@@ -1,0 +1,16 @@
+-- The open methods of a product implementation.
+-- Each witness is independent, even when the carriers later coincide.
+pairEmpty :: Monoid a -> Monoid b -> (a,b)
+pairEmpty m n = (empty m, empty n)
+
+pairCombine :: Monoid a -> Monoid b -> (a,b) -> (a,b) -> (a,b)
+pairCombine m n (x,y) (u,v) = (combine m x u, combine n y v)
+
+law unit m n p = pairCombine m n (pairEmpty m n) p === p
+
+paired :: Monoid a -> Monoid b -> Monoid (a,b)
+paired m n = implementation
+  empty = pairEmpty m n
+  combine = pairCombine m n
+
+law packaged m n p = combine (paired m n) (empty (paired m n)) p === p

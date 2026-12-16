@@ -105,7 +105,7 @@ data Relation a = Equal a a | Distinct a a
 data Equation = Equation Pos String [String] [Relation Expr] (Relation Expr) deriving Show
 data InterfaceDecl = InterfaceDecl Pos String String [String] [(Pos,String,[Expr])] [Equation]
   deriving Show
-data Implementation = Implementation Pos String String Expr [(String,Clause)]
+data Implementation = Implementation Pos String [(String,Expr)] String Expr [(String,Clause)]
   deriving Show
 
 parseTyped :: String -> String -> Either String TypedModule
@@ -122,12 +122,15 @@ parse mode file src = do
     [] -> Right Nothing
     [xs] -> Right (Just xs)
     _ -> Left (file ++ ": duplicate export list")
-  defs <- groupDefs mode (concatMap declarations items)
+  let ds = concatMap declarations items
+      builders = [n | DConstruction n _ _ _ <- ds]
+  impls <- mapM (construction ds) builders
+  defs <- groupDefs mode [d | d <- ds, declName d `notElem` builders]
   let aliases = [(p,n,e) | TopWire p n e <- items]
   mapM_ (\(p,n,_) -> when (n `elem` map ddName datas || length [() | (_,k,_) <- aliases,k == n] > 1)
           (Left (show p ++ ": duplicate wire declaration " ++ n))) aliases
   pure (TypedModule (Module imports datas defs) params aliases shown
-        [i | TopInterface i <- items] [i | TopImplementation i <- items]
+        [i | TopInterface i <- items] ([i | TopImplementation i <- items] ++ impls)
         [e | TopEquation e <- items])
 
 -- A law is a private Boolean definition with an identity postcondition.
@@ -216,6 +219,25 @@ data Decl
   = DClause String Clause
   | DHeader String Header
   | DSig String Pos [Expr]
+  | DConstruction String Pos [Pat] [(String,Clause)]
+
+declName :: Decl -> String
+declName (DClause n _) = n
+declName (DHeader n _) = n
+declName (DSig n _ _) = n
+declName (DConstruction n _ _ _) = n
+
+-- The enclosing signature supplies the method context and the result
+-- interface. A literal is the whole body of one named definition.
+construction :: [Decl] -> String -> Either String Implementation
+construction ds n = case filter ((== n) . declName) ds of
+  [DSig _ _ ts,DConstruction _ p ps fields]
+    | EApp (EVar _ iface) carrier : rev <- reverse ts,
+      length rev == length ps, not (null ps),
+      let names = [x | PVar _ x <- ps], length names == length ps ->
+        Right (Implementation p n (zip names (reverse rev)) iface carrier fields)
+    | otherwise -> Left (show p ++ ": expected named implementation arguments and an interface result")
+  _ -> Left (n ++ ": implementation construction needs a signature followed by one definition")
 
 topItem :: P Top
 topItem = do
@@ -252,7 +274,7 @@ topItem = do
       i <- conName
       a <- domainApp
       expect (TKw "where")
-      TopImplementation . Implementation p n i a <$> block methodBody
+      TopImplementation . Implementation p n [] i a <$> block methodBody
     TVar "export" | mode -> do
       advance
       expect (TSym '(')
@@ -284,7 +306,7 @@ topItem = do
             more <- accept (TOp "|")
             if more then (c :) <$> cons else pure [c]
       TopData vs . DataDecl p n <$> cons
-    _ -> TopDecl <$> decl
+    _ -> TopDecl <$> declaration mode
 
 conName :: P String
 conName = do
@@ -325,7 +347,10 @@ domainApp = foldl EApp <$> atom <*> many' start atom
         _ -> failP "expected a domain"
 
 decl :: P Decl
-decl = do
+decl = declaration False
+
+declaration :: Bool -> P Decl
+declaration top = do
   p <- here
   t <- peek
   name <- case t of
@@ -354,7 +379,11 @@ decl = do
       case t2 of
         TOp "=" -> do
           advance
-          DClause name . Clause p pats <$> expr
+          next <- peek
+          after <- peek2
+          if top && next == TVar "implementation" && after == TVOpen
+            then advance >> DConstruction name p pats <$> block methodBody
+            else DClause name . Clause p pats <$> expr
         TKw k | k `elem` ["requires", "ensures", "decreasing"] -> do
           let clauses h = do
                 k' <- peek
@@ -371,10 +400,6 @@ groupDefs mode ds = do
   let names = dedup [ n | d <- ds, let n = declName d ]
   mapM build names
   where
-    declName d = case d of
-      DClause n _ -> n
-      DHeader n _ -> n
-      DSig n _ _ -> n
     dedup = go' []
       where go' seen (x : xs) | x `elem` seen = go' seen xs
                               | otherwise = x : go' (x : seen) xs

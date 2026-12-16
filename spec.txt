@@ -491,9 +491,12 @@ and checked laws are in lib/Prelude.surface.
      They cannot occur in stored data. There is no instance search.
      Specialization removes selection and packaging (10.2).
 
-     A generic equational law may use the equations of its one abstract
-     implementation under substitution and in a term context. All method
-     occurrences must select that same parameter. The checker may unfold
+     Use an interface equation under substitution and in a term context.
+     Each application of a law must select a single implementation for
+     all the methods in its statement. An unconditional client equality
+     may use several implementations (9.16). Guarded scalar proofs use
+     one abstract implementation. Products can give rise to several
+     independent unconditional proofs (9.15). The checker may unfold
      simple local definitions. Use a guarded equation only after proving
      every premise with the same substitution. An inequality may discharge
      a premise or conclusion. It never permits substitution of one side
@@ -544,10 +547,25 @@ and checked laws are in lib/Prelude.surface.
 
          Functor f -> (a -> b) -> f a -> f b
 
-     An implementation supplies a named data constructor with exactly
-     one trailing argument open. In Functor (Either e), e is universal
-     and the mapping preserves it. Unify f a with a named application
-     by splitting off its final argument. There is no type-level search.
+     Data parameters may also range over unary constructors. For example,
+
+         data Compose f g a = Compose (f (g a))
+
+     Here f and g take ordinary types to ordinary types. Infer this
+     kind by application or by use in a constructor parameter position.
+     Propagate these requirements through mutually visible declarations.
+     Default unconstrained parameters to ordinary types and reject
+     inconsistent uses. Export the parameter kinds with the type even
+     when its constructors and structural description are private.
+     Constructor arguments are static. Each stored field must still
+     be data. The nested field f (g a) takes one structural operation.
+
+     A named type can supply a unary constructor by leaving exactly
+     its last ordinary argument open. In Functor (Either e), e is
+     universal and the mapping preserves it. In Functor (Compose f g)
+     the mapping preserves both constructor arguments. Unify f a with
+     a named application by splitting off its final argument only when
+     that position takes an ordinary type. There is no type-level search.
      Check every method at its full polymorphic signature, including
      inherited methods and unused implementations. Selection, inheritance
      and specialization follow 9.10 and 9.11.
@@ -601,6 +619,95 @@ and checked laws are in lib/Prelude.surface.
      produces a fresh carrier value. Check every partition of inputs
      and every interpretation of the predicates satisfying the laws
      on that partition. Reject a proof that exceeds the search budget.
+
+
+9.15 Implementation construction. A named top-level function can construct
+     an implementation under explicit assumptions. For example,
+
+         productMonoid :: Monoid a -> Monoid b -> Monoid (a,b)
+         productMonoid m n = implementation
+           empty = (empty m, empty n)
+           combine (x,y) (u,v) = (combine m x u, combine n y v)
+
+     Require a signature followed by one definition with distinct named
+     parameters. The arguments and result are all implementations over
+     ordinary carriers, or all over unary constructors (9.12).
+     The implementation block is the whole body.
+     Its expected result determines the methods and laws, including those
+     of all parents. Check exactly one definition per method at its full
+     type, including totality, even if the function has no callers.
+
+     Prove each law at fresh arbitrary inputs by substituting the actual
+     method definitions. The result under construction supplies no laws.
+     A successful proof makes the result available as an ordinary static
+     implementation (9.10). Repeated applications of the same builder to
+     the same ordered parameters can use the public laws of the result
+     without access to the builder's private definitions.
+
+     For constructor implementations, apply 9.13 with one independent
+     witness per input. For example,
+
+         composeFunctor :: Functor f -> Functor g -> Functor (Compose f g)
+         composeFunctor outer inner = implementation
+           fmap h (Compose xs) = Compose (fmap outer (fmap inner h) xs)
+
+     The method quantifies its element types independently of f and g.
+     The two mapping laws must hold for every permitted pair of inputs.
+     Preserve witness identity through restriction to a parent. An
+     induction hypothesis for a recursive method also requires the same
+     implementation arguments in the same order on each recursive call.
+
+     To prove an unconditional carrier equality, compare pairs component
+     by component. A visible, nonrecursive single-constructor description
+     permits the same comparison on its payload. Give distinct fields
+     independent arbitrary values even when their types coincide. Each
+     scalar proof can use the laws of one input implementation. Treat a
+     supplied operation on a whole product as opaque. Preserve
+     its identity through parent projections. Equal carrier types never
+     justify combining the laws of separate parameters.
+
+     This rule also applies to generic client equations. It does not
+     distribute inequality or guarded premises across fields. Reject
+     unsupported open obligations and exhausted proof searches. The
+     rules for closed implementations and for mapping laws still apply
+     independently. No new runtime representation is required.
+
+9.16 Unconditional client equalities. Fix the types and identities of
+     the parameters before proof search. A selected operation identifies
+     both its declaring selector and its implementation. Restricting to
+     a parent preserves that identity. A checked builder applied to
+     implementation arguments is identified by the builder and its
+     ordered arguments. Two parameters of the same type remain distinct.
+
+         law twoSteps m n x = combine m (empty m) (combine n x (empty n)) === x
+         law callback m = combine m (empty m) === id
+
+     In twoSteps, instantiate left identity for m at the entire term
+     combine n x (empty n). Then use right identity for n. Replacing
+     empty m with empty n in the first step would require another proof.
+     In callback, compare both functions at a fresh arbitrary argument
+     and use left identity. This also gives function equalities from
+     the pointwise mapping laws in 9.13.
+
+     The applicative calculus checks typed variables, constants and
+     applications. It may unfold simple local definitions and reduce
+     saturated applications of the prelude id and compose. Replay every
+     certificate against the same fixed assumptions using four rules.
+
+       a. Identical terms after reduction are equal.
+       b. Applications are equal if their functions and arguments are
+          respectively equal at the same types.
+       c. Total functions are equal if their applications to the same
+          fresh rigid argument are equal. The checker chooses the argument.
+       d. From either end of an equality, use an unconditional law of
+          one implementation. Instantiate its type and term variables
+          consistently. Prove the chosen end equal to the first side of
+          that instance and its second side equal to the remaining end.
+
+     Only law variables admit substitution. Require a proof within the
+     checker's bounds or a successful independent check under 9.10-9.15.
+     Discard proofs before specialization. These rules grant no runtime
+     comparison and imply no equality of costs.
 
 
 10. HIGHER-ORDER FUNCTIONS (SURFACE)

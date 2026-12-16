@@ -1,0 +1,5 @@
+-- Keep the same grouping of pattern matches as the two product layers.
+merge (x,y) (u,v) = (x+u,y*v)
+joinValues (a,c) (b,z) = (merge a b,c+z)
+sample x = ((x,x),1)
+step (_, (s,i)) = (s, foldMap joinValues ((0,1),0) sample (map spine (rawList i)))

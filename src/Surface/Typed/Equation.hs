@@ -1,9 +1,9 @@
 -- | Interface declarations, inheritance and equational proofs. Keep
 -- homogeneous rewriting separate from reasoning about observations.
 module Surface.Typed.Equation
-  ( Algebra(..), Rule(..), Term(..), declareAll, checkEquation, methodType, arity, selector, renderRule
+  ( Algebra(..), Rule(..), Term(..), declareAll, checkEquation, methodType, methodTypeAt, arity, selector, renderRule
   , lineage, methods, rules, entails, Mapping(..), MapLaw(..), mapLaws, renderMapLaw
-  , booleanTerm, predicates, arguments, relationsOf, spine
+  , booleanTerm, predicates, arguments, result, relationsOf, spine, provable, small
   ) where
 
 import Control.Monad (foldM, forM, replicateM, unless, when)
@@ -66,8 +66,12 @@ selector alg n = "@" ++ provider alg ++ "." ++ n
 -- Slot zero belongs to the interface. Each method independently
 -- quantifies its remaining slots, even inside a concrete bundle.
 methodType :: Type -> Type -> Type
-methodType t = slots (\i -> if i == 0 then t else Slot (fixed+i-1))
-  where fixed = length (indices t)
+methodType t = methodTypeAt (length (indices t)) t
+
+-- An open builder may take more parameters than occur in its result.
+-- Reserve all of their slots before quantifying each method.
+methodTypeAt :: Int -> Type -> Type -> Type
+methodTypeAt fixed t = slots (\i -> if i == 0 then t else Slot (fixed+i-1))
 
 arity :: Type -> Int
 arity (T "->" [_,r]) = 1 + arity r
@@ -130,14 +134,11 @@ declareAll owner outer imported ds = do
       -- Resolve kinds before method signatures so e.g. Traversable can
       -- mention Applicative even though neither inherits from the other.
       register env (InterfaceDecl _ n a ps sigs _) =
-        let applied (EApp (EVar _ v) _) | v == a = True
-            applied (EApp x y) = applied x || applied y
-            applied (EPair x y) = applied x || applied y
-            applied _ = False
+        let applied t = a `elem` D.constructorUses env t
             higher k = maybe False (isFamily . fst) (M.lookup k env)
             family = any higher ps || any (\(_,_,ts) -> any applied ts) sigs
             prefix = if family then "@family." else "@interface."
-        in M.insert n (prefix ++ owner ++ "." ++ n,1) env
+        in M.insert n (prefix ++ owner ++ "." ++ n,[if family then D.Unary else D.Ordinary]) env
   ordered <- mapM order (G.stronglyConnComp graph)
   let domains = foldl register outer ordered
       add env d@(InterfaceDecl _ n _ _ _ _) = do

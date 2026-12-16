@@ -15,6 +15,13 @@ The [constrained mapping study](surface-constrained.md) compares the
 evidence needed to map lists, ordered sets and unordered collections.
 The [interface proof guide](surface-obligations.md) explains how the compiler
 checks functor and order laws and uses them in generic client proofs.
+The [implementation construction guide](surface-construction.md) builds
+a lawful product from two abstract monoids and measures what survives
+specialization.
+The [composition study](surface-composition.md) tests a higher-kinded
+wrapper and reuses the carrier equation solver for laws about functions.
+The [equational calculus](surface-equations.md) replays proofs of
+those function equalities from the original pointwise laws.
 
 ## Try it
 

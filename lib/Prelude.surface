@@ -11,6 +11,7 @@ swap (x,y) = (y,x)
 first f (x,y) = (f x,y)
 second f (x,y) = (x,f y)
 both f g (x,y) = (f x,g y)
+zipPairWith f g (a,b) (x,y) = (f a x,g b y)
 
 law identity n = id n == n
 law constant x y = const x y == x
@@ -37,6 +38,11 @@ interface Commutative a extends Semigroup a where
 
 -- Both parents share the same combine and associativity law.
 interface CommutativeMonoid a extends Monoid a, Commutative a
+
+productMonoid :: Monoid a -> Monoid b -> Monoid (a,b)
+productMonoid m n = implementation
+  empty = (empty m,empty n)
+  combine = zipPairWith (combine m) (combine n)
 
 interface Functor f where
   fmap :: (a -> b) -> f a -> f b
@@ -383,7 +389,7 @@ replace f x = fmap f (const x)
 void f = replace f ()
 toList t = foldRight t Cons []
 foldMapWith :: Foldable t -> Monoid b -> (a -> b) -> t a -> b
-foldMapWith t m f = foldRight t (\x acc -> combine m (f x) acc) (empty m)
+foldMapWith t m f = foldRight t (compose (combine m) f) (empty m)
 foldWith t m = foldMapWith t m id
 sequenceA t app = traverse t app id
 for t app xs f = traverse t app f xs

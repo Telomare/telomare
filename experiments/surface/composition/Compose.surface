@@ -1,0 +1,5 @@
+data Compose f g a = Compose (f (g a))
+
+composeFunctor :: Functor f -> Functor g -> Functor (Compose f g)
+composeFunctor outer inner = implementation
+  fmap h (Compose xs) = Compose (fmap outer (fmap inner h) xs)

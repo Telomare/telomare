@@ -1,0 +1,12 @@
+-- Every inherited mapping law holds. The application operation still
+-- discards a successful result, even when both inputs are pure.
+implementation discard :: Applicative Maybe where
+  fmap = fmap maybeOps
+  pure = Just
+  liftA2 _ _ _ = Nothing
+
+step (_, (s,i)) =
+  let x = readNat 0 i
+      left = liftA2 discard (+) (pure discard x) (pure discard 1)
+      right = pure discard (x + 1)
+  in (s,(maybe 0 id left,maybe 0 id right))

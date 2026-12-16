@@ -38,6 +38,7 @@ typedTests dir = do
     "quotRem : Nat -> Nat -> Maybe (Nat, Nat)",
     "map : (a -> b) -> List a -> List b","sortOn : (a -> Nat) -> List a -> List a",
     "interface Monoid a extends Semigroup a, UnitalMagma a",
+    "productMonoid : Monoid a -> Monoid b -> Monoid (a, b)",
     "interface Traversable t extends Functor t, Foldable t",
     "sequenceA : Traversable f -> Applicative g -> f (g a) -> g (f a)",
     "foldMapWith : Foldable f -> Monoid a -> (b -> a) -> f b -> a",
@@ -91,6 +92,73 @@ typedTests dir = do
   api (scratch "Nested") ["nested : Functor f -> Functor g -> (a -> b) -> f (g a) -> f (g b)"]
   reject "KindMismatch" (functional ["bad :: Functor f -> f -> f Nat","bad d x = fmap d id x"])
     "both a constructor and a type"
+  api "lib/Composition.surface" ["Compose : f (g a) -> Compose f g a",
+    "composeFunctor : Functor f -> Functor g -> Functor (Compose f g)",
+    "composeTraversable : Traversable f -> Traversable g -> Traversable (Compose f g)",
+    "productFunctor : Functor f -> Functor g -> Functor (Product f g)"]
+  program (example "Composed") "0\n2\n" "([1, 4], 5)\n([3, 4], 7)\n"
+  let composition body = "import Composition":body
+  accept "Layers" (composition
+    ["implementation ready :: Functor (Compose List Maybe) where",
+     "  fmap = fmap (composeFunctor listOps maybeOps)",
+     "law unit xs = fmap ready id xs === xs",
+     "law nested m n o xs = fmap (composeFunctor m (composeFunctor n o)) id xs === xs",
+     "law same m n h x = fmap (composeFunctor (m :: Traversable f) n) h x === fmap (composeFunctor m n) h x",
+     "law inherited m n p q xs = fmap (composeTraversable m n) q (fmap (composeTraversable m n) p xs)",
+     "  === fmap (composeTraversable m n) (compose q p) xs",
+     "ops = composeFunctor (composeFunctor listOps maybeOps) (eitherOps :: TraversableMonad (Either Nat))",
+     "rows :: Compose (Compose List Maybe) (Either Nat) Nat",
+     "rows = Compose (Compose [Just (Right 1), Nothing])",
+     "answer = fmap ops succ rows"])
+  api (scratch "Layers") ["answer : Compose (Compose List Maybe) (Either Nat) Nat"]
+  accept "DerivedLayer" (composition
+    ["built :: Functor f -> Functor g -> Functor (Compose f g)","built x y = implementation",
+     "  fmap h = deriveMap (structure Compose) (fmap x (fmap y h))"])
+  accept "ForwardKinds" ["data Wrapped f a = Wrapped (Later f a)","data Later f a = Later (f a)",
+    "wrap :: f a -> Wrapped f a","wrap xs = Wrapped (Later xs)",
+    "out :: Wrapped (Either Nat) Bool","out = wrap (Right True)"]
+  accept "HiddenLayer" ["export (Hidden, wrap, project, hiddenFunctor)",
+    "data Hidden f a = Hidden (f a)","wrap = Hidden","project (Hidden x) = x",
+    "hiddenFunctor :: Functor f -> Functor (Hidden f)","hiddenFunctor m = implementation",
+    "  fmap h (Hidden x) = Hidden (fmap m h x)"]
+  accept "UseLayer" ["import HiddenLayer","xs :: Hidden List Nat","xs = wrap [1,2]",
+    "law unit m x = fmap (hiddenFunctor m) id x === x",
+    "step (_, (s,_)) = (s,project (fmap (hiddenFunctor listOps) succ xs))"]
+  program (scratch "UseLayer") "0\n" "[2, 3]\n"
+  reject "LeakLayer" ["import HiddenLayer","builder :: Functor f -> Functor (Hidden f)",
+    "builder m = implementation","  fmap h x = wrap (fmap m h (project x))"] "law builder.identity"
+  reject "MixedSlots" ["data Bad f a = Bad f (f a)"] "both a constructor and a type"
+  reject "BinarySlot" ["data Bad f a b = Bad (f a b)"] "exactly one argument"
+  reject "NotAConstructor" (composition ["bad :: Compose Nat List Bool","bad = Compose [True]"])
+    "unary data constructor"
+  reject "WrongFinalSlot" ["data H f = H (f Nat)","bad :: Functor H -> Nat","bad _ = 0"]
+    "unary data constructor"
+  reject "SplitConstructorSlot" ["data F a f = F (f a)","g m = fmap m id (F [1])"]
+    "trailing ordinary type"
+  reject "StaticField" (composition ["data Bad a = Bad (Compose (Either (Functor List)) Maybe a)"])
+    "cannot store"
+  reject "LostLayer" (composition ["make :: Functor f -> Functor g -> Functor (Compose f g)",
+    "make m n = implementation","  fmap h (Compose x) = Compose (fmap n (fmap m h) x)"])
+    "cannot unify"
+  reject "SwapLayer" (composition ["make :: Functor f -> Functor (Product f f)",
+    "make m = implementation","  fmap h (Product x y) = Product (fmap m h y) (fmap m h x)"])
+    "law make.identity"
+  reject "CrossLayer" (composition
+    ["law mix m n h xs = fmap (composeFunctor m n) h xs === fmap (composeFunctor n m) h xs"])
+    "cannot prove mapping equation"
+  reject "WeakenedMap" ["interface Weak f where","  act :: (a -> b) -> f a -> f b",
+    "  law noop x = act id x === x","build :: Weak f -> Functor f","build m = implementation",
+    "  fmap = act m"] "law build.composition"
+  reject "SpecializedLayer" ["keep :: Functor f -> Functor g -> Functor f",
+    "keep m n = implementation","  fmap h xs = fmap m (\\x -> h 0) xs"] "abstract"
+  let layerTree args = ["data Tree f a = Tip (f a) | Fork (Tree f a) (Tree f a)",
+        "walk :: Functor f -> Functor f -> (a -> b) -> Tree f a -> Tree f b",
+        "walk m n h (Tip x) = Tip (fmap m h x)",
+        "walk m n h (Fork x y) = Fork (walk " ++ args ++ " h x) (walk m n h y)",
+        "tree :: Functor f -> Functor f -> Functor (Tree f)","tree m n = implementation",
+        "  fmap = walk m n"]
+  accept "LayerTree" (layerTree "m n")
+  reject "ChangedLayer" (layerTree "n m") "recursive mapping changed its implementation arguments"
   reject "MixedKinds" (functional ["import Monoid","interface Bad f extends Functor f, Monoid f"])
     "different parameter kind"
   reject "AppliedCarrier" (functional ["implementation bad :: Functor (Maybe Nat) where",
@@ -146,6 +214,10 @@ typedTests dir = do
       fusion = "law fuse t p q v = act t q (act t p v) === act t (compose q p) v"
   accept "Actions" (actions ++ [through,"implementation option :: Action Maybe where",
     "  act = fmapMaybe",fusion])
+  let pointwise = "law pointwise m p q = compose (act m q) (act m p) === act m (compose q p)"
+  accept "InheritedAction" (actions ++ [through,"interface Child t extends Action t",
+    "law unchanged m = act (m :: Child t) id === id",pointwise])
+  reject "NoPointwiseComposition" (actions ++ [pointwise]) "cannot prove mapping equation"
   reject "MissingComposition" (actions ++ [fusion]) "cannot prove mapping equation"
   reject "MissingIdentity" (functional (take 2 actions ++ [through,
     "implementation lose :: Action List where","  act _ _ = []",
@@ -272,8 +344,95 @@ typedTests dir = do
   program (scratch "Names") "0\n" "5\n"
   reject "WrongParentCarrier" (monoid ["implementation both :: Monoid Bool where",
     "  empty = True","  combine x y = x && y","bad = combine both 0 1"]) "cannot unify"
-  reject "Mixed" (monoid ["law crossed m n x = combine m x (empty n) === x"])
-    "one abstract interface parameter"
+  accept "Equations"
+    ["law twoUnits m n = combine m (empty m) (empty n) === empty n",
+     "law twoSteps m n x = combine m (empty m) (combine n x (empty n)) === x",
+     "law callback m = combine m (empty m) === id",
+     "unitLeft m = combine m (empty m)",
+     "law composing m n = compose (unitLeft m) (unitLeft n) === id",
+     "law assoc m x p q = compose (compose (combine m x) p) q === compose (combine m x) (compose p q)",
+     "law built m n = unitLeft (productMonoid m n) === id",
+     "law mapped m n = fmap m (unitLeft n) === id",
+     "law nested m n = fmap m (fmap n id) === id",
+     "law fuse m n p q = compose (fmap m (fmap n q)) (fmap m (fmap n p)) === fmap m (fmap n (compose q p))",
+     "step (_, (s,_)) = (s,unitLeft addition 3)"]
+  program (scratch "Equations") "0\n" "3\n"
+  accept "ReversedUnit" ["interface Rev a where","  plus :: a -> a -> a","  zero :: a",
+    "  law rev x = x === plus zero x","law revUnit m = plus m (zero m) === id"]
+  reject "Mixed" (monoid ["law crossed m n x = combine m x (empty n) === x"]) "cannot prove equation"
+  reject "WrongOwner" ["law wrong m n x y = combine m x y === combine n x y"] "cannot prove equation"
+  reject "WrongClosedUnit" ["law wrong = combine addition (empty multiplication) === id"]
+    "cannot prove equation"
+  reject "ReorderedBuilder"
+    ["law wrong m n = combine (productMonoid m n) (empty (productMonoid n m)) === id"]
+    "cannot prove equation"
+  reject "CrossMaps" ["law mix m n p q = compose (fmap m q) (fmap n p) === fmap m (compose q p)"]
+    "cannot prove mapping equation"
+  reject "UnearnedLaw"
+    ["law wrong m n x y = combine (m :: CommutativeMonoid a) (combine n x y) (empty m) === combine n y x"]
+    "cannot prove equation"
+  let paired a b out = ["paired :: " ++ a ++ " a -> " ++ b ++ " b -> " ++ out ++ " (a,b)",
+        "paired m n = implementation","  empty = (empty m,empty n)",
+        "  combine (x,y) (u,v) = (combine m x u,combine n v y)"]
+      regular = paired "Monoid" "Monoid" "Monoid"
+      comm = "CommutativeMonoid"
+  accept "Builders" (["export (paired)"] ++ regular ++
+    ["unit m n = (empty m,empty n)",
+     "op m n (x,y) (u,v) = (combine m x u,combine n v y)",
+     "law unitLeft m n p = op m n (unit m n) p === p"])
+  api (scratch "Builders") ["paired : Monoid a -> Monoid b -> Monoid (a, b)"]
+  accept "UseBuilder" ["import Builders",
+    "law left m n x = combine (paired m n) (empty (paired m n)) x === x",
+    "law right m n x = combine (productMonoid m n) x (empty (productMonoid m n)) === x",
+    "summary = productMonoid (paired addition multiplication) addition",
+    "sample x = ((x,x),1)",
+    "step (_, (s,_)) = (s,mapFold summary sample [2,3,4])"]
+  program (scratch "UseBuilder") "0\n" "((9, 24), 3)\n"
+  accept "Commutes" (paired comm comm comm)
+  accept "WholeCarrier"
+    ["law whole m x = combine (m :: Monoid (Nat,Nat)) (empty m) x === x",
+     "make :: Monoid (a,b) -> Monoid c -> Monoid ((a,b),c)",
+     "make m n = implementation","  empty = (empty m,empty n)",
+     "  combine (x,y) (u,v) = (combine m x u,combine n y v)",
+     "double m = (empty m,empty m)","law two m = double m === (empty m,empty m)"]
+  reject "OnlyOneCommutes" (paired comm "Monoid" comm) "paired.commute"
+  reject "MissingAssociativity" (paired "UnitalMagma" "Monoid" "Monoid") "paired.associative"
+  reject "UnprovedUnit" ["make :: Monoid a -> Monoid a -> Monoid (a,a)",
+    "make m n = implementation","  empty = (empty m,empty m)",
+    "  combine (x,y) (u,v) = (combine m x u,combine n y v)"] "make.left"
+  reject "CrossedFields" ["make :: Monoid a -> Monoid (a,a)",
+    "make m = implementation","  empty = (empty m,empty m)",
+    "  combine (x,y) (u,v) = (combine m x u,combine m x v)"] "make.right"
+  reject "ChangedChoice" ["import Builders",
+    "law bad m n x = combine (paired m n) (empty (paired n m)) x === x"] "in law bad"
+  reject "UnsignedBuilder" (drop 1 regular) "needs a signature"
+  reject "IncompleteBuilder" (take 3 regular) "missing method combine"
+  reject "SpecializedBuilder" ["make :: Monoid a -> Monoid a",
+    "make m = implementation","  empty = 0","  combine = combine m"] "abstract"
+  reject "PartialBuilder" ["interface Getter a where","  get :: a -> a",
+    "partial x requires x > 0","partial x = x","make :: Monoid Nat -> Getter Nat",
+    "make m = implementation","  get = partial"] "precondition"
+  reject "GuardedBuilder" ["interface Cancel a where","  mul :: a -> a -> a",
+    "  law cancel x y z requires mul x z === mul y z = x === y",
+    "make :: Cancel a -> Cancel a","make m = implementation","  mul = mul m"]
+    "unconditional carrier equalities"
+  accept "Payload" ["data Two a b = Two a b",
+    "make :: Monoid a -> Monoid b -> Monoid (Two a b)",
+    "make m n = implementation","  empty = Two (empty m) (empty n)",
+    "  combine (Two x y) (Two u v) = let join = combine m in Two (join x u) (combine n y v)",
+    "implementation closed :: Monoid (Two Nat Nat) where","  empty = Two 0 1",
+    "  combine (Two x y) (Two u v) = Two (x+u) (y*v)"]
+  accept "HiddenPayload" ["export (Opaque, wrap, merge)","data Opaque a = Opaque a",
+    "wrap = Opaque","merge m (Opaque x) (Opaque y) = Opaque (combine m x y)"]
+  reject "OpenPayload" ["import HiddenPayload","make :: Monoid a -> Monoid (Opaque a)",
+    "make m = implementation","  empty = wrap (empty m)","  combine = merge m"] "cannot prove law make."
+  accept "VisiblePayload" ["export (Two, structure Two)","data Two a b = Two a b"]
+  accept "UsePayload" ["import VisiblePayload","make :: Monoid a -> Monoid b -> Monoid (Two a b)",
+    "make m n = implementation","  empty = roll (structure Two) (empty m,empty n)",
+    "  combine x y = roll (structure Two)",
+    "    (zipPairWith (combine m) (combine n) (layer (structure Two) x) (layer (structure Two) y))"]
+  reject "WrongPayload" ["data Two = Two Nat Nat","implementation lossy :: Monoid Two where",
+    "  empty = Two 0 0","  combine (Two x y) (Two u v) = Two (x+u) y"] "law lossy.left"
   reject "ShadowMethod" (monoid ["combine m x y = x","law bad m x = combine m (empty m) x === x"])
     "cannot prove equation"
   reject "NoMethod" candidate "missing method combine"
@@ -295,6 +454,8 @@ typedTests dir = do
   let band = ["interface Band a where","  join :: a -> a -> a","  law idem x = x === join x x"]
   accept "Idempotent" (band ++ ["law collapse m x = join m (join m x x) x === x"])
   reject "RepeatedVariable" (band ++ ["law bad m x y = join m x y === x"]) "cannot prove equation"
+  reject "CapturedProbe" (take 2 band ++ ["  law idem x = join x x === x",
+    "law wrong m x = join m x === id"]) "cannot prove equation"
   let involution = ["interface Involution a where","  turn :: a -> a",
                     "  law twice x = turn (turn x) === x"]
   accept "Involution" (involution ++ ["implementation pairs :: Involution (Nat,Nat) where",

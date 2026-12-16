@@ -1,6 +1,10 @@
 import Commutative
 import Chunks
 
+-- m supplies the left identity and n supplies the right identity.
+law twoSteps m n x = combine m (empty m) (combine n x (empty n)) === x
+law callback m = combine m (empty m) === id
+
 implementation addition :: CommutativeMonoid Nat where
   empty = 0
   combine = (+)

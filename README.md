@@ -18,7 +18,8 @@ the [runnable programs](examples/surface) and [design studies](surface-design.md
 Every program gets the [prelude](prelude.md) implicitly. Its [source](lib/Prelude.surface)
 includes checked laws alongside the functions they describe. Without any
 imports, `foldWith listOps addition [2,3,4]` gives 9 and substituting
-`multiplication` gives 24.
+`multiplication` gives 24. Combine both with
+[`productMonoid`](surface-construction.md) to compute `(9,24)` in one fold.
 Use [law-constrained interfaces](surface-language.md#law-constrained-abstraction)
 to prove generic algorithms. The optional [algebra library](algebra.md)
 includes groups, rings, fields and lattices. Try the same
@@ -27,9 +28,14 @@ or compute [Fibonacci numbers](examples/surface/Fibonacci.surface) by matrix pow
 The [functional interfaces](functional.md) include `Functor`, `Foldable`,
 `Traversable` and `Monad`. Try [one traversal](examples/surface/Traverse.surface)
 with `Maybe` for validation and `List` for enumeration.
+The [composition library](lib/Composition.surface) builds checked
+implementations for nested collections. See the
+[composed traversal](examples/surface/Composed.surface).
 The [lawful selection and mapping example](examples/surface/Lawful.surface)
 uses two orders on naturals and composes two functors. Its
 [generic proofs](surface-obligations.md) depend only on the interface laws.
+The [equational calculus](surface-equations.md) lets those proofs combine
+several implementations and compare partially applied functions.
 
 The [Bend proofs](proofs/bend/README.md) cover core iteration, branching,
 loop fusion, structural lowering and modeled Reference time and allocation.

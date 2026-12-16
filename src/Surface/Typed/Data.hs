@@ -2,7 +2,7 @@
 -- code, patterns, library interpretation and recursive layers share it.
 module Surface.Typed.Data where
 
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when, zipWithM)
 import Data.Char (isLower, ord)
 import Numeric.Natural (Natural)
 import Data.List (nub)
@@ -10,17 +10,57 @@ import qualified Data.Map.Strict as M
 import Surface.Syntax
 import Surface.Typed.Types
 
-type Domains = M.Map String (String,Int)
+data Kind = Ordinary | Unary deriving (Eq,Show)
+type Domains = M.Map String (String,[Kind])
+
+-- A parameter used as a head or passed to another constructor slot
+-- must itself be unary.
+constructorUses :: Domains -> Expr -> [String]
+constructorUses env = uses Ordinary []
+  where
+    uses want args (EApp f x) = uses want (x:args) f
+    uses _ _ (EPair a b) = concatMap (uses Ordinary []) [a,b]
+    uses want args (EVar _ n) =
+      let kinds = maybe [] snd (M.lookup n env)
+      in [n | want == Unary || not (null args)] ++
+         concat (zipWith (\k -> uses k []) (kinds ++ repeat Ordinary) args)
+    uses _ _ _ = []
+
+-- Propagate constructor uses through named applications, including
+-- forward references. Each slot can change from Ordinary to Unary once.
+-- Once stable, parse all fields at these kinds and reject mixed uses.
+dataDomains :: Domains -> String -> [([String],DataDecl)] -> Domains
+dataDomains outer owner ds = settle M.empty
+  where
+    settle current =
+      let env = M.union current outer
+          entry (vs,DataDecl _ n cs) =
+            let used = concat [constructorUses env e | (_,es) <- cs,e <- es]
+                kind v = if v `elem` used then Unary else Ordinary
+            in (n,(owner ++ "." ++ n,map kind vs))
+          next = M.fromList (map entry ds)
+      in if current == next then next else settle next
 
 data Description = Description
   { location :: Pos
   , identity :: String
-  , parameters :: [String]
+  , parameters :: [Kind]
   , alternatives :: [(String,[Type])]
   } deriving Show
 
 nameOf :: Description -> Type
-nameOf d = T (identity d) (map Slot [0..length (parameters d)-1])
+nameOf d = T (identity d) (zipWith index (parameters d) (map Slot [0..]))
+
+-- A named application's constructor positions are static indices. Keep
+-- the tag even at an unknown slot so value checking and splitting a
+-- trailing type argument never mistake the slot for stored data.
+index :: Kind -> Type -> Type
+index Ordinary t = t
+index Unary t = T "@index" [t]
+
+argumentAt :: Domains -> [(String,Type)] -> Kind -> Expr -> Infer Type
+argumentAt env vars Ordinary = parseType env vars
+argumentAt env vars Unary = fmap (index Unary) . parseConstructor env vars
 
 recursive :: Description -> Bool
 recursive d = any (elem (nameOf d) . snd) (alternatives d)
@@ -45,10 +85,10 @@ parseType env vars = go []
       _ -> case M.lookup n env of
         Just (key,_) | isFamily key, [x] <- args ->
           T key . (:[]) <$> parseConstructor env vars x
-        Just (key,k) | length args == k -> do
-          ts <- mapM (go []) args
+        Just (key,ks) | length args == length ks -> do
+          ts <- zipWithM (argumentAt env vars) ks args
           pure (if key == "Text" then text else T key ts)
-        Just (_,k) -> reject ("expected " ++ show k ++ " type arguments to " ++ n)
+        Just (_,ks) -> reject ("expected " ++ show (length ks) ++ " type arguments to " ++ n)
         Nothing -> reject ("unknown domain " ++ n)
     go _ _ = reject "expected a domain"
 
@@ -58,9 +98,10 @@ parseConstructor env vars = go []
     go args (EApp f x) = go (x:args) f
     go args (EVar p n)
       | null args, Just t <- lookup n vars = pure t
-      | Just (key,k) <- M.lookup n env, take 1 key /= "@", k == length args + 1 = do
-          ts <- mapM (parseType env vars) args
-          mapM_ value ts
+      | Just (key,ks) <- M.lookup n env, take 1 key /= "@",
+        (fixed,[Ordinary]) <- splitAt (length args) ks = do
+          ts <- zipWithM (argumentAt env vars) fixed args
+          value (T key ts)
           pure (unary key ts)
       | otherwise = reject (show p ++ ": expected a unary data constructor, got " ++ n)
     go _ _ = reject "expected a unary data constructor"
@@ -70,7 +111,7 @@ parseConstructor env vars = go []
 -- positions with other constructor positions.
 slotKinds :: Type -> [(Int,Bool)]
 slotKinds (T "@app" [Slot i,x]) = (i,True) : slotKinds x
-slotKinds (T n [Slot i]) | isFamily n = [(i,True)]
+slotKinds (T n [Slot i]) | isFamily n || n == "@index" = [(i,True)]
 slotKinds (T _ ts) = concatMap slotKinds ts
 slotKinds (Slot i) = [(i,False)]
 slotKinds _ = []
@@ -96,12 +137,15 @@ describe :: Domains -> String -> [String] -> DataDecl -> Infer Description
 describe env owner params (DataDecl p n cs) = at p ("in data " ++ n) $ do
   unless (length params == length (nub params)) (reject "duplicate type parameter")
   let vars = zip params (map Slot [0..])
+      kinds = snd (env M.! n)
   branches <- forM cs $ \(c,fs) -> do
     ts <- mapM (parseType env vars) fs
-    when (any (any snd . slotKinds) ts) (reject "data parameters must be ordinary types")
+    forM_ (concatMap slotKinds ts) $ \(i,higher) ->
+      when (higher /= (kinds !! i == Unary))
+        (reject (params !! i ++ " used as both a constructor and a type"))
     mapM_ value ts
     pure (c,ts)
-  let d = Description p (owner ++ "." ++ n) params branches
+  let d = Description p (owner ++ "." ++ n) kinds branches
       nested (T f ts) = f == identity d || any nested ts
       nested _ = False
   forM_ (concatMap snd branches) $ \field ->
@@ -131,6 +175,30 @@ layer d sub child = foldr1 plus (map (productOf . snd) (alternatives d))
             | otherwise = sub t
     productOf [] = unit
     productOf ts = foldr1 pair (map field ts)
+
+-- A visible, nonrecursive, single-constructor type has exactly the
+-- representation of its payload. A sum or an opaque type grants no such view.
+productLayer :: M.Map String Description -> Type -> Maybe (Description,Type)
+productLayer ds (T k ts)
+  | Just d <- M.lookup k ds, [_] <- alternatives d, not (recursive d),
+    length ts == length (parameters d) = Just (d,layer d (slots (unindex . (ts !!))) unit)
+  where
+    unindex (T "@index" [x]) = x
+    unindex x = x
+productLayer _ _ = Nothing
+
+-- Use this only for erased proof inputs. Stop at a repeated declaration
+-- (including indirect cycles) and leave opaque fields arbitrary.
+productInput :: M.Map String Description -> Type -> Type
+productInput ds = go [] (512 :: Int)
+  where
+    go _ 0 t = t
+    go seen fuel (T "," [a,b]) =
+      let field = go seen (fuel `div` 2) in pair (field a) (field b)
+    go seen fuel t
+      | Just (d,u) <- productLayer ds t, identity d `notElem` seen =
+          go (identity d:seen) (fuel-1) u
+      | otherwise = t
 
 shapeName :: Description -> String
 shapeName d = "@shape:" ++ identity d

@@ -121,8 +121,11 @@ value t = do
     Var i -> modify (\s -> s {values = IS.insert i (values s)})
     T "@app" [_,a] -> value a
     T n ts | n == "->" || take 1 n == "@" -> reject ("cannot store " ++ display x ++ " as data")
-           | otherwise -> mapM_ value ts
+           | otherwise -> mapM_ component ts
     _ -> pure ()
+  where
+    component (T "@index" [f]) = wellFormed f
+    component x = value x
 
 wellFormed :: Type -> Infer ()
 wellFormed t@(T n ts)
@@ -148,7 +151,9 @@ unify a b = do
     _ -> reject ("cannot unify " ++ display x ++ " with " ++ display y)
   where
     applied n ts = n `notElem` ["->",","] && take 1 n /= "@" && not (null ts)
-    split f t n ts = unify f (unary n (init ts)) >> unify t (last ts)
+    split f t n ts = case last ts of
+      T "@index" _ -> reject "expected a trailing ordinary type argument"
+      x -> unify f (unary n (init ts)) >> unify t x
     bind i t = do
       when (IS.member i (free t)) (reject ("infinite type in " ++ display t))
       dataOnly <- gets (IS.member i . values)
@@ -197,7 +202,7 @@ display t = render 0 t
     vars (T _ ts) = concatMap vars ts
     vars _ = []
     constructors (T "@app" [f,a]) = vars f ++ constructors a
-    constructors (T n [Var i]) | isFamily n = [i]
+    constructors (T n [Var i]) | isFamily n || n == "@index" = [i]
     constructors (T _ ts) = concatMap constructors ts
     constructors _ = []
     fs = nub (constructors t)
@@ -217,6 +222,7 @@ display t = render 0 t
     render _ (T "@derive" [k]) = "derive (" ++ render 0 k ++ ")"
     render _ (T "@shape" [T n _]) = "structure " ++ short n
     render p (T "@constructor" [a]) = render p a
+    render p (T "@index" [a]) = render p a
     render p (T "@app" [f,a]) = wrap (p > 1) (render 1 f ++ " " ++ render 2 a)
     render p (T n ts) = wrap (p > 1 && not (null ts)) (unwords (short n : map (render 2) ts))
     short = reverse . takeWhile (/= '.') . reverse

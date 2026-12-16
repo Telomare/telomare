@@ -1,0 +1,7 @@
+import Pair
+
+-- The imported builder was checked once at abstract carriers.
+summary = paired (paired addition multiplication) addition
+
+sample x = ((x,x),1)
+step (_, (s,i)) = (s, mapFold summary sample (map spine (rawList i)))

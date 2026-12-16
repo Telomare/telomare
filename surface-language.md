@@ -203,18 +203,31 @@ static. Specialization removes the bundle and its method selections.
 ### Scope of equational proofs
 
 * For an ordinary carrier, methods either all return carrier values or
-  all observe them with Boolean predicates. An implementation names a closed data
-  type and supplies one definition per method. Use an ordinary helper
+  all observe them with Boolean predicates. A closed implementation names
+  a data type and supplies one definition per method. Use an ordinary helper
   for multiple pattern clauses.
 * `===` asserts equality and `!==` asserts inequality. Neither grants
   a runtime comparison operation. A comma-separated list of premises
   after `requires` guards an equation. For example, the [division
   laws](algebra.md#division-and-guards) require a nonzero divisor.
   Concrete proofs use numeric, Boolean or structural equality.
-* A generic equation over a carrier uses one abstract implementation parameter.
-  The checker can expand fully applied, single-clause local definitions
-  with variable parameters and no contract. For carrier operations it
-  searches both sides for a common expression. For predicates it checks
+* An unconditional equality can use several implementations. Each use
+  of a law belongs to one implementation. The checker can expand fully
+  applied, single-clause local definitions with variable parameters and
+  no contract. It compares functions at a fresh arbitrary input.
+
+  ```haskell
+  law twoSteps m n x = combine m (empty m) (combine n x (empty n)) === x
+  law callback m = combine m (empty m) === id
+  law nested f g = fmap f (fmap g id) === id
+  ```
+
+  The first proof uses left identity for `m`, then right identity for `n`.
+  Swapping their units would invalidate the proof. The last proof uses
+  the identity law of each map. See [how the checker replays these
+  proofs](surface-equations.md).
+* Guarded scalar proofs and predicate proofs use one abstract
+  implementation. For predicates the checker considers
   every interpretation on the inputs that satisfies the declared laws.
   See [the order proof](surface-obligations.md#a-semilattice-from-a-total-order) for a selection function that needs
   totality to prove its result is independent of argument order.
@@ -223,6 +236,34 @@ static. Specialization removes the bundle and its method selections.
   equal cost. The compiler does not rewrite executable code with them.
   Boolean laws, preconditions and postconditions still use the ordinary
   symbolic verifier.
+
+## Constructing implementations
+
+Give a top-level function a signature and use `implementation` as its
+body. The signature fixes the evidence available for each input and the
+laws owed by the result. For example, reverse one factor of a product.
+
+```haskell
+paired :: Monoid a -> Monoid b -> Monoid (a,b)
+paired m n = implementation
+  empty = (empty m,empty n)
+  combine (x,y) (u,v) = (combine m x u,combine n v y)
+
+law unit m n p = combine (paired m n) (empty (paired m n)) p === p
+```
+
+The parameters name implementations. They and the result must all use
+ordinary carriers or all use unary constructors.
+The compiler checks every method and inherited law before use. It can
+split unconditional equalities over pairs and visible, nonrecursive
+single-constructor types. Each resulting scalar proof can use a different
+implementation. Taking both identities from `m` would fail even if `a`
+and `b` were the same type. Guarded laws, inequalities and predicate
+laws are outside this open proof rule.
+
+Use the prelude's `productMonoid` for the ordinary componentwise order.
+See [constructing lawful implementations](surface-construction.md) for
+the proof, a record built with `derive` and the cost of a nested fold.
 
 ## Interfaces over type constructors
 
@@ -249,6 +290,29 @@ The checker verifies `fmap` for all `a` and `b` at the implementation
 site. A definition like `fmap _ xs = xs` would require them to be equal.
 Use `Functor (Either e)` to fix the first parameter and map the second.
 
+Data declarations can take unary constructors, too. For example,
+
+```haskell
+data Compose f g a = Compose (f (g a))
+
+composeFunctor :: Functor f -> Functor g -> Functor (Compose f g)
+composeFunctor outer inner = implementation
+  fmap h (Compose xs) = Compose (fmap outer (fmap inner h) xs)
+```
+
+The checker infers that `f` and `g` each take one ordinary type. A
+parameter passed to another constructor slot inherits that requirement,
+including through imports. An unused parameter defaults to an ordinary
+type. A parameter cannot serve both roles. To use a partially applied
+type with `Functor`, leave its final ordinary argument open. For example,
+`Compose List (Either Nat)` is a unary constructor.
+
+The structural description has one field of type `f (g a)`. The same
+method can be written as
+`fmap h = deriveMap (structure Compose) (fmap outer (fmap inner h))`.
+Use [`Composition`](lib/Composition.surface) for the checked builders or
+try the [composed traversal](examples/surface/Composed.surface).
+
 The [functional library](functional.md) supplies this declaration,
 its relatives and reusable law predicates. Each implementation must
 also prove the two mapping equations. Generic proofs can combine
@@ -261,7 +325,7 @@ for examples and limits.
 An import first looks for a sibling `Name.surface` file. If absent, the
 compiler can load the bundled `Semigroup`, `Monoid`, `Commutative`,
 `Algebra`, `AlgebraInstances`, `Functional`, `FunctionalInstances`,
-`FunctionalLaws`, `Order` and `OrderInstances` modules. Every file has its own
+`FunctionalLaws`, `Composition`, `Order` and `OrderInstances` modules. Every file has its own
 scope. Cyclic imports and ambiguous imported names are errors. Without
 an export list, local declarations, constructors, descriptions and
 definitions are public, except for the named handlers of `derive`.

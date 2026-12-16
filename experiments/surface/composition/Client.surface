@@ -1,0 +1,13 @@
+import Composition
+
+-- Select the two bundles at the same nested type.
+maps = composeFunctor listOps maybeOps
+applications = composeApplicative listOps maybeOps
+
+step (_, (s,i)) =
+  let x = readNat 0 i
+      xs = Compose [Just x,Nothing,Just 3]
+      ys = pure applications 1
+      mapped = fmap maps succ xs
+      added = liftA2 applications (+) xs ys
+  in (s,(catMaybes (runCompose mapped),catMaybes (runCompose added)))

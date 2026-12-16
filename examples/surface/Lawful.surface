@@ -6,6 +6,10 @@ nested outer inner h = fmap outer (fmap inner h)
 law identity f g xs = nested f g id xs === xs
 law fusion f g p q xs = nested f g q (nested f g p xs) === nested f g (compose q p) xs
 
+-- The same laws hold for the partially applied maps.
+law unchanged f g = nested f g id === id
+law fused f g p q = compose (nested f g q) (nested f g p) === nested f g (compose q p)
+
 -- The same selection works under either order.
 pick :: TotalOrder a -> a -> a -> a
 pick order x y = if le order x y then x else y
