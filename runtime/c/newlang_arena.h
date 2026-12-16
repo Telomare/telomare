@@ -25,7 +25,11 @@ typedef enum {
   NL_ERR_EXHAUSTED,
   NL_ERR_SCRATCH_EXHAUSTED,
   NL_ERR_INSTRUCTION_LIMIT,
-  NL_ERR_DECODE
+  NL_ERR_DECODE,
+  NL_ERR_INVALID_SYNTAX,
+  NL_ERR_INPUT_LIMIT,
+  NL_ERR_PARSE_STACK_FULL,
+  NL_ERR_OUTPUT_LIMIT
 } nl_status;
 
 typedef enum {
@@ -85,11 +89,61 @@ typedef struct {
 
 typedef struct nl_session nl_session;
 
+/* Fixed ABI prefix of nl_session accessed directly by x86-64 machine code. */
+typedef struct {
+  nl_val *first;        /* offset  0 */
+  nl_val *second;       /* offset  8 */
+  nl_val *frame;        /* offset 16 */
+  nl_val *fuels;        /* offset 24 */
+  int64_t instructions; /* offset 32 */
+  int32_t next_free;    /* offset 40 */
+  int32_t upper;        /* offset 44 */
+  int32_t in_use;       /* offset 48 */
+  int32_t cap;          /* offset 52 */
+} nl_vm_state;
+
+typedef nl_status (*nl_native_dispatch_fn)(nl_session *s, nl_val boundary, nl_val *result_out);
+
+typedef struct {
+  int32_t slots;
+  int32_t sites;
+  int32_t fuel_slots;
+  const uint8_t *bitmap;
+  const uint16_t *indices;
+  nl_native_dispatch_fn dispatch;
+} nl_native_program;
+
+typedef enum {
+  NL_X86_PRIM_ADD = 0,
+  NL_X86_PRIM_MONUS = 1,
+  NL_X86_PRIM_MUL = 2,
+  NL_X86_PRIM_LT = 3,
+  NL_X86_PRIM_EQ = 4,
+  NL_X86_PRIM_DIVMOD = 5,
+  NL_X86_PRIM_QUOT = 6,
+  NL_X86_PRIM_REM = 7
+} nl_x86_prim2_op;
+
 nl_limits nl_default_limits(void);
 const char *nl_status_name(nl_status st);
 
 nl_status nl_session_open(const nl_program *prog, const nl_limits *limits, nl_session **out);
+nl_status nl_session_open_native(const nl_native_program *prog, const nl_limits *limits, nl_session **out);
 void nl_session_close(nl_session *s);
+
+/* Slow-path runtime helpers invoked directly by compiled x86-64 machine code. */
+nl_status nl_x86_alloc_pair(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out);
+nl_status nl_x86_cons(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out);
+nl_status nl_x86_tail(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out);
+nl_status nl_x86_back_tail(nl_session *s, uint64_t site_depth, nl_val fuel, nl_val state, nl_val *out);
+nl_status nl_x86_prim1(nl_session *s, uint64_t site_depth, uint32_t prim, nl_val x, nl_val *out);
+nl_status nl_x86_prim2(nl_session *s, uint64_t site_depth, uint32_t prim2, nl_val a, nl_val b, nl_val *out);
+
+/* Canonical text boundary helpers for standalone native hosts. */
+nl_status nl_session_seed_str(nl_session *s, const char *utf8, size_t len, int32_t parse_slots);
+nl_status nl_session_step_str(nl_session *s, const char *utf8, size_t len,
+                              int32_t parse_slots, int32_t output_bytes,
+                              const char **out_data, size_t *out_len);
 
 /* Step transaction lifecycle used by generated C bindings. */
 void nl_session_begin_marshal(nl_session *s);

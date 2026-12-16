@@ -14,7 +14,7 @@ typedef struct {
   nl_ctx_kind kind;
   int32_t site;
   int32_t depth;
-  nl_val extra[4];
+  nl_val extra[6];
   int32_t extra_count;
 } nl_ctx;
 
@@ -34,22 +34,23 @@ typedef struct nl_chunk {
 } nl_chunk;
 
 struct nl_session {
-  const nl_program *prog;
+  /* Fixed ABI prefix accessed directly by compiled x86-64 machine code. */
+  nl_vm_state vm;
+
+  /* Program metadata (from nl_program or nl_native_program). */
+  int32_t slots;
+  int32_t sites;
+  int32_t fuel_slots;
+  const uint8_t *bitmap;
+  const uint16_t *indices;
+  const nl_instr *code;
+  nl_native_dispatch_fn native_dispatch;
+
   nl_limits limits;
 
-  int32_t cap;
-  int32_t next_free;
-  int32_t in_use;
-  int32_t upper;
-
-  nl_val *first;   /* [cap + 1], 1-indexed */
-  nl_val *second;  /* [cap + 1], 1-indexed */
   uint8_t *marks;  /* [cap + 1], 1-indexed */
   nl_val *stack;   /* [cap + 1], 1-indexed */
   nl_val *memo;    /* [cap + 1], 1-indexed */
-
-  nl_val *frame;   /* [prog->slots] */
-  nl_val *fuels;   /* [prog->fuel_slots] */
 
   /* 4 arithmetic scratch banks, base 2^32 little-endian, 2*bank_words digits each. */
   int32_t bank_cap;
@@ -65,6 +66,25 @@ struct nl_session {
   /* Decode bump arena for C outputs. */
   nl_chunk *decode_chunks;
 };
+
+/* Compile-time ABI offset checks matching Backend.X86.Codegen. */
+typedef char nl_chk_vm_prefix[(offsetof(struct nl_session, vm) == 0) ? 1 : -1];
+typedef char nl_chk_off_first[(offsetof(nl_vm_state, first) == 0) ? 1 : -1];
+typedef char nl_chk_off_second[(offsetof(nl_vm_state, second) == 8) ? 1 : -1];
+typedef char nl_chk_off_frame[(offsetof(nl_vm_state, frame) == 16) ? 1 : -1];
+typedef char nl_chk_off_fuels[(offsetof(nl_vm_state, fuels) == 24) ? 1 : -1];
+typedef char nl_chk_off_insns[(offsetof(nl_vm_state, instructions) == 32) ? 1 : -1];
+typedef char nl_chk_off_nfree[(offsetof(nl_vm_state, next_free) == 40) ? 1 : -1];
+typedef char nl_chk_off_upper[(offsetof(nl_vm_state, upper) == 44) ? 1 : -1];
+typedef char nl_chk_off_inuse[(offsetof(nl_vm_state, in_use) == 48) ? 1 : -1];
+typedef char nl_chk_off_cap[(offsetof(nl_vm_state, cap) == 52) ? 1 : -1];
+typedef char nl_chk_np_slots[(offsetof(nl_native_program, slots) == 0) ? 1 : -1];
+typedef char nl_chk_np_sites[(offsetof(nl_native_program, sites) == 4) ? 1 : -1];
+typedef char nl_chk_np_fuels[(offsetof(nl_native_program, fuel_slots) == 8) ? 1 : -1];
+typedef char nl_chk_np_bmap[(offsetof(nl_native_program, bitmap) == 16) ? 1 : -1];
+typedef char nl_chk_np_idx[(offsetof(nl_native_program, indices) == 24) ? 1 : -1];
+typedef char nl_chk_np_disp[(offsetof(nl_native_program, dispatch) == 32) ? 1 : -1];
+typedef char nl_chk_np_size[(sizeof(nl_native_program) == 40) ? 1 : -1];
 
 static inline int32_t addr_of(nl_val v) {
   return (int32_t)(v & NL_ADDR_MASK);
@@ -93,6 +113,10 @@ const char *nl_status_name(nl_status st) {
     case NL_ERR_SCRATCH_EXHAUSTED: return "ScratchExhausted";
     case NL_ERR_INSTRUCTION_LIMIT: return "InstructionLimit";
     case NL_ERR_DECODE: return "DecodeError";
+    case NL_ERR_INVALID_SYNTAX: return "InvalidSyntax";
+    case NL_ERR_INPUT_LIMIT: return "InputLimit";
+    case NL_ERR_PARSE_STACK_FULL: return "ParseStackFull";
+    case NL_ERR_OUTPUT_LIMIT: return "OutputLimit";
     default: return "UnknownError";
   }
 }
@@ -156,17 +180,17 @@ static nl_status load_bank(nl_session *s, nl_bank b, nl_val v) {
     return NL_OK;
   }
   int32_t n = 0;
-  for (nl_val cur = v; cur != 0; cur = s->second[addr_of(cur)]) n++;
+  for (nl_val cur = v; cur != 0; cur = s->vm.second[addr_of(cur)]) n++;
   nl_status st = bank_reserve(s, b, 2 * n);
   if (st != NL_OK) return st;
   uint32_t *p = bank_ptr(s, b);
   nl_val cur = v;
   for (int32_t i = n; i > 0; i--) {
     int32_t a = addr_of(cur);
-    uint64_t x = s->first[a];
+    uint64_t x = s->vm.first[a];
     p[2 * i - 2] = (uint32_t)(x & 0xffffffffULL);
     p[2 * i - 1] = (uint32_t)(x >> 32);
-    cur = s->second[a];
+    cur = s->vm.second[a];
   }
   bank_trim(s, b, 2 * n);
   return NL_OK;
@@ -371,7 +395,7 @@ static void bank_divide(nl_session *s) {
 /* --- Garbage collection --- */
 
 static void clear_marks(nl_session *s) {
-  for (int32_t i = 1; i <= s->upper; i++) s->marks[i] = 0;
+  for (int32_t i = 1; i <= s->vm.upper; i++) s->marks[i] = 0;
 }
 
 static void gc_push(nl_session *s, int32_t *top, nl_val v) {
@@ -391,18 +415,18 @@ static void collect(nl_session *s, int32_t site, int32_t active_fuels,
   gc_push(s, &top, s->state);
   gc_push(s, &top, s->state_size);
   for (int32_t i = 0; i < extra_count; i++) gc_push(s, &top, extra[i]);
-  for (int32_t k = 0; k < active_fuels; k++) gc_push(s, &top, s->fuels[k]);
+  for (int32_t k = 0; k < active_fuels; k++) gc_push(s, &top, s->vm.fuels[k]);
 
   if (site >= 0) {
-    int32_t width = (s->prog->slots + 7) / 8;
-    int32_t row = s->prog->indices ? (int32_t)s->prog->indices[site] : site;
-    const uint8_t *bits = s->prog->bitmap + (size_t)row * (size_t)width;
+    int32_t width = (s->slots + 7) / 8;
+    int32_t row = s->indices ? (int32_t)s->indices[site] : site;
+    const uint8_t *bits = s->bitmap + (size_t)row * (size_t)width;
     for (int32_t j = 0; j < width; j++) {
       uint8_t w = bits[j];
       while (w != 0) {
         int bit = 0;
         while (((w >> bit) & 1U) == 0) bit++;
-        gc_push(s, &top, s->frame[8 * j + bit]);
+        gc_push(s, &top, s->vm.frame[8 * j + bit]);
         w = (uint8_t)(w & (w - 1U));
       }
     }
@@ -412,25 +436,25 @@ static void collect(nl_session *s, int32_t site, int32_t active_fuels,
   while (top > 0) {
     nl_val v = s->stack[top--];
     int32_t a = addr_of(v);
-    if (is_ordinary(v)) gc_push(s, &top, s->first[a]);
-    gc_push(s, &top, s->second[a]);
+    if (is_ordinary(v)) gc_push(s, &top, s->vm.first[a]);
+    gc_push(s, &top, s->vm.second[a]);
     live++;
   }
 
-  int32_t upper = s->upper;
-  s->next_free = (upper == s->cap) ? 0 : (upper + 1);
+  int32_t upper = s->vm.upper;
+  s->vm.next_free = (upper == s->vm.cap) ? 0 : (upper + 1);
   int32_t hi = 0;
   for (int32_t i = upper; i >= 1; i--) {
     if (s->marks[i] == 1) {
       s->marks[i] = 0;
       if (i > hi) hi = i;
     } else {
-      s->second[i] = (nl_val)s->next_free;
-      s->next_free = i;
+      s->vm.second[i] = (nl_val)s->vm.next_free;
+      s->vm.next_free = i;
     }
   }
-  s->upper = hi;
-  s->in_use = live;
+  s->vm.upper = hi;
+  s->vm.in_use = live;
 }
 
 /* --- Allocation & core value operations --- */
@@ -445,17 +469,17 @@ static nl_ctx make_ctx(nl_ctx_kind kind, int32_t site, int32_t depth) {
 }
 
 static nl_ctx ctx_protect(nl_ctx c, nl_val v) {
-  if (c.kind == CTX_DISPATCH && c.extra_count < 4) {
+  if (c.kind == CTX_DISPATCH && c.extra_count < 6) {
     c.extra[c.extra_count++] = v;
   }
   return c;
 }
 
 static nl_status allocate_cell(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y, nl_val *out) {
-  if (s->next_free == 0) {
+  if (s->vm.next_free == 0) {
     if (ctx.kind == CTX_LOADING) return NL_ERR_INPUT_TOO_LARGE;
     if (ctx.kind == CTX_DISPATCH) {
-      nl_val roots[6];
+      nl_val roots[8];
       int32_t n = 0;
       if (tag == NL_PAIR_TAG) roots[n++] = x;
       roots[n++] = y;
@@ -463,13 +487,13 @@ static nl_status allocate_cell(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, 
       collect(s, ctx.site, ctx.depth, roots, n);
     }
   }
-  if (s->next_free == 0) return NL_ERR_EXHAUSTED;
-  int32_t i = s->next_free;
-  s->next_free = (int32_t)s->second[i];
-  if (i > s->upper) s->upper = i;
-  s->first[i] = x;
-  s->second[i] = y;
-  s->in_use++;
+  if (s->vm.next_free == 0) return NL_ERR_EXHAUSTED;
+  int32_t i = s->vm.next_free;
+  s->vm.next_free = (int32_t)s->vm.second[i];
+  if (i > s->vm.upper) s->vm.upper = i;
+  s->vm.first[i] = x;
+  s->vm.second[i] = y;
+  s->vm.in_use++;
   *out = tag | (nl_val)i;
   return NL_OK;
 }
@@ -517,7 +541,7 @@ static nl_status cons_val(nl_session *s, nl_ctx ctx, nl_val x, nl_val y, nl_val 
 
 static nl_status tail_val(nl_session *s, nl_ctx ctx, nl_val v, nl_val *out) {
   if (is_ordinary(v)) {
-    *out = s->second[addr_of(v)];
+    *out = s->vm.second[addr_of(v)];
     return NL_OK;
   }
   if (v < NL_PAIR_TAG) {
@@ -527,10 +551,10 @@ static nl_status tail_val(nl_session *s, nl_ctx ctx, nl_val v, nl_val *out) {
   /* Wide numeral predecessor: borrow bank A to reverse big-endian limbs. */
   int32_t i = 0;
   uint32_t *pa = bank_ptr(s, BANK_A);
-  for (nl_val cur = v; cur != 0; cur = s->second[addr_of(cur)]) {
+  for (nl_val cur = v; cur != 0; cur = s->vm.second[addr_of(cur)]) {
     nl_status st = bank_reserve(s, BANK_A, i + 2);
     if (st != NL_OK) return st;
-    uint64_t w = s->first[addr_of(cur)];
+    uint64_t w = s->vm.first[addr_of(cur)];
     pa[i] = (uint32_t)(w & 0xffffffffULL);
     pa[i + 1] = (uint32_t)(w >> 32);
     i += 2;
@@ -558,7 +582,7 @@ static void spine_of(const nl_session *s, nl_val v, uint64_t *prefix_out, nl_val
   uint64_t n = 0;
   while (is_ordinary(v)) {
     n++;
-    v = s->second[addr_of(v)];
+    v = s->vm.second[addr_of(v)];
   }
   *prefix_out = n;
   *tail_out = v;
@@ -573,7 +597,7 @@ static nl_status fill_bank(nl_session *s, nl_bank b, uint64_t prefix, nl_val tai
 
 static nl_val skip_pairs(const nl_session *s, uint64_t k, nl_val v) {
   while (k > 0) {
-    v = s->second[addr_of(v)];
+    v = s->vm.second[addr_of(v)];
     k--;
   }
   return v;
@@ -581,13 +605,13 @@ static nl_val skip_pairs(const nl_session *s, uint64_t k, nl_val v) {
 
 static nl_status exec_primitive(nl_session *s, nl_ctx ctx, nl_prim op, nl_val x, nl_val *out) {
   bool take_tail = !is_ordinary(x);
-  nl_val l = take_tail ? 0 : s->first[addr_of(x)];
+  nl_val l = take_tail ? 0 : s->vm.first[addr_of(x)];
   uint64_t pb = 0;
   nl_val tb = 0;
   if (take_tail) {
     tb = x;
   } else {
-    spine_of(s, s->second[addr_of(x)], &pb, &tb);
+    spine_of(s, s->vm.second[addr_of(x)], &pb, &tb);
   }
   bool small_b = (tb < NL_PAIR_TAG);
   uint64_t b = take_tail ? (tb == 0 ? 0 : tb - 1ULL) : (pb + tb);
@@ -595,7 +619,7 @@ static nl_status exec_primitive(nl_session *s, nl_ctx ctx, nl_prim op, nl_val x,
   if (op == NL_PRIM_ADD) {
     if (small_b && b == 0) { *out = l; return NL_OK; }
     if (is_ordinary(l)) {
-      if (!small_b || b > (uint64_t)s->cap) return NL_ERR_EXHAUSTED;
+      if (!small_b || b > (uint64_t)s->vm.cap) return NL_ERR_EXHAUSTED;
       nl_val z = l;
       for (uint64_t k = b; k > 0; k--) {
         nl_status st = allocate_cell(s, ctx, NL_PAIR_TAG, 0, z, &z);
@@ -608,7 +632,7 @@ static nl_status exec_primitive(nl_session *s, nl_ctx ctx, nl_prim op, nl_val x,
     uint64_t k = b;
     nl_val v = l;
     while (k > 0 && is_ordinary(v)) {
-      v = s->second[addr_of(v)];
+      v = s->vm.second[addr_of(v)];
       k--;
     }
     if (k == 0) { *out = v; return NL_OK; }
@@ -745,18 +769,18 @@ static nl_status count_nodes(nl_session *s, nl_val root, nl_val *out, bool *used
       *used_marks = true;
       s->stack[++d] = cur;
       s->marks[a] = 1;
-      cur = s->first[a];
+      cur = s->vm.first[a];
     }
     while (d > 0) {
       nl_val v = s->stack[d];
       int32_t a = addr_of(v);
-      nl_val b = s->second[a];
+      nl_val b = s->vm.second[a];
       if (s->marks[a] == 1) {
         s->marks[a] = 2;
         cur = b;
         break;
       } else {
-        nl_val lv = s->first[a];
+        nl_val lv = s->vm.first[a];
         nl_val ls = (lv == s->state) ? s->state_size : (is_ordinary(lv) ? s->memo[addr_of(lv)] : lv);
         nl_val rs = (b == s->state) ? s->state_size : (is_ordinary(b) ? s->memo[addr_of(b)] : b);
         nl_val total = 0;
@@ -777,10 +801,10 @@ static nl_status count_nodes(nl_session *s, nl_val root, nl_val *out, bool *used
 /* --- Flat tape dispatcher --- */
 
 static nl_status dispatch(nl_session *s, nl_val boundary, nl_val *result_out) {
-  s->frame[0] = boundary;
+  s->vm.frame[0] = boundary;
   int32_t pc = 0;
   int64_t remaining = s->limits.instructions;
-  const nl_instr *code = s->prog->code;
+  const nl_instr *code = s->code;
 
   for (;;) {
     if (remaining == 0) return NL_ERR_INSTRUCTION_LIMIT;
@@ -789,72 +813,72 @@ static nl_status dispatch(nl_session *s, nl_val boundary, nl_val *result_out) {
     nl_status st;
     switch ((nl_opcode)ins->op) {
       case NL_OP_HALT:
-        *result_out = s->frame[ins->a];
+        *result_out = s->vm.frame[ins->a];
         return NL_OK;
       case NL_OP_SET_ZERO:
-        s->frame[ins->a] = 0;
+        s->vm.frame[ins->a] = 0;
         pc++;
         break;
       case NL_OP_GET_LEFT: {
-        nl_val v = s->frame[ins->b];
-        s->frame[ins->a] = is_ordinary(v) ? s->first[addr_of(v)] : 0;
+        nl_val v = s->vm.frame[ins->b];
+        s->vm.frame[ins->a] = is_ordinary(v) ? s->vm.first[addr_of(v)] : 0;
         pc++;
         break;
       }
       case NL_OP_GET_RIGHT: {
         nl_val r = 0;
-        st = tail_val(s, make_ctx(CTX_DISPATCH, ins->e, ins->d), s->frame[ins->b], &r);
+        st = tail_val(s, make_ctx(CTX_DISPATCH, ins->e, ins->d), s->vm.frame[ins->b], &r);
         if (st != NL_OK) return st;
-        s->frame[ins->a] = r;
+        s->vm.frame[ins->a] = r;
         pc++;
         break;
       }
       case NL_OP_MAKE_PAIR: {
         nl_val r = 0;
         st = cons_val(s, make_ctx(CTX_DISPATCH, ins->e, ins->d),
-                      s->frame[ins->b], s->frame[ins->c], &r);
+                      s->vm.frame[ins->b], s->vm.frame[ins->c], &r);
         if (st != NL_OK) return st;
-        s->frame[ins->a] = r;
+        s->vm.frame[ins->a] = r;
         pc++;
         break;
       }
       case NL_OP_COMPUTE: {
         nl_val r = 0;
         st = exec_primitive(s, make_ctx(CTX_DISPATCH, ins->e, ins->d),
-                            (nl_prim)ins->prim, s->frame[ins->b], &r);
+                            (nl_prim)ins->prim, s->vm.frame[ins->b], &r);
         if (st != NL_OK) return st;
-        s->frame[ins->a] = r;
+        s->vm.frame[ins->a] = r;
         pc++;
         break;
       }
       case NL_OP_TEST:
-        pc = (s->frame[ins->a] == 0) ? (pc + 1) : ins->b;
+        pc = (s->vm.frame[ins->a] == 0) ? (pc + 1) : ins->b;
         break;
       case NL_OP_MOVE:
-        s->frame[ins->a] = s->frame[ins->b];
+        s->vm.frame[ins->a] = s->vm.frame[ins->b];
         pc = ins->c;
         break;
       case NL_OP_ENTER: {
-        nl_val fuel = s->frame[ins->b];
-        nl_val state = s->frame[ins->c];
+        nl_val fuel = s->vm.frame[ins->b];
+        nl_val state = s->vm.frame[ins->c];
         if (fuel == 0) {
-          s->frame[ins->e] = state;
+          s->vm.frame[ins->e] = state;
           pc = ins->f;
         } else {
-          s->fuels[ins->a] = fuel;
-          s->frame[ins->d] = state;
+          s->vm.fuels[ins->a] = fuel;
+          s->vm.frame[ins->d] = state;
           pc++;
         }
         break;
       }
       case NL_OP_BACK: {
-        nl_val flag = s->frame[ins->b];
-        nl_val state = s->frame[ins->c];
+        nl_val flag = s->vm.frame[ins->b];
+        nl_val state = s->vm.frame[ins->c];
         if (flag == 0) {
-          s->frame[ins->e] = state;
+          s->vm.frame[ins->e] = state;
           pc++;
         } else {
-          nl_val fuel = s->fuels[ins->a];
+          nl_val fuel = s->vm.fuels[ins->a];
           nl_val next_fuel = 0;
           if (fuel < NL_PAIR_TAG) {
             next_fuel = fuel - 1ULL;
@@ -864,11 +888,11 @@ static nl_status dispatch(nl_session *s, nl_val boundary, nl_val *result_out) {
             if (st != NL_OK) return st;
           }
           if (next_fuel == 0) {
-            s->frame[ins->e] = state;
+            s->vm.frame[ins->e] = state;
             pc++;
           } else {
-            s->fuels[ins->a] = next_fuel;
-            s->frame[ins->d] = state;
+            s->vm.fuels[ins->a] = next_fuel;
+            s->vm.frame[ins->d] = state;
             pc = ins->f;
           }
         }
@@ -878,57 +902,271 @@ static nl_status dispatch(nl_session *s, nl_val boundary, nl_val *result_out) {
   }
 }
 
+/* --- x86-64 native slow-path runtime helpers --- */
+
+static inline nl_ctx x86_ctx(uint64_t site_depth) {
+  int32_t site = (int32_t)(uint32_t)(site_depth & 0xffffffffULL);
+  int32_t depth = (int32_t)(uint32_t)(site_depth >> 32);
+  return make_ctx(CTX_DISPATCH, site, depth);
+}
+
+nl_status nl_x86_alloc_pair(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out) {
+  return allocate_cell(s, x86_ctx(site_depth), NL_PAIR_TAG, x, y, out);
+}
+
+nl_status nl_x86_cons(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out) {
+  return cons_val(s, x86_ctx(site_depth), x, y, out);
+}
+
+nl_status nl_x86_tail(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out) {
+  return tail_val(s, x86_ctx(site_depth), v, out);
+}
+
+nl_status nl_x86_back_tail(nl_session *s, uint64_t site_depth, nl_val fuel, nl_val state, nl_val *out) {
+  nl_ctx ctx = ctx_protect(x86_ctx(site_depth), state);
+  return tail_val(s, ctx, fuel, out);
+}
+
+nl_status nl_x86_prim1(nl_session *s, uint64_t site_depth, uint32_t prim, nl_val x, nl_val *out) {
+  nl_ctx ctx = ctx_protect(x86_ctx(site_depth), x);
+  return exec_primitive(s, ctx, (nl_prim)prim, x, out);
+}
+
+nl_status nl_x86_prim2(nl_session *s, uint64_t site_depth, uint32_t prim2,
+                       nl_val l, nl_val r_val, nl_val *out) {
+  nl_ctx ctx = ctx_protect(ctx_protect(x86_ctx(site_depth), l), r_val);
+  nl_x86_prim2_op op = (nl_x86_prim2_op)prim2;
+  uint64_t pb = 0;
+  nl_val tb = 0;
+  spine_of(s, r_val, &pb, &tb);
+  bool small_b = (tb < NL_PAIR_TAG);
+  uint64_t b = pb + tb;
+
+  if (op == NL_X86_PRIM_ADD) {
+    if (small_b && b == 0) { *out = l; return NL_OK; }
+    if (is_ordinary(l)) {
+      if (!small_b || b > (uint64_t)s->vm.cap) return NL_ERR_EXHAUSTED;
+      nl_val z = l;
+      for (uint64_t k = b; k > 0; k--) {
+        nl_status st = allocate_cell(s, ctx, NL_PAIR_TAG, 0, z, &z);
+        if (st != NL_OK) return st;
+      }
+      *out = z;
+      return NL_OK;
+    }
+  } else if (op == NL_X86_PRIM_MONUS && small_b) {
+    uint64_t k = b;
+    nl_val v = l;
+    while (k > 0 && is_ordinary(v)) {
+      v = s->vm.second[addr_of(v)];
+      k--;
+    }
+    if (k == 0) { *out = v; return NL_OK; }
+    if (v < NL_PAIR_TAG) { *out = (v > k) ? (v - k) : 0; return NL_OK; }
+    nl_status st = load_bank(s, BANK_A, v);
+    if (st != NL_OK) return st;
+    st = load_bank(s, BANK_B, k);
+    if (st != NL_OK) return st;
+    bank_subtract(s, BANK_A, BANK_B);
+    return save_bank(s, ctx, BANK_A, out);
+  } else if (small_b && b == 0) {
+    if (op == NL_X86_PRIM_DIVMOD) return cons_val(s, ctx, 0, l, out);
+    if (op == NL_X86_PRIM_QUOT) { *out = 0; return NL_OK; }
+    if (op == NL_X86_PRIM_REM) { *out = l; return NL_OK; }
+  }
+
+  uint64_t pa = 0;
+  nl_val ta = 0;
+  spine_of(s, l, &pa, &ta);
+  if (small_b && ta < NL_PAIR_TAG) {
+    uint64_t n = pa + ta;
+    switch (op) {
+      case NL_X86_PRIM_ADD:
+        if (n <= UINT64_MAX - b) return word_val(s, ctx, n + b, out);
+        break;
+      case NL_X86_PRIM_MONUS: {
+        uint64_t rem = (n > b) ? (n - b) : 0;
+        if (b <= pa) { *out = skip_pairs(s, b, l); return NL_OK; }
+        return word_val(s, ctx, rem, out);
+      }
+      case NL_X86_PRIM_MUL:
+        if (b == 0 || n <= UINT64_MAX / b) return word_val(s, ctx, n * b, out);
+        break;
+      case NL_X86_PRIM_LT:
+        *out = (n < b) ? 1ULL : 0ULL;
+        return NL_OK;
+      case NL_X86_PRIM_EQ:
+        *out = (n == b) ? 1ULL : 0ULL;
+        return NL_OK;
+      case NL_X86_PRIM_QUOT:
+        return word_val(s, ctx, n / b, out);
+      case NL_X86_PRIM_REM: {
+        uint64_t r = n % b;
+        if (n - r <= pa) { *out = skip_pairs(s, n - r, l); return NL_OK; }
+        return word_val(s, ctx, r, out);
+      }
+      case NL_X86_PRIM_DIVMOD: {
+        uint64_t q = n / b;
+        uint64_t r = n % b;
+        nl_val rem_v = 0, q_v = 0;
+        nl_status st;
+        if (n - r <= pa) rem_v = skip_pairs(s, n - r, l);
+        else { st = word_val(s, ctx, r, &rem_v); if (st != NL_OK) return st; }
+        st = word_val(s, ctx_protect(ctx, rem_v), q, &q_v);
+        if (st != NL_OK) return st;
+        return cons_val(s, ctx, q_v, rem_v, out);
+      }
+    }
+  }
+
+  /* Wide path using scratch banks A and B. */
+  nl_status st = fill_bank(s, BANK_A, pa, ta);
+  if (st != NL_OK) return st;
+  st = fill_bank(s, BANK_B, pb, tb);
+  if (st != NL_OK) return st;
+
+  switch (op) {
+    case NL_X86_PRIM_ADD:
+      st = bank_add(s, BANK_A, BANK_B);
+      if (st != NL_OK) return st;
+      return save_bank(s, ctx, BANK_A, out);
+    case NL_X86_PRIM_MONUS: {
+      uint64_t k = 0;
+      if (bank_tiny(s, BANK_B, &k) && k <= pa) {
+        *out = skip_pairs(s, k, l);
+        return NL_OK;
+      }
+      bank_subtract(s, BANK_A, BANK_B);
+      return save_bank(s, ctx, BANK_A, out);
+    }
+    case NL_X86_PRIM_MUL:
+      bank_multiply(s);
+      return save_bank(s, ctx, BANK_C, out);
+    case NL_X86_PRIM_LT:
+      *out = (bank_compare(s, BANK_A, BANK_B) < 0) ? 1ULL : 0ULL;
+      return NL_OK;
+    case NL_X86_PRIM_EQ:
+      *out = (bank_compare(s, BANK_A, BANK_B) == 0) ? 1ULL : 0ULL;
+      return NL_OK;
+    case NL_X86_PRIM_QUOT:
+      if (s->bank_len[BANK_B] == 0 || bank_compare(s, BANK_A, BANK_B) < 0) {
+        *out = 0;
+        return NL_OK;
+      }
+      bank_divide(s);
+      return save_bank(s, ctx, BANK_C, out);
+    case NL_X86_PRIM_REM:
+      if (s->bank_len[BANK_B] == 0 || bank_compare(s, BANK_A, BANK_B) < 0) {
+        *out = l;
+        return NL_OK;
+      }
+      bank_divide(s);
+      if (pa == 0) return save_bank(s, ctx, BANK_D, out);
+      bank_subtract(s, BANK_A, BANK_D);
+      {
+        uint64_t k = 0;
+        if (bank_tiny(s, BANK_A, &k) && k <= pa) {
+          *out = skip_pairs(s, k, l);
+          return NL_OK;
+        }
+      }
+      return save_bank(s, ctx, BANK_D, out);
+    case NL_X86_PRIM_DIVMOD: {
+      if (s->bank_len[BANK_B] == 0 || bank_compare(s, BANK_A, BANK_B) < 0) {
+        return cons_val(s, ctx, 0, l, out);
+      }
+      bank_divide(s);
+      nl_val rem_v = 0, q_v = 0;
+      if (pa == 0) {
+        st = save_bank(s, ctx, BANK_D, &rem_v);
+      } else {
+        bank_subtract(s, BANK_A, BANK_D);
+        uint64_t k = 0;
+        if (bank_tiny(s, BANK_A, &k) && k <= pa) rem_v = skip_pairs(s, k, l);
+        else st = save_bank(s, ctx, BANK_D, &rem_v);
+      }
+      if (st != NL_OK) return st;
+      st = save_bank(s, ctx_protect(ctx, rem_v), BANK_C, &q_v);
+      if (st != NL_OK) return st;
+      return cons_val(s, ctx, q_v, rem_v, out);
+    }
+  }
+  return NL_ERR_INVALID_ARG;
+}
+
 /* --- Session lifecycle --- */
 
-nl_status nl_session_open(const nl_program *prog, const nl_limits *limits, nl_session **out) {
-  if (!prog || !out) return NL_ERR_INVALID_ARG;
+static nl_status session_open_common(int32_t slots, int32_t sites, int32_t fuel_slots,
+                                     const uint8_t *bitmap, const uint16_t *indices,
+                                     const nl_instr *code, nl_native_dispatch_fn native_dispatch,
+                                     const nl_limits *limits, nl_session **out) {
+  if (!out) return NL_ERR_INVALID_ARG;
   *out = NULL;
   nl_limits lim = limits ? *limits : nl_default_limits();
-  if (lim.cells < 0 || lim.bank_words < 1 || lim.instructions < 0 || prog->slots <= 0) {
+  if (lim.cells < 0 || lim.bank_words < 1 || lim.instructions < 0 || slots <= 0 || fuel_slots < 0) {
     return NL_ERR_INVALID_CAPACITY;
   }
 
   nl_session *s = (nl_session *)calloc(1, sizeof(nl_session));
   if (!s) return NL_ERR_OOM;
-  s->prog = prog;
+  s->slots = slots;
+  s->sites = sites;
+  s->fuel_slots = fuel_slots;
+  s->bitmap = bitmap;
+  s->indices = indices;
+  s->code = code;
+  s->native_dispatch = native_dispatch;
   s->limits = lim;
-  s->cap = lim.cells;
+  s->vm.instructions = lim.instructions;
+  s->vm.cap = lim.cells;
   s->bank_cap = 2 * lim.bank_words;
 
   size_t ncells = (size_t)lim.cells + 1U;
-  s->first = (nl_val *)calloc(ncells, sizeof(nl_val));
-  s->second = (nl_val *)calloc(ncells, sizeof(nl_val));
+  s->vm.first = (nl_val *)calloc(ncells, sizeof(nl_val));
+  s->vm.second = (nl_val *)calloc(ncells, sizeof(nl_val));
   s->marks = (uint8_t *)calloc(ncells, sizeof(uint8_t));
   s->stack = (nl_val *)calloc(ncells, sizeof(nl_val));
   s->memo = (nl_val *)calloc(ncells, sizeof(nl_val));
-  s->frame = (nl_val *)calloc((size_t)prog->slots, sizeof(nl_val));
-  s->fuels = prog->fuel_slots > 0 ? (nl_val *)calloc((size_t)prog->fuel_slots, sizeof(nl_val)) : NULL;
+  s->vm.frame = (nl_val *)calloc((size_t)slots, sizeof(nl_val));
+  s->vm.fuels = fuel_slots > 0 ? (nl_val *)calloc((size_t)fuel_slots, sizeof(nl_val)) : NULL;
   s->banks = (uint32_t *)calloc((size_t)(4 * s->bank_cap), sizeof(uint32_t));
 
-  if (!s->first || !s->second || !s->marks || !s->stack || !s->memo || !s->frame ||
-      (prog->fuel_slots > 0 && !s->fuels) || !s->banks) {
+  if (!s->vm.first || !s->vm.second || !s->marks || !s->stack || !s->memo || !s->vm.frame ||
+      (fuel_slots > 0 && !s->vm.fuels) || !s->banks) {
     nl_session_close(s);
     return NL_ERR_OOM;
   }
 
-  for (int32_t i = 1; i < lim.cells; i++) s->second[i] = (nl_val)(i + 1);
-  if (lim.cells > 0) s->second[lim.cells] = 0;
-  s->next_free = (lim.cells > 0) ? 1 : 0;
+  for (int32_t i = 1; i < lim.cells; i++) s->vm.second[i] = (nl_val)(i + 1);
+  if (lim.cells > 0) s->vm.second[lim.cells] = 0;
+  s->vm.next_free = (lim.cells > 0) ? 1 : 0;
 
   *out = s;
   return NL_OK;
 }
 
+nl_status nl_session_open(const nl_program *prog, const nl_limits *limits, nl_session **out) {
+  if (!prog) return NL_ERR_INVALID_ARG;
+  return session_open_common(prog->slots, prog->sites, prog->fuel_slots,
+                             prog->bitmap, prog->indices, prog->code, NULL, limits, out);
+}
+
+nl_status nl_session_open_native(const nl_native_program *prog, const nl_limits *limits, nl_session **out) {
+  if (!prog || !prog->dispatch) return NL_ERR_INVALID_ARG;
+  return session_open_common(prog->slots, prog->sites, prog->fuel_slots,
+                             prog->bitmap, prog->indices, NULL, prog->dispatch, limits, out);
+}
+
 void nl_session_close(nl_session *s) {
   if (!s) return;
   decode_reset(s);
-  free(s->first);
-  free(s->second);
+  free(s->vm.first);
+  free(s->vm.second);
   free(s->marks);
   free(s->stack);
   free(s->memo);
-  free(s->frame);
-  free(s->fuels);
+  free(s->vm.frame);
+  free(s->vm.fuels);
   free(s->banks);
   free(s);
 }
@@ -957,8 +1195,8 @@ void nl_session_rollback(nl_session *s) {
 
 static nl_status host_split(nl_session *s, nl_val v, nl_val *fst_out, nl_val *snd_out) {
   if (is_ordinary(v)) {
-    *fst_out = s->first[addr_of(v)];
-    *snd_out = s->second[addr_of(v)];
+    *fst_out = s->vm.first[addr_of(v)];
+    *snd_out = s->vm.second[addr_of(v)];
     return NL_OK;
   }
   *fst_out = 0;
@@ -987,7 +1225,11 @@ nl_status nl_session_step_val(nl_session *s, nl_val input, nl_val *output_out) {
   if (st != NL_OK) { nl_session_rollback(s); return st; }
 
   nl_val result = 0;
-  st = dispatch(s, boundary, &result);
+  if (s->native_dispatch) {
+    st = s->native_dispatch(s, boundary, &result);
+  } else {
+    st = dispatch(s, boundary, &result);
+  }
   if (st != NL_OK) { nl_session_rollback(s); return st; }
 
   nl_val candidate = 0, output = 0;
@@ -1102,11 +1344,11 @@ nl_status nl_val_text(nl_session *s, const char *utf8, size_t len, nl_val *out) 
 }
 
 nl_val nl_val_fst(const nl_session *s, nl_val v) {
-  return is_ordinary(v) ? s->first[addr_of(v)] : 0;
+  return is_ordinary(v) ? s->vm.first[addr_of(v)] : 0;
 }
 
 nl_val nl_val_snd(const nl_session *s, nl_val v) {
-  if (is_ordinary(v)) return s->second[addr_of(v)];
+  if (is_ordinary(v)) return s->vm.second[addr_of(v)];
   if (v < NL_PAIR_TAG) return (v == 0) ? 0 : (v - 1ULL);
   return 0;
 }
@@ -1119,8 +1361,8 @@ nl_status nl_val_as_u64(const nl_session *s, nl_val v, uint64_t *out) {
   }
   /* 1-limb numeral fits in uint64_t; multi-limb overflows uint64_t. */
   int32_t a = addr_of(v);
-  if (s->second[a] != 0) return NL_ERR_DECODE;
-  *out = s->first[a];
+  if (s->vm.second[a] != 0) return NL_ERR_DECODE;
+  *out = s->vm.first[a];
   return NL_OK;
 }
 
@@ -1190,5 +1432,517 @@ nl_status nl_val_read_text(nl_session *s, nl_val v, nl_str *out) {
   buf[pos] = '\0';
   out->data = buf;
   out->len = pos;
+  return NL_OK;
+}
+
+/* --- Canonical text boundary (parser & formatter matching Backend.Arena.Boundary) --- */
+
+static nl_status bank_mul_add_u32(nl_session *s, nl_bank b, uint32_t factor, uint32_t addend) {
+  int32_t n = s->bank_len[b];
+  uint32_t *p = bank_ptr(s, b);
+  uint64_t carry = addend;
+  for (int32_t i = 0; i < n; i++) {
+    uint64_t cur = (uint64_t)p[i] * (uint64_t)factor + carry;
+    p[i] = (uint32_t)(cur & 0xffffffffULL);
+    carry = cur >> 32;
+  }
+  while (carry != 0) {
+    nl_status st = bank_reserve(s, b, n + 1);
+    if (st != NL_OK) return st;
+    p[n] = (uint32_t)(carry & 0xffffffffULL);
+    carry >>= 32;
+    n++;
+  }
+  s->bank_len[b] = n;
+  return NL_OK;
+}
+
+static uint32_t bank_divmod_u32(nl_session *s, nl_bank b, uint32_t divisor) {
+  int32_t n = s->bank_len[b];
+  uint32_t *p = bank_ptr(s, b);
+  uint64_t rem = 0;
+  for (int32_t i = n; i > 0; i--) {
+    uint64_t num = (rem << 32) | (uint64_t)p[i - 1];
+    p[i - 1] = (uint32_t)(num / divisor);
+    rem = num % divisor;
+  }
+  bank_trim(s, b, n);
+  return (uint32_t)rem;
+}
+
+static nl_status input_cons(nl_session *s, nl_val x, nl_val y, nl_val *out) {
+  if (x == 0 && y >= NL_LIMB_TAG) {
+    nl_status st = load_bank(s, BANK_A, y);
+    if (st != NL_OK) return st;
+    st = bank_increment(s, BANK_A, 1ULL);
+    if (st != NL_OK) return st;
+    nl_val cur = y;
+    while (cur != 0) {
+      int32_t a = addr_of(cur);
+      nl_val next = s->vm.second[a];
+      s->vm.second[a] = (nl_val)s->vm.next_free;
+      s->vm.next_free = a;
+      s->vm.in_use--;
+      cur = next;
+    }
+    return save_bank(s, make_ctx(CTX_LOADING, -1, 0), BANK_A, out);
+  }
+  return cons_val(s, make_ctx(CTX_LOADING, -1, 0), x, y, out);
+}
+
+static bool is_ascii_space(uint32_t cp) {
+  return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == '\v' || cp == '\f';
+}
+
+typedef enum {
+  P_WANT = 0,
+  P_DONE,
+  P_DECIMAL,
+  P_WIDE,
+  P_QUOTED,
+  P_ESCAPED
+} parse_phase;
+
+static nl_status parse_close(nl_session *s, uint8_t *kinds, nl_val *vals,
+                             int32_t *depth, uint8_t end_tag) {
+  int32_t i = *depth;
+  bool first = true;
+  nl_val acc = 0;
+  while (i > 0) {
+    uint8_t tag = kinds[i - 1];
+    if (tag == 'v') {
+      nl_val v = vals[i - 1];
+      if (first && end_tag == ')') {
+        acc = v;
+      } else {
+        nl_status st = input_cons(s, v, acc, &acc);
+        if (st != NL_OK) return st;
+      }
+      first = false;
+      i--;
+    } else {
+      if (tag != end_tag) return NL_ERR_INVALID_SYNTAX;
+      kinds[i - 1] = 'v';
+      vals[i - 1] = acc;
+      *depth = i;
+      return NL_OK;
+    }
+  }
+  return NL_ERR_INVALID_SYNTAX;
+}
+
+static nl_status parse_canonical_value(nl_session *s, const char *utf8, size_t len,
+                                       int32_t parse_slots, nl_val *out) {
+  if (parse_slots < 0) return NL_ERR_INVALID_CAPACITY;
+  uint8_t *kinds = parse_slots > 0 ? (uint8_t *)malloc((size_t)parse_slots) : NULL;
+  nl_val *vals = parse_slots > 0 ? (nl_val *)malloc((size_t)parse_slots * sizeof(nl_val)) : NULL;
+  if (parse_slots > 0 && (!kinds || !vals)) {
+    free(kinds);
+    free(vals);
+    return NL_ERR_OOM;
+  }
+
+  int32_t d = 0;
+  parse_phase phase = P_WANT;
+  uint64_t dec_val = 0;
+  uint32_t wide_factor = 1;
+  uint32_t wide_chunk = 0;
+  size_t pos = 0;
+  nl_status st = NL_OK;
+
+  while (pos < len) {
+    uint32_t cp = 0;
+    if (!decode_utf8_cp((const unsigned char *)utf8, len, &pos, &cp)) {
+      st = NL_ERR_INVALID_SYNTAX;
+      goto cleanup;
+    }
+
+    if (phase == P_DECIMAL) {
+      if (cp >= '0' && cp <= '9') {
+        uint64_t dig = (uint64_t)(cp - '0');
+        if (dec_val <= ((NL_PAIR_TAG - 1ULL) - dig) / 10ULL) {
+          dec_val = dec_val * 10ULL + dig;
+        } else {
+          st = load_bank(s, BANK_A, dec_val);
+          if (st != NL_OK) goto cleanup;
+          st = bank_mul_add_u32(s, BANK_A, 10U, (uint32_t)dig);
+          if (st != NL_OK) goto cleanup;
+          phase = P_WIDE;
+          wide_factor = 1U;
+          wide_chunk = 0U;
+        }
+        continue;
+      }
+      if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+      kinds[d] = 'v';
+      vals[d] = dec_val;
+      d++;
+      phase = P_DONE;
+    } else if (phase == P_WIDE) {
+      if (cp >= '0' && cp <= '9') {
+        uint32_t dig = (uint32_t)(cp - '0');
+        wide_factor *= 10U;
+        wide_chunk = wide_chunk * 10U + dig;
+        if (wide_factor == 1000000000U) {
+          st = bank_mul_add_u32(s, BANK_A, wide_factor, wide_chunk);
+          if (st != NL_OK) goto cleanup;
+          wide_factor = 1U;
+          wide_chunk = 0U;
+        }
+        continue;
+      }
+      if (wide_factor > 1U) {
+        st = bank_mul_add_u32(s, BANK_A, wide_factor, wide_chunk);
+        if (st != NL_OK) goto cleanup;
+      }
+      nl_val v = 0;
+      st = save_bank(s, make_ctx(CTX_LOADING, -1, 0), BANK_A, &v);
+      if (st != NL_OK) goto cleanup;
+      if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+      kinds[d] = 'v';
+      vals[d] = v;
+      d++;
+      phase = P_DONE;
+    }
+
+    if (phase == P_DONE) {
+      if (is_ascii_space(cp)) {
+        continue;
+      } else if (cp == ',' && d > 1) {
+        phase = P_WANT;
+      } else if (cp == ')' || cp == ']') {
+        st = parse_close(s, kinds, vals, &d, (uint8_t)cp);
+        if (st != NL_OK) goto cleanup;
+      } else {
+        st = NL_ERR_INVALID_SYNTAX;
+        goto cleanup;
+      }
+    } else if (phase == P_ESCAPED) {
+      uint32_t ch = (cp == 'n') ? (uint32_t)'\n' : cp;
+      if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+      kinds[d] = 'v';
+      vals[d] = (nl_val)ch;
+      d++;
+      phase = P_QUOTED;
+    } else if (phase == P_QUOTED) {
+      if (cp == '"') {
+        st = parse_close(s, kinds, vals, &d, (uint8_t)'"');
+        if (st != NL_OK) goto cleanup;
+        phase = P_DONE;
+      } else if (cp == '\\') {
+        phase = P_ESCAPED;
+      } else {
+        if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+        kinds[d] = 'v';
+        vals[d] = (nl_val)cp;
+        d++;
+      }
+    } else { /* P_WANT */
+      if (is_ascii_space(cp)) {
+        continue;
+      } else if (cp >= '0' && cp <= '9') {
+        dec_val = (uint64_t)(cp - '0');
+        phase = P_DECIMAL;
+      } else if (cp == '(') {
+        if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+        kinds[d] = ')';
+        vals[d] = 0;
+        d++;
+      } else if (cp == '[') {
+        if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+        kinds[d] = ']';
+        vals[d] = 0;
+        d++;
+      } else if (cp == '"') {
+        if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+        kinds[d] = '"';
+        vals[d] = 0;
+        d++;
+        phase = P_QUOTED;
+      } else if (cp == ')' || cp == ']') {
+        st = parse_close(s, kinds, vals, &d, (uint8_t)cp);
+        if (st != NL_OK) goto cleanup;
+        phase = P_DONE;
+      } else {
+        st = NL_ERR_INVALID_SYNTAX;
+        goto cleanup;
+      }
+    }
+  }
+
+  if (phase == P_DECIMAL) {
+    if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+    kinds[d] = 'v';
+    vals[d] = dec_val;
+    d++;
+  } else if (phase == P_WIDE) {
+    if (wide_factor > 1U) {
+      st = bank_mul_add_u32(s, BANK_A, wide_factor, wide_chunk);
+      if (st != NL_OK) goto cleanup;
+    }
+    nl_val v = 0;
+    st = save_bank(s, make_ctx(CTX_LOADING, -1, 0), BANK_A, &v);
+    if (st != NL_OK) goto cleanup;
+    if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
+    kinds[d] = 'v';
+    vals[d] = v;
+    d++;
+  } else if (phase != P_DONE) {
+    st = NL_ERR_INVALID_SYNTAX;
+    goto cleanup;
+  }
+
+  if (d != 1 || kinds[0] != 'v') {
+    st = NL_ERR_INVALID_SYNTAX;
+    goto cleanup;
+  }
+  *out = vals[0];
+
+cleanup:
+  free(kinds);
+  free(vals);
+  return st;
+}
+
+static size_t u64_dec_len(uint64_t v) {
+  size_t k = 1;
+  while (v >= 10ULL) { v /= 10ULL; k++; }
+  return k;
+}
+
+static void u64_emit(char *buf, size_t *pos, uint64_t v) {
+  char tmp[24];
+  size_t n = 0;
+  do {
+    tmp[n++] = (char)('0' + (v % 10ULL));
+    v /= 10ULL;
+  } while (v != 0);
+  while (n > 0) buf[(*pos)++] = tmp[--n];
+}
+
+/* Convert wide limb value into reverse-order decimal digits in dbuf. */
+static nl_status wide_to_digits(nl_session *s, nl_val v, uint8_t *dbuf, size_t *len_out) {
+  nl_status st = load_bank(s, BANK_A, v);
+  if (st != NL_OK) return st;
+  size_t i = 0;
+  for (;;) {
+    uint32_t chunk = bank_divmod_u32(s, BANK_A, 1000000000U);
+    bool final = (s->bank_len[BANK_A] == 0);
+    for (int k = 0; k < 9; k++) {
+      dbuf[i++] = (uint8_t)(chunk % 10U);
+      chunk /= 10U;
+      if (final && chunk == 0U) {
+        *len_out = i;
+        return NL_OK;
+      }
+    }
+  }
+}
+
+static nl_status measure_val_bytes(nl_session *s, nl_val v, uint8_t *dbuf,
+                                   size_t budget, size_t *out) {
+  if (is_ordinary(v)) {
+    *out = (size_t)s->memo[addr_of(v)];
+    return NL_OK;
+  }
+  if (v < NL_PAIR_TAG) {
+    size_t k = u64_dec_len(v);
+    if (k > budget) return NL_ERR_OUTPUT_LIMIT;
+    *out = k;
+    return NL_OK;
+  }
+  size_t k = 0;
+  nl_status st = wide_to_digits(s, v, dbuf, &k);
+  if (st != NL_OK) return st;
+  if (k > budget) return NL_ERR_OUTPUT_LIMIT;
+  *out = k;
+  return NL_OK;
+}
+
+static nl_status format_canonical_value(nl_session *s, nl_val root, int32_t output_bytes,
+                                        const char **out_data, size_t *out_len) {
+  if (output_bytes < 0) return NL_ERR_INVALID_CAPACITY;
+  size_t budget = (size_t)output_bytes;
+
+  if (root < NL_PAIR_TAG) {
+    size_t total = u64_dec_len(root);
+    if (total > budget) return NL_ERR_OUTPUT_LIMIT;
+    char *buf = (char *)nl_decode_alloc(s, total + 1U);
+    if (!buf) return NL_ERR_OOM;
+    size_t pos = 0;
+    u64_emit(buf, &pos, root);
+    buf[pos] = '\0';
+    *out_data = buf;
+    *out_len = pos;
+    return NL_OK;
+  }
+
+  /* Maximum decimal digits in one bank: 20 * bank_words + 16. */
+  size_t dbuf_cap = (size_t)s->limits.bank_words * 20U + 32U;
+  uint8_t *dbuf = (uint8_t *)malloc(dbuf_cap);
+  if (!dbuf) return NL_ERR_OOM;
+
+  if (!is_ordinary(root)) {
+    size_t k = 0;
+    nl_status st = wide_to_digits(s, root, dbuf, &k);
+    if (st != NL_OK) { free(dbuf); return st; }
+    if (k > budget) { free(dbuf); return NL_ERR_OUTPUT_LIMIT; }
+    char *buf = (char *)nl_decode_alloc(s, k + 1U);
+    if (!buf) { free(dbuf); return NL_ERR_OOM; }
+    for (size_t i = 0; i < k; i++) buf[i] = (char)('0' + dbuf[k - 1U - i]);
+    buf[k] = '\0';
+    free(dbuf);
+    *out_data = buf;
+    *out_len = k;
+    return NL_OK;
+  }
+
+  /* Pass 1: measure total formatted size and classify tuple (3) vs list (4). */
+  int32_t d = 0;
+  nl_val cur = root;
+  nl_status st = NL_OK;
+  for (;;) {
+    while (is_ordinary(cur)) {
+      int32_t a = addr_of(cur);
+      if (s->marks[a] >= 3) break;
+      s->stack[++d] = cur;
+      s->marks[a] = 1;
+      cur = s->vm.first[a];
+    }
+    while (d > 0) {
+      nl_val v = s->stack[d];
+      int32_t a = addr_of(v);
+      nl_val b = s->vm.second[a];
+      if (s->marks[a] == 1) {
+        s->marks[a] = 2;
+        cur = b;
+        break;
+      } else {
+        size_t x = 0, y = 0;
+        st = measure_val_bytes(s, s->vm.first[a], dbuf, budget, &x);
+        if (st != NL_OK) goto done_marks;
+        st = measure_val_bytes(s, b, dbuf, budget, &y);
+        if (st != NL_OK) goto done_marks;
+        bool is_list = is_ordinary(b) ? (s->marks[addr_of(b)] == 4) : (b == 0);
+        bool singleton = is_ordinary(b) && (s->vm.second[addr_of(b)] == 0);
+        size_t total = 0;
+        if (singleton) {
+          if (y > budget - (x - 1U)) { st = NL_ERR_OUTPUT_LIMIT; goto done_marks; }
+          total = (x - 1U) + y;
+        } else {
+          size_t extra = is_ordinary(b) ? 2U : 4U;
+          if (x > budget || y > budget - x || extra > budget - x - y) {
+            st = NL_ERR_OUTPUT_LIMIT;
+            goto done_marks;
+          }
+          total = x + y + extra;
+        }
+        s->memo[a] = (nl_val)total;
+        s->marks[a] = is_list ? 4 : 3;
+        d--;
+      }
+    }
+    if (d == 0) break;
+  }
+
+  size_t total = (size_t)s->memo[addr_of(root)];
+  char *buf = (char *)nl_decode_alloc(s, total + 1U);
+  if (!buf) { st = NL_ERR_OOM; goto done_marks; }
+
+  /* Pass 2: render flattened spines into buf using stack (bit 62 = list flag). */
+  size_t pos = 0;
+  d = 0;
+  cur = root;
+  for (;;) {
+    if (!is_ordinary(cur)) {
+      if (cur < NL_PAIR_TAG) {
+        u64_emit(buf, &pos, cur);
+      } else {
+        size_t k = 0;
+        (void)wide_to_digits(s, cur, dbuf, &k);
+        for (size_t i = 0; i < k; i++) buf[pos++] = (char)('0' + dbuf[k - 1U - i]);
+      }
+    } else {
+      int32_t a = addr_of(cur);
+      nl_val b = s->vm.second[a];
+      bool is_list = (s->marks[a] == 4) && is_ordinary(b);
+      buf[pos++] = is_list ? '[' : '(';
+      s->stack[++d] = is_list ? (cur | ((uint64_t)1ULL << 62)) : cur;
+      cur = s->vm.first[a];
+      continue;
+    }
+
+    while (d > 0) {
+      nl_val item = s->stack[d];
+      bool is_list = (item & ((uint64_t)1ULL << 62)) != 0;
+      nl_val node = item & ~((uint64_t)1ULL << 62);
+      nl_val b = s->vm.second[addr_of(node)];
+      if (is_list && b == 0) {
+        buf[pos++] = ']';
+        d--;
+      } else {
+        buf[pos++] = ',';
+        buf[pos++] = ' ';
+        if (is_ordinary(b)) {
+          s->stack[d] = is_list ? (b | ((uint64_t)1ULL << 62)) : b;
+          cur = s->vm.first[addr_of(b)];
+          goto next_node;
+        } else {
+          if (b < NL_PAIR_TAG) {
+            u64_emit(buf, &pos, b);
+          } else {
+            size_t k = 0;
+            (void)wide_to_digits(s, b, dbuf, &k);
+            for (size_t i = 0; i < k; i++) buf[pos++] = (char)('0' + dbuf[k - 1U - i]);
+          }
+          buf[pos++] = ')';
+          d--;
+        }
+      }
+    }
+    break;
+  next_node:
+    ;
+  }
+
+  buf[pos] = '\0';
+  *out_data = buf;
+  *out_len = pos;
+
+done_marks:
+  clear_marks(s);
+  free(dbuf);
+  return st;
+}
+
+nl_status nl_session_seed_str(nl_session *s, const char *utf8, size_t len, int32_t parse_slots) {
+  if (!s || (!utf8 && len > 0)) return NL_ERR_INVALID_ARG;
+  nl_val v = 0;
+  nl_status st = parse_canonical_value(s, utf8, len, parse_slots, &v);
+  if (st != NL_OK) { nl_session_rollback(s); return st; }
+  nl_val sz = 0;
+  bool used_marks = false;
+  st = count_nodes(s, v, &sz, &used_marks);
+  if (st != NL_OK) { nl_session_rollback(s); return st; }
+  s->state = v;
+  s->state_size = sz;
+  collect(s, -1, 0, NULL, 0);
+  return NL_OK;
+}
+
+nl_status nl_session_step_str(nl_session *s, const char *utf8, size_t len,
+                              int32_t parse_slots, int32_t output_bytes,
+                              const char **out_data, size_t *out_len) {
+  if (!s || (!utf8 && len > 0) || !out_data || !out_len) return NL_ERR_INVALID_ARG;
+  nl_session_begin_marshal(s);
+  nl_val input = 0;
+  nl_status st = parse_canonical_value(s, utf8, len, parse_slots, &input);
+  if (st != NL_OK) { nl_session_abort_marshal(s); return st; }
+  nl_val output = 0;
+  st = nl_session_step_val(s, input, &output);
+  if (st != NL_OK) return st;
+  st = format_canonical_value(s, output, output_bytes, out_data, out_len);
+  if (st != NL_OK) { nl_session_rollback(s); return st; }
+  nl_session_commit(s);
   return NL_OK;
 }

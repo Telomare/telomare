@@ -11,10 +11,11 @@ import ArenaHost (arenaHost)
 import qualified Backend.Arena as A
 import qualified Backend.Arena.Graph as G
 import qualified Backend.Arena.Machine as M
+import qualified Backend.X86 as X86
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (defaultModuleName, generateHaskell)
 import Bindgen.Schema (Schema(..), extractSchema)
-import Options (BindLang(..), Run(..), bindgenOptions, buildOptions, runOptions)
+import Options (BindLang(..), EmitKind(..), Run(..), bindgenOptions, buildOptions, compileOptions, runOptions)
 
 import Core.Cost
 import Core.Library (compile)
@@ -31,6 +32,7 @@ usage = unlines
   [ "newlang: compiler for a total language with a point-free core"
   , ""
   , "  newlang build FILE.nl [-o DIR] [--schema S] [--model M]   compile to FILE.core and FILE.cost.core"
+  , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm] [--name N]  compile to x86-64 native code"
   , "  newlang bindgen FILE.nl --lang haskell|c [-o DIR] [--name N]  generate host bindings"
   , "  newlang check FILE.nl            compile, report errors and warnings only"
   , "  newlang arena-cost FILE STATE INPUT    forecast one arena step (experimental)"
@@ -83,6 +85,39 @@ main = do
       putStrLn (base <.> "core" ++ ": " ++ show (termSize (cStep c)) ++ " term nodes")
       putStrLn (base <.> "cost.core" ++ ": " ++ show (termSize (predictionTerm p)) ++ " term nodes, "
                 ++ show (dagSize (predictionTerm p)) ++ " distinct")
+    "compile" : rest -> do
+      (file, emit, outOpt, nameOpt) <- orDie (compileOptions rest)
+      step <- loadStep file
+      let base = takeDirectory file </> takeBaseName file
+      case emit of
+        EmitExe -> do
+          when (nameOpt /= Nothing) (die "--name is only supported with --emit obj or --emit asm")
+          art <- either (die . show) pure (X86.compileTerm "nl_main" step)
+          let outPath = maybe base id outOpt
+          X86.linkExecutable outPath art >>= orDie
+          let st = X86.artStats art
+          putStrLn (outPath ++ ": " ++ show (X86.stCodeBytes st) ++ " bytes x86-64 ("
+                    ++ show (X86.stRegSlots st) ++ "/" ++ show (X86.stSlots st)
+                    ++ " slots in registers, " ++ show (X86.stSites st) ++ " safepoints)")
+        EmitObj -> do
+          let pfx = maybe (X86.defaultSymbolPrefix (takeBaseName file)) id nameOpt
+              outPath = maybe (base <.> "o") id outOpt
+          art <- either (die . show) pure (X86.compileTerm pfx step)
+          X86.writeObject outPath art
+          let st = X86.artStats art
+          putStrLn (outPath ++ ": " ++ show (X86.stCodeBytes st) ++ " bytes x86-64 ("
+                    ++ show (X86.stRegSlots st) ++ "/" ++ show (X86.stSlots st)
+                    ++ " slots in registers, " ++ show (X86.stSites st) ++ " safepoints)")
+        EmitAsm -> do
+          let pfx = maybe (X86.defaultSymbolPrefix (takeBaseName file)) id nameOpt
+          art <- either (die . show) pure (X86.compileTerm pfx step)
+          let text = X86.formatArtifact art
+          case outOpt of
+            Nothing -> putStr text
+            Just outPath -> do
+              createDirectoryIfMissing True (takeDirectory outPath)
+              writeFile outPath text
+              putStrLn outPath
     "bindgen" : rest -> do
       (file, lang, output, nameOpt) <- orDie (bindgenOptions rest)
       loaded <- loadProgram file >>= orDie
@@ -137,7 +172,7 @@ main = do
         , ("capacity-cells",A.capacityCells f), ("bank-words",A.scratchWords f)
         , ("output-bytes",A.resultBytes f) ]
     "arena-cost" : _ -> die "usage: newlang arena-cost FILE STATE INPUT"
-    _ | any ("--" `isPrefixOf`) args -> die "options are supported only for run, build and bindgen"
+    _ | any ("--" `isPrefixOf`) args -> die "options are supported only for run, build, compile and bindgen"
     ["check", file] -> do
       _ <- loadSurface file
       putStrLn "ok"

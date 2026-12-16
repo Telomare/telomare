@@ -20,7 +20,7 @@ common shared
 library internal
     import:           shared
     hs-source-dirs:   src
-    build-depends:    array, transformers
+    build-depends:    array, bytestring, process, transformers
     exposed-modules:  Backend.Arena
                       Backend.Arena.Checked
                       Backend.Arena.ArithmeticRule
@@ -36,6 +36,14 @@ library internal
                       Backend.Arena.ScalarMap
                       Backend.Arena.Session
                       Backend.Arena.Workspace
+                      Backend.X86
+                      Backend.X86.IR
+                      Backend.X86.Opt
+                      Backend.X86.RegAlloc
+                      Backend.X86.Encode
+                      Backend.X86.Codegen
+                      Backend.X86.ELF
+                      Backend.X86.Runtime
                       Bindgen.Schema
                       Bindgen.Haskell
                       Bindgen.C
@@ -71,6 +79,7 @@ library
     reexported-modules:
                       Backend.Arena
                     , Backend.Arena.Checked
+                    , Backend.X86
                     , Bindgen.Schema
                     , Bindgen.Haskell
                     , Bindgen.C
@@ -165,3 +174,11 @@ test-suite bindgen-test
     other-modules:    TicTacToe
     main-is:          Main.hs
     build-depends:    newlang:internal, text, process
+
+test-suite x86-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/x86
+    main-is:          Main.hs
+    build-tool-depends: newlang:newlang
+    build-depends:    newlang:internal, bytestring, process

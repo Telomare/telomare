@@ -1,4 +1,4 @@
-module Options (Run(..), Checked(..), BindLang(..), runOptions, buildOptions, bindgenOptions) where
+module Options (Run(..), Checked(..), BindLang(..), EmitKind(..), runOptions, buildOptions, bindgenOptions, compileOptions) where
 
 import qualified Backend.Arena as A
 import qualified Backend.Arena.Checked as C
@@ -17,6 +17,8 @@ data Run
 data Checked = Checked C.Scratch Natural C.Budget Bool
 
 data BindLang = BindHaskell | BindC deriving (Eq, Show)
+
+data EmitKind = EmitExe | EmitObj | EmitAsm deriving (Eq, Show)
 
 type Options = [(String,String)]
 
@@ -56,6 +58,17 @@ bindgenOptions args = do
     Just other -> Left ("unknown binding language " ++ other ++ " (expected haskell or c)")
     Nothing -> Left "bindgen requires --lang haskell|c"
   pure (file, lang, lookup "-o" opts, lookup "--name" opts)
+
+compileOptions :: [String] -> Either String (FilePath, EmitKind, Maybe FilePath, Maybe String)
+compileOptions args = do
+  (file, opts) <- options [] ["--emit", "-o", "--name"] args
+  emit <- case lookup "--emit" opts of
+    Nothing    -> Right EmitExe
+    Just "exe" -> Right EmitExe
+    Just "obj" -> Right EmitObj
+    Just "asm" -> Right EmitAsm
+    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, or asm)")
+  pure (file, emit, lookup "-o" opts, lookup "--name" opts)
 
 -- Validate before narrowing. Reserve room for each array's element width.
 limit :: Options -> String -> Int -> Int -> Int -> Either String Int
