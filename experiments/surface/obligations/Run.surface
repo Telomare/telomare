@@ -1,0 +1,19 @@
+import Functional
+import FunctionalInstances
+import Client
+import Policy
+import Order
+import OrderInstances
+import Trees
+
+firstLeaf (Leaf x) = x
+firstLeaf (Fork l r) = firstLeaf l
+
+step (_, (s,i)) =
+  let x = readNat 0 i
+      branch = Fork (Leaf (Just x)) (Leaf Nothing)
+      a = fromMaybe 0 (firstLeaf (nested trees maybeOps succ branch))
+      b = selectLeast natOrder x 2
+      c = selectLeast boolOrder (odd x) True
+      d = selectLeast descending x 2
+  in (s,(a,b,c,d))

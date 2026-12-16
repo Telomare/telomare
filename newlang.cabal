@@ -3,7 +3,7 @@ name:               newlang
 version:            0.1.0.0
 synopsis:           Compiler for a total, cost-aware language with a point-free core
 build-type:         Simple
-extra-source-files: lib/Prelude.surface
+extra-source-files: lib/*.surface
                     runtime/c/*.h
                     runtime/c/*.c
                     test/cases/*.surface
@@ -68,6 +68,9 @@ library internal
                       Surface.Typed.Data
                       Surface.Typed.Environment
                       Surface.Typed.Check
+                      Surface.Typed.Equation
+                      Surface.Typed.Mapping
+                      Surface.Typed.Interface
                       Surface.Typed.Conditions
                       Surface.Typed.Verify
                       Surface.Syntax

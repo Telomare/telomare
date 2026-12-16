@@ -16,6 +16,7 @@ import Surface.IR
 import Surface.Lower
 import qualified Surface.Recursion as P
 import Surface.Parser
+import Surface.Prelude (bundledSources)
 import Surface.Prove
 import Surface.Syntax
 import Surface.Typed (Interface, checkModules, typedPrelude)
@@ -33,7 +34,8 @@ data Loaded = Loaded
   }
 
 -- | A source file and all of its imports use the same language.
--- Resolve imports next to the main file, with no ambient search path.
+-- Local siblings take precedence over bundled library modules. A missing
+-- entry point is always an error, even if its basename is a library.
 loadSources :: FilePath -> IO (Either String (M.Map String TypedModule))
 loadSources path = go M.empty [(takeBaseName path,path)]
   where
@@ -42,9 +44,12 @@ loadSources path = go M.empty [(takeBaseName path,path)]
       | M.member name mods = go mods rest
       | otherwise = do
           ok <- doesFileExist file
-          if not ok then pure (Left ("cannot find " ++ file)) else do
-            src <- readFile file
-            case parseTyped file src of
+          source <- if ok then Just . (file,) <$> readFile file
+                    else pure $ if M.null mods then Nothing else
+                           ("<lib/" ++ name ++ ".surface>",) <$> lookup name bundledSources
+          case source of
+            Nothing -> pure (Left ("cannot find " ++ file))
+            Just (origin,src) -> case parseTyped origin src of
               Left err -> pure (Left err)
               Right m -> go (M.insert name m mods)
                 (rest ++ [(i,takeDirectory path </> i <.> "surface") | (_,i) <- modImports (typedBody m)])

@@ -380,10 +380,14 @@ prim cx p x0 y0 = do
             pure (SNum (lvar v))
     PLt -> flag <$> decide (lsub (lsub lb la) (lconst 1))
     PEq -> do
-      ge <- decide (lsub la lb)
-      if not ge then pure (flag False) else do
-        le <- decide (lsub lb la)
-        pure (flag le)
+      products <- wProducts <$> getW
+      if not (null products) && polynomialZero products (lsub la lb)
+        then pure (flag True)
+        else do
+          ge <- decide (lsub la lb)
+          if not ge then pure (flag False) else do
+            le <- decide (lsub lb la)
+            pure (flag le)
     PDivmod | isNumeral x, Just a <- isConst la, Just b <- isConst lb, b > 0 ->
       let (q,r) = a `divMod` b in exact (mkPair (SNum (lconst q)) (SNum (lconst r)))
     PDivmod -> abstract $ do
@@ -527,14 +531,25 @@ shouldUnfold cx i args = do
       smaller = maybe True (knownSize args <) (IM.lookup i (cxUnfolded cx))
   pure (gUnfolds g > 0 && ((knownTests && smaller) || all ground args))
 
+-- Equality of spine lengths proves tree equality only for numerals.
+-- Keep the two components of a known pair independent, so a nested
+-- product can use the same arithmetic identities as a scalar.
+sameValue :: W -> SV -> SV -> Bool
+sameValue _ a b | a == b = True
+sameValue w (SNum a) (SNum b) =
+  not (null (wProducts w)) && polynomialZero (wProducts w) (lsub a b)
+sameValue w (SP a b) (SP c d) = sameValue w a c && sameValue w b d
+sameValue _ _ _ = False
+
 call :: Cx -> Int -> [SV] -> PM SV
 call cx i args0 = do
   args <- mapM resolve args0
+  world <- getW
   let inst = cxInsts cx IM.! i
   case args of
     [SNum _] | instIsNat inst -> pure (SNum (lconst 1))
     -- structural equality is reflexive (2.4)
-    [a, b] | instIsSame inst, a == b -> pure (SNum (lconst 1))
+    [a, b] | instIsSame inst, sameValue world a b -> pure (SNum (lconst 1))
     _ -> do
       unf <- shouldUnfold cx i args
       if unf then unfold cx i args else do

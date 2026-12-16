@@ -1,0 +1,6 @@
+import Functional
+
+implementation missing :: Traversable Maybe where
+  fmap _ _ = Nothing
+  foldRight op z = maybe z (\x -> op x z)
+  traverse app f = maybe (pure app Nothing) (\x -> fmap app Just (f x))

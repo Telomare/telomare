@@ -1,0 +1,5 @@
+export (Commutative, CommutativeMonoid)
+
+-- Reordering needs commutativity. Removing empty needs the identity law.
+law reorder m x y =
+  combine (m :: CommutativeMonoid a) (combine m x (empty m)) y === combine m y x

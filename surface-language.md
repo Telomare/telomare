@@ -89,12 +89,185 @@ They decide how to combine fields, short circuit, or rebuild results.
 The compiler has no registry of instances or access to user code that
 rewrites files.
 
+## Law-constrained abstraction
+
+A function that only needs a binary operation can take that operation
+directly. A function that wants to regroup inputs needs a reason to
+trust associativity. A `Semigroup` provides exactly that. A `Monoid`
+also has an identity element. Both come from the [prelude](lib/Prelude.surface)
+and form the basis of the [algebra library](algebra.md).
+
+```haskell
+interface Magma a where
+  combine :: a -> a -> a
+
+interface Semigroup a extends Magma a where
+  law associative x y z = combine (combine x y) z === combine x (combine y z)
+
+interface UnitalMagma a extends Magma a where
+  empty :: a
+  law left x = combine empty x === x
+  law right x = combine x empty === x
+
+interface Monoid a extends Semigroup a, UnitalMagma a
+```
+
+Inside the interface, `empty` and `combine` refer to the same abstract
+implementation. Outside it, pass the implementation as the first argument
+to each method. Exporting `Monoid` includes `Semigroup`, its methods
+and its equations. The [Monoid module](lib/Monoid.surface) re-exports
+the prelude declaration with `export (Monoid)`. Run
+`newlang types lib/Monoid.surface` to inspect it.
+
+The [client](examples/surface/Chunks.surface) can combine two chunks
+independently, then join their results.
+
+```haskell
+chunk :: Monoid a -> a -> a -> a
+chunk m x y = combine m x (combine m y (empty m))
+balanced m a b c d = combine m (chunk m a b) (chunk m c d)
+serial m a b c d = combine m a (combine m b (combine m c d))
+
+law regroup m a b c d = balanced m a b c d === serial m a b c d
+
+reduce :: Monoid a -> List a -> a
+reduce = fold
+```
+
+The signature on `chunk` requests the laws needed to regroup its results.
+Its body alone would infer `UnitalMagma a`. The compiler infers just
+`Magma a` for `serial`, which uses only `combine`.
+The same `m` works in both calls. To prove `regroup`, expand the two
+calls to `chunk`, use right identity to remove
+both trailing empty values, and apply associativity. A claim that
+`combine m x y === combine m y x` fails. No law of `Monoid` permits
+exchanging inputs.
+
+### Adding laws and combining parents
+
+The prelude adds commutativity to an existing operation. The
+[commutativity example](lib/Commutative.surface) uses that law to prove
+`reorder`. A child that only combines parents can omit the `where` block.
+
+```haskell
+interface Commutative a extends Semigroup a where
+  law commute x y = combine x y === combine y x
+
+interface CommutativeMonoid a extends Monoid a, Commutative a
+
+law reorder m x y =
+  combine (m :: CommutativeMonoid a) (combine m x (empty m)) y === combine m y x
+```
+
+The annotation asks for both parents. Right identity removes `empty`
+and commutativity swaps the inputs. Changing the annotation to `Monoid a`
+causes the proof to fail. Without an annotation, the compiler takes
+the strongest requirement already requested by the code. If two
+requirements are incomparable, name the desired child in a signature
+or annotation. Adding a new child to a library cannot silently select it.
+
+Both parents inherit `combine` from the same declaration. The child gets
+one method and one associativity obligation. Overriding a method or law,
+inheriting unrelated declarations with the same name, and cyclic
+inheritance are errors.
+
+You can also give a client access to just the associative operation.
+
+```haskell
+forget :: CommutativeMonoid a -> Semigroup a
+forget m = m
+```
+
+The result keeps the original `combine`. Its type grants no access to
+`empty` or to the commutativity law. This restriction also happens
+implicitly when passing a child to a function expecting a parent.
+
+The [program](examples/surface/Monoids.surface) chooses two ways to
+combine naturals and a third for Booleans.
+
+```haskell
+implementation addition :: CommutativeMonoid Nat where
+  empty = 0
+  combine = (+)
+
+implementation largest :: Monoid Nat where
+  empty = 0
+  combine = max
+```
+
+Now `balanced addition 4 1 2 3` gives 10 and `balanced largest 4 1 2 3`
+gives 4. Replacing `(+)` with `(-)` fails the inherited associativity obligation,
+even if the implementation has no callers. Implementation arguments are
+static. Specialization removes the bundle and its method selections.
+
+### Scope of equational proofs
+
+* For an ordinary carrier, methods either all return carrier values or
+  all observe them with Boolean predicates. An implementation names a closed data
+  type and supplies one definition per method. Use an ordinary helper
+  for multiple pattern clauses.
+* `===` asserts equality and `!==` asserts inequality. Neither grants
+  a runtime comparison operation. A comma-separated list of premises
+  after `requires` guards an equation. For example, the [division
+  laws](algebra.md#division-and-guards) require a nonzero divisor.
+  Concrete proofs use numeric, Boolean or structural equality.
+* A generic equation over a carrier uses one abstract implementation parameter.
+  The checker can expand fully applied, single-clause local definitions
+  with variable parameters and no contract. For carrier operations it
+  searches both sides for a common expression. For predicates it checks
+  every interpretation on the inputs that satisfies the declared laws.
+  See [the order proof](surface-obligations.md#a-semilattice-from-a-total-order) for a selection function that needs
+  totality to prove its result is independent of argument order.
+  Proof search is bounded and can reject true equations.
+* These proofs establish equality of results. They make no claim about
+  equal cost. The compiler does not rewrite executable code with them.
+  Boolean laws, preconditions and postconditions still use the ordinary
+  symbolic verifier.
+
+## Interfaces over type constructors
+
+An interface can abstract over the outer constructor while its methods
+change the element type. Applying `f` in `f a` tells the checker that
+`f` takes one type argument. A child inherits that requirement.
+
+```haskell
+interface Functor f where
+  fmap :: (a -> b) -> f a -> f b
+  law identity xs = fmap id xs === xs
+  law composition p q xs = fmap q (fmap p xs) === fmap (compose q p) xs
+
+data Box a = Box a
+implementation box :: Functor Box where
+  fmap = deriveMap (structure Box)
+
+bothMaps :: Functor f -> f Nat -> (f Bool, f Nat)
+bothMaps d xs = (fmap d odd xs, fmap d succ xs)
+```
+
+Both calls use the same implementation with different result types.
+The checker verifies `fmap` for all `a` and `b` at the implementation
+site. A definition like `fmap _ xs = xs` would require them to be equal.
+Use `Functor (Either e)` to fix the first parameter and map the second.
+
+The [functional library](functional.md) supplies this declaration,
+its relatives and reusable law predicates. Each implementation must
+also prove the two mapping equations. Generic proofs can combine
+several functors while keeping track of which implementation justifies
+each step. See [how the compiler checks these laws](surface-obligations.md)
+for examples and limits.
+
 ## Public and private names
 
-An import finds a sibling `Name.surface` file. Every file has its own
+An import first looks for a sibling `Name.surface` file. If absent, the
+compiler can load the bundled `Semigroup`, `Monoid`, `Commutative`,
+`Algebra`, `AlgebraInstances`, `Functional`, `FunctionalInstances`,
+`FunctionalLaws`, `Order` and `OrderInstances` modules. Every file has its own
 scope. Cyclic imports and ambiguous imported names are errors. Without
 an export list, local declarations, constructors, descriptions and
 definitions are public, except for the named handlers of `derive`.
+An explicit export list may also name an imported interface. Its
+methods, laws and ancestors keep their original identities. Replacing
+one of the methods locally makes the re-export invalid.
 
 [Private](examples/surface/Private.surface) exposes just this interface.
 
@@ -216,7 +389,7 @@ publish a stable boundary. The symbolic proof can reject a valid program
 when it lacks a necessary fact. Independent callback answers can lose
 correlations between repeated calls.
 
-The [design studies](surface-design.md) also explore optional proof
-interfaces for laws, traversal permissions, persistence and resource-aware
+The [design studies](surface-design.md) also explore exported equations
+for private data, traversal permissions, persistence and resource-aware
 rewrites. These remain separate experiments. The [CLI tests](test/cli/Typed.hs)
 exercise the implemented language on both backends.

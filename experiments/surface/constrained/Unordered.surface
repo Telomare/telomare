@@ -1,0 +1,19 @@
+-- Equality suffices for uniqueness. No public enumeration order.
+export (Unique, uniqueBy, mapUniqueBy, reduceUnique)
+import Functional
+import FunctionalInstances
+import Commutative
+import Images
+
+data Unique a = Elements (List a)
+
+implementation elements :: Foldable Unique where
+  foldRight op z (Elements xs) = foldr op z xs
+
+put eq x (Elements xs) = if elemBy eq x xs then Elements xs else Elements (x:xs)
+
+uniqueBy eq = image listOps (put eq) (Elements []) id
+mapUniqueBy eq = image elements (put eq) (Elements [])
+
+reduceUnique :: CommutativeMonoid b -> (a -> b) -> Unique a -> b
+reduceUnique m = foldUnordered elements m

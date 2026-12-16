@@ -32,6 +32,10 @@ for driver in experiments/surface/{structure/Main,Infer,Contracts,Check*}.hs; do
   if [[ $driver == */CheckFusion.hs ]]; then
     ghc -v0 -O1 "${study[@]}" -outputdir "$work/fusion" -o "$work/check-fusion" "$driver"
     "$work/check-fusion" "${fusion[@]}"
+  elif [[ $driver == */CheckDefaults.hs ]]; then
+    # Each comparison runs the verifier and generates both predictors.
+    ghc -v0 -O1 "${study[@]}" -outputdir "$work/defaults" -o "$work/check-defaults" "$driver"
+    "$work/check-defaults"
   else
     runghc "${study[@]}" "$driver"
   fi

@@ -1,5 +1,5 @@
 LANGUAGE SPEC (working draft)
-Last updated: 2026-12-15
+Last updated: 2026-12-16
 
 Status: the reference space rules are settled. Prediction must terminate
 and return sound bounds (14.2-14.3). See the end for deferred guarantees,
@@ -454,7 +454,7 @@ and checked laws are in lib/Prelude.surface.
     values, assert (fixedBy n) x checks that n x equals x structurally.
     For an abstract domain use its own explicit comparison operation.
 
-9.8 Laws. A declaration such as
+9.8 Boolean laws. A declaration such as
 
         law cancel n = pred (succ n) == n
 
@@ -467,6 +467,140 @@ and checked laws are in lib/Prelude.surface.
 9.9 Every module receives the checked exports of lib/Prelude.surface
     implicitly. The prelude itself is checked against the primitive
     environment. Its definitions obey the same rules as client code.
+    Its interfaces and named implementations are ordinary bindings.
+    Bringing an implementation into scope never selects it for a call.
+
+9.10 Equational interfaces. An interface I a names a carrier a, methods
+     of arity zero or more over a, and universally quantified equations
+     between method terms. A law uses === for equality or !== for
+     inequality. A requires clause may list comma-separated premises
+     of either form. All variables range over the same carrier.
+     This syntax grants no observation of the carrier. Exporting the
+     interface publishes its methods and equations together.
+
+     An implementation of I at a closed data type A supplies exactly one
+     definition of each method. Verify totality and every instantiated
+     equation independently of uses, without assuming the interface laws.
+     A guarded law requires the conclusion whenever all premises hold.
+     A guard never weakens the totality requirement on a method.
+     Equality here means equality of values, independent of any comparison
+     method a client might choose. Unproved obligations reject the module.
+
+     A method takes an explicit static argument of type I a before its
+     ordinary arguments. Implementations have nominal interface types.
+     They cannot occur in stored data. There is no instance search.
+     Specialization removes selection and packaging (10.2).
+
+     A generic equational law may use the equations of its one abstract
+     implementation under substitution and in a term context. All method
+     occurrences must select that same parameter. The checker may unfold
+     simple local definitions. Use a guarded equation only after proving
+     every premise with the same substitution. An inequality may discharge
+     a premise or conclusion. It never permits substitution of one side
+     for the other. Establish each claim independently
+     of any concrete implementation. Search is bounded. Proof exhaustion
+     is an error. Equations do not authorize changes to execution costs.
+
+9.11 Interface inheritance. In
+
+         interface Child a extends LeftParent a, RightParent a
+
+     each parent must be a visible interface over the same carrier.
+     A child may add methods and equations in a where block. The block
+     is optional when there are parents. Parent order and declaration
+     order do not change the obligations. Reject cycles, repeated direct
+     parents, overrides and conflicts between independent declarations.
+
+     Include each ancestor once by declaration identity. Exporting a
+     child also exports its ancestors. An explicit export list may
+     re-export a visible interface. Preserve its declaration identity,
+     original methods, ancestors and equations. Reject a conflicting
+     local method binding. Check one definition per method
+     and every inherited equation against the same implementation.
+     The child may use inherited equations in generic proofs. A parent
+     gains no equations by having a child.
+
+     At a call expecting a parent, restrict the supplied implementation
+     to that parent's methods without changing the carrier. All paths
+     to a common ancestor select the same operations. Infer the strongest
+     of the requested interfaces if it entails all the others. Otherwise
+     require the client to name an interface satisfying the requirements.
+     Never search for an implementation or an unrequested descendant.
+
+9.12 Interfaces over unary data constructors. In
+
+         interface Functor f where
+           fmap :: (a -> b) -> f a -> f b
+
+     applying the parameter f in a method signature selects the
+     constructor kind. A child inherits its parents' kind. Reject mixed
+     kinds and any use of one variable as both a type and a constructor.
+     Every method must mention the interface parameter. Method arguments
+     may include callbacks and other explicit implementations. The
+     ordinary restrictions on storage still apply.
+
+     Each method independently quantifies its other parameters. For
+     example, the selector above has type
+
+         Functor f -> (a -> b) -> f a -> f b
+
+     An implementation supplies a named data constructor with exactly
+     one trailing argument open. In Functor (Either e), e is universal
+     and the mapping preserves it. Unify f a with a named application
+     by splitting off its final argument. There is no type-level search.
+     Check every method at its full polymorphic signature, including
+     inherited methods and unused implementations. Selection, inheritance
+     and specialization follow 9.10 and 9.11.
+
+     Constructor interfaces may declare the equations in 9.13.
+     Boolean laws (9.8) may use constructor implementations and
+     ordinary library predicates. A signature alone implies no law.
+
+9.13 Mapping laws. A method m of type (a -> b) -> f a -> f b may
+     carry either or both of these unconditional equations.
+
+         law identity xs = m id xs === xs
+         law composition p q xs = m q (m p xs) === m (compose q p) xs
+
+     Here id and compose are the prelude definitions. The law names,
+     binder names and order, method name and orientation are immaterial.
+     In composition, quantify over independent types a, b, c, arbitrary
+     total p from a to b, q from b to c, and xs of type f a. Equality
+     is at f c. No comparison operation is required at any of these types.
+
+     Check every implementation, including inherited obligations.
+     A method may delegate to a previously checked implementation.
+     For structural induction consider every constructor with independent
+     arbitrary fields. Only strict recursive fields admit the hypotheses
+     for the method under proof. A composition step may use the image
+     of such a field for the second application. A hidden description
+     grants no cases to the prover.
+
+     A client may combine several explicit implementations. Compare
+     callbacks pointwise at a fresh arbitrary argument. Use each law
+     only for the method and implementation that supplied it. A view
+     of a parent preserves that identity. Sharing a type does not
+     establish equality of implementations. Reject unproved equations,
+     including those outside the supported fragment.
+
+9.14 Predicate interfaces. As an alternative to carrier operations
+     in 9.10, all methods of an interface and its parents may take one
+     or more carrier arguments and return Bool. Each side of an
+     interface equation or premise is a carrier variable or a Boolean
+     term. Both sides must have the same sort. Boolean terms allow
+     True, False, predicate applications and Boolean conditionals.
+     Carrier equality retains its meaning from 9.10. For example,
+
+         law antisymmetric x y requires le x y === True, le y x === True = x === y
+
+     requires equality of the values whenever both comparisons hold.
+     Check concrete predicates against all declared and inherited laws.
+     An abstract client can use observations to select among its inputs.
+     A counterexample in this fragment restricts to the distinct values
+     of those inputs, since all axioms are universal and no operation
+     produces a fresh carrier value. Check every partition of inputs
+     and every interpretation of the predicates satisfying the laws
+     on that partition. Reject a proof that exceeds the search budget.
 
 
 10. HIGHER-ORDER FUNCTIONS (SURFACE)
@@ -569,10 +703,11 @@ and checked laws are in lib/Prelude.surface.
 
 12. DISCHARGING OBLIGATIONS (SURFACE)
 
-12.1 Every obligation has one shape: given some facts, show that an expression
-     is nonzero. This covers assertions, laws, contracts, matches and measure
-     decrease. Check nested obligations even when the enclosing expression
-     has a known nonzero result.
+12.1 Each obligation sent to the Boolean prover asks whether, given some
+     facts, an expression is nonzero. This covers assertions, laws,
+     contracts, matches and measure decrease. Check nested obligations
+     even when the enclosing expression has a known nonzero result.
+     Interface proofs also use 9.10-9.14.
 
 12.2 The floor. Every compiler must accept any obligation derivable by these
      rules. Anything beyond them is implementation-defined.
@@ -602,6 +737,14 @@ and checked laws are in lib/Prelude.surface.
         on an abandoned hypothesis survives. There is no search for a
         stronger invariant.
 
+     The reference prover also checks bounded polynomial identities.
+     Substitute the exact factors of a known product atom, distribute
+     products over sums, sort each monomial and add like coefficients.
+     A zero difference proves equality. Any remaining term or exhausted
+     budget leaves the original linear check in force. Matching lengths
+     prove structural equality only for numerals. Compare known pairs
+     component by component.
+
 12.3 When the floor is not enough, the programmer either states a contract
      (for rule 4) or tests at runtime:  if p x then ... else ...  Inside the
      first branch, p x is a fact by rule 3. This is how input validation works
@@ -630,8 +773,12 @@ and checked laws are in lib/Prelude.surface.
      signature or contract cannot reveal private implementation names.
 
 13.5 A let introduces a local store. An import brings the exported
-     bindings of a sibling .surface file into scope. Cyclic imports and
-     ambiguous imported names are errors.
+     bindings of a sibling .surface file into scope. When no such file
+     exists, the compiler checks the bundled sources for Semigroup,
+     Monoid, Commutative, Algebra, AlgebraInstances, Functional,
+     FunctionalInstances, FunctionalLaws, Order and OrderInstances. These
+     libraries use the same verification rules as local modules. Cyclic imports
+     and ambiguous imported names are errors.
 
 13.6 Stores exist only at compile time. Operations passed as function
      arguments specialize according to 10.2.

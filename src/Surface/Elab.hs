@@ -463,13 +463,7 @@ bindStore outer datas defs0 = do
                outer
       -- order the nullary definitions by what they need
       byName = M.fromList [ (defName d, d) | d <- defs ]
-      reach seen [] = seen
-      reach seen (n : ns)
-        | n `S.member` seen = reach seen ns
-        | otherwise = case M.lookup n byName of
-            Just d -> reach (S.insert n seen) (S.toList (fvDef d) ++ ns)
-            Nothing -> reach seen ns
-      needs d = S.delete (defName d) (reach S.empty (S.toList (fvDef d)))
+      needs d = S.delete (defName d) (reachableDefs byName (S.toList (fvDef d)))
                   `S.intersection` S.fromList (map defName nulls)
       order done pending
         | null pending = pure []

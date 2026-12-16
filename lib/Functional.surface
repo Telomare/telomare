@@ -1,0 +1,18 @@
+-- Additional combinators and the comonad interface.
+export (Functor, Foldable, Apply, Applicative, Traversable, Monad,
+        Alternative, MonadPlus, MonadFail, MonadZip, Comonad,
+        keepLeft, keepRight, pairWith, liftM2, mzip, munzip, guardA, asum, duplicate)
+
+interface Comonad w extends Functor w where
+  extract :: w a -> a
+  extend :: (w a -> b) -> w a -> w b
+
+keepLeft f = liftA2 f const
+keepRight f = liftA2 f (flip const)
+pairWith f = liftA2 f (\x y -> (x,y))
+liftM2 m f x y = bind m x (\a -> fmap m (f a) y)
+mzip m = mzipWith m (\x y -> (x,y))
+munzip m xs = (fmap m fst xs, fmap m snd xs)
+guardA a p = if p then pure a () else none a
+asum t a = foldRight t (choose a) (none a)
+duplicate w = extend w id

@@ -1,0 +1,5 @@
+-- The order must compare the results, even if the inputs are naturals.
+import Sets
+import Orders
+
+wrong = mapSetBy natLe even

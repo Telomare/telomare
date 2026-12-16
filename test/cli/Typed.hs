@@ -35,20 +35,282 @@ typedTests dir = do
   forM_ ["Equality","Transform","Private","Edits","Every"] $ \n ->
     copyFile (example n) (scratch n)
   api "lib/Prelude.surface" ["head : NonEmpty a -> a","headMaybe : List a -> Maybe a",
-                             "quotRem : Nat -> Nat -> Maybe (Nat, Nat)",
-                             "map : (a -> b) -> List a -> List b","sortOn : (a -> Nat) -> List a -> List a"]
+    "quotRem : Nat -> Nat -> Maybe (Nat, Nat)",
+    "map : (a -> b) -> List a -> List b","sortOn : (a -> Nat) -> List a -> List a",
+    "interface Monoid a extends Semigroup a, UnitalMagma a",
+    "interface Traversable t extends Functor t, Foldable t",
+    "sequenceA : Traversable f -> Applicative g -> f (g a) -> g (f a)",
+    "foldMapWith : Foldable f -> Monoid a -> (b -> a) -> f b -> a",
+    "sumWith : Foldable f -> f Nat -> Nat","minimumWith : Foldable f -> TotalOrder a -> f a -> Maybe a",
+    "sortOnWith : TotalOrder a -> (b -> a) -> List b -> List b",
+    "least : TotalOrder a -> a -> a -> a","addition : CommutativeMonoid Nat",
+    "listOps : Collection List","maybeOps : Collection Maybe","eitherOps : TraversableMonad (Either a)"]
   program (example "Change") "(1,3)\n(2,3)\n(3,3)\n" "2\n1\n(1, 1)\n"
   reject "WrongWire" ["wire Output = List Absent"] "unknown domain Absent"
   accept "ValidLaws" ["law identity n = id n == n","law closed = null []"]
   reject "FalseLaw" ["law false n = n == n + 1"] "postcondition"
   reject "FalseClosed" ["law wrong = False"] "postcondition"
+  fixture "UnusedConstant" ["unused = assert (\\n -> n == 0) 42"]
+  (unusedCode,_,unusedError) <- call ["types",scratch "UnusedConstant"] ""
+  unless (unusedCode == ExitFailure 1 && "cannot prove" `isInfixOf` unusedError)
+    (fail "interface checking skipped an unused closed binding")
   reject "NotBoolean" ["law wrong n = n + 1"] "cannot unify"
   reject "PartialLaw" ["law unsafe = 1 % 0 == 0"] "expected Positive"
   reject "NoEvidence" ["law unknown f n = f n == n"] "cannot prove"
+  api "lib/Algebra.surface" ["interface Field a extends DivisionRing a, IntegralDomain a",
+    "law reciprocalRight x requires x !== empty","interface BooleanAlgebra a",
+    "interface AbelianGroup a","interface Quasigroup a","interface LieRing a",
+    "dot : NonUnitalSemiring a -> List a -> List a -> Maybe a"]
+  api "lib/AlgebraInstances.surface" ["bits : Field Bool","naturals : CommutativeSemiring Nat",
+    "reachability : KleeneAlgebra Bool","logic : BooleanAlgebra Bool",
+    "matrices : Semiring ((Nat, Nat), (Nat, Nat))"]
+  program (example "Polynomial") "0\n1\n2\n3\n" "(1, 1)\n(6, 0)\n(17, 1)\n(34, 0)\n"
+  program (example "Fibonacci") "0\n1\n2\n3\n5\n8\n10\n" "0\n1\n1\n2\n5\n21\n55\n"
+  program "test/prelude/AlgebraChecks.surface" "0\n1\n2\n3\n4\n5\n6\n7\n" (concat (replicate 8 "1\n"))
+  api "lib/Functional.surface" ["fmap : Functor f -> (a -> b) -> f a -> f b",
+    "law identity xs = fmap id xs === xs",
+    "law composition p q xs = fmap q (fmap p xs) === fmap (compose q p) xs",
+    "bind : Monad f -> f a -> (a -> f b) -> f b",
+    "traverse : Traversable f -> Applicative g -> (a -> g b) -> f a -> g (f b)",
+    "duplicate : Comonad f -> f a -> f (f a)",
+    "interface MonadPlus m extends Monad m, Alternative m"]
+  api "lib/FunctionalInstances.surface" ["identityOps : IdentityOps Identity"]
+  program (example "Traverse") "0\n1\n2\n" "(8, 0)\n(8, 3)\n(8, 6)\n"
+  let functional body = "import Functional":body
+  accept "Box" (functional ["data Box a = Box a",
+    "implementation box :: Functor Box where","  fmap = deriveMap (structure Box)",
+    "bothMaps :: Functor f -> f Nat -> (f Bool, f Nat)",
+    "bothMaps d x = (fmap d odd x, fmap d succ x)",
+    "unbox (Box x) = x",
+    "step (_, (s,i)) = (s,both unbox unbox (bothMaps box (Box (readNat 0 i))))"])
+  program (scratch "Box") "0\n1\n" "2\n(1, 2)\n"
+  accept "Nested" (functional ["nested f g h = fmap f (fmap g h)",
+    "law identity f g x = nested f g id x === x",
+    "law fuse f g p q x = nested f g q (nested f g p x) === nested f g (compose q p) x",
+    "law parent f p q x = fmap (f :: Monad t) q (fmap f p x) === fmap f (compose q p) x"])
+  api (scratch "Nested") ["nested : Functor f -> Functor g -> (a -> b) -> f (g a) -> f (g b)"]
+  reject "KindMismatch" (functional ["bad :: Functor f -> f -> f Nat","bad d x = fmap d id x"])
+    "both a constructor and a type"
+  reject "MixedKinds" (functional ["import Monoid","interface Bad f extends Functor f, Monoid f"])
+    "different parameter kind"
+  reject "AppliedCarrier" (functional ["implementation bad :: Functor (Maybe Nat) where",
+    "  fmap = fmapMaybe"]) "unary data constructor"
+  reject "NumericMap" (functional ["implementation bad :: Functor Maybe where",
+    "  fmap f _ = Just (f 0)"]) "abstract"
+  reject "Endomorphic" (functional ["implementation bad :: Functor Maybe where",
+    "  fmap _ xs = xs"]) "abstract"
+  reject "SpecialError" (functional ["implementation bad :: Functor (Either e) where",
+    "  fmap _ _ = Left 0"]) "abstract"
+  reject "SpecialTraversal" (functional ["implementation bad :: Traversable List where",
+    "  fmap = map","  foldRight = foldr","  traverse _ = traverseMaybe"]) "abstract"
+  reject "WrongConstructor" (functional ["import FunctionalInstances","bad = fmap maybeOps id [1]"])
+    "cannot unify"
+  reject "FixedArgument" (functional ["bad :: Functor (Either Nat) -> Either Bool Nat -> Either Bool Nat",
+    "bad d x = fmap d succ x"]) "cannot unify"
+  reject "FunctionData" (functional ["import FunctionalInstances","bad = fmap maybeOps const (Just 1)"])
+    "cannot store"
+  reject "ConstructorEquation" (functional ["interface Bad f extends Functor f where",
+    "  law refl x = x === x"]) "expected identity or composition"
+  reject "BrokenIdentity" (functional ["implementation lose :: Functor Maybe where",
+    "  fmap _ _ = Nothing"]) "law lose.identity"
+  reject "BrokenListMap" (functional ["implementation lose :: Functor List where",
+    "  fmap _ _ = []"]) "law lose.identity"
+  reject "InheritedMap" (functional ["import FunctionalInstances",
+    "implementation lose :: Traversable List where","  fmap _ _ = []",
+    "  foldRight = foldr","  traverse = traverseList"]) "law lose.identity"
+  let tree left right = functional ["data Tree a = Tip a | Fork (Tree a) (Tree a)",
+        "walk f (Tip x) = Tip (f x)",
+        "walk f (Fork l r) = Fork (walk f " ++ left ++ ") (walk f " ++ right ++ ")",
+        "implementation trees :: Functor Tree where","  fmap = walk"]
+  accept "Trees" (tree "l" "r")
+  accept "Rows" (functional ["import FunctionalInstances","data Rows a = Rows (List (Maybe a))",
+    "implementation rows :: Functor Rows where",
+    "  fmap f (Rows xs) = Rows (fmap lists (fmap maybeOps f) xs)",
+    "implementation lists :: Functor List where","  fmap f xs = map f xs"])
+  accept "Delegation" (functional ["import FunctionalInstances",
+    "implementation lists :: Functor List where","  fmap = fmap listOps",
+    "law unchanged xs = fmap lists id xs === xs"])
+  reject "CircularMapping" (functional ["implementation loop :: Functor List where",
+    "  fmap f xs = fmap loop f xs"]) "law loop.identity"
+  accept "InheritedComposition" (functional
+    ["law good d p q xs = fmap (d :: Traversable t) q (fmap d p xs) === fmap d (\\x -> q (p x)) xs"])
+  reject "Mirror" (tree "r" "l") "law trees.identity"
+  reject "DupChild" (tree "l" "l") "law trees.identity"
+  reject "Interchange" (functional ["law mix m n p xs = fmap m p xs === fmap n p xs"])
+    "cannot prove mapping equation"
+  reject "ShadowIdentity" (functional ["id _ = 0","law wrong m xs = fmap m id xs === xs"])
+    "cannot prove mapping equation"
+  let actions = ["interface Action t where","  act :: (x -> y) -> t x -> t y",
+        "  law noop v = v === act id v"]
+      through = "  law through v g f = act (compose g f) v === act g (act f v)"
+      fusion = "law fuse t p q v = act t q (act t p v) === act t (compose q p) v"
+  accept "Actions" (actions ++ [through,"implementation option :: Action Maybe where",
+    "  act = fmapMaybe",fusion])
+  reject "MissingComposition" (actions ++ [fusion]) "cannot prove mapping equation"
+  reject "MissingIdentity" (functional (take 2 actions ++ [through,
+    "implementation lose :: Action List where","  act _ _ = []",
+    "implementation lists :: Functor List where","  fmap = act lose"])) "law lists.identity"
+  reject "MalformedComposition" (actions ++
+    ["  law wrong v g f = act (compose f g) v === act g (act f v)"]) "expected identity or composition"
+  reject "BadComposition" (take 2 actions ++ [through,"data Duo a = Duo a a",
+    "implementation swap :: Action Duo where","  act f (Duo x y) = Duo (f y) (f x)"])
+    "law swap.through"
+  api "lib/Order.surface" ["le : PartialOrder a -> a -> a -> Bool",
+    "interface TotalOrder a extends PartialOrder a","law antisymmetric"]
+  let order body = "import Order":body
+      policy body = order ["implementation candidate :: TotalOrder Nat where","  le x y = " ++ body]
+  reject "PartialOnly" (policy "x == y") "candidate.total"
+  reject "Ties" (policy "x % 2 <= y % 2") "candidate.antisymmetric"
+  reject "CycleOrder" (policy "x == y || (x == 0 && y == 1) || (x == 1 && y > 1) || (x > 1 && y == 0) || (x > 1 && y > 1 && x <= y)")
+    "candidate.transitive"
+  reject "StrictOrder" (policy "x < y") "candidate.reflexive"
+  reject "WrongSort" ["interface Relation a where","  rel :: a -> a -> Bool",
+    "  law mixed x = rel x x === x"] "Boolean observation"
+  reject "BoolAsCarrier" (order [
+    "law wrong m x requires le (m :: TotalOrder Bool) x x === True = x !== True"]) "cannot prove equation"
+  reject "TooWeak" (order ["pick :: PartialOrder a -> a -> a -> a",
+    "pick m x y = if le m x y then x else y",
+    "law wrong m x y = pick m x y === pick m y x"]) "cannot prove equation"
+  reject "ForgedOrder" (order ["wrong = least (<) 0 1"]) "cannot unify"
+  accept "Transitive" (order [
+    "law both m x y requires le m x y === True, le m y x === True = x === y"])
+  program (example "Lawful") "1\n2\n3\n4\n" "(2, 1, 2)\n(3, 2, 2)\n(4, 2, 3)\n(5, 2, 4)\n"
+  accept "Distribute" ["law square x y = (x + y) * (x + y) == x*x + 2*x*y + y*y"]
+  reject "NotLinear" ["law wrong x y = (x + y)*(x + y) == x*x + y*y"] "cannot prove"
+  let algebra body = "import Algebra":body
+  accept "GuardedInverse" (algebra [
+    "law undo f x y requires y !== empty f = times f (times f x y) (reciprocal f y) === x"])
+  reject "UnconditionalInverse" (algebra [
+    "law wrong f x = times f x (reciprocal f x) === one f"]) "cannot prove equation"
+  reject "WrongGuard" (algebra [
+    "law wrong f x y requires y !== empty f = times f x (reciprocal f x) === one f"])
+    "cannot prove equation"
+  reject "MissingHypothesis" (algebra [
+    "law wrong d x y requires x !== empty (d :: Domain a) = times d x y !== empty d"])
+    "cannot prove equation"
+  reject "TrivialDomain" (algebra ["implementation trivial :: IntegralDomain Unit where",
+    "  empty = ()","  combine _ _ = ()","  inverse = id","  one = ()","  times _ _ = ()"])
+    "law trivial.nontrivial"
+  reject "BrokenField" (algebra ["implementation bad :: Field Bool where",
+    "  empty = False","  combine = xor","  inverse = id","  one = True",
+    "  times x y = x && y","  reciprocal _ = False"]) "law bad.reciprocalLeft"
+  reject "ZeroDivisors" (algebra ["implementation bad :: IntegralDomain (Bool,Bool) where",
+    "  empty = (False,False)","  one = (True,True)","  combine (a,b) (c,d) = (xor a c,xor b d)",
+    "  inverse = id","  times (a,b) (c,d) = (a && c,b && d)"]) "law bad.noZeroDivisors"
+  reject "MatrixOrder" (algebra ["import AlgebraInstances",
+    "implementation bad :: CommutativeSemiring ((Nat,Nat),(Nat,Nat)) where",
+    "  empty = empty matrices","  combine = combine matrices","  one = one matrices",
+    "  times = times matrices"]) "law bad.timesCommute"
+  reject "CrossSort" ["interface Singleton a where","  unique :: a","  law singleton x = x === unique",
+    "law wrong m x y requires unique m === unique m = x === y"] "carrier type"
+  -- Check the theory, client and concrete implementations separately.
+  api "lib/Monoid.surface" ["interface Monoid a extends Semigroup a, UnitalMagma a","law associative x y z",
+                            "combine : Magma a -> a -> a -> a"]
+  accept "BaseAction" ["interface Action t extends Functor t"]
+  accept "PublicAction" ["export (Action)","import BaseAction"]
+  api (scratch "PublicAction") ["interface Action t extends Functor t","law composition"]
+  accept "UseAction" ["import PublicAction","import BaseAction","implementation action :: Action List where",
+    "  fmap = map","law reuse d xs = fmap (d :: Action f) id xs === xs"]
+  reject "BadAction" ["import PublicAction","implementation action :: Action List where",
+    "  fmap _ _ = []"] "law action.identity"
+  reject "ShadowExport" ["export (Monoid)","combine x y = x"] "conflicting inherited method"
+  api (example "Chunks") ["chunk : Monoid a -> a -> a -> a","reduce : Monoid a -> List a -> a",
+                          "serial : Magma a -> a -> a -> a -> a -> a"]
+  api "lib/Commutative.surface" ["interface CommutativeMonoid a extends Monoid a, Commutative a",
+                                "law commute x y"]
+  api (example "Monoids") ["addition : CommutativeMonoid Nat","largest : Monoid Nat","disjunction : Monoid Bool"]
+  program (example "Monoids") "0\n1\n6\n7\n" "[6, 3]\n(7, 3, 1)\n[12, 6]\n(13, 7, 1)\n"
+  ir <- success ["ir",example "Monoids"] ""
+  unless (all (\s -> not (s `isInfixOf` ir)) ["@pack.","@law.","@equation.","@Monoid.","@Semigroup.","@@view.","@dict"])
+    (fail "interface survived specialization")
+  let monoid body = "import Monoid":body
+      candidate = monoid ["implementation candidate :: Monoid Nat where","  empty = 0"]
+  reject "NoIdentity" (candidate ++ ["  combine x y = x"]) "law candidate.left"
+  reject "NoAssociativity" (candidate ++
+    ["  combine x y = if x == 0 then y else if y == 0 then x else x - y"]) "law candidate.associative"
+  reject "NoCommutativity" (candidate ++ ["  combine = (+)",
+    "law swap m x y = combine m x y === combine m y x"]) "cannot prove equation"
+  reject "WeakerLaw" ["import Commutative",
+    "law swap m x y = combine (m :: Monoid a) x y === combine m y x"] "cannot prove equation"
+  reject "NonCommutative" ["import Commutative","implementation choose :: Commutative Nat where",
+    "  combine x y = x"] "law choose.commute"
+  reject "WeakerArgument" (monoid ["implementation first :: Semigroup Nat where",
+    "  combine x y = x","bad = empty first"]) "does not supply UnitalMagma"
+  reject "WeakerSignature" (monoid ["f :: Semigroup a -> a","f m = empty m"]) "does not supply UnitalMagma"
+  reject "Unrelated" (monoid ["interface Other a where","  join :: a -> a -> a",
+    "f :: Other a -> a -> a","f m x = combine m x x"]) "does not supply Magma"
+  reject "SelfParent" ["interface Self a extends Self a"] "cyclic interface inheritance"
+  reject "CycleParents" ["interface A a extends B a","interface B a extends A a"] "cyclic interface inheritance"
+  reject "DuplicateParent" (monoid ["interface Bad a extends Monoid a, Monoid a"]) "duplicate parent"
+  reject "AbsentParent" ["interface Bad a extends Unknown a"] "unknown parent interface"
+  reject "ChangedCarrier" (monoid ["interface Bad a extends Monoid b"]) "same carrier"
+  reject "Override" (monoid ["interface Bad a extends Monoid a where","  empty :: a"]) "duplicate method"
+  reject "OverrideLaw" (monoid ["interface Bad a extends Monoid a where",
+    "  law left x = x === x"]) "duplicate interface law"
+  accept "Captured" (monoid ["f m x = let op y = combine m x y in op (empty m)"])
+  api (scratch "Captured") ["f : UnitalMagma a -> a -> a"]
+  -- Different method positions in the two parents must both project
+  -- correctly. Declare the child first to exercise dependency order.
+  let diamond = ["interface Child a extends Down a, Up a",
+        "interface Down a extends Base a where","  less :: a -> a",
+        "interface Up a extends Base a where","  more :: a -> a",
+        "interface Base a where","  initial :: a","  law refl = initial === initial",
+        "down m = less m (initial m)","up m = more m (initial m)"]
+  accept "Diamond" (diamond ++ ["implementation demo :: Child Nat where",
+    "  more = succ","  less = pred","  initial = 9",
+    "both :: Child a -> (a,a)","both m = (down m,up m)",
+    "step (_, (s,_)) = (s,both demo)"])
+  program (scratch "Diamond") "0\n" "(8, 10)\n"
+  reject "AmbiguousChild" (diamond ++ ["both m = (down m,up m)"]) "incomparable interface requirements"
+  accept "Restrict" ["import Commutative","forget :: CommutativeMonoid a -> Semigroup a",
+    "forget m = m","implementation add :: CommutativeMonoid Nat where",
+    "  empty = 0","  combine = (+)","step (_, (s,_)) = (s,combine (forget add) 3 4)"]
+  program (scratch "Restrict") "0\n" "7\n"
+  accept "Names" ["interface A a where","  identity :: a","interface B a extends A a where",
+    "  select :: a -> a","implementation test :: B Nat where","  identity = 4",
+    "  select = succ","step (_, (s,_)) = (s,select test (identity test))"]
+  program (scratch "Names") "0\n" "5\n"
+  reject "WrongParentCarrier" (monoid ["implementation both :: Monoid Bool where",
+    "  empty = True","  combine x y = x && y","bad = combine both 0 1"]) "cannot unify"
+  reject "Mixed" (monoid ["law crossed m n x = combine m x (empty n) === x"])
+    "one abstract interface parameter"
+  reject "ShadowMethod" (monoid ["combine m x y = x","law bad m x = combine m (empty m) x === x"])
+    "cannot prove equation"
+  reject "NoMethod" candidate "missing method combine"
+  reject "WrongMethod" (candidate ++ ["  combine = (==)"]) "cannot unify"
+  reject "Forged" (monoid ["fake :: Monoid Nat","fake = 0"]) "cannot unify"
+  reject "Stored" (monoid ["data Stored a = Stored (Monoid a)"]) "cannot store Monoid"
+  reject "Specialized" (monoid ["twice :: Monoid a -> a -> a","twice m x = combine m x 0"]) "abstract"
+  reject "WrongCarrier" ["interface Bad a where","  bad :: a -> Nat"] "expected only the carrier"
+  reject "BadRule" ["interface Bad a where","  f :: a -> a","  law bad x = f x === y"]
+    "method or a law variable"
+  reject "PartialMethod" ["interface Binary a where","  op :: a -> a -> a",
+    "r n d requires d > 0","r n d = n % d","implementation bad :: Binary Nat where","  op = r"]
+    "precondition"
+  reject "PartialConstant" ["interface Constant a where","  point :: a",
+    "implementation bad :: Constant Nat where","  point = 1 % 0"] "expected Positive"
+  reject "FalseClosedEquation" ["interface Single a where","  x :: a","  y :: a",
+    "  law equal = x === y","implementation bad :: Single Nat where","  x = 0","  y = 1"]
+    "law bad.equal"
+  let band = ["interface Band a where","  join :: a -> a -> a","  law idem x = x === join x x"]
+  accept "Idempotent" (band ++ ["law collapse m x = join m (join m x x) x === x"])
+  reject "RepeatedVariable" (band ++ ["law bad m x y = join m x y === x"]) "cannot prove equation"
+  let involution = ["interface Involution a where","  turn :: a -> a",
+                    "  law twice x = turn (turn x) === x"]
+  accept "Involution" (involution ++ ["implementation pairs :: Involution (Nat,Nat) where",
+    "  turn = swap","law thrice m x = turn m (turn m (turn m x)) === turn m x",
+    "step (_, (s,_)) = (s, turn pairs (2,3))"])
+  program (scratch "Involution") "0\n" "(3, 2)\n"
+  accept "BoxInvolution" (involution ++ ["data Box a = Box a",
+    "implementation noop :: Involution (Box Nat) where","  turn = id"])
+  reject "LossyInvolution" (involution ++ ["implementation lose :: Involution (List Nat) where",
+    "  turn _ = []"]) "law lose.twice"
   reject "EmptyHead" ["step _ = (0,head [])"] "expected NonEmpty"
   reject "FreshCallback" ["use rank x requires rank x < 5","use rank x = x"] "cannot prove"
   let lists = concat [replicateM n [0,1,2 :: Int] | n <- [0..3]]
   program "test/prelude/Properties.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
+  program "test/prelude/Generic.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
+  program "test/prelude/FunctionalChecks.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
   program "test/prelude/Examples.surface" "0\n1\n9\n10\n42\n123\n" (concat (replicate 6 "1\n"))
   api (example "Compare") ["equalEdit : (a -> b -> Bool) -> Edit a -> Edit b -> Bool",
                           "checkFields : Nat -> Nat -> (Bool, Bool)"]

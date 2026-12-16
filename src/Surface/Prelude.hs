@@ -1,7 +1,7 @@
 {-# LANGUAGE TemplateHaskell #-}
-module Surface.Prelude (kernelSource, preludeSource) where
+module Surface.Prelude (kernelSource, preludeSource, bundledSources) where
 
-import Language.Haskell.TH (runIO, stringE)
+import Language.Haskell.TH (listE, runIO, stringE, tupE)
 import Language.Haskell.TH.Syntax (addDependentFile)
 
 -- Representation predicates and intrinsics used by the internal elaborator.
@@ -27,3 +27,14 @@ kernelSource = unlines
 
 preludeSource :: String
 preludeSource = $(addDependentFile "lib/Prelude.surface" >> runIO (readFile "lib/Prelude.surface") >>= stringE)
+
+-- Package source only. An explicit import still goes through the usual
+-- parser, name resolution, interface checker and proof obligations.
+bundledSources :: [(String,String)]
+bundledSources = $(listE
+  [ do let file = "lib/" ++ name ++ ".surface"
+       addDependentFile file
+       src <- runIO (readFile file)
+       tupE [stringE name, stringE src]
+  | name <- ["Semigroup","Monoid","Commutative","Algebra","AlgebraInstances",
+             "Functional","FunctionalInstances","FunctionalLaws","Order","OrderInstances"] ])

@@ -20,7 +20,7 @@ data Token = Token { tokPos :: Pos, tok :: Tok }
 
 keywords :: [String]
 keywords = ["let", "in", "if", "then", "else", "case", "of", "data", "import",
-            "requires", "ensures", "decreasing"]
+            "requires", "ensures", "decreasing", "where"]
 
 lexSource :: String -> String -> Either String [Token]
 lexSource file src = layout <$> raw 1 1 src
@@ -72,7 +72,7 @@ lexSource file src = layout <$> raw 1 1 src
 data Ctx = Implicit Bool Int   -- ^ opened by let?, column
          | Bracket
 
--- | A simplified offside rule. Blocks open after @of@ and @let@ and at the
+-- | A simplified offside rule. Blocks open after @of@, @where@ and @let@ and at the
 -- top of the file; a line starting at the block's column begins a new item,
 -- a line starting to its left closes the block. @in@, closing brackets and
 -- commas also close the blocks opened inside them.
@@ -109,7 +109,7 @@ layout toks = case toks of
                | c == ',', any isBracket ctx ->
                    let (n, ctx') = closeTo ctx
                    in replicate n close ++ t : go ctx' ln rest
-        TKw k | k `elem` ["of", "let"] -> case rest of
+        TKw k | k `elem` ["of", "let", "where"] -> case rest of
           nx : _ | tok nx /= TEOF ->
             t : Token (tokPos nx) TVOpen
               : go (Implicit (k == "let") (posCol (tokPos nx)) : ctx) (posLine (tokPos nx)) rest

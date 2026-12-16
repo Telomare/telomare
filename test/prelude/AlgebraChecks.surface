@@ -1,0 +1,36 @@
+import Algebra
+import AlgebraInstances
+
+groupChecks n =
+  let b = odd n
+  in iff (leftDivide xorGroup b (combine xorGroup b True)) True &&
+     iff (solveLeft xorLoop b False) b &&
+     not (commutator xorGroup b True)
+
+semiringChecks n =
+  pow naturals 2 n == power 2 n &&
+  repeatCombine addition 3 n == 3 * n &&
+  fromNatural naturals n == n &&
+  fold multiplication [n,2,3] == n * 6 &&
+  foldNonEmpty smallest (n:[3]) == min n 3 &&
+  fromMaybe 0 (dot naturals [n,3] [2,1]) == n * 2 + 3 &&
+  isNothing (dot naturals [n] [2,1])
+
+logicChecks b =
+  iff (difference logic b False) b &&
+  iff (pseudoComplement material b) (not b) &&
+  iff (meetAll logic []) True &&
+  not (joinAll logic []) &&
+  iff (star reachability b) True &&
+  iff (combine bits b b) False &&
+  iff (combine reachability b b) b &&
+  iff (fromMaybe False (divideMaybe bits not b True)) b &&
+  isNothing (divideMaybe bits not b False)
+
+orderChecks n =
+  median minMax 2 n 5 == clamp 2 5 n &&
+  fold largest [n,4,2] == max n 4
+
+step (_, (s,i)) =
+  let n = readNat 0 i
+  in (s,groupChecks n && semiringChecks n && logicChecks (odd n) && orderChecks n)

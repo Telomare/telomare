@@ -1,0 +1,43 @@
+-- No imports. A consumer may need an enumeration without needing a map.
+data Duo a = Duo a a
+implementation backwards :: Foldable Duo where
+  foldRight f z (Duo x y) = f y (f x z)
+
+implementation descending :: TotalOrder Nat where
+  le = (>=)
+
+implementation falseFirst :: TotalOrder Bool where
+  le x y = not x || y
+
+sameNumbers = equalBy (==)
+sameOptional Nothing Nothing = True
+sameOptional (Just x) (Just y) = x == y
+sameOptional _ _ = False
+
+folds xs =
+  let reduce = foldWith listOps
+      selected = headMaybe xs
+  in reduce addition xs == sum xs &&
+     reduce multiplication xs == product xs &&
+     sumWith maybeOps selected == fromMaybe 0 selected &&
+     productWith eitherOps (Left 0) == 1 &&
+     foldMapWith backwards addition succ (Duo 2 3) == 7 &&
+     lengthWith backwards (Duo 2 3) == 2 &&
+     sameNumbers (toList backwards (Duo 2 3)) [3,2] &&
+     fromMaybe 0 (findWith backwards odd (Duo 1 3)) == 3 &&
+     iff (anyWith listOps odd xs) (any odd xs) &&
+     iff (allWith listOps even xs) (all even xs)
+
+orders xs =
+  sameOptional (minimumWith listOps ascending xs) (minimumMaybe xs) &&
+  sameOptional (minimumWith listOps descending xs) (maximumMaybe xs) &&
+  sameOptional (maximumWith listOps descending xs) (minimumMaybe xs) &&
+  isNothing (minimumWith maybeOps ascending Nothing) &&
+  sameNumbers (sortWith descending xs) (reverse (sort xs)) &&
+  sameNumbers (sortOnWith falseFirst odd [3,4,1,2]) [4,2,3,1] &&
+  clampWith descending 5 2 1 == 2
+
+step (_, (s,input)) =
+  let xs = map spine (rawList input)
+      n = length xs
+  in (s, folds xs && orders xs && power 2 n == product (replicate n 2))

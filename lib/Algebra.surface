@@ -1,0 +1,223 @@
+-- Additional algebraic structures over the prelude's monoids.
+
+-- One binary operation ------------------------------------------------
+
+interface IdempotentMagma a extends Magma a where
+  law idempotent x = combine x x === x
+
+interface Band a extends Semigroup a, IdempotentMagma a
+interface Semilattice a extends Band a, Commutative a
+interface BoundedSemilattice a extends Semilattice a, CommutativeMonoid a
+
+interface CancellativeSemigroup a extends Semigroup a where
+  law cancelLeft x y z requires combine x y === combine x z = y === z
+  law cancelRight x y z requires combine y x === combine z x = y === z
+
+interface CancellativeMonoid a extends CancellativeSemigroup a, Monoid a
+
+-- solveLeft x z solves x * y = z for y. solveRight z y solves for x.
+interface Quasigroup a extends Magma a where
+  solveLeft :: a -> a -> a
+  solveRight :: a -> a -> a
+  law solveL x z = combine x (solveLeft x z) === z
+  law solveR y z = combine (solveRight z y) y === z
+  law uniqueL x y = solveLeft x (combine x y) === y
+  law uniqueR x y = solveRight (combine x y) y === x
+
+interface Loop a extends Quasigroup a, UnitalMagma a
+
+interface Group a extends CancellativeMonoid a where
+  inverse :: a -> a
+  law inverseLeft x = combine (inverse x) x === empty
+  law inverseRight x = combine x (inverse x) === empty
+
+interface AbelianGroup a extends Group a, CommutativeMonoid a
+
+-- Addition uses combine, empty and inverse. The multiplicative
+-- hierarchy has independent names so both operations can coexist.
+interface MultiplicativeSemigroup a where
+  times :: a -> a -> a
+  law timesAssoc x y z = times (times x y) z === times x (times y z)
+
+interface MultiplicativeMonoid a extends MultiplicativeSemigroup a where
+  one :: a
+  law timesLeft x = times one x === x
+  law timesRight x = times x one === x
+
+interface CommutativeMultiplication a extends MultiplicativeSemigroup a where
+  law timesCommute x y = times x y === times y x
+
+interface NonUnitalSemiring a extends CommutativeMonoid a, MultiplicativeSemigroup a where
+  law distributeLeft x y z = times x (combine y z) === combine (times x y) (times x z)
+  law distributeRight x y z = times (combine x y) z === combine (times x z) (times y z)
+  law annihilateLeft x = times empty x === empty
+  law annihilateRight x = times x empty === empty
+
+interface Semiring a extends NonUnitalSemiring a, MultiplicativeMonoid a
+interface CommutativeSemiring a extends Semiring a, CommutativeMultiplication a
+interface IdempotentSemiring a extends Semiring a, BoundedSemilattice a
+
+interface Rng a extends NonUnitalSemiring a, AbelianGroup a
+interface Ring a extends Rng a, Semiring a
+interface CommutativeRing a extends Ring a, CommutativeSemiring a
+interface BooleanRing a extends CommutativeRing a where
+  law squareSelf x = times x x === x
+
+-- Rings may be trivial. Domains and fields must distinguish zero and one.
+interface Domain a extends Ring a where
+  law nontrivial = empty !== one
+  law noZeroDivisors x y requires x !== empty, y !== empty = times x y !== empty
+
+interface IntegralDomain a extends Domain a, CommutativeRing a
+
+-- The chosen extension at zero keeps reciprocal total.
+interface DivisionRing a extends Domain a where
+  reciprocal :: a -> a
+  law reciprocalZero = reciprocal empty === empty
+  law reciprocalLeft x requires x !== empty = times (reciprocal x) x === one
+  law reciprocalRight x requires x !== empty = times x (reciprocal x) === one
+
+interface Field a extends DivisionRing a, IntegralDomain a
+
+-- Idempotent addition induces the order x <= y iff x + y = y.
+interface KleeneAlgebra a extends IdempotentSemiring a where
+  star :: a -> a
+  law unfoldLeft x = combine one (times x (star x)) === star x
+  law unfoldRight x = combine one (times (star x) x) === star x
+  law inductLeft x y requires combine (times x y) y === y = combine (times (star x) y) y === y
+  law inductRight x y requires combine (times y x) y === y = combine (times y (star x)) y === y
+
+interface LieRing a extends AbelianGroup a where
+  bracket :: a -> a -> a
+  law alternating x = bracket x x === empty
+  law bilinearLeft x y z = bracket (combine x y) z === combine (bracket x z) (bracket y z)
+  law bilinearRight x y z = bracket x (combine y z) === combine (bracket x y) (bracket x z)
+  law jacobi x y z =
+    combine (bracket x (bracket y z)) (combine (bracket y (bracket z x)) (bracket z (bracket x y))) === empty
+
+-- Lattices ------------------------------------------------------------
+
+interface MeetSemilattice a where
+  meet :: a -> a -> a
+  law meetAssoc x y z = meet (meet x y) z === meet x (meet y z)
+  law meetCommute x y = meet x y === meet y x
+  law meetSelf x = meet x x === x
+
+interface JoinSemilattice a where
+  join :: a -> a -> a
+  law joinAssoc x y z = join (join x y) z === join x (join y z)
+  law joinCommute x y = join x y === join y x
+  law joinSelf x = join x x === x
+
+interface Lattice a extends MeetSemilattice a, JoinSemilattice a where
+  law absorbMeet x y = meet x (join x y) === x
+  law absorbJoin x y = join x (meet x y) === x
+
+interface BoundedMeetSemilattice a extends MeetSemilattice a where
+  top :: a
+  law upper x = meet x top === x
+
+interface BoundedJoinSemilattice a extends JoinSemilattice a where
+  bottom :: a
+  law lower x = join x bottom === x
+
+interface BoundedLattice a extends Lattice a, BoundedMeetSemilattice a, BoundedJoinSemilattice a
+
+interface ModularLattice a extends Lattice a where
+  law modular x y z requires meet x z === x = join x (meet y z) === meet (join x y) z
+
+interface DistributiveLattice a extends ModularLattice a where
+  law distributeMeet x y z = meet x (join y z) === join (meet x y) (meet x z)
+  law distributeJoin x y z = join x (meet y z) === meet (join x y) (join x z)
+
+interface BoundedDistributiveLattice a extends DistributiveLattice a, BoundedLattice a
+
+interface ComplementedLattice a extends BoundedLattice a where
+  complement :: a -> a
+  law complementMeet x = meet x (complement x) === bottom
+  law complementJoin x = join x (complement x) === top
+
+interface BooleanAlgebra a extends ComplementedLattice a, BoundedDistributiveLattice a where
+  law involution x = complement (complement x) === x
+  law deMorganMeet x y = complement (meet x y) === join (complement x) (complement y)
+  law deMorganJoin x y = complement (join x y) === meet (complement x) (complement y)
+
+interface HeytingAlgebra a extends BoundedDistributiveLattice a where
+  implication :: a -> a -> a
+  law implySelf x = implication x x === top
+  law implyMeet x y = meet x (implication x y) === meet x y
+  law implyWeaken x y = meet y (implication x y) === y
+  law implyPreservesMeet x y z = implication x (meet y z) === meet (implication x y) (implication x z)
+
+-- Algorithms ----------------------------------------------------------
+-- Represent the additive part by the existing monoid or group.
+zero r = empty r
+plus r x y = combine r x y
+negate g x = inverse g x
+minus g x y = combine g x (inverse g y)
+leftDivide g x z = combine g (inverse g x) z
+rightDivide g z y = combine g z (inverse g y)
+conjugate g x y = combine g (combine g x y) (inverse g x)
+commutator g x y = minus g (combine g x y) (combine g y x)
+
+-- Reuse binary exponentiation from the prelude.
+pow r = powerWith (times r) (one r)
+fromNatural :: Semiring a -> Nat -> a
+fromNatural r = repeatCombine r (one r)
+productOf r = foldr (times r) (one r)
+sumOf r = fold r
+
+-- Coefficients are in increasing order. Evaluate by Horner's rule.
+polynomial :: NonUnitalSemiring a -> a -> List a -> a
+polynomial r x = foldr (\c acc -> combine r c (times r x acc)) (empty r)
+dot :: NonUnitalSemiring a -> List a -> List a -> Maybe a
+dot r xs ys =
+  if length xs == length ys then Just (fold r (zipWith (times r) xs ys)) else Nothing
+
+-- Right division. The caller supplies a test for zero when it wants a
+-- distinct result for an invalid divisor.
+divideOrZero f x y = times f x (reciprocal f y)
+divideMaybe f isZero x y =
+  if isZero y then Nothing else Just (divideOrZero f x y)
+
+meetAll l = foldr (meet l) (top l)
+joinAll l = foldr (join l) (bottom l)
+median :: Lattice a -> a -> a -> a -> a
+median l x y z = join l (meet l x y) (meet l (join l x y) z)
+difference l x y = meet l x (complement l y)
+symmetricDifference l x y = join l (difference l x y) (difference l y x)
+pseudoComplement l x = implication l x (bottom l)
+
+-- Client theorems. These are checked without access to any implementation.
+law undo g x y = leftDivide g x (combine g x y) === y
+law translateBack g x y = minus g (combine g x y) y === x
+law conjugateUnit g x = conjugate g x (empty g) === empty g
+law multiplySum r a b c =
+  times (r :: Semiring t) a (plus r b c) === plus r (times r a b) (times r a c)
+law divideSelf f x requires x !== zero f = divideOrZero f x x === one f
+law divideBack f x y requires y !== zero f = times f (divideOrZero f x y) y === x
+law nonzeroProduct r x y requires x !== zero (r :: Domain a), y !== zero r =
+  times r x y !== zero r
+law cancelTranslation s x y z requires combine (s :: CancellativeSemigroup a) x y === combine s x z =
+  y === z
+law selfDifference l x = difference l x x === bottom l
+law complementUnion l x y =
+  complement (l :: BooleanAlgebra a) (join l x y) === meet l (complement l x) (complement l y)
+
+-- Free vectors of dimension two and row-major two-by-two matrices.
+-- Place scalars on the left. No commutation of factors is needed.
+add2 r (x,y) (u,v) = (combine r x u,combine r y v)
+scale2 r s (x,y) = (times r s x,times r s y)
+dot2 :: NonUnitalSemiring a -> (a,a) -> (a,a) -> a
+dot2 r (x,y) (u,v) = combine r (times r x u) (times r y v)
+apply2 r (row1,row2) x = (dot2 r row1 x,dot2 r row2 x)
+addMatrix2 r (a,b) (c,d) = (add2 r a c,add2 r b d)
+transpose2 ((a,b),(c,d)) = ((a,c),(b,d))
+multiplyMatrix2 r (row1,row2) b =
+  let cols = transpose2 b
+      row x = (dot2 r x (fst cols),dot2 r x (snd cols))
+  in (row row1,row row2)
+identityMatrix2 :: Semiring a -> ((a,a),(a,a))
+identityMatrix2 r = ((one r,empty r),(empty r,one r))
+determinant2 :: CommutativeRing a -> ((a,a),(a,a)) -> a
+determinant2 r ((a,b),(c,d)) = minus r (times r a d) (times r b c)

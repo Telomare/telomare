@@ -1,0 +1,2 @@
+-- Both orders and their laws are part of the prelude.
+export (PartialOrder, TotalOrder)

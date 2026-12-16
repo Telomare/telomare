@@ -1,0 +1,10 @@
+-- Evaluate 1 + 2x + 3x^2. Over the two-element field this is 1 + x^2.
+import Algebra
+import AlgebraInstances
+
+evaluate :: Semiring a -> a -> a
+evaluate r x = polynomial r x (map (fromNatural r) [1,2,3])
+
+step (_, (s,raw)) =
+  let x = readNat 0 raw
+  in (s, (evaluate naturals x, evaluate bits (odd x)))

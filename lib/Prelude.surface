@@ -16,6 +16,64 @@ law identity n = id n == n
 law constant x y = const x y == x
 law swapTwice x y = fst (swap (swap (x,y))) == x && snd (swap (swap (x,y))) == y
 
+-- Common interfaces. Every choice of operations is an explicit argument.
+
+interface Magma a where
+  combine :: a -> a -> a
+
+interface Semigroup a extends Magma a where
+  law associative x y z = combine (combine x y) z === combine x (combine y z)
+
+interface UnitalMagma a extends Magma a where
+  empty :: a
+  law left x = combine empty x === x
+  law right x = combine x empty === x
+
+interface Monoid a extends Semigroup a, UnitalMagma a
+
+-- This interface adds a law without adding an operation.
+interface Commutative a extends Semigroup a where
+  law commute x y = combine x y === combine y x
+
+-- Both parents share the same combine and associativity law.
+interface CommutativeMonoid a extends Monoid a, Commutative a
+
+interface Functor f where
+  fmap :: (a -> b) -> f a -> f b
+  law identity xs = fmap id xs === xs
+  law composition p q xs = fmap q (fmap p xs) === fmap (compose q p) xs
+
+interface Foldable t where
+  foldRight :: (a -> b -> b) -> b -> t a -> b
+
+interface Apply f extends Functor f where
+  liftA2 :: (a -> b -> c) -> f a -> f b -> f c
+
+interface Applicative f extends Apply f where
+  pure :: a -> f a
+
+interface Traversable t extends Functor t, Foldable t where
+  traverse :: Applicative f -> (a -> f b) -> t a -> f (t b)
+
+interface Monad m extends Applicative m where
+  bind :: m a -> (a -> m b) -> m b
+
+interface Alternative f extends Applicative f where
+  none :: f a
+  choose :: f a -> f a -> f a
+
+interface MonadPlus m extends Monad m, Alternative m
+
+interface MonadFail m extends Monad m where
+  fail :: Text -> m a
+
+interface MonadZip m extends Monad m where
+  mzipWith :: (a -> b -> c) -> m a -> m b -> m c
+
+-- Share one fmap through every path in the inheritance graph.
+interface TraversableMonad m extends Monad m, Traversable m
+interface Collection m extends TraversableMonad m, MonadPlus m, MonadZip m, MonadFail m
+
 -- Truth and order
 bool no yes b = if b then yes else no
 not b = if b then False else True
@@ -24,11 +82,51 @@ xor a b = not (iff a b)
 implies a b = not a || b
 
 data Ordering = LT | EQ | GT
-compare x y = if x < y then LT else if x == y then EQ else GT
-comparing f = on compare f
-min a b = if a < b then a else b
-max a b = if a < b then b else a
-clamp low high x = max low (min high x)
+
+-- Observations must agree with equality of carrier values.
+interface PartialOrder a where
+  le :: a -> a -> Bool
+  law reflexive x = le x x === True
+  law transitive x y z requires le x y === True, le y z === True = le x z === True
+  law antisymmetric x y requires le x y === True, le y x === True = x === y
+
+interface TotalOrder a extends PartialOrder a where
+  law total x y = (le x y || le y x) === True
+
+least :: TotalOrder a -> a -> a -> a
+least order x y = if le order x y then x else y
+
+greatest :: TotalOrder a -> a -> a -> a
+greatest order x y = if le order x y then y else x
+
+law associative order x y z = least order (least order x y) z === least order x (least order y z)
+law symmetric order x y = least order x y === least order y x
+law idempotent order x = least order x x === x
+law lower order x y = le order (least order x y) x === True
+law upper order x y = le order y (greatest order x y) === True
+
+implementation ascending :: TotalOrder Nat where
+  le = (<=)
+
+compareWith :: TotalOrder a -> a -> a -> Ordering
+compareWith order x y =
+  if le order x y then
+    if le order y x then EQ else LT
+  else GT
+comparingWith order key = on (compareWith order) key
+clampWith order low high x = greatest order low (least order high x)
+
+law clampLower order l h x = le order l (clampWith order l h x) === True
+law clampUpper order l h x requires le order l h === True =
+  le order (clampWith order l h x) h === True
+law clampWithin order l h x requires le order l x === True, le order x h === True =
+  clampWith order l h x === x
+
+compare = compareWith ascending
+comparing = comparingWith ascending
+min = least ascending
+max = greatest ascending
+clamp = clampWith ascending
 
 law doubleNegation b = iff (not (not b)) b
 law deMorgan a b = iff (not (a && b)) (not a || not b)
@@ -58,6 +156,7 @@ mapBoth f g = either (compose Left f) (compose Right g)
 isLeft = either (const True) (const False)
 isRight x = not (isLeft x)
 
+-- These traversals stop at the first failure, before visiting the tail.
 traverseMaybe _ [] = Just []
 traverseMaybe f (x:xs) = case f x of
   Nothing -> Nothing
@@ -89,8 +188,24 @@ lcm a b = let d = gcd a b in if d == 0 then 0 else (a / d) * b
 quot = div
 rem = mod
 divMod = quotRem
-power x 0 = 1
-power x n = x * power x (n - 1)
+
+implementation addition :: CommutativeMonoid Nat where
+  empty = 0
+  combine = (+)
+
+implementation multiplication :: CommutativeMonoid Nat where
+  empty = 1
+  combine = (*)
+
+-- Binary exponentiation. Accumulate selected powers on the right.
+powerWith op acc x n decreasing n
+powerWith op acc x n =
+  if n == 0 then acc else if n == 1 then op acc x else
+    powerWith op (if even n then acc else op acc x) (op x x) (n / 2)
+
+repeatCombine :: Monoid a -> a -> Nat -> a
+repeatCombine m = powerWith (combine m) (empty m)
+power = repeatCombine multiplication
 
 law predSucc n = pred (succ n) == n
 law additiveIdentity n = n + 0 == n && 0 + n == n
@@ -137,8 +252,13 @@ concatMap f = foldMap append [] f
 reverse xs = foldl (flip Cons) [] xs
 length [] = 0
 length (_:xs) = 1 + length xs
-sum xs = foldl (+) 0 xs
-product xs = foldl (*) 1 xs
+-- Accumulate on the left to retain the tail-recursive list loop.
+foldMonoidLeft :: Monoid a -> List a -> a
+foldMonoidLeft m = foldl (combine m) (empty m)
+sum = foldMonoidLeft addition
+product = foldMonoidLeft multiplication
+
+-- Test elements only up to the first decisive answer.
 any _ [] = False
 any p (x:xs) = p x || any p xs
 all _ [] = True
@@ -200,8 +320,10 @@ insertBy cmp x (y:ys) = case cmp x y of
   GT -> y : insertBy cmp x ys
   _ -> x : y : ys
 sortBy cmp = foldr (insertBy cmp) []
-sort = sortBy compare
-sortOn key = sortBy (comparing key)
+sortWith order = sortBy (compareWith order)
+sortOnWith order key = sortBy (comparingWith order key)
+sort = sortWith ascending
+sortOn = sortOnWith ascending
 
 law appendLength xs ys = length (append xs ys) == length xs + length ys
 law filterBound p xs = length (filter p xs) <= length xs
@@ -212,6 +334,84 @@ law emptyProduct = product [] == 1
 law emptyAll = all even []
 law emptyAny = not (any odd [])
 law lookupHere k v = fromMaybe 0 (lookup k [(k,v)]) == v
+
+-- Standard choices for the built-in containers.
+liftMaybe f x y = bindMaybe x (\a -> fmapMaybe (f a) y)
+
+implementation maybeOps :: Collection Maybe where
+  fmap = fmapMaybe
+  liftA2 = liftMaybe
+  pure = Just
+  bind = bindMaybe
+  none = Nothing
+  fail _ = Nothing
+  mzipWith = liftMaybe
+  choose = orElse
+  foldRight op z = maybe z (\x -> op x z)
+  traverse app f = maybe (pure app Nothing) (\x -> fmap app Just (f x))
+
+traverseList app _ [] = pure app []
+traverseList app f (x:xs) = liftA2 app Cons (f x) (traverseList app f xs)
+
+implementation listOps :: Collection List where
+  fmap = map
+  liftA2 f xs ys = concatMap (\x -> map (f x) ys) xs
+  pure = singleton
+  bind = flip concatMap
+  none = []
+  fail _ = []
+  mzipWith = zipWith
+  choose = append
+  foldRight = foldr
+  traverse = traverseList
+
+implementation eitherOps :: TraversableMonad (Either e) where
+  fmap = mapRight
+  liftA2 f x y = bindRight x (\a -> mapRight (f a) y)
+  pure = Right
+  bind = bindRight
+  foldRight op z = either (const z) (\x -> op x z)
+  traverse app f = either (\e -> pure app (Left e)) (\x -> fmap app Right (f x))
+
+-- Ask only for the operations used.
+mapNested outer inner f = fmap outer (fmap inner f)
+law nestedIdentity outer inner xs = mapNested outer inner id xs === xs
+law nestedComposition outer inner p q xs =
+  mapNested outer inner q (mapNested outer inner p xs) === mapNested outer inner (compose q p) xs
+
+replace f x = fmap f (const x)
+void f = replace f ()
+toList t = foldRight t Cons []
+foldMapWith :: Foldable t -> Monoid b -> (a -> b) -> t a -> b
+foldMapWith t m f = foldRight t (\x acc -> combine m (f x) acc) (empty m)
+foldWith t m = foldMapWith t m id
+sequenceA t app = traverse t app id
+for t app xs f = traverse t app f xs
+mapM :: Traversable t -> Monad m -> (a -> m b) -> t a -> m (t b)
+mapM t m f xs = traverse t m f xs
+sequence t m = mapM t m id
+flatten m x = bind m x id
+thenM m x y = bind m x (const y)
+kleisli m f g x = bind m (f x) g
+
+-- Consumers use only an enumeration, and never need a mapping operation.
+lengthWith t = foldRight t (\_ n -> succ n) 0
+sumWith t = foldWith t addition
+productWith t = foldWith t multiplication
+anyWith t p = foldRight t (\x rest -> p x || rest) False
+allWith t p = foldRight t (\x rest -> p x && rest) True
+findWith t p = foldRight t (\x rest -> if p x then Just x else rest) Nothing
+reduceMaybe t op = foldRight t (\x rest -> Just (maybe x (op x) rest)) Nothing
+minimumWith t order = reduceMaybe t (least order)
+maximumWith t order = reduceMaybe t (greatest order)
+
+-- List specializations retain their ordinary calling conventions.
+foldNonEmpty :: Semigroup a -> NonEmpty a -> a
+foldNonEmpty s xs = foldl1 (combine s) xs
+fold = foldWith listOps
+mapFold = foldMapWith listOps
+prefixes :: Monoid a -> List a -> List a
+prefixes m = scanl (combine m) (empty m)
 
 -- Text is a list of natural code points.
 isChar c = c <= 1114111 && (c < 55296 || c > 57343)

@@ -1,0 +1,18 @@
+-- The prelude already provides listOps, maybeOps and eitherOps.
+import Functional
+
+interface IdentityOps m extends TraversableMonad m, Comonad m, MonadZip m
+
+data Identity a = Identity a
+runIdentity (Identity x) = x
+
+implementation identityOps :: IdentityOps Identity where
+  fmap f (Identity x) = Identity (f x)
+  liftA2 f (Identity x) (Identity y) = Identity (f x y)
+  pure = Identity
+  bind (Identity x) k = k x
+  mzipWith f (Identity x) (Identity y) = Identity (f x y)
+  foldRight op z (Identity x) = op x z
+  traverse app f (Identity x) = fmap app Identity (f x)
+  extract = runIdentity
+  extend f x = Identity (f x)

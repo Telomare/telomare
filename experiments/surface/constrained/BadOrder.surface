@@ -1,0 +1,5 @@
+-- A comparison returning Bool can still violate antisymmetry.
+import Orders
+
+parityLe x y = boolLe (even x) (even y)
+law wrong x y = antisymmetric parityLe (==) x y

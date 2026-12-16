@@ -3,7 +3,7 @@
 -- (13.4), and finds which definitions are recursive (item 11).
 module Surface.Resolve
   ( Resolved (..), resolveProgram
-  , fvExpr, fvDef, patVars, dataDefs, builtinNames
+  , fvExpr, fvDef, reachableDefs, patVars, dataDefs, builtinNames
   ) where
 
 import Control.Monad (forM_, when)
@@ -53,6 +53,16 @@ fvDef d = S.unions (map clause (defClauses d) ++ [hdr, sig])
       Just h -> S.unions [ fvExpr x | Just x <- [hdRequires h, hdEnsures h, hdDecreasing h] ]
                   `S.difference` S.fromList (map snd (concatMap patVars (hdParams h)))
     sig = maybe S.empty (S.unions . map fvExpr) (defSig d)
+
+-- | Transitive dependencies within one scope, including the roots.
+reachableDefs :: M.Map String Def -> [String] -> S.Set String
+reachableDefs defs = reach S.empty
+  where
+    reach seen [] = seen
+    reach seen (n:ns)
+      | S.notMember n seen, Just d <- M.lookup n defs =
+          reach (S.insert n seen) (S.toList (fvDef d) ++ ns)
+      | otherwise = reach seen ns
 
 -- | The predicate a data declaration generates (9.3c).
 dataDefs :: DataDecl -> Def

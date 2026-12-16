@@ -104,6 +104,7 @@ published owner public d = case defHeader d of
       intercalate " | " [pat p ++ " -> " ++ render b | (p,b) <- arms]
     render (ELet _ ds e) = "let " ++ intercalate ", " (map defName ds) ++ " in " ++ render e
     render expr@EApp{} = case spine expr of
+      (EVar _ n,[v]) | "@@view." `isPrefixOf` n -> render v
       (EVar _ "@positive",[v]) -> render v ++ " > 0"
       (EVar _ "@nonempty",[v]) -> "nonempty " ++ render v
       (EVar _ op,[a,b]) | op `elem` ["+","-","*","/","%","<","<=",">",">=","==","/="] ->

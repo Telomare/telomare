@@ -5,6 +5,7 @@ import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
 import Surface.Syntax
 import Surface.Typed.Data
+import Surface.Typed.Equation (Algebra)
 import Surface.Typed.Types
 
 -- The checker sees only exported entries. The erased program uses unique
@@ -22,13 +23,14 @@ data Env = Env
   , terms :: M.Map String Entry
   , domains :: Domains
   , descriptions :: M.Map String Description
+  , algebras :: M.Map String Algebra
   }
 
 empty :: Env
-empty = Env False M.empty M.empty M.empty
+empty = Env False M.empty M.empty M.empty M.empty
 
 union :: Env -> Env -> Env
-union a b = Env (guarded a || guarded b) (join terms) (join domains) (join descriptions)
+union a b = Env (guarded a || guarded b) (join terms) (join domains) (join descriptions) (join algebras)
   where join field = M.union (field a) (field b)
 
 binding :: String -> Type -> Entry
@@ -112,7 +114,7 @@ standard = do
   cs <- forM ctors $ \(n,t,i,ns,pat) -> do
     s <- closed t
     pure (n,Entry n s (Just (Constructor i ns pat)))
-  pure (Env False (M.fromList (fs ++ cs)) (M.fromList types) M.empty)
+  pure (Env False (M.fromList (fs ++ cs)) (M.fromList types) M.empty M.empty)
 
 -- These small definitions are erased/specialized by the normal elaborator.
 -- Only type-checked source can refer to the internal descent and derive

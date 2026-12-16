@@ -1,0 +1,10 @@
+-- Apply the nth power of the Fibonacci matrix to the column (1,0).
+import Algebra
+import AlgebraInstances
+
+fib n =
+  let matrix = ((1,1),(1,0))
+      pair = apply2 naturals (pow matrices matrix n) (1,0)
+  in snd pair
+
+step (_, (s,i)) = (s,fib (readNat 0 i))

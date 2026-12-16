@@ -1,0 +1,10 @@
+-- Compare two ways of joining four inputs using only the supplied laws.
+chunk :: Monoid a -> a -> a -> a
+chunk m x y = combine m x (combine m y (empty m))
+balanced m a b c d = combine m (chunk m a b) (chunk m c d)
+serial m a b c d = combine m a (combine m b (combine m c d))
+
+law regroup m a b c d = balanced m a b c d === serial m a b c d
+
+reduce :: Monoid a -> List a -> a
+reduce = fold

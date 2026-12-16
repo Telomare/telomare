@@ -1,0 +1,21 @@
+import Commutative
+import Chunks
+
+implementation addition :: CommutativeMonoid Nat where
+  empty = 0
+  combine = (+)
+
+implementation largest :: Monoid Nat where
+  empty = 0
+  combine = max
+
+implementation disjunction :: Monoid Bool where
+  empty = False
+  combine x y = x || y
+
+step (_, (s,i)) =
+  let n = readNat 0 i
+      total = balanced addition n 1 2 3
+      biggest = balanced largest n 1 2 3
+      anyOdd = reduce disjunction [odd n, odd total]
+  in (s, (total,biggest,anyOdd))

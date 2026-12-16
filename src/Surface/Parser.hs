@@ -1,5 +1,6 @@
 -- | Parser for the surface language.
-module Surface.Parser (parseModule, parseTyped, TypedModule(..)) where
+module Surface.Parser (parseModule, parseTyped, TypedModule(..),
+                       InterfaceDecl(..), Implementation(..), Equation(..), Relation(..)) where
 
 import Control.Monad (when)
 import Data.Char (ord)
@@ -94,7 +95,18 @@ data TypedModule = TypedModule
   , parameters :: [(String,[String])]
   , wireAliases :: [(Pos,String,Expr)]
   , exports :: Maybe [(Pos,String)]
+  , interfaces :: [InterfaceDecl]
+  , implementations :: [Implementation]
+  , equations :: [Equation]
   } deriving Show
+
+data Relation a = Equal a a | Distinct a a
+  deriving (Eq, Show, Functor, Foldable, Traversable)
+data Equation = Equation Pos String [String] [Relation Expr] (Relation Expr) deriving Show
+data InterfaceDecl = InterfaceDecl Pos String String [String] [(Pos,String,[Expr])] [Equation]
+  deriving Show
+data Implementation = Implementation Pos String String Expr [(String,Clause)]
+  deriving Show
 
 parseTyped :: String -> String -> Either String TypedModule
 parseTyped = parse True
@@ -114,7 +126,9 @@ parse mode file src = do
   let aliases = [(p,n,e) | TopWire p n e <- items]
   mapM_ (\(p,n,_) -> when (n `elem` map ddName datas || length [() | (_,k,_) <- aliases,k == n] > 1)
           (Left (show p ++ ": duplicate wire declaration " ++ n))) aliases
-  pure (TypedModule (Module imports datas defs) params aliases shown)
+  pure (TypedModule (Module imports datas defs) params aliases shown
+        [i | TopInterface i <- items] [i | TopImplementation i <- items]
+        [e | TopEquation e <- items])
 
 -- A law is a private Boolean definition with an identity postcondition.
 -- Give closed propositions a dummy argument so they use the same proof
@@ -131,6 +145,59 @@ declarations _ = []
 
 data Top = TopImport (Pos, String) | TopData [String] DataDecl | TopDecl Decl
          | TopWire Pos String Expr | TopLaw String Clause | TopExport [(Pos,String)]
+         | TopInterface InterfaceDecl | TopImplementation Implementation | TopEquation Equation
+
+identifier :: P String
+identifier = do
+  t <- peek
+  case t of
+    TVar n | n /= "_" -> advance >> pure n
+    _ -> failP "expected a lower-case name"
+
+lawItem :: P Top
+lawItem = do
+  expect (TVar "law")
+  p <- here
+  n <- identifier
+  xs <- many' (\t -> case t of TVar _ -> True; _ -> False) identifier
+  guarded <- accept (TKw "requires")
+  conditions <- if guarded then commaSep (expr >>= relation) else pure []
+  expect (TOp "=")
+  lhs <- expr
+  op <- peek
+  if guarded || op `elem` [TOp "===",TOp "!=="]
+    then TopEquation . Equation p n xs conditions <$> relation lhs
+    else pure (TopLaw n (Clause p (map (PVar p) xs) lhs))
+  where
+    relation lhs = do
+      op <- peek
+      case op of
+        TOp "===" -> advance >> Equal lhs <$> expr
+        TOp "!==" -> advance >> Distinct lhs <$> expr
+        _ -> failP "expected === or !== in equational law"
+
+interfaceItem :: P (Either Equation (Pos,String,[Expr]))
+interfaceItem = do
+  t <- peek
+  case t of
+    TVar "law" -> do
+      item <- lawItem
+      case item of
+        TopEquation e -> pure (Left e)
+        _ -> failP "expected an interface equation with ==="
+    TVar _ -> do
+      d <- decl
+      case d of
+        DSig n p ts -> pure (Right (p,n,ts))
+        _ -> failP "expected a method signature"
+    _ -> failP "expected a method or law"
+
+methodBody :: P (String,Clause)
+methodBody = do
+  d <- decl
+  case d of
+    DClause n c -> pure (n,c)
+    _ -> failP "expected a method definition"
 
 exportName :: P (Pos,String)
 exportName = do
@@ -162,15 +229,30 @@ topItem = do
       when (notElem n ["Input","Output"]) (failP "expected Input or Output")
       expect (TOp "=")
       TopWire p n <$> domainApp
-    TVar "law" | mode -> do
+    TVar "law" | mode -> lawItem
+    TVar "interface" | mode -> do
       advance
-      d <- decl
-      case d of
-        DClause n c | all variable (clPats c) -> pure (TopLaw n c)
-        _ -> failP "expected law name variables = proposition"
-      where
-        variable PVar{} = True
-        variable _ = False
+      n <- conName
+      a <- identifier
+      extends <- accept (TVar "extends")
+      let parent = do
+            name <- conName
+            v <- identifier
+            when (v /= a) (failP ("expected the same carrier " ++ a ++ " for " ++ name))
+            pure name
+      parents <- if extends then commaSep parent else pure []
+      body <- accept (TKw "where")
+      when (not body && not extends) (failP "expected where or extends")
+      items <- if body then block interfaceItem else pure []
+      pure (TopInterface (InterfaceDecl p n a parents [m | Right m <- items] [e | Left e <- items]))
+    TVar "implementation" | mode -> do
+      advance
+      n <- identifier
+      expect (TOp "::")
+      i <- conName
+      a <- domainApp
+      expect (TKw "where")
+      TopImplementation . Implementation p n i a <$> block methodBody
     TVar "export" | mode -> do
       advance
       expect (TSym '(')

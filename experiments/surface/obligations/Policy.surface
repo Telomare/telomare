@@ -1,0 +1,8 @@
+-- No law declarations here. The interface imposes the obligations.
+import Order
+
+implementation natOrder :: TotalOrder Nat where
+  le x y = x <= y
+
+implementation boolOrder :: TotalOrder Bool where
+  le x y = not x || y

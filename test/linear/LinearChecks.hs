@@ -57,3 +57,12 @@ main = do
   -- forces both variables to zero without walking 2^98 slack values.
   check True [lsub value (lconst (k `div` 4)), lsub (lconst (k `div` 2)) value]
   putStrLn "Wide integer gap passed"
+  -- Expand known product atoms symbolically. An unknown or a product
+  -- beyond the expansion budget must never count as proof of equality.
+  let products = [((ladd x y,lsub x y),2), ((x,x),3), ((y,y),4)]
+      difference = lsub (lvar 2) (lsub (lvar 3) (lvar 4))
+      towers = [((lvar i,lvar i),i+1) | i <- [0..20]]
+  unless (polynomialZero products difference &&
+          not (polynomialZero products (ladd difference x)) &&
+          not (polynomialZero towers (lvar 21)))
+    (fail "polynomial normalization")

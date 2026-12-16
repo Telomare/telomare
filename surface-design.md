@@ -9,6 +9,12 @@ The [compiler guide](surface-language.md) describes the implementation
 of the first five decisions below and includes runnable `.surface` programs.
 The [principles in the spec](spec.txt) and the [calculus](surface-calculus.md)
 explain the design. This document records the original prototype studies.
+The [lexical defaults study](surface-defaults.md) explores how a client
+can choose implementations once for several generic operations.
+The [constrained mapping study](surface-constrained.md) compares the
+evidence needed to map lists, ordered sets and unordered collections.
+The [interface proof guide](surface-obligations.md) explains how the compiler
+checks functor and order laws and uses them in generic client proofs.
 
 ## Try it
 

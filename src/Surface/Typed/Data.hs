@@ -40,13 +40,40 @@ parseType env vars = go []
     go [] (EPair a b) = pair <$> go [] a <*> go [] b
     go args (EVar p n) = at p ("in domain " ++ n) $ case lookup n vars of
       Just t | null args -> pure t
+      Just t | [x] <- args -> application t <$> go [] x
+      Just _ -> reject "a constructor parameter takes exactly one argument"
       _ -> case M.lookup n env of
+        Just (key,_) | isFamily key, [x] <- args ->
+          T key . (:[]) <$> parseConstructor env vars x
         Just (key,k) | length args == k -> do
           ts <- mapM (go []) args
           pure (if key == "Text" then text else T key ts)
         Just (_,k) -> reject ("expected " ++ show k ++ " type arguments to " ++ n)
         Nothing -> reject ("unknown domain " ++ n)
     go _ _ = reject "expected a domain"
+
+parseConstructor :: Domains -> [(String,Type)] -> Expr -> Infer Type
+parseConstructor env vars = go []
+  where
+    go args (EApp f x) = go (x:args) f
+    go args (EVar p n)
+      | null args, Just t <- lookup n vars = pure t
+      | Just (key,k) <- M.lookup n env, take 1 key /= "@", k == length args + 1 = do
+          ts <- mapM (parseType env vars) args
+          mapM_ value ts
+          pure (unary key ts)
+      | otherwise = reject (show p ++ ": expected a unary data constructor, got " ++ n)
+    go _ _ = reject "expected a unary data constructor"
+
+-- Constructor slots are disjoint from ordinary type slots. Inferred
+-- types preserve this invariant since unification only pairs constructor
+-- positions with other constructor positions.
+slotKinds :: Type -> [(Int,Bool)]
+slotKinds (T "@app" [Slot i,x]) = (i,True) : slotKinds x
+slotKinds (T n [Slot i]) | isFamily n = [(i,True)]
+slotKinds (T _ ts) = concatMap slotKinds ts
+slotKinds (Slot i) = [(i,False)]
+slotKinds _ = []
 
 signature :: Domains -> [Expr] -> Infer Type
 signature env es = do
@@ -56,6 +83,11 @@ signature env es = do
       names _ = []
       vars = zip (nub (concatMap names es)) (map Slot [0..])
   ts <- mapM (parseType env vars) es
+  let kinds = concatMap slotKinds ts
+  forM_ vars $ \(n,t) -> case t of
+    Slot i | (i,True) `elem` kinds && (i,False) `elem` kinds ->
+      reject (n ++ " used as both a constructor and a type")
+    _ -> pure ()
   case ts of
     [] -> reject "empty type signature"
     _ -> pure (foldr1 (~>) ts)
@@ -66,6 +98,7 @@ describe env owner params (DataDecl p n cs) = at p ("in data " ++ n) $ do
   let vars = zip params (map Slot [0..])
   branches <- forM cs $ \(c,fs) -> do
     ts <- mapM (parseType env vars) fs
+    when (any (any snd . slotKinds) ts) (reject "data parameters must be ordinary types")
     mapM_ value ts
     pure (c,ts)
   let d = Description p (owner ++ "." ++ n) params branches

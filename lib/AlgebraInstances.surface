@@ -1,0 +1,67 @@
+-- Explicit choices with independently checked laws.
+import Algebra
+
+implementation largest :: BoundedSemilattice Nat where
+  empty = 0
+  combine = max
+
+implementation smallest :: Semilattice Nat where
+  combine = min
+
+implementation naturals :: CommutativeSemiring Nat where
+  empty = 0
+  combine = (+)
+  one = 1
+  times = (*)
+
+implementation minMax :: DistributiveLattice Nat where
+  meet = min
+  join = max
+
+implementation xorGroup :: AbelianGroup Bool where
+  empty = False
+  combine = xor
+  inverse = id
+
+implementation xorLoop :: Loop Bool where
+  empty = False
+  combine = xor
+  solveLeft = xor
+  solveRight = xor
+
+-- The same two elements give two distinct semirings.
+implementation bits :: Field Bool where
+  empty = False
+  combine = xor
+  inverse = id
+  one = True
+  times x y = x && y
+  reciprocal = id
+
+implementation reachability :: KleeneAlgebra Bool where
+  empty = False
+  combine x y = x || y
+  one = True
+  times x y = x && y
+  star _ = True
+
+implementation logic :: BooleanAlgebra Bool where
+  top = True
+  bottom = False
+  meet x y = x && y
+  join x y = x || y
+  complement = not
+
+implementation material :: HeytingAlgebra Bool where
+  top = True
+  bottom = False
+  meet x y = x && y
+  join x y = x || y
+  implication = implies
+
+-- Matrix multiplication is associative, but order matters.
+implementation matrices :: Semiring ((Nat,Nat),(Nat,Nat)) where
+  empty = ((0,0),(0,0))
+  combine = addMatrix2 naturals
+  one = identityMatrix2 naturals
+  times = multiplyMatrix2 naturals

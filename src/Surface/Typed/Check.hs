@@ -2,6 +2,7 @@
 module Surface.Typed.Check (definitions, boundary) where
 
 import Control.Monad (forM, forM_, foldM, unless, when, zipWithM)
+import Control.Monad.State.Strict (gets)
 import qualified Data.Graph as G
 import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
@@ -11,6 +12,7 @@ import Surface.Syntax
 import Surface.Typed.Data
 import Surface.Typed.Environment
 import Surface.Typed.Family (derive)
+import Surface.Typed.Interface (requireView, solveViews, withViews)
 import Surface.Typed.Types
 
 type Checked = (Type,Expr)
@@ -27,7 +29,9 @@ noEscape hidden outer outputs = do
     (reject "an abstract domain escapes its scope")
 
 variables :: Env -> Infer IS.IntSet
-variables = outside . map scheme . M.elems . terms
+variables env = do
+  views <- gets pendingViews
+  outside (map scheme (M.elems (terms env)) ++ [mono t | View _ _ _ t <- views])
 
 shape :: Env -> Type -> Infer Description
 shape env t = do
@@ -114,7 +118,7 @@ expression env expr = case expr of
     (out,body') <- expression env' body
     pure (foldr (~>) out args,ELam p ps' body')
   ELet p ds body -> do
-    (env',ds') <- definitions Nothing env ds
+    (env',ds') <- definitions Nothing M.empty env ds
     (t,body') <- expression env' body
     pure (t,ELet p ds' body')
   EIf p cond yes no -> do
@@ -180,6 +184,11 @@ argument env site wanted source = case (wanted,spine source) of
     let p = case spine source of (EVar pos _,_) -> pos; _ -> site
         obligation label test = EAnn (p {posFile = posFile p ++ " [" ++ label ++ "]"}) e (EVar p test)
     case (actual,need) of
+      (Var _,T k [_]) | M.member k (algebras env) ->
+        requireView p actual need e
+      (T child [_],T parent [_]) | child /= parent, M.member child (algebras env),
+                                   M.member parent (algebras env) ->
+        requireView p actual need e
       (Var _,y) | guarded env && y == positive ->
         unify actual nat >> pure (obligation "expected Positive" "@positive")
       (Var _,T "NonEmpty" [x]) | guarded env ->
@@ -213,6 +222,8 @@ spine = go []
 derivingBody :: Env -> Maybe Type -> [Expr] -> Infer Checked
 derivingBody env sig handlers = do
   unless (length handlers == 4) (reject "derive needs unit, product, sum and naming handlers")
+  when (maybe False (any snd . slotKinds) sig)
+    (reject "structural operation indices must be ordinary types")
   outer <- variables env
   unless (IS.null outer) (reject "derive requires a closed set of operation bindings")
   family <- derive sig [fst <$> expression env h | h <- handlers]
@@ -231,9 +242,11 @@ promise outer ty declared = do
   unify ty advertised
   pure advertised
 
-checkDef :: Bool -> Env -> IS.IntSet -> Type -> Def -> Infer (Type,Def)
-checkDef recursiveGroup env outer ty d = at (defPos d) ("in definition " ++ defName d) $ do
-  sig <- mapM (signature (domains env)) (defSig d)
+checkDef :: Maybe Type -> Bool -> Env -> IS.IntSet -> Type -> Def -> Infer (Type,Def)
+checkDef method recursiveGroup env outer ty d = at (defPos d) ("in definition " ++ defName d) $ do
+  sig <- case method of
+    Just t -> pure (Just t)
+    Nothing -> mapM (signature (domains env)) (defSig d)
   let erased = d {defSig = Nothing}
   case defClauses d of
     [Clause p [] body] | (EVar _ "derive",handlers) <- spine body -> do
@@ -280,6 +293,8 @@ checkDef recursiveGroup env outer ty d = at (defPos d) ("in definition " ++ defN
         (reject "non-exhaustive patterns would narrow the declared signature")
       -- Refine the domain of a partial list match when used as a callback.
       -- The tail in the body remains an ordinary (possibly empty) list.
+      -- A signature must remain universal after imposing method uses.
+      when (hasPromise sig) (solveViews env)
       plain <- resolve ty
       let narrow i (T "->" [T "List" [x],b]) | i `elem` nonempty =
             T "NonEmpty" [x] ~> narrow (i+1) b
@@ -311,8 +326,8 @@ contract env args out h = at (hdPos h) "in contract" $ do
 
 -- Order definitions by dependency. Within a recursive group use
 -- monomorphic placeholders, generalizing only after checking every body.
-definitions :: Maybe (String,Bool) -> Env -> [Def] -> Infer (Env,[Def])
-definitions owner initial defs = foldM group (initial,[]) groups
+definitions :: Maybe (String,Bool) -> M.Map String Type -> Env -> [Def] -> Infer (Env,[Def])
+definitions owner promises initial defs = foldM group (initial,[]) groups
   where
     groups = G.stronglyConnComp [(d,defName d,S.toList (fvDef d)) | d <- defs]
     name n = case owner of
@@ -340,12 +355,12 @@ definitions owner initial defs = foldM group (initial,[]) groups
             let (recursiveGroup,scope) = case scc of
                   G.AcyclicSCC _ -> (False,env)
                   _ -> (True,recEnv)
-            (t,body) <- checkDef recursiveGroup scope outer v d
+            (t,body) <- checkDef (M.lookup n promises) recursiveGroup scope outer v d
             pure (n,t,body {defName = name n})
-      checked <- mapM check ds
+      (checked,views) <- withViews env outer (mapM check ds)
       inherited <- variables env
       bindings <- forM checked $ \(n,t,_) -> do
         sig <- generalize inherited t
         pure (n,Entry (name n) sig Nothing)
-      pure (extend env bindings,done ++ [d | (_,_,d) <- checked])
+      pure (extend env bindings,done ++ views ++ [d | (_,_,d) <- checked])
     isMain = maybe False snd owner

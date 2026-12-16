@@ -1,0 +1,71 @@
+-- Predicates take equality at the observed result type. They can be
+-- executed on samples or specialized in a checked Boolean law.
+import Functional
+import FunctionalInstances
+
+functorIdentity :: Functor f -> (f a -> f a -> Bool) -> f a -> Bool
+functorIdentity f eq xs = eq (fmap f id xs) xs
+functorComposition :: Functor f -> (f c -> f c -> Bool) -> (b -> c) -> (a -> b) -> f a -> Bool
+functorComposition f eq g h xs =
+  eq (fmap f (compose g h) xs) (fmap f g (fmap f h xs))
+
+applicativePure :: Applicative f -> (f c -> f c -> Bool) -> (a -> b -> c) -> a -> b -> Bool
+applicativePure a eq op x y =
+  eq (liftA2 a op (pure a x) (pure a y)) (pure a (op x y))
+applicativeMap :: Applicative f -> (f b -> f b -> Bool) -> (a -> b) -> f a -> Bool
+applicativeMap a eq g xs =
+  eq (liftA2 a (\_ x -> g x) (pure a ()) xs) (fmap a g xs)
+
+monadLeft :: Monad m -> (m b -> m b -> Bool) -> a -> (a -> m b) -> Bool
+monadLeft m eq x k = eq (bind m (pure m x) k) (k x)
+monadRight :: Monad m -> (m a -> m a -> Bool) -> m a -> Bool
+monadRight m eq xs = eq (bind m xs (pure m)) xs
+monadAssociativity :: Monad m -> (m c -> m c -> Bool) -> m a -> (a -> m b) -> (b -> m c) -> Bool
+monadAssociativity m eq xs k h =
+  eq (bind m (bind m xs k) h) (bind m xs (kleisli m k h))
+monadApply :: Monad m -> (m c -> m c -> Bool) -> (a -> b -> c) -> m a -> m b -> Bool
+monadApply m eq op xs ys = eq (liftM2 m op xs ys) (liftA2 m op xs ys)
+
+alternativeIdentity :: Alternative f -> (f a -> f a -> Bool) -> f a -> Bool
+alternativeIdentity a eq xs =
+  eq (choose a (none a) xs) xs && eq (choose a xs (none a)) xs
+alternativeAssociativity :: Alternative f -> (f a -> f a -> Bool) -> f a -> f a -> f a -> Bool
+alternativeAssociativity a eq xs ys zs =
+  eq (choose a (choose a xs ys) zs) (choose a xs (choose a ys zs))
+
+foldableOrder :: Foldable t -> (b -> b -> Bool) -> (a -> b -> b) -> b -> t a -> Bool
+foldableOrder t eq op z xs = eq (foldRight t op z xs) (foldr op z (toList t xs))
+traversableIdentity :: Traversable t -> (t a -> t a -> Bool) -> t a -> Bool
+traversableIdentity t eq xs = eq (runIdentity (traverse t identityOps Identity xs)) xs
+traversableMap :: Traversable t -> (t b -> t b -> Bool) -> (a -> b) -> t a -> Bool
+traversableMap t eq g xs =
+  eq (runIdentity (traverse t identityOps (compose Identity g) xs)) (fmap t g xs)
+
+comonadIdentity :: Comonad w -> (w a -> w a -> Bool) -> w a -> Bool
+comonadIdentity w eq xs = eq (extend w (extract w) xs) xs
+comonadExtract :: Comonad w -> (b -> b -> Bool) -> (w a -> b) -> w a -> Bool
+comonadExtract w eq g xs = eq (extract w (extend w g xs)) (g xs)
+comonadAssociativity :: Comonad w -> (w c -> w c -> Bool) -> w a -> (w a -> b) -> (w b -> c) -> Bool
+comonadAssociativity w eq xs g h =
+  eq (extend w h (extend w g xs)) (extend w (compose h (extend w g)) xs)
+
+-- Universally checked at these concrete element types and operations.
+sameIdentity x y = runIdentity x == runIdentity y
+sameMaybe Nothing Nothing = True
+sameMaybe (Just x) (Just y) = x == y
+sameMaybe _ _ = False
+optional b x = if b then Just x else Nothing
+
+law identityMap n = functorIdentity identityOps sameIdentity (Identity n)
+law identityExtend n = comonadIdentity identityOps sameIdentity (Identity n)
+law maybeIdentity b x = functorIdentity maybeOps sameMaybe (optional b x)
+law maybeComposition b x = functorComposition maybeOps sameMaybe succ pred (optional b x)
+law maybePure x y = applicativePure maybeOps sameMaybe (+) x y
+law maybeLeft b x = monadLeft maybeOps sameMaybe x (optional b)
+law maybeRight b x = monadRight maybeOps sameMaybe (optional b x)
+law maybeAssociativity b c d x =
+  monadAssociativity maybeOps sameMaybe (optional b x) (optional c) (optional d)
+law maybeEmpty b x = alternativeIdentity maybeOps sameMaybe (optional b x)
+law maybeTraverse b x = traversableIdentity maybeOps sameMaybe (optional b x)
+law listIdentity xs = functorIdentity listOps (equalBy (==)) xs
+law listTraverse xs = traversableIdentity listOps (equalBy (==)) xs

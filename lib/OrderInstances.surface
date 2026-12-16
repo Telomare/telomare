@@ -1,0 +1,6 @@
+-- Alternative orders. The prelude supplies ascending for Nat.
+implementation descending :: TotalOrder Nat where
+  le = (>=)
+
+implementation falseFirst :: TotalOrder Bool where
+  le x y = not x || y

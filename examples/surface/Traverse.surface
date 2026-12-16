@@ -1,0 +1,9 @@
+-- One traversal checks every predecessor. The other enumerates choices.
+previous n = if n == 0 then Nothing else Just (n - 1)
+
+step (_, (s,i)) =
+  let n = readNat 0 i
+      xs = [n, n + 1, n + 2]
+      checked = traverse listOps maybeOps previous xs
+      choices = traverse listOps listOps (\x -> [x, x + 1]) xs
+  in (s, (length choices, fromMaybe 0 (fmap maybeOps sum checked)))

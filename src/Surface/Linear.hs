@@ -1,8 +1,12 @@
 -- | Decision procedure for finite conjunctions of linear inequalities.
 module Surface.Linear
-  ( Lin, lconst, lvar, ladd, lsub, lscale, lvars, isConst, unsat, cone ) where
+  ( Lin, lconst, lvar, ladd, lsub, lscale, lvars, isConst, polynomialZero, unsat, cone ) where
 
+import Control.Monad (guard)
+import Control.Monad.State.Strict (StateT, evalStateT, get, put)
 import qualified Data.IntSet as IS
+import qualified Data.IntMap.Strict as IM
+import Data.List (sort)
 import qualified Data.Map.Strict as M
 
 -- | A linear expression: coefficients by variable, and a constant.
@@ -29,6 +33,32 @@ isConst (Lin a c) | M.null a = Just c
 
 lvars :: Lin -> IS.IntSet
 lvars (Lin a _) = IS.fromList (M.keys a)
+
+-- Product atoms record exact multiplications in this symbolic world.
+-- Expand only to certify an identity. A nonzero polynomial, or a
+-- budget overrun, tells us nothing about its value at a particular input.
+polynomialZero :: [((Lin,Lin),Int)] -> Lin -> Bool
+polynomialZero products difference = case evalStateT (expand difference) 256 of
+  Nothing -> False
+  Just terms -> all (== 0) (M.fromListWith (+) terms)
+  where
+    definitions = IM.fromList [(v,ab) | (ab,v) <- products]
+    spend n = do
+      fuel <- get
+      guard (n <= fuel)
+      put (fuel - n)
+    expand :: Lin -> StateT Int Maybe [([Int],Integer)]
+    expand (Lin xs c) = do
+      spend (1 + M.size xs)
+      parts <- mapM replace (M.toList xs)
+      pure ([([], c) | c /= 0] ++ concat parts)
+    replace (v,k) = case IM.lookup v definitions of
+      Nothing -> pure [([v],k)]
+      Just (a,b) -> do
+        as <- expand a
+        bs <- expand b
+        spend (length as * length bs)
+        pure [(sort (x ++ y), k * i * j) | (x,i) <- as, (y,j) <- bs]
 
 -- | Tighten @l >= 0@ over the integers.
 tighten :: Lin -> Lin

@@ -7,7 +7,7 @@ import Control.Monad.State.Strict
 import Data.Bifunctor (first)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
-import Data.List (intercalate, nub)
+import Data.List (intercalate, isPrefixOf, nub)
 import Surface.Syntax (Pos)
 
 -- Slot is bound by a data description or an operation family. Rigid is
@@ -17,11 +17,15 @@ data Type = Var Int | Rigid Int | Slot Int | T String [Type]
 
 data Scheme = Forall [Int] IS.IntSet Type deriving Show
 
-data Store = Store { counter :: !Int, solutions :: IM.IntMap Type, values :: IS.IntSet }
+-- Delay interface uses until the enclosing group has seen every
+-- requirement on an inferred parameter, regardless of source order.
+data View = View Pos String Type Type
+data Store = Store { counter :: !Int, solutions :: IM.IntMap Type, values :: IS.IntSet
+                   , pendingViews :: [View] }
 type Infer = StateT Store (Either String)
 
 run :: Infer a -> Either String a
-run m = evalStateT m (Store 0 IM.empty IS.empty)
+run m = evalStateT m (Store 0 IM.empty IS.empty [])
 
 reject :: String -> Infer a
 reject = lift . Left
@@ -55,8 +59,21 @@ resolve ty@(Var i) = do
       y <- resolve x
       modify (\s -> s {solutions = IM.insert i y (solutions s)})
       pure y
+resolve (T "@app" [f,x]) = application <$> resolve f <*> resolve x
 resolve (T n ts) = T n <$> mapM resolve ts
 resolve t = pure t
+
+-- Only the last argument of a data constructor is abstracted. This
+-- gives a unique decomposition even for partially applied Either e.
+isFamily :: String -> Bool
+isFamily = isPrefixOf "@family."
+
+unary :: String -> [Type] -> Type
+unary n xs = T "@constructor" [T n xs]
+
+application :: Type -> Type -> Type
+application (T "@constructor" [T n xs]) x = T n (xs ++ [x])
+application f x = T "@app" [f,x]
 
 infixr 2 ~>
 (~>), pair, plus :: Type -> Type -> Type
@@ -77,6 +94,7 @@ list a = T "List" [a]
 
 slots :: (Int -> Type) -> Type -> Type
 slots f (Slot i) = f i
+slots f (T "@app" [g,x]) = application (slots f g) (slots f x)
 slots f (T n ts) = T n (map (slots f) ts)
 slots _ t = t
 
@@ -101,6 +119,7 @@ value t = do
   x <- resolve t
   case x of
     Var i -> modify (\s -> s {values = IS.insert i (values s)})
+    T "@app" [_,a] -> value a
     T n ts | n == "->" || take 1 n == "@" -> reject ("cannot store " ++ display x ++ " as data")
            | otherwise -> mapM_ value ts
     _ -> pure ()
@@ -108,6 +127,9 @@ value t = do
 wellFormed :: Type -> Infer ()
 wellFormed t@(T n ts)
   | n == "->" = mapM_ wellFormed ts
+  | n == "@app" = value t
+  | n == "@constructor" || isFamily n = mapM_ wellFormed ts
+  | "@interface." `isPrefixOf` n = mapM_ value ts
   | take 1 n == "@" = pure ()
   | otherwise = value t
 wellFormed _ = pure ()
@@ -121,8 +143,12 @@ unify a b = do
     (Var i,t) -> bind i t
     (t,Var i) -> bind i t
     (T f xs,T g ys) | f == g && length xs == length ys -> zipWithM_ unify xs ys
+    (T "@app" [f,t],T n ts) | applied n ts -> split f t n ts
+    (T n ts,T "@app" [f,t]) | applied n ts -> split f t n ts
     _ -> reject ("cannot unify " ++ display x ++ " with " ++ display y)
   where
+    applied n ts = n `notElem` ["->",","] && take 1 n /= "@" && not (null ts)
+    split f t n ts = unify f (unary n (init ts)) >> unify t (last ts)
     bind i t = do
       when (IS.member i (free t)) (reject ("infinite type in " ++ display t))
       dataOnly <- gets (IS.member i . values)
@@ -170,7 +196,14 @@ display t = render 0 t
     vars (Var i) = [i]
     vars (T _ ts) = concatMap vars ts
     vars _ = []
-    names = zip (nub (vars t)) (map (:[]) ['a'..'z'] ++ ["a" ++ show i | i <- [1::Int ..]])
+    constructors (T "@app" [f,a]) = vars f ++ constructors a
+    constructors (T n [Var i]) | isFamily n = [i]
+    constructors (T _ ts) = concatMap constructors ts
+    constructors _ = []
+    fs = nub (constructors t)
+    letters = map (:[]) ['a'..'z'] ++ ["a" ++ show i | i <- [1::Int ..]]
+    named = zip fs (map (:[]) ['f'..'z'] ++ ["f" ++ show i | i <- [1::Int ..]])
+    names = named ++ zip (filter (`notElem` fs) (nub (vars t))) (filter (`notElem` map snd named) letters)
     wrap True s = "(" ++ s ++ ")"
     wrap False s = s
     render :: Int -> Type -> String
@@ -180,7 +213,10 @@ display t = render 0 t
     render p (T "->" [a,b]) = wrap (p > 0) (render 1 a ++ " -> " ++ render 0 b)
     render _ (T "," ts) = "(" ++ intercalate ", " (map (render 0) ts) ++ ")"
     render _ (T "+" [a,b]) = "(" ++ render 0 a ++ " + " ++ render 0 b ++ ")"
+    render p (T "+" [a]) = wrap (p > 1) ("Sum " ++ render 2 a)
     render _ (T "@derive" [k]) = "derive (" ++ render 0 k ++ ")"
     render _ (T "@shape" [T n _]) = "structure " ++ short n
+    render p (T "@constructor" [a]) = render p a
+    render p (T "@app" [f,a]) = wrap (p > 1) (render 1 f ++ " " ++ render 2 a)
     render p (T n ts) = wrap (p > 1 && not (null ts)) (unwords (short n : map (render 2) ts))
     short = reverse . takeWhile (/= '.') . reverse

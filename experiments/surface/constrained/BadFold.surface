@@ -1,0 +1,6 @@
+-- A plain monoid provides no evidence that enumeration order is irrelevant.
+import Unordered
+import Commutative
+
+wrong :: Monoid a -> Unique a -> a
+wrong m = reduceUnique m id

@@ -1,0 +1,17 @@
+-- Only the alternative order requires an import.
+import OrderInstances
+
+-- The map laws are inherited by both arguments.
+nested outer inner h = fmap outer (fmap inner h)
+law identity f g xs = nested f g id xs === xs
+law fusion f g p q xs = nested f g q (nested f g p xs) === nested f g (compose q p) xs
+
+-- The same selection works under either order.
+pick :: TotalOrder a -> a -> a -> a
+pick order x y = if le order x y then x else y
+law symmetric order x y = pick order x y === pick order y x
+
+step (_, (s,i)) =
+  let n = readNat 0 i
+      xs = nested listOps maybeOps succ [Just n, Nothing]
+  in (s, (sum (catMaybes xs), pick ascending n 2, pick descending n 2))

@@ -6,6 +6,62 @@ and checks it once per process. Run `newlang types lib/Prelude.surface`
 to see its inferred types and contracts, or `newlang check lib/Prelude.surface`
 to verify a local edit. Rebuild the compiler to embed that edit.
 
+## Choose an operation once
+
+The prelude includes monoids, partial and total orders, and the common
+[functional interfaces](functional.md) from `Functor` through `Monad`
+and `Traversable`. This example needs no imports.
+
+```haskell
+totals collection xs =
+  let reduce = foldWith collection
+  in (reduce addition xs, reduce multiplication xs)
+
+listTotals = totals listOps [2,3,4]
+present = totals maybeOps (Just 7)
+missing = totals maybeOps Nothing
+```
+
+The results are `(9,24)`, `(7,7)` and `(0,1)`. The two monoids supply
+different identities for an empty collection. The inferred type of
+`totals` needs only `Foldable f`. A collection can support this operation
+without supporting `fmap`. The local `reduce` fixes the collection once
+and leaves the monoid open.
+
+| Everyday call | Explicit choice |
+| --- | --- |
+| `map f xs` | `fmap listOps f xs` |
+| `sum xs` | `foldWith listOps addition xs` |
+| `product xs` | `foldWith listOps multiplication xs` |
+| `power x n` | `repeatCombine multiplication x n` |
+| `min x y` | `least ascending x y` |
+| `sortOn key xs` | `sortOnWith ascending key xs` |
+| `minimumMaybe xs` | `minimumWith listOps ascending xs` |
+
+These pairs agree on results. The list versions of `sum` and `product`
+accumulate from the left. `foldWith` follows the collection's right fold.
+`any`, `all`, `find`, `traverseMaybe` and `traverseEither` stop as soon as
+they have an answer. Their generic counterparts can visit the entire
+collection. `minimumWith` and `maximumWith` return `Nothing` on an empty
+input. `sortOnWith` preserves the input order of equal keys.
+
+Use `let` to give an explicit choice a short local name. Importing a
+module never selects an implementation. The [order example](examples/surface/Lawful.surface)
+imports `OrderInstances` for `descending`. It uses that order alongside
+`ascending` in the same expression.
+
+| Available immediately | Optional modules |
+| --- | --- |
+| `Magma`, `UnitalMagma`, `Semigroup`, `Monoid`, `Commutative`, `CommutativeMonoid`, `addition` and `multiplication` | `Algebra` and `AlgebraInstances` for groups, rings, fields, lattices and matrices |
+| `PartialOrder`, `TotalOrder` and `ascending` on naturals | `OrderInstances` for `descending` and `falseFirst` |
+| `listOps`, `maybeOps` and `eitherOps` | `Functional` for extra combinators and `Comonad`, `FunctionalInstances` for `Identity`, `FunctionalLaws` for concrete checks |
+
+The original interface modules still work. An explicit re-export such
+as `export (Monoid)` shares the original methods and laws. The new
+interface names are already in scope. If an older module declares
+its own `Functor` or `Monoid`, reuse the prelude declaration or choose
+a different name for the local interface.
+
 ## Choose how to handle missing information
 
 `head`, `tail`, `last`, `minimum`, `maximum` and `foldl1` require a
@@ -42,6 +98,10 @@ to select successful results from a list.
 | Split and combine | `take`, `drop`, `splitAt`, `takeWhile`, `dropWhile`, `span`, `break`, `zip`, `zipWith`, `unzip` |
 | Search and order | `filter`, `partition`, `find`, `elemBy`, `equalBy`, `lookupBy`, `sortBy`, `sortOn` |
 | Text | `isChar`, `isText`, `isDigit`, `isSpace`, `lines`, `words`, `unlines`, `unwords`, `intersperse`, `intercalate`, `showNat`, `parseNat` |
+
+`power` uses binary exponentiation through `repeatCombine`. The same
+algorithm can repeat an arbitrary monoid operation. For example,
+`repeatCombine addition 3 4` gives 12.
 
 Subtraction and `pred` saturate at zero. Division and remainder require a
 `Positive` divisor. `quotRem n d` gives `Nothing` at zero and otherwise
@@ -84,17 +144,26 @@ for private representations and recursive layers.
 
 ## What is proved
 
-A `law` is a Boolean proposition checked for arbitrary inputs. A false
+A Boolean `law` is a proposition checked for arbitrary inputs. A false
 or unproved law fails compilation even in an unused library. It disappears
 before execution. An `ensures` clause publishes a result property that
 callers may rely on, such as the length of an append. Use `assert p x`
 to discharge a local proof and keep `x` as the result.
+
+An interface can also carry [equational laws](surface-obligations.md).
+Every `Functor` must preserve identity and composition, including the
+`fmap` inherited by `Traversable`. The prelude uses the two arguments
+of `mapNested` to prove the same laws for nested mapping. It proves
+the bounds of `clampWith` for any total order. The upper bound needs
+the premise `le order low high === True`.
 
 The verifier uses symbolic values, case splits, arithmetic and limited
 induction. It treats callback answers independently. For example, the
 [properties module](test/prelude/Properties.surface) proves preservation
 of length by `map`. It also runs list identity, composition, associativity,
 fold, split, traversal and sorting checks on finite inputs. The
+[generic checks](test/prelude/Generic.surface) compare the two columns
+above and exercise a foldable container with no map. The
 [examples module](test/prelude/Examples.surface) exercises error order,
 decimal round trips, text and stable sorting. `cabal test cli-test` runs
 these examples on both backends. Finite checks provide evidence only
