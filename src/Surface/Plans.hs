@@ -33,8 +33,9 @@ data Extraction = BySize | ByCost Model [(Field,R.Formula)]
 
 -- An equality of complete steps on valid host boundaries only. Bump for
 -- changes to that boundary, Core semantics, proof rules or record format.
+-- Older links can include a step with misnumbered join continuations.
 relation :: B.ByteString
-relation = "checked-step-equivalence/1"
+relation = "checked-step-equivalence/2"
 
 -- A separate namespace for functions proved equal on arbitrary trees.
 unary :: B.ByteString

@@ -147,6 +147,15 @@ A push records a single pending resumption, and the return dispatcher
 removes exactly that frame before continuing. Thus each frame accounts
 for one future pop. A join push occurs within a transition.
 
+The return dispatcher uses each tag as a zero-based index. In
+[`toTail`](../src/Surface/Lower.hs), a non-tail call reserves its tag
+before translating its continuation. A conditional translates both
+branches before reserving the join tag and translating the code after
+the join. The traversal in `konts` follows that same order across all
+members, so each index selects the continuation that saved the frame.
+The [tree size regression](../test/cases/ok_tree_join.surface) exercises
+both kinds of frame together.
+
 With no stack, at most N entries suffice and the last one stops directly.
 Otherwise at most N−1 call edges save frames, at most JN join frames are
 pushed, and one final empty-stack dispatch stops. The bound is

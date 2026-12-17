@@ -1,0 +1,14 @@
+-- input: 0
+-- output: 3
+-- input: 1
+-- output: 5
+data Tree = Leaf | Node Tree Tree
+
+-- Both recursive calls return inside the join for the outer addition.
+size tree = 1 + (case tree of
+  Leaf -> 0
+  Node l r -> size l + size r)
+
+step (_, (s,i)) =
+  let right = if spine i == 0 then Leaf else Node Leaf Leaf
+  in (s, size (Node Leaf right))

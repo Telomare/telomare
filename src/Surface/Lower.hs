@@ -394,13 +394,15 @@ toTail grp (Block ss0 r) = go ss0
       body <- go rest
       pure (Kont n x (S.toList (S.delete x (freeVarsStmts rest r))) body)
 
+-- Dispatch indexes this list by kId. Follow the allocation order in
+-- toTail, which visits both branches before numbering their join.
 konts :: Tail -> [Kont]
 konts t = case t of
   TRet _ -> []
   TLet _ _ k -> konts k
   TIf _ a b -> konts a ++ konts b
   TCall _ _ k -> maybe [] (\kk -> kk : konts (kBody kk)) k
-  TPush k b -> k : konts (kBody k) ++ konts b
+  TPush k b -> konts b ++ (k : konts (kBody k))
 
 -- | Largest number of recursive calls one invocation makes on any path (B
 -- of 11.3), and of join frames it pushes.
