@@ -56,6 +56,7 @@ match :: Pat -> Symbol a -> Proof (Maybe (Environment a))
 match PWild _ = pure (Just [])
 match (PVar _ n) v = pure (Just [(n,v)])
 match _ (Data Unknown{}) = bad opaquePattern
+match (PCheckedNat n) x = match (PNat n) x
 match (PNat 0) (Data Z) = pure (Just [])
 match (PNat _) (Data Z) = pure Nothing
 match (PNat 0) (Data Pair{}) = pure Nothing

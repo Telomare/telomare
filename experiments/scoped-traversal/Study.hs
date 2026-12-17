@@ -44,6 +44,7 @@ pat :: Pat -> Encode
 pat p = case p of
   PVar _ x -> pair (pure (N 0)) (name x)
   PNat _ -> pure (pairV (N 1) zeroV)
+  PCheckedNat _ -> pure (pairV (N 1) zeroV)
   PPair a b -> pair (pure (N 2)) (pair (pat a) (pat b))
   PCon _ _ ps -> pair (pure (N 3)) (many pat ps)
   PWild -> pure zeroV

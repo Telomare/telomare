@@ -461,7 +461,7 @@ cachedGroup checker context (owner,main) promises env ds check raw = StateT $ \s
       -- Only the closed schemes and generated definitions escape. Private
       -- unification solutions cannot be reached by subsequent groups.
       replay = do
-        ((bindings,bodies),size) <- Proof.memo checker label "infer/5/" input compute
+        ((bindings,bodies),size) <- Proof.memo checker label "infer/6/" input compute
         let symbols = M.fromList ([(key n,"@" ++ owner ++ "." ++ n) | n <- names,global n] ++
                                   [(k,symbol e) | (k,e) <- imports])
             name n | Just suffix <- stripPrefix "@@view." n, Just i <- readMaybe suffix =

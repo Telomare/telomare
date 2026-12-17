@@ -36,6 +36,13 @@ assignment forces exactly that assignment. Thus the number of attempts
 is bounded by the initial member's arity. Completeness here is relative
 to the recorded origins and the rule of one fixed parameter per member.
 
+When a nested match discovers zero, a later alternative can still bind
+that same subtree. Its path remains valid because each edge was taken
+from an actual pair. Testing for zero adds no edge. A constant captured
+by a specialized function loses the caller's path when the callee's
+parameters are rebuilt. The same constant can come from many callers
+and proves no descent within the callee.
+
 If any groups lack a bound, [Elab](../src/Surface/Elab.hs) can specialize
 the entry once more. It selects members by their specialization keys
 because fresh instance numbers can change. Only the selected bodies may

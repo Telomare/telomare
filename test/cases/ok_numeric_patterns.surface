@@ -1,0 +1,14 @@
+-- input: []
+-- output: 0
+-- input: [10, 45, 125, 10]
+-- output: 1
+-- input: [45, 10, 10, 45]
+-- output: 2
+-- input: [10, 45, 45, 125, 10]
+-- output: 1
+-- The fallback consumes one character, even when lookahead reached EOF.
+comment n (45:125:_) = n
+comment n (10:xs) = comment (n + 1) xs
+comment n (_:xs) = comment n xs
+comment n [] = n
+step (_, (s,i)) = (s, comment 0 (map (readNat 0) (rawList i)))

@@ -4,7 +4,7 @@
 -- values exist only here, at compile time. Non-recursive definitions are
 -- unfolded; each recursive definition becomes one instance per distinct
 -- shape of its function-valued arguments (10.5). Pattern matching becomes
--- zero tests, and contracts become proof obligations in the IR (item 9).
+-- zero or equality tests, and contracts become proof obligations in the IR (item 9).
 module Surface.Elab (elaborate, elaborateProof, elaborateTest, elaboratePredicate, specialize) where
 
 import Control.Monad
@@ -14,7 +14,7 @@ import Data.List (findIndex, sortOn)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import qualified Data.Map as M
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
@@ -404,6 +404,7 @@ data Row = Row [Pat] Env (Env -> [V] -> M V)
 -- | Head-normal form of a pattern: variable, wildcard, zero or pair.
 headPat :: Env -> Pat -> M Pat
 headPat env p = case p of
+  PCheckedNat n -> headPat env (PNat n)
   PNat n | n > 0 -> pure (PPair (PNat 0) (PNat (n - 1)))
   PCon q c ps -> case M.lookup c env of
     Just (BCon _ tag ar bare)
@@ -435,6 +436,7 @@ matchRows p vs rows failK args = case rows of
       Just c -> case vs !! c of
         VFun _ _ -> errAt p "a function cannot be matched against a pattern"
         VUnset _ -> errAt p "cyclic definition"
+        v | PCheckedNat n <- pats !! c, all (numeric c) rows -> literal c n v
         VAtom (ANat 0) _ -> do
           rows' <- catMaybes <$> mapM (specZero c) rows
           matchRows p vs rows' failK args
@@ -457,8 +459,33 @@ matchRows p vs rows failK args = case rows of
                 x2 <- emitLet (RSnd a)
                 let v' = VPair (VAtom x1 (ext False)) (VAtom x2 (ext True)) whole org
                 matchRows p (setAt c v' vs) rows failK args)
-            (matchRows p (setAt c (natV' 0) vs) rows failK args)
+            -- A later row may bind this same subtree after a deeper
+            -- pattern failed. Learning that it is empty preserves its origin.
+            (matchRows p (setAt c (VAtom (ANat 0) org) vs) rows failK args)
   where
+    -- PEq compares spine lengths. Only checked Nat literals establish
+    -- that this is exact. Constructor encodings and raw patterns still
+    -- require the structural matcher.
+    numeric c (Row ps _ _) = case ps !! c of
+      PCheckedNat{} -> True
+      pat -> not (refutable pat)
+    literal c n v = do
+      a <- toAtom v
+      let hit m (Row ps e k) = case ps !! c of
+            PCheckedNat j | m == j -> Just (Row (setAt c PWild ps) e k)
+                          | otherwise -> Nothing
+            _ -> Just (Row ps e k)
+          miss (Row ps _ _) = case ps !! c of
+            PCheckedNat j -> j /= n
+            _ -> True
+          yes m = matchRows p vs (mapMaybe (hit m) rows) failK args
+          no = matchRows p vs (filter miss rows) failK args
+      case a of
+        ANat m -> yes m
+        _ | n == 0 -> branchIf a no (yes 0)
+          | otherwise -> do
+              eq <- emitLet (RPrim PEq a (ANat n))
+              branchIf eq (yes n) no
     pairCase c a b = do
       rows' <- catMaybes <$> mapM (specPair c) rows
       matchRows p (vs ++ [a, b]) rows' failK args
@@ -476,6 +503,7 @@ matchRows p vs rows failK args = case rows of
         PWild -> Just (Row (pats ++ [PWild, PWild]) env body)
         PPair l r -> Just (Row (setAt c PWild pats ++ [l, r]) env body)
         PNat _ -> Nothing
+        PCheckedNat _ -> Nothing
         PCon {} -> Nothing)
 
 -- A final conditional can be opened without moving any intervening
@@ -636,7 +664,9 @@ rebV captured v = case v of
         cv' <- rebV True cv
         modify (\s -> s { rbOver = IM.insert i cv' (rbOver s) })
     pure (VFun code args')
-  VAtom (ANat _) _ | captured -> pure v
+  -- SConst shares a specialization by value. An origin from the
+  -- enclosing caller would refer to the wrong parameters here.
+  VAtom (ANat n) _ | captured -> pure (natV' n)
   _ -> do
     k <- gets (length . rbParams)
     p <- lift (freshName "p")
@@ -847,7 +877,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/3/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/4/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)

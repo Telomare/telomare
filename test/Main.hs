@@ -32,11 +32,12 @@ import Core.Term
 import Core.Text
 import Core.Value
 import Surface.Compile
+import Surface.Elab (elaborate)
 import qualified Surface.EGraph as EG
 import qualified Surface.Traversal as Traversal
 import Surface.Interp
 import qualified Surface.IR as IR
-import Surface.Parser (parseTyped)
+import Surface.Parser (parseModule, parseTyped)
 import Surface.Resolve (fvDef)
 import Surface.Syntax (modDefs)
 
@@ -976,6 +977,39 @@ main = do
     case compileStep ("assert (\\xs -> length xs == 1) [if a > 0 then " ++ arms ++ "]") of
       Left msg -> check "nested obligation" ("must satisfy its annotation" `isInfixOf` msg) msg
       Right _ -> check "nested obligation" False "dropped a failing check in a list head"
+
+  section "numeric pattern matching"
+  -- Use Core identity instead of a machine-dependent compilation timeout.
+  let expectComparison name patternTest directTest = do
+        matched <- either fail pure (compileStep patternTest)
+        compared <- either fail pure (compileStep directTest)
+        check name (cStep matched == cStep compared) "literal expanded structurally"
+  expectComparison "large dynamic literal"
+    "(case b of 1114111 -> 1; _ -> 0)" "(if b == 1114111 then 1 else 0)"
+  expectComparison "large static literal"
+    "(case 1114111 of 1114111 -> 1; _ -> 0)" "1"
+  let rows = unlines
+        [ "choose 0 _ = 1", "choose 45 125 = 2", "choose x 0 = x"
+        , "choose 45 _ = 3", "choose _ _ = 4"
+        , "step ((a,b), (s,i)) = (s,choose a b)" ]
+  choices <- either fail pure $ do
+    m <- parseTyped "Rows.surface" rows
+    (loaded,_) <- fromSources (M.singleton "Rows" m) "Rows"
+    compileLoaded loaded
+  forM_ [(0,0,1),(45,125,2),(45,0,45),(45,1,3),(6,0,6),(6,125,4)] $ \(a,b,r) -> do
+    let x = pairV (pairV (N a) (N b)) (pairV (N a) (N b))
+    check "literal row order and variable bindings"
+      (evalWith True (cStep choices) x == pairV (N a) (N r)) (show (a,b))
+  -- Kernel modules have no Nat type evidence. Equal spines need not be
+  -- equal trees, even if a column contains only literals and wildcards.
+  rawMatch <- either fail pure $ do
+    pre <- parseModule "<prelude>" ""
+    m <- parseModule "Raw.surface" "step (_, (s,i)) = (s,case i of 2 -> 1; _ -> 0)"
+    fst <$> elaborate pre (M.singleton "Raw" m) "Raw"
+  forM_ [(N 2,1),(pairV (N 1) (N 1),0)] $ \(input,result) -> do
+    let x = pairV (pairV zeroV (N (nodeCount input))) (pairV zeroV input)
+    check "structural numeral on raw trees"
+      (interp rawMatch x == Right (pairV zeroV (N result))) (show input)
 
   section "fixed point representation"
   -- A signature checks the constructor against an expected result.

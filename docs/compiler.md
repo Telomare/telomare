@@ -40,6 +40,25 @@ See the [language guide](../surface-language.md) for how signatures,
 patterns and recursion affect checking. The [prelude](../prelude.md)
 distinguishes a proved law from an executable property.
 
+### Matching numeric literals
+
+[Type checking](../src/Surface/Typed/Environment.hs) marks a literal
+pattern as `PCheckedNat` after unification with `Nat`. This includes the
+code points in a string pattern. [Elaboration](../src/Surface/Elab.hs)
+can then compare the scrutinee with a literal in one test. Zero uses the
+existing zero test. Positive literals use the same equality operation as
+`==`. A known numeral selects matching rows at compile time.
+
+On a hit, remove that test from all rows with the same literal and
+discard rows with other literals in that column. On a miss, discard only
+the rows with that literal. Keep variables and wildcards in both branches
+in their original order. The rest of a row can still fail.
+
+This works only for columns whose refutable patterns are all checked
+numeric literals. Core equality compares right-spine lengths, so it would
+accept the raw tree `(1,1)` as the numeral `2`. Raw patterns and constructor
+encodings still use structural tests.
+
 ### Proof obligations
 
 Contracts, annotations, match coverage and measure decrease all

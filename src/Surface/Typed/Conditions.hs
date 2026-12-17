@@ -115,6 +115,7 @@ pat :: Pat -> String
 pat (PVar _ x) = x
 pat PWild = "_"
 pat (PNat n) = show n
+pat (PCheckedNat n) = show n
 pat (PPair a b) = "(" ++ pat a ++ ", " ++ pat b ++ ")"
 pat (PCon _ n []) = n
 pat (PCon _ n ps) = "(" ++ unwords (n:map pat ps) ++ ")"

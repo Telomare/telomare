@@ -34,6 +34,7 @@ data Pat
   | PNat Natural
   | PPair Pat Pat
   | PCon Pos String [Pat]
+  | PCheckedNat Natural  -- ^ After type checking a literal against Nat.
   deriving (Show,Generic,Binary)
 
 data Clause = Clause { clPos :: Pos, clPats :: [Pat], clBody :: Expr }

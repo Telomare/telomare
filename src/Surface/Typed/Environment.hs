@@ -184,7 +184,8 @@ patternEnv env ps = do
   where
     match (p@(PVar _ n),t) = pure ([(n,binding n t)],p)
     match (PWild,_) = pure ([],PWild)
-    match (p@(PNat _),t) = unify t nat >> pure ([],p)
+    match (PNat n,t) = unify t nat >> pure ([],PCheckedNat n)
+    match (PCheckedNat n,t) = match (PNat n,t)
     match (PPair a b,t) = do
       l <- fresh
       r <- fresh
