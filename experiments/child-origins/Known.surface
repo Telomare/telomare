@@ -1,0 +1,6 @@
+-- A known constructor can be opened during specialization.
+data Box = Box Raw
+size RawZero = 0
+size (RawPair _ t) = case Box t of
+  Box child -> 1 + size child
+step (_, (s,i)) = (s, size i)

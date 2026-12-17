@@ -1,0 +1,4 @@
+-- Both arms return the very same input subtree.
+size RawZero = 0
+size (RawPair l r) = 1 + size (if isPair l then r else r)
+step (_, (s,i)) = (s, size i)

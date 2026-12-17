@@ -1,0 +1,44 @@
+-- Keep the two lists containing recursive syntax on the wire until
+-- the visitor opens each element. All direct children come from a match.
+import RawWalk
+import Syntax
+import Scope
+
+data View r
+  = Literal
+  | Variable Nat
+  | Apply r r
+  | Lambda (List (Fix Pattern)) r
+  | Bindings (List Raw) r
+  | Conditional r r r
+  | Match r (List Raw)
+  | Tuple r r
+  | Annotated r r
+
+withView k (RawPair tag (RawPair a b)) =
+  let kind = name tag
+  in if kind == 0 then k (Variable (name a))
+     else if kind == 2 then k (Apply a b)
+     else if kind == 3 then k (Lambda (patterns a) b)
+     else if kind == 4 then k (Bindings (rawList a) b)
+     else if kind == 5 then conditional k a b
+     else if kind == 6 then k (Match a (rawList b))
+     else if kind == 7 then k (Tuple a b)
+     else if kind == 8 then k (Annotated a b)
+     else k Literal
+withView k _ = k Literal
+conditional k a (RawPair b c) = k (Conditional a b c)
+conditional k _ _ = k Literal
+
+scan _ _ _ Literal = []
+scan _ _ env (Variable n) = if elem n env then [] else [n]
+scan _ rec env (Apply l r) = append (rec env l) (rec env r)
+scan _ rec env (Lambda ps b) = rec (foldr bind env ps) b
+scan predicates rec env (Bindings ds b) =
+  let scope = foldr localName env ds
+  in append (collect (definition predicates rec scope) ds) (rec scope b)
+scan _ rec env (Conditional c l r) = append (rec env c) (append (rec env l) (rec env r))
+scan _ rec env (Match a bs) = append (rec env a) (collect (branch rec env) bs)
+scan _ rec env (Tuple l r) = append (rec env l) (rec env r)
+scan predicates rec env (Annotated a b) =
+  if predicates then append (rec env a) (rec env b) else rec env a

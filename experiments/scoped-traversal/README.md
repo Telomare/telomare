@@ -144,9 +144,10 @@ local observations. This study makes no change to the
    decode one layer on demand. In the specialized recursive calls the
    child origin is missing. The checker still rejects this program.
    The raw visitor succeeds by keeping calls on projections of the input.
-   Investigate origin tracking through construction and immediate matching
-   separately. An arbitrary reader, even a verified inverse, cannot certify
-   structural progress.
+   The [child origin study](../child-origins/README.md) recovered all
+   13 direct recursive calls in an experimental compiler. The two calls
+   on rebuilt lists still lack input paths. Passing the visitor into the
+   reader and leaving these lists on the wire works in the stock compiler.
 
 ## Reproduce
 

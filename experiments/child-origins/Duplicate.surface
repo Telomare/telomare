@@ -1,0 +1,8 @@
+-- Two different fields alias the same subtree. Expect exponential fuel.
+data View = Done | Both Raw Raw
+view RawZero = Done
+view (RawPair _ r) = Both r r
+size t = case view t of
+  Done -> 1
+  Both a b -> size a + size b
+step (_, (s,i)) = (s, size i)

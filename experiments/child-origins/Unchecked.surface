@@ -1,0 +1,3 @@
+-- The second projection of zero is zero.
+loop t = loop (rawSnd t)
+step (_, (s,i)) = (s, loop i)

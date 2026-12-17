@@ -1,0 +1,8 @@
+-- Strict subtrees, but one call site with two possible paths.
+data View = Done | More Raw
+view RawZero = Done
+view (RawPair l r) = if isPair l then More l else More r
+size t = case view t of
+  Done -> 0
+  More x -> 1 + size x
+step (_, (s,i)) = (s, size i)

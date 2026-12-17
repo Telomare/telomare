@@ -1,0 +1,8 @@
+-- Reconstructing the whole input does not justify recursion.
+data View = Done | More Raw
+view RawZero = Done
+view (RawPair l r) = More (RawPair l r)
+size t = case view t of
+  Done -> 0
+  More x -> 1 + size x
+step (_, (s,i)) = (s, size i)
