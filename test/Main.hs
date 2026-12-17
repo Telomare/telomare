@@ -1014,6 +1014,61 @@ main = do
     Left msg -> check "unused caller-dependent call" (isInfixOf "must satisfy its annotation" msg) msg
     Right _ -> check "unused caller-dependent call" False "dropped a required call"
 
+  section "caller facts through nested recursive helpers"
+  let rejectedFor reason label result = case result of
+        Left msg -> check label (isInfixOf reason msg) msg
+        Right _ -> check label False "accepted without proving the obligation"
+      rejected = rejectedFor "must satisfy its annotation"
+      nestedLists contract bound lists = compileInstance $
+        [ "step (_, (s,i)) ="
+        , "  let bounded [] = 0"
+        , "      bounded (x:xs) = assert (\\n -> n < 4) x + bounded xs" ] ++
+        [ "      outer xs requires True" | contract ] ++
+        [ "      outer [] = 0"
+        , "      outer (x:xs) = bounded x + outer xs"
+        , "      ns = map (readNat 0) (rawList i)"
+        , "  in (s,if all (\\x -> x < " ++ bound ++ ") ns then outer " ++ lists ++ " else 0)" ]
+  guarded <- either fail pure (nestedLists False "4" "[ns,ns]")
+  checkResult guarded (listV [N 1,N 3]) 8
+  checkResult guarded (listV [N 1,N 4]) 0
+  rejected "weaker guard" (nestedLists False "5" "[ns]")
+  rejected "invalid later list" (nestedLists False "4" "[ns,[4]]")
+  rejected "contract must hold independently" (nestedLists True "4" "[ns]")
+
+  let alternating expr = compileInstance
+        [ "step (_, (s,i)) ="
+        , "  let odd [] = 0"
+        , "      odd (x:xs) = assert (\\n -> n < 4) x + even xs"
+        , "      even [] = 0"
+        , "      even (_:xs) = odd xs"
+        , "      ns = map (readNat 0) (rawList i)"
+        , "  in (s," ++ expr ++ ")" ]
+  concrete <- either fail pure (alternating "even [9,3,8,2]")
+  checkResult concrete zeroV 5
+  rejected "mutual call with invalid tail" (alternating "even [9,3,8,4]")
+  mutual <- either fail pure (alternating "if all (\\x -> x < 4) ns then even ns else 0")
+  checkResult mutual (listV (map N [1,3,2,2])) 5
+  rejected "weaker mutual hypothesis" (alternating "if all (\\x -> x < 5) ns then even ns else 0")
+
+  -- Unfolding helper in f can put 100 in the symbolic caller measure.
+  -- At 5 the children sum to 8. Only the independent proof may award fuel.
+  measured <- either fail pure $ compileInstance
+    [ "step ((_,n), (s,i)) ="
+    , "  let helper k decreasing k"
+    , "      helper k = if k == 0 then 0 else assert (\\m -> m < 101) k + helper 0"
+    , "      f k decreasing k"
+    , "      f k = if k < 2 then 0 else if k < 6 then helper 100 + f (k - 1) + f (k - 1) else 0"
+    , "  in (s,f n)" ]
+  check "separate caller and child measures" (prove (cIR measured) == ([],IS.empty)) ""
+  checkResult measured (N 5) 1500
+  rejectedFor "the measure must decrease" "nondecreasing nested helper" $ compileInstance
+    [ "step ((_,n), (s,i)) ="
+    , "  let helper k decreasing k"
+    , "      helper k = if k == 0 then 0 else helper k"
+    , "      outer [] = 0"
+    , "      outer (x:xs) = helper x + outer xs"
+    , "  in (s,outer [n])" ]
+
   pre <- either fail pure (parseModule "<prelude>" kernelSource)
   let proveFunction defs = either fail pure $ do
         m <- parseModule "Coverage.surface" (unlines (defs ++ ["step (_, (s,i)) = (s, f i)"]))

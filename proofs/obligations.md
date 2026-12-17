@@ -166,6 +166,29 @@ during lowering. Removing edges can split a component but cannot create
 a new cycle. A sum bound for all child ranks remains valid for a subset
 because ranks are nonnegative.
 
+### Propagating caller facts
+
+Start with the uncontracted instances that failed independent proof.
+Each call to one of these instances now carries a duty to prove its
+body safe under the facts at that call. A shared folded result alone
+cannot discharge that duty. The prover may have obtained it while
+evaluating a predicate with checks disabled.
+
+Process components of the full graph in dependency order. In a component
+verify all remaining members with the current set of call-site duties.
+If an uncontracted member fails, add it to the set, discard the attempt's
+diagnostics and lemmas, and repeat for the remaining members. Each retry
+removes at least one member. Earlier components cannot call into this
+one, so their completed checks remain valid. A declared contract always
+requires independent verification. Keep every failure in the final
+attempt and check the entry block with the final set of duties.
+
+Only the initial independent pass can establish a linear bound. Remove
+all instances requiring caller facts from that evidence. In particular,
+the measure of a helper checked inside another invocation cannot pay for
+the enclosing invocation's children. See the
+[measure counterexample](../experiments/caller-facts/README.md#why-safety-and-fuel-need-separate-passes).
+
 ## Rule 5
 
 Lengths are naturals on every tree. On numerals they give the whole
@@ -230,7 +253,11 @@ does not start another expression induction inside an active lemma.
 In [Surface.Prove](../src/Surface/Prove.hs), a provisional lemma is
 available during the attempt. Nested results can depend on it. Restoring
 the incoming cache before publishing the outcome prevents such results
-escaping an abandoned attempt. The detailed correspondence of recursive
+escaping an abandoned attempt. When retrying with fewer hypotheses,
+the abandoned candidate is marked failed until the retry finishes.
+Even if no other obligation failed, a mutual call back to that candidate
+must produce a diagnostic. Recursive edges check the hypotheses without
+using the conclusion to prove them. The detailed correspondence of recursive
 cache hits, specialization, and caller-specific retries to the induction
 premises remains an implementation assumption.
 

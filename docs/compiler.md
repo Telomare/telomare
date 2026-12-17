@@ -80,9 +80,13 @@ See the [completeness checks](../experiments/Completeness.md)
 for examples and remaining gaps. Projection can generate many constraints
 and large coefficients can require many cases. When a
 function with no contract of its own (say `map`) has obligations that depend
-on its caller, it is verified at each call against the facts known there,
-with hypotheses that recursive calls break dropped (rule 6, §9.5). After
-proving, obligations are erased. The [obligation soundness argument](../proofs/obligations.md)
+on its caller, it is verified at each call against the facts known there.
+The prover processes callees first and retries a mutually recursive group
+when another member needs caller facts. This lets a guard justify an
+assertion through several [recursive helpers](../experiments/caller-facts/README.md).
+Explicit contracts still require independent proof. Induction drops
+hypotheses that recursive calls break (rule 6, §9.5). After proving,
+obligations are erased. The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run
 `cabal exec --offline -- runghc -package=newlang -iexperiments experiments/ObligationChecks.hs` to test
 generated obligations against the direct interpreter.

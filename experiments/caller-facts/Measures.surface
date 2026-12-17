@@ -1,0 +1,6 @@
+step ((_,n), (s,i)) =
+  let helper k decreasing k
+      helper k = if k == 0 then 0 else assert (\m -> m < 101) k + helper 0
+      f k decreasing k
+      f k = if k < 2 then 0 else if k < 6 then helper 100 + f (k - 1) + f (k - 1) else 0
+  in (s,f n)
