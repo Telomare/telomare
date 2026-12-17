@@ -1,0 +1,10 @@
+-- expect-error: no argument gets structurally smaller
+-- One arm returns the whole input under the same tag as a child.
+data View = Done | More Raw
+view t = case t of
+  RawZero -> Done
+  RawPair l r -> if isPair l then More t else More r
+size t = case view t of
+  Done -> 0
+  More x -> 1 + size x
+step (_, (s,i)) = (s, size i)

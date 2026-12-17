@@ -21,6 +21,7 @@ import Numeric.Natural (Natural)
 import Core.Library (Prim (..), primVal)
 import Core.Value
 import Surface.IR
+import Surface.Lower (checkTermination, unboundedInstances)
 import qualified Surface.ProofCache as Proof
 import Surface.Resolve
 import qualified Surface.Semantic as Sem
@@ -30,6 +31,7 @@ import Surface.Syntax
 
 data V
   = VAtom Atom (Maybe Origin)
+  | VJoin Name Int V V  -- emitted conditional, number of leaves and arm results
   | VPair V V (Maybe Name) (Maybe Origin)
     -- ^ a pair whose parts are known; perhaps already built in a variable
   | VFun Code [V]                 -- ^ a function with some arguments applied
@@ -66,6 +68,8 @@ data ES = ES
   { esProof :: Bool
   , esNext :: !Int
   , esBlock :: [Stmt]                    -- ^ current block, reversed
+  , esRetry :: S.Set Shape              -- ^ members of unbounded groups in the first pass
+  , esCanSplit :: Bool                  -- ^ in a retried body, outside another split
   , esInsts :: IM.IntMap Inst
   , esKeys :: M.Map Shape Int
   , esOverride :: IM.IntMap V
@@ -129,6 +133,7 @@ originOf v = case v of
 toAtom :: V -> M Atom
 toAtom v = case v of
   VAtom a _ -> pure a
+  VJoin n _ _ _ -> pure (AVar n)
   VPair _ _ (Just n) _ -> pure (AVar n)
   VPair a b Nothing _ -> do
     a' <- toAtom a
@@ -150,6 +155,7 @@ containsFun v = case v of
 -- that every use shares the cell (13.8). Unused ones are removed later.
 bindVal :: V -> M V
 bindVal v = case v of
+  VJoin{} -> pure (plain v)
   VPair a b Nothing o | not (containsFun v) -> do
     at <- toAtom v
     pure (case at of
@@ -166,25 +172,51 @@ freshBinding v = do
 -- | Run a computation in a block of its own.
 inBlock :: M V -> M ([Stmt], Either () Atom)
 inBlock m = do
+  (stmts,r,_) <- arm m
+  pure (stmts,r)
+
+arm :: M V -> M ([Stmt], Either () Atom, V)
+arm m = do
   saved <- gets esBlock
   modify (\s -> s { esBlock = [] })
   v <- m
   r <- if isFun v then pure (Left ()) else Right <$> toAtom v
   stmts <- gets (reverse . esBlock)
   modify (\s -> s { esBlock = saved })
-  pure (stmts, r)
+  pure (stmts, r, v)
+
+-- Only direct consumption may move a binding. Lose that permission at
+-- stores, captures and data fields. Ordinary atom uses are unchanged.
+plain :: V -> V
+plain (VJoin n _ _ _) = VAtom (AVar n) Nothing
+plain v = v
+
+-- Bound copies of the consumer per match. Opaque leaves cannot expose
+-- a constructor, so leave the conditional intact in that case.
+maxMatchLeaves :: Int
+maxMatchLeaves = 16
+
+matchLeaves :: V -> Int
+matchLeaves (VJoin _ w _ _) = w
+matchLeaves VPair{} = 1
+matchLeaves (VAtom (ANat _) _) = 1
+matchLeaves _ = maxMatchLeaves + 1
 
 -- | Branch on a runtime value: first computation if it is nonzero.
 branchIf :: Atom -> M V -> M V -> M V
 branchIf c mt me = do
-  (st, vt) <- inBlock mt
-  (se, ve) <- inBlock me
+  (st, vt, t) <- arm mt
+  (se, ve, e) <- arm me
   case (vt, ve) of
     (Right at, Right ae)
       | null st && null se && at == ae -> pure (VAtom at Nothing)
       | otherwise -> do
           a <- emitLet (RIf c (Block st at) (Block se ae))
-          pure (VAtom a Nothing)
+          enabled <- gets esCanSplit
+          let w = matchLeaves t + matchLeaves e
+          pure $ case a of
+            AVar n | enabled && w <= maxMatchLeaves -> VJoin n w t e
+            _ -> VAtom a Nothing
     _ -> lift (Left FunBranch)
 
 -- Evaluation -----------------------------------------------------------------
@@ -208,7 +240,7 @@ lookupVar env p x = case M.lookup x env of
 conValue :: Natural -> Bool -> [V] -> V
 conValue tag bare args
   | bare = natV' tag
-  | otherwise = VPair (natV' tag) (foldr (\a b -> VPair a b Nothing Nothing) (natV' 0) args) Nothing Nothing
+  | otherwise = VPair (natV' tag) (foldr (\a b -> VPair (plain a) b Nothing Nothing) (natV' 0) args) Nothing Nothing
 
 arity :: Code -> Int
 arity c = case c of
@@ -242,7 +274,7 @@ eval env e args = case e of
   EPair a b -> do
     av <- eval env a []
     bv <- eval env b []
-    apply (VPair av bv Nothing Nothing) args
+    apply (VPair (plain av) (plain bv) Nothing Nothing) args
   EAnn p x pr -> do
     v <- eval env x [] >>= bindVal
     condition True p "the value must satisfy its annotation" (eval env pr [v])
@@ -254,14 +286,16 @@ eval env e args = case e of
       VUnset _ -> errAt p "cyclic definition"
       VPair {} -> eval env t args
       VAtom (ANat n) _ -> eval env (if n > 0 then t else el) args
-      VAtom a _ -> do
+      _ -> do
+        a <- toAtom cv
         let normal = branchIf a (eval env t args) (eval env el args)
             suspended = do
               i <- freshInt
-              pure (VFun (CSusp p (M.insert "%c" (BVal i cv) env) (EIf p (EVar p "%c") t el)) [])
+              pure (VFun (CSusp p (M.insert "%c" (BVal i (plain cv)) env) (EIf p (EVar p "%c") t el)) [])
         if null args then tryFun normal suspended else normal
   ECase p s alts -> do
-    sv <- eval env s [] >>= bindVal
+    v <- eval env s []
+    sv <- case v of VJoin{} -> pure v; _ -> bindVal v
     let rows = [ Row [pt] env (\env' as -> eval env' b as) | (pt, b) <- alts ]
         failK = do
           emit (SFail (Oblig p "no alternative of this case matches"))
@@ -269,7 +303,7 @@ eval env e args = case e of
         normal = matchRows p [sv] rows failK args
         suspended = do
           i <- freshInt
-          pure (VFun (CSusp p (M.insert "%s" (BVal i sv) env) (ECase p (EVar p "%s") alts)) [])
+          pure (VFun (CSusp p (M.insert "%s" (BVal i (plain sv)) env) (ECase p (EVar p "%s") alts)) [])
     if null args then tryFun normal suspended else normal
 
 apply :: V -> [V] -> M V
@@ -278,7 +312,7 @@ apply v args = case v of
   VFun code have ->
     let allArgs = have ++ args
         n = arity code
-    in if length allArgs < n then pure (VFun code allArgs)
+    in if length allArgs < n then pure (VFun code (map plain allArgs))
        else let (now, later) = splitAt n allArgs in reduce code now later
   _ -> err "a value that is not a function is applied to an argument"
 
@@ -406,6 +440,14 @@ matchRows p vs rows failK args = case rows of
           matchRows p vs rows' failK args
         VAtom (ANat n) _ -> pairCase c (natV' 0) (natV' (n - 1))
         VPair a b _ _ -> pairCase c a b
+        v@VJoin{} -> do
+          enabled <- gets esCanSplit
+          let resume x = matchRows p (setAt c x vs) rows failK args
+          if not enabled then resume (plain v) else do
+            modify (\s -> s { esCanSplit = False })
+            result <- splitMatch resume v
+            modify (\s -> s { esCanSplit = True })
+            pure result
         VAtom a org -> do
           let whole = case a of
                 AVar n -> Just n
@@ -435,6 +477,19 @@ matchRows p vs rows failK args = case rows of
         PPair l r -> Just (Row (setAt c PWild pats ++ [l, r]) env body)
         PNat _ -> Nothing
         PCon {} -> Nothing)
+
+-- A final conditional can be opened without moving any intervening
+-- checks. Reuse each arm's statements once, then continue its match.
+splitMatch :: (V -> M V) -> V -> M V
+splitMatch resume v@(VJoin n _ t e) = do
+  ss <- gets esBlock
+  case ss of
+    SLet x (RIf c (Block ts _) (Block es _)) : rest | n == x -> do
+      modify (\s -> s { esBlock = rest })
+      let extend stmts value = mapM_ emit stmts >> splitMatch resume value
+      branchIf c (extend ts t) (extend es e)
+    _ -> resume (plain v)
+splitMatch resume v = resume v
 
 bindPat :: Env -> (Pat, V) -> M Env
 bindPat env (pt, v) = case pt of
@@ -702,7 +757,7 @@ createInst r args shape = do
     VFun _ as -> pure as
     _ -> err "internal: rebuild"
   saved <- get
-  put saved { esBlock = [], esOverride = IM.union (rbOver rb) (esOverride saved)
+  put saved { esBlock = [], esCanSplit = False, esOverride = IM.union (rbOver rb) (esOverride saved)
             , esCur = Nothing, esPos = defPos d }
   -- the measure on its own, for fuel at calls from outside (11.3)
   (mstmts, mres) <- inBlock (maybe (natV' 0) (\a -> VAtom a Nothing) <$> measureOf r args')
@@ -713,7 +768,7 @@ createInst r args shape = do
   contractPre False (defPos d) r args'
   coverCond False (defPos d) r args'
   m0 <- measureOf r args'
-  modify (\s -> s { esCur = Just (iid, m0) })
+  modify (\s -> s { esCur = Just (iid, m0), esCanSplit = shape `S.member` esRetry s })
   res <- matchRows (defPos d) args' (clauseRows r)
            (do emit (SFail (Oblig (defPos d) ("no clause of " ++ defName d ++ " matches its arguments")))
                pure (natV' 0))
@@ -721,13 +776,13 @@ createInst r args shape = do
   when (isFun res) $
     errAt (defPos d) ("the recursive function " ++ defName d ++ " returns a function")
   ra <- toAtom res
-  modify (\s -> s { esPos = defPos d })
+  modify (\s -> s { esPos = defPos d, esCanSplit = False })
   contractPost True (defPos d) r args' res
   body <- gets (reverse . esBlock)
   let inst = Inst iid (defName d) (defPos d) (rbParams rb) (Block body ra) measureBlock (drIsNat r)
                (defName d == "same" && posFile (defPos d) == "<prelude>")
                (isJust (defSig d) || isJust (defHeader d >>= hdRequires) || isJust (defHeader d >>= hdEnsures))
-  modify (\s -> s { esBlock = esBlock saved, esOverride = esOverride saved
+  modify (\s -> s { esBlock = esBlock saved, esCanSplit = esCanSplit saved, esOverride = esOverride saved
                   , esCur = esCur saved, esPos = esPos saved
                   , esInsts = IM.insert iid inst (esInsts s) })
   pure iid
@@ -792,7 +847,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/2/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/3/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -820,7 +875,7 @@ elaborateEntry predicate proof test prelude mods mainName = do
       stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
         p : _ -> p
         [] -> noPos
-      st0 = ES proof 0 [] IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
+      st0 targets = ES proof 0 [] targets False IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
                mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)
@@ -844,9 +899,20 @@ elaborateEntry predicate proof test prelude mods mainName = do
         modify (\s -> s { esPos = stepPos })
         r <- apply stepV [boundary]
         toAtom r
-  case runStateT run st0 of
-    Left (Err e) -> Left e
-    Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
-    Right (a, st) ->
-      Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i") stepPos
-            , resWarnings res )
+      attempt targets = case runStateT run (st0 targets) of
+        Left (Err e) -> Left e
+        Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
+        Right (a, st) ->
+          Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i") stepPos
+                , esKeys st )
+  (original,keys) <- attempt S.empty
+  -- Replaying can change fresh IDs. Select by the same specialization
+  -- keys that distinguish different callbacks to a single definition.
+  -- Retry once, then send the chosen IR through normal verification.
+  let failed = unboundedInstances original
+      targets = M.keysSet (M.filter (`IS.member` failed) keys)
+      chosen | not (IS.null failed)
+             , Right (candidate,_) <- attempt targets
+             , Right () <- checkTermination IS.empty candidate = candidate
+             | otherwise = original
+  pure (chosen, resWarnings res)

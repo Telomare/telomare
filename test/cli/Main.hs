@@ -599,6 +599,14 @@ proofStore dir = do
   check verifyMutual "" ExitSuccess "ok\n"
     [group ++ "[miss]","specialize @Mutual.even [miss]","specialize @Mutual.odd [miss]"]
   check (["stream",mutual,"--backend","interpreter"] ++ store) "1\n" ExitSuccess "2\n" [group ++ "[cached]"]
+  let retry = dir </> "Retry.surface"
+      runRetry = ["stream",retry,"--backend","interpreter"] ++ store
+  copyFile "test/cases/ok_match_retry.surface" retry
+  forM_ ["[miss]","[cached]"] $ \status ->
+    check runRetry "(2, 1)\n" ExitSuccess "(2, 3)\n"
+      ["specialize step " ++ status,"proof step " ++ status]
+  copyFile "test/cases/bad_match_parent.surface" retry
+  check runRetry "" (ExitFailure 1) "" ["no argument gets structurally smaller"]
   let optimized = ["build","examples/surface/Projections.surface","-o",dir,
                    "--proof-opt","--rewrite-limit","1"] ++ store
   forM_ ["[miss]","[cached]"] $ \status -> do

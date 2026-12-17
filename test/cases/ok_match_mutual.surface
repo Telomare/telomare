@@ -1,0 +1,19 @@
+-- input: 0
+-- output: 0
+-- input: 5
+-- output: 5
+-- input: (2, 4)
+-- output: 5
+-- Both members need the match specialized. The same pass must find
+-- the decreasing argument across the two different parameter orders.
+data View = Done | More Raw
+view RawZero = Done
+view (RawPair _ r) = More r
+
+left n t = case view t of
+  Done -> n
+  More x -> right x (n + 1)
+right t n = case view t of
+  Done -> n
+  More x -> left (n + 1) x
+step (_, (s,i)) = (s, left 0 i)

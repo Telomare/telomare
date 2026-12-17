@@ -36,6 +36,21 @@ assignment forces exactly that assignment. Thus the number of attempts
 is bounded by the initial member's arity. Completeness here is relative
 to the recorded origins and the rule of one fixed parameter per member.
 
+If any groups lack a bound, [Elab](../src/Surface/Elab.hs) can specialize
+the entry once more. It selects members by their specialization keys
+because fresh instance numbers can change. Only the selected bodies may
+move an immediate match into the branches that produced its scrutinee.
+The conditional must still be the final statement. Each arm retains
+its original statements followed by the match on that arm's result.
+An execution still evaluates the condition once, selects one arm and
+uses that arm's fields. Shared bindings keep their original result.
+
+This exposes separate call sites with their own pattern origins. A
+constructed parent gains no path to the original input. The compiler
+discards a retry that still has unbounded groups. It checks the selected
+IR with the ordinary proof and termination rules before erasure, and
+lowering classifies the erased groups again.
+
 Inside a component assign each invocation a natural rank. Use the size
 of the selected logical subtree for structural recursion, or its spine
 length for paths consisting solely of right edges. A successful nested
@@ -198,6 +213,10 @@ assignment fell beyond the previous 4,096 combination limit.
 `bad_mutual_positions.surface` checks conflicting origins across calls.
 `ok_fuel_positions.surface` checks that disjoint descent takes priority
 over an overlapping alternative.
+`ok_match_retry.surface` checks two callbacks to one recursive definition.
+The independently bounded instance retains its body. `ok_match_mutual.surface`
+needs specialization in both members. `bad_match_parent.surface` and
+`bad_match_obligation.surface` exercise rejection after a retry.
 
 Tests compare observable results and do not trace every stop flag.
 Exponential fuel can still be impractical to construct.

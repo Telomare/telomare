@@ -4,6 +4,7 @@ import Control.Exception (evaluate)
 import System.Timeout (timeout)
 import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString.Char8 as Bytes
+import qualified Data.IntMap as IM
 import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort)
 import qualified Data.Map as M
 import System.Directory (listDirectory)
@@ -34,6 +35,7 @@ import Surface.Compile
 import qualified Surface.EGraph as EG
 import qualified Surface.Traversal as Traversal
 import Surface.Interp
+import qualified Surface.IR as IR
 import Surface.Parser (parseTyped)
 import Surface.Resolve (fvDef)
 import Surface.Syntax (modDefs)
@@ -1032,6 +1034,18 @@ main = do
         check file (length inputs == length outputs && not (null inputs)) "bad test directives"
         check (file ++ ": core text round trip")
               (parseTerm (printTerm "step" (cStep c)) == Right (canon (cStep c))) ""
+        when (file == "ok_match_retry.surface") $ do
+          -- Compiling a second callback for walk must not split the match
+          -- in the first specialization, which already has a bound.
+          let alone = unlines (init (lines src) ++ ["step (_, (s,i)) = (s, (walk direct i, 0))"])
+              walks program = [IR.instBody i | i <- IM.elems (IR.progInsts (cErased program)),
+                                 ".walk" `isSuffixOf` IR.instName i]
+          m <- either fail pure (parseTyped file alone)
+          (l,_) <- either fail pure (fromSources (M.singleton "ok_match_retry" m) "ok_match_retry")
+          single <- either fail pure (compileLoaded l)
+          check "retry only the unbounded specialization"
+            (length (walks c) == 2 && length (walks single) == 1 && all (`elem` walks c) (walks single))
+            "the independently bounded callback changed"
         when (file `elem` ["ok_weighted_paths.surface", "ok_dup.surface", "ok_fuel_positions.surface"]) $
           check (file ++ ": structural fuel")
             (any ("exponential" `isInfixOf`) (cWarnings c) == (file == "ok_dup.surface"))

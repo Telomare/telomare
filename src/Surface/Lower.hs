@@ -6,7 +6,8 @@
 -- site can use a separate counted loop for unwinding. Entry fuel comes from
 -- the rule that accepted the recursion (11.2, 11.3); where that rule needs
 -- a node count, bounds are threaded alongside the values (11.7).
-module Surface.Lower (lower, lowerWithFunctions, lowerWithBody, checkTermination, checkMeasureDependencies) where
+module Surface.Lower (lower, lowerWithFunctions, lowerWithBody, checkTermination,
+                      checkMeasureDependencies, unboundedInstances) where
 
 import Control.Monad (forM, guard, unless)
 import Control.Monad.State.Strict
@@ -93,13 +94,22 @@ checkMeasureDependencies prog = mapM_ check cycles
 -- functions that only contracts mention: induction over a function that
 -- does not terminate would prove anything.
 checkTermination :: IS.IntSet -> Program -> Either String ()
-checkTermination linear prog = do
-  let insts = progInsts prog
-      sccs = stronglyConnComp
-               [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
-      cyclic = [ ms | CyclicSCC ms <- sccs ]
-            ++ [ [i] | AcyclicSCC i <- sccs, i `IS.member` blockCalls (instBody (insts IM.! i)) ]
-  mapM_ (classify linear insts) cyclic
+checkTermination linear prog = case terminationFailures linear prog of
+  (_,msg) : _ -> Left msg
+  [] -> Right ()
+
+-- The linearity proof affects the cost of measured fuel, never whether
+-- a group has a bound. Use the same classifier to select retry targets.
+unboundedInstances :: Program -> IS.IntSet
+unboundedInstances = IS.fromList . concatMap fst . terminationFailures IS.empty
+
+terminationFailures :: IS.IntSet -> Program -> [([Int],String)]
+terminationFailures linear prog =
+  [ (ms,msg) | CyclicSCC ms <- sccs, Left msg <- [classify linear insts ms] ]
+  where
+    insts = progInsts prog
+    sccs = stronglyConnComp
+      [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
 
 instCalls :: Inst -> IS.IntSet
 instCalls i = IS.union (blockCalls (instBody i)) (maybe IS.empty blockCalls (instMeasure i))

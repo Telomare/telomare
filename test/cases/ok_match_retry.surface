@@ -1,0 +1,23 @@
+-- input: 0
+-- output: 1
+-- input: 3
+-- output: (3, 3)
+-- input: (2, 1)
+-- output: (2, 3)
+-- Two specializations of walk. Only choose needs a match moved into view.
+data View = Stop | More Raw
+view RawZero = Stop
+view (RawPair l r) = if isPair l then More l else More r
+
+score t = case (if isPair t then More t else Stop) of
+  Stop -> 1
+  More _ -> 2
+
+walk visit t = visit (walk visit) t
+direct rec RawZero = 0
+direct rec (RawPair _ t) = if score t == 1 then 1 else 1 + rec t
+choose rec t = case view t of
+  Stop -> 0
+  More x -> 1 + rec x
+
+step (_, (s,i)) = (s, (walk direct i, walk choose i))

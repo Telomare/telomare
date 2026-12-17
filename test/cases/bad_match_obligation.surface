@@ -1,0 +1,9 @@
+-- expect-error: must satisfy its annotation
+-- Structural descent needs a retry. The assertion must still be rejected.
+data View = Stop | More Raw
+view RawZero = Stop
+view (RawPair _ t) = More (assert (\_ -> False) t)
+size t = case view t of
+  Stop -> 0
+  More x -> 1 + size x
+step (_, (s,i)) = (s, size i)
