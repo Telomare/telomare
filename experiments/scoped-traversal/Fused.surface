@@ -1,0 +1,8 @@
+import Syntax
+import Scope
+
+walkWith visitNode env t = visitNode (walkWith visitNode) env (readNode id t)
+step (_, (s,i)) =
+  let predicates = isPair (rawFst i)
+      d = readDef id (rawSnd i)
+  in (s, free predicates (walkWith (visit predicates)) d)

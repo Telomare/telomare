@@ -1,0 +1,9 @@
+import Syntax
+import Scope
+
+decode x = PackFix (readNode decode x)
+go predicates env (PackFix node) = visit predicates (go predicates) env node
+step (_, (s,i)) =
+  let predicates = isPair (rawFst i)
+      d = readDef decode (rawSnd i)
+  in (s, free predicates (go predicates) d)

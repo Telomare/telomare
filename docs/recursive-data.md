@@ -470,10 +470,16 @@ express several distinct sorts in the prototype. The
 [separate investigation](nested-recursive-fields.md) records the
 field, mapping and fuel questions to revisit.
 
-For [self-hosting](self-hosting.md), use current declarations, erased
-wrappers or explicit `Fix` wherever the preceding compiler can build
-them. The first
-integration exercise should be a scoped traversal over actual syntax.
-Compare peak space and proof time as well as generated steps. Track the
-[open proof-search performance issue](../experiments/fixed-points/proof-search.md)
-separately. No change to the global proof budget is part of this proposal.
+The [scoped traversal study](../experiments/scoped-traversal/README.md)
+tested free-name collection on parsed and linked compiler syntax.
+With `Fix Expr` and `Fix Pattern`, a visitor that chooses the environment
+for each child compiled to the same Core as direct recursion. The study
+records peak space, time and entry proof costs. For
+[self-hosting](self-hosting.md), build the typed tree directly when possible.
+
+Two equivalent decoder variants exceeded the old structural descent
+search limit. Both pass with [backward propagation of parameter
+choices](../proofs/termination-and-fuel.md). A reader that reconstructs
+one layer at a time still loses the evidence that recursive calls use
+children of the input. This issue is distinct from the
+[open proof-search performance issue](../experiments/fixed-points/proof-search.md).

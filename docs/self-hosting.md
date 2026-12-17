@@ -135,9 +135,20 @@ children, the checker rejects `Call (List Expr)` but accepts `Call Args`
 with `data Args = Args (List Expr)`. The wrapper erases during compilation.
 Alternatively, write `data ExprNode r = Var Nat | Call (List r)` and form
 `Fix ExprNode`. The [expression example](../examples/surface/Expressions.surface)
-uses the checked fold in [Recursion](../lib/Recursion.surface). The
-[experimental visitor](../experiments/fixed-points/README.md) shows how
-to carry an environment.
+uses the checked fold in [Recursion](../lib/Recursion.surface).
+
+The [scoped traversal study](../experiments/scoped-traversal/README.md)
+matched the Haskell compiler's free-name sets on parsed and linked
+definitions. Use `Fix Expr` and `Fix Pattern` for the bootstrap parser's
+output, with definitions and clauses parameterized by the expression type.
+A visitor can then choose a different environment for each child at no
+extra Core cost over direct recursion. Share interned names across the
+module when building the dependency graph. For a single pass on serialized
+input, walking the encoding directly was cheaper than decoding a typed tree.
+The compiler now [propagates structural descent choices through incoming
+calls](../proofs/termination-and-fuel.md), so both decoder variants that
+exceeded the previous search limit compile.
+
 A [compiler experiment](../experiments/fix-foundation/README.md) also
 translated a scoped traversal over three mutually recursive sorts into
 nested fixed points. Keep the public names for those sorts. Measure

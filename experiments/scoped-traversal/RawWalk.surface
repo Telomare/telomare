@@ -1,0 +1,49 @@
+-- Control: visit the original wire tree directly. Keep each recursive call
+-- on a child of the input, even inside a local definition.
+import Syntax
+import Scope
+
+extend (RawPair tag p) env =
+  if name tag == 0 then name p:env
+  else if name tag == 2 then extendPair p env
+  else if name tag == 3 then foldr extend env (rawList p)
+  else env
+extend _ env = env
+extendPair (RawPair a b) env = extend a (extend b env)
+extendPair _ env = env
+extendAll ps env = foldr extend env (rawList ps)
+localName (RawPair n _) env = name n:env
+localName _ env = env
+
+body rec env (RawPair ps e) = rec (extendAll ps env) e
+body _ _ _ = []
+contractBody rec env (RawPair ps es) = collect (rec (extendAll ps env)) (rawList es)
+contractBody _ _ _ = []
+definition predicates rec env (RawPair _ (RawPair cs (RawPair hs sig))) =
+  append (collect (body rec env) (rawList cs))
+    (append (collect (contractBody rec env) (rawList hs))
+      (if predicates then collect (rec env) (rawList sig) else []))
+definition _ _ _ _ = []
+branch rec env (RawPair p e) = rec (extend p env) e
+branch _ _ _ = []
+choices rec env c (RawPair x y) = append (rec env c) (append (rec env x) (rec env y))
+choices _ _ _ _ = []
+
+walk predicates env (RawPair tag (RawPair a b)) =
+  let kind = name tag
+  in if kind == 0 then (if elem (name a) env then [] else [name a])
+     else if kind == 2 then append (walk predicates env a) (walk predicates env b)
+     else if kind == 3 then walk predicates (extendAll a env) b
+     else if kind == 4 then
+       let scope = foldr localName env (rawList a)
+       in append (collect (definition predicates (walk predicates) scope) (rawList a)) (walk predicates scope b)
+     else if kind == 5 then choices (walk predicates) env a b
+     else if kind == 6 then append (walk predicates env a) (collect (branch (walk predicates) env) (rawList b))
+     else if kind == 7 then append (walk predicates env a) (walk predicates env b)
+     else if kind == 8 then (if predicates then append (walk predicates env a) (walk predicates env b) else walk predicates env a)
+     else []
+walk _ _ _ = []
+
+step (_, (s,i)) =
+  let predicates = isPair (rawFst i)
+  in (s, foldr insertFree [] (definition predicates (walk predicates) [] (rawSnd i)))

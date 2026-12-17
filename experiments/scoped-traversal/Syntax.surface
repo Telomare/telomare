@@ -1,0 +1,60 @@
+-- The scope-relevant fields of Surface.Syntax. A name is an interned Nat.
+-- Positions, literal values and constructor labels cannot introduce names.
+data Pattern r = PVar Nat | PWild | PNat | PPair r r | PCon (List r)
+
+data Expr r
+  = EVar Nat
+  | ENat
+  | EApp r r
+  | ELam (List (Fix Pattern)) r
+  | ELet (List (Def r)) r
+  | EIf r r r
+  | ECase r (List (Fix Pattern, r))
+  | EPair r r
+  | EAnn r r
+
+data Clause r = Clause (List (Fix Pattern)) r
+data Header r = Header (List (Fix Pattern)) (List r)
+data Def r = Def Nat (List (Clause r)) (List (Header r)) (List r)
+
+-- The parser adapter supplies (tag, payload) nodes. Unknown tags have
+-- no free names. The adapter only emits canonical inputs.
+name x = readNat 0 x
+patternOf (RawPair tag p) =
+  if name tag == 0 then PackFix (PVar (name p))
+  else if name tag == 1 then PackFix PNat
+  else if name tag == 2 then pairPattern p
+  else if name tag == 3 then PackFix (PCon (map patternOf (rawList p)))
+  else PackFix PWild
+patternOf _ = PackFix PWild
+pairPattern (RawPair a b) = PackFix (PPair (patternOf a) (patternOf b))
+pairPattern _ = PackFix PWild
+patterns ps = map patternOf (rawList ps)
+
+readDef rec (RawPair n (RawPair cs (RawPair hs sig))) =
+  Def (name n) (collect (clause rec) (rawList cs))
+    (map (header rec) (rawList hs)) (map rec (rawList sig))
+readDef _ _ = Def 0 [] [] []
+clause rec (RawPair ps body) = [Clause (patterns ps) (rec body)]
+clause _ _ = []
+header rec (RawPair ps es) = Header (patterns ps) (map rec (rawList es))
+header _ _ = Header [] []
+alt rec (RawPair p body) = [(patternOf p,rec body)]
+alt _ _ = []
+
+readNode rec (RawPair tag (RawPair a b)) =
+  if name tag == 0 then EVar (name a)
+  else if name tag == 2 then EApp (rec a) (rec b)
+  else if name tag == 3 then ELam (patterns a) (rec b)
+  else if name tag == 4 then ELet (map (readDef rec) (rawList a)) (rec b)
+  else if name tag == 5 then readIf rec a b
+  else if name tag == 6 then ECase (rec a) (collect (alt rec) (rawList b))
+  else if name tag == 7 then EPair (rec a) (rec b)
+  else if name tag == 8 then EAnn (rec a) (rec b)
+  else ENat
+readNode _ _ = ENat
+readIf rec c (RawPair x y) = EIf (rec c) (rec x) (rec y)
+readIf _ _ _ = ENat
+
+collect _ [] = []
+collect f (x:xs) = append (f x) (collect f xs)
