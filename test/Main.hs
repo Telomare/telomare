@@ -3,14 +3,18 @@ module Main (main) where
 import Control.Exception (evaluate)
 import System.Timeout (timeout)
 import Control.Monad (forM_, unless, when)
+import qualified Data.ByteString.Char8 as Bytes
 import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort)
 import qualified Data.Map as M
 import System.Directory (listDirectory)
 import Data.IORef
 import Numeric.Natural (Natural)
+import Numeric (showHex)
 import System.Exit (exitFailure)
 
 import Core.Cost
+import Core.Content
+import Core.SHA256 (sha256)
 import Literal (plain)
 import Core.CostProgram
 import qualified Core.Demand as D
@@ -18,11 +22,17 @@ import Core.Eval
 import qualified Core.Growth as G
 import Core.Library
 import Core.Opt
+import qualified Core.Potential as Pot
+import qualified Core.Recurrence as Rec
 import qualified Core.Report as R
+import qualified Core.Selection as Select
+import qualified Core.Symbolic as Symbolic
 import Core.Term
 import Core.Text
 import Core.Value
 import Surface.Compile
+import qualified Surface.EGraph as EG
+import qualified Surface.Traversal as Traversal
 import Surface.Interp
 import Surface.Parser (parseTyped)
 
@@ -104,6 +114,24 @@ main = do
         when (n <= 20) $ putStrLn ("FAIL " ++ name ++ ": " ++ detail)
       section s = putStrLn ("== " ++ s)
 
+  section "Core content IDs and derivation keys"
+  let sha = concatMap (\c -> let n = fromEnum c in [ '0' | n < 16 ] ++ showHex n "")
+            . Bytes.unpack . sha256 . Bytes.pack
+  forM_ [("","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+         ("abc","ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+         (replicate 56 'a',"b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a")]
+    $ \(s,expected) -> check "SHA-256 vector" (sha s == expected) (sha s)
+  let a = termId (Comp (Comp Fst Id) (Comp Snd Zero))
+      b = termId (Fst >>> Snd >>> Zero)
+      key tag = artifactKey (Bytes.pack tag)
+  check "canonical composition" (a == b && parseDigest (show a) == Just a) (show a)
+  check "stable node format" (show (termId Zero) ==
+    "b037a6f1df7fe9a1b778e632bcde944a41b6d41b285378d118f5f9e17d4b30ac") ""
+  check "constructor tags and child order"
+    (termId (Pair Fst Snd) /= termId (Pair Snd Fst) && termId (Pair Fst Snd) /= termId (Fst >>> Snd)) ""
+  check "version and dependency separation"
+    (key "test/1" [a] /= key "test/2" [a] &&
+     key "test/1" [a,termId Fst] /= key "test/1" [termId Fst,a]) ""
   section "weighted input paths"
   let summary t = (\b -> (G.maxWeight (G.weights b), G.gain b)) <$> G.analyze t
       duplicate = Pair Id Id
@@ -337,6 +365,179 @@ main = do
       samples = [boundaryOf a b | a <- spineCases, b <- spineCases]
       bare = evalWith False initialSpace
       portable = evalWith True initialSpace
+  section "symbolic ceilings for every boundary"
+  let relay = Pair (Snd >>> Fst) (Snd >>> Snd)
+      affine = Symbolic.Affine
+      universal = [(R.Time,affine 4 2),(R.Space,affine 1 2),(R.Allocation,affine 1 2)]
+      terms = [Id,Pair Zero Zero,relay,Pair Zero (natT 4),
+               cond Fst Snd Fst,Pair Snd (Snd >>> Fst),
+               Pair (natT 2) Snd >>> Repeat (go (Pair Zero Id))]
+  check "crossing affine limits" (Symbolic.within (affine 4 2) (affine 2 3)
+    && not (Symbolic.within (affine 4 2) (affine 1 3))
+    && not (Symbolic.within (affine 4 2) (affine 1000 1))) ""
+  forM_ [Reference,Digits] $ \model -> do
+    check "relay universal costs" (Symbolic.bounds model relay == Right universal) ""
+    forM_ terms $ \term -> do
+      bounds <- either (fail . ((show term ++ ": ") ++)) pure (Symbolic.bounds model term)
+      let predict = Select.forecast model R.WithAllocation term
+      forM_ (largeInputs ++ [boundaryOf zeroV (N huge)] ++ samples) $ \x -> do
+        actual <- either fail pure (predict x)
+        forM_ bounds $ \(field,formula) -> do
+          let reserve = if field == R.Space then initial x else 0
+              limit = reserve + Symbolic.atWidth (digits (nodeCount x)) formula
+          check "symbolic bound covers published report"
+            (maybe False (<= limit) (R.lookupBound (R.fieldName field) actual))
+            (show (model,term,x,field,formula,limit,actual))
+  section "recurrence bounds for input-sized loops"
+  (source,rewrites,_) <- compilePlans 7 "examples/surface/Projections.surface" >>= either fail pure
+  let plans = cStep source : map (cStep . fst) rewrites
+      traversal f = Pair (Snd >>> Snd) (Snd >>> Fst) >>> Repeat (go f)
+      cases = [boundaryOf mixed v | v <- spineCases ++ [N 80,foldr pairV zeroV (replicate 70 mixed)]]
+              ++ [boundaryOf (N 256) longPrefix, boundaryOf zeroV zeroV,
+                  boundaryOf zeroV (pairV (N 128) zeroV)]
+      testBound model term = either fail (covers model term) (Rec.bounds model term)
+      covers model term bs = do
+        let predict = Select.forecast model R.WithAllocation term
+        forM_ cases $ \x -> do
+          report <- either fail pure (predict x)
+          forM_ bs $ \(field,formula) -> do
+            let reserve = if field == R.Space then initial x else 0
+                limit = reserve + Rec.atSize (nodeCount x) formula
+            check "recurrence covers published report"
+              (maybe False (<= limit) (R.lookupBound (R.fieldName field) report))
+              (show (model,x,field,formula,limit,report))
+      formula = Rec.Formula
+  check "mixed ceiling comparison"
+    (Rec.within (formula 6 0 0 0) (formula 0 0 0 1)
+      && Rec.within (formula 1 1 0 0) (formula 0 0 1 0)
+      && not (Rec.within (formula 0 0 1 0) (formula 100 1 0 0))
+      && not (Rec.within (formula 7 0 0 0) (formula 0 0 0 1))
+      && not (Rec.within (formula 0 0 0 1) (formula 1000 1000 1000 0))) ""
+  forM_ [Reference,Digits] $ \model -> do
+    let results = map (Rec.bounds model) plans
+    check "fusion improves traversal bounds"
+      (length plans == 2 && Rec.select [] results == Just 1) (show results)
+    mapM_ (testBound model) (traversal suc : plans)
+    case Rec.bounds model (traversal (traversal suc)) of
+      Left _ -> pure ()
+      Right bs -> fail ("certified nested traversal " ++ show bs)
+  forM_ [PAdd,PMonus,PLt,PEq] $ \p ->
+    testBound Digits (traversal (Pair Id (natT 3) >>> primTerm p))
+  count <- compileFile "examples/surface/Length.surface" >>= either fail pure
+  testBound Digits (cStep count)
+  section "Pareto ordering of extraction estimates"
+  let fixed n = formula n 0 0 0
+      profile t s a = Right [(R.Time,t),(R.Space,fixed s),(R.Allocation,fixed a)]
+      estimates = [(profile (fixed 10) 20 30,'t'),(profile (fixed 10) 20 30,'='),
+                   (profile (fixed 11) 21 31,'d'),(profile (fixed 12) 14 24,'m'),
+                   (profile (fixed 13) 10 28,'s'),(profile (fixed 14) 16 18,'a'),
+                   (Left "unknown",'?')]
+      order caps = Rec.paretoOrder caps estimates
+  check "resource leaders before compromises, ties and dominated backups"
+    (order [] == "tsam=d?") (order [])
+  check "inconclusive estimates precede misses and follow feasible plans"
+    (order [(R.Space,fixed 14)] == "ms?ta=d")
+    (order [(R.Space,fixed 14)])
+  let crossing = [(profile (fixed 5) 8 9,'c'),(profile (fixed 6) 8 9,'d'),
+                  (profile (formula 0 1 0 0) 8 9,'w')]
+  check "crossing time bounds both survive before dominated estimates"
+    (Rec.paretoOrder [] crossing == "cwd") ""
+  section "compositional traversal equivalence"
+  [(fused,_)] <- pure rewrites
+  [(before,after)] <- pure (Traversal.equalities (cBody source) (cBody fused))
+  caller <- compileFile "examples/surface/ProjectPair.surface" >>= either fail pure
+  let body = cBody caller
+      fusion t | t == before = pure [(after,["fusion"])]
+               | t == after = pure [(before,["reverse"])]
+               | otherwise = pure []
+  candidates@(best:_) <- EG.search 7 fusion body
+  let substitute = Traversal.replaceMany body . EG.bindings
+      substituted = substitute best
+  check "fusion reused at both sites"
+    (map (M.size . EG.bindings) candidates == [2,1,1] && termSize substituted < termSize (cStep caller)) ""
+  check "nested result cannot establish unary equality"
+    (null (Traversal.equalities body (cBody fused))) ""
+  forM_ [False,True] $ \intr -> do
+    let original = evalWith intr (cStep caller)
+        optimized = map (evalWith intr . substitute) candidates
+        randomPair seed = let (s,g) = genVal 5 (Gen seed)
+                              (i,_) = genVal 5 g
+                          in boundaryOf s i
+    forM_ (cases ++ map randomPair [1..200]) $ \x ->
+      check "substitution preserves state and output" (all (\f -> original x == f x) optimized) (show x)
+  testBound Digits substituted
+  section "compositional resource contracts"
+  dual <- compileFile "examples/surface/DualCount.surface" >>= either fail pure
+  [(name,tally)] <- pure (cFunctions dual)
+  contract <- either fail pure (Rec.inferContract Digits tally)
+  let imported = [(name,contract)]
+  check "standalone tally contract" (Right (Rec.contractBounds contract) == Rec.bounds Digits tally) ""
+  (combined,applied) <- either fail pure (Rec.boundsWith Digits imported (cStep dual))
+  check "the imported contract covers two distinct arguments"
+    (applied == [name,name] && Right combined == Rec.bounds Digits (cStep dual)) (show (combined,applied))
+  covers Digits (cStep dual) combined
+  -- The same contract is usable in another caller even across renaming.
+  check "structural reuse across callers"
+    (Rec.boundsWith Digits imported (cStep count) ==
+      ((,[name]) <$> Rec.bounds Digits (cStep count))) ""
+  [(_,mapA),(_,mapB)] <- pure (cFunctions source)
+  forM_ [Digits,Reference] $ \model -> do
+    a <- either fail pure (Rec.inferContract model mapA)
+    b <- either fail pure (Rec.inferContract model mapB)
+    let checkUses label env target expected = do
+          (bs,used) <- either fail pure (Rec.boundsWith model env target)
+          check label (used == expected && Right bs == Rec.bounds model target) (show (bs,used))
+    checkUses "compose two map specializations" [("a",a),("b",b)] (cStep source) ["a","b"]
+    checkUses "different unwind code invalidates a contract" [("b",a)] mapB []
+    let other = if model == Digits then Reference else Digits
+    check "model-specific contracts"
+      (Rec.boundsWith other [("a",a)] mapA == ((,[]) <$> Rec.bounds other mapA)) ""
+  let unary = Pair suc Id >>> Repeat (go suc)
+      mismatched = Pair (Pair Zero (Snd >>> Fst)) (Snd >>> Snd) >>> Repeat (go suc)
+  direct <- either fail pure (Rec.inferContract Digits unary)
+  check "different fuel and payload arguments prevent reuse"
+    (Rec.boundsWith Digits [("test",direct)] mismatched == ((,[]) <$> Rec.bounds Digits mismatched)) ""
+  let bump = Pair one Snd >>> addT
+      counter update =
+        Pair (Snd >>> Snd) (Pair (Snd >>> Fst) Zero)
+        >>> Repeat (go (Pair (Fst >>> Snd) update)) >>> Snd
+  -- Both paths preserve a numeral. A nonzero head in the second
+  -- alternative below destroys that fact on the next iteration.
+  testBound Digits (counter (cond Fst bump (Snd >>> suc)))
+  forM_ [counter (cond Fst bump (Pair one Snd)),
+         traversal (Pair one Id >>> addT)] $ \term ->
+    case Rec.bounds Digits term of
+      Left _ -> pure ()
+      Right bs -> fail ("assumed an arbitrary spine was numeric " ++ show bs)
+  section "amortized spine transfers"
+  backwards <- compileFile "examples/surface/ReverseProject.surface" >>= either fail pure
+  let src = Snd >>> Snd
+      dst = Snd >>> Fst
+      entry = Pair (Pair Zero src) (Pair src dst)
+      counted = Pair Fst Id
+      push = Pair (Fst >>> Fst) Snd
+      move = go (Pair (Fst >>> Snd) push)
+      guarded = cond Fst (stop Snd) move
+      proof start body = Pot.transfer (compile False start) (compile False body)
+  check "transfer depends on both the entry and the body"
+    (proof entry guarded == Just (Pot.Guarded Pot.OnLeft Pot.Whole)
+     && proof counted move == Just (Pot.Counted Pot.OnLeft)) ""
+  forM_ [(entry,move), (Pair Snd Id,move),
+         (Pair (Pair Zero dst) (Pair src dst),guarded),
+         (entry,cond Fst (stop (Pair Snd Snd)) move),
+         (counted,go (Pair Fst push)),
+         (counted,go (Pair (Fst >>> Snd) (Pair Zero push)))] $ \(start,step) ->
+    check "reject an invalid potential proof" (proof start step == Nothing) (show (start,step))
+  -- The destination may be nonempty at entry. Its first element can
+  -- contain a longer spine than the entire returned list.
+  let drain = Repeat (go suc)
+      moved = entry >>> Repeat guarded
+      movedBack = Pair src dst >>> counted >>> Repeat move >>> Snd
+  forM_ [Reference,Digits] $ \model -> do
+    testBound model (cStep backwards)
+    forM_ [moved,movedBack] $ \result -> do
+      testBound model (result >>> Pair Id Zero >>> drain)
+      testBound model (result >>> Pair Fst Zero >>> drain)
   forM_ samples $ \x ->
     check "core reserve equals unshared peak"
       (portable (pairV (N (nodeCount x)) x) == N (initial x)) (show x)
@@ -402,7 +603,36 @@ main = do
       check "monus preserves the element union"
         (live == 389 && space <= Just (h + 392)) (show report)
   section "cost model and report schemas (14.1)"
+  let price t s a = either error id (R.decodeReport R.WithAllocation
+                        (pairV (natV t) (pairV (natV s) (natV a))))
+      better = R.improves (price 10 20 30)
+  check "strict improvement" (better (price 9 20 30) && better (price 10 19 30)
+                               && better (price 10 20 29)) ""
+  check "preserve every published field" (not (any better
+    [price 10 20 30,price 9 21 30,price 9 19 31,price 11 19 29])) ""
   let fails = either (const True) (const False)
+      rows = [[price 10 10 5,price 9 12 6],
+              [price 8 11 5,price 7 10 6],
+              [price 9 10 5,price 9 12 6]]
+      pickPlan caps rs = Select.selected <$> Select.decide caps rs
+  check "preserve each boundary even when maxima improve"
+    (pickPlan [] rows == Right (Just 2)) ""
+  check "choose fastest under explicit ceilings"
+    (pickPlan [(R.Space,11)] rows == Right (Just 1)) ""
+  check "no combining different implementations"
+    (pickPlan [(R.Space,10)] rows == Right Nothing) ""
+  check "keep source on tie" (pickPlan [] [head rows,head rows] == Right (Just 0)) ""
+  check "missing field is not zero" (case R.decodeReport R.Standard (natV 1) of
+    Right r -> fails (Select.decide [(R.Allocation,1)] [[r]])
+    _ -> False) ""
+  check "incompatible profiles" (fails (Select.decide [] [head rows,[]])) ""
+  forM_ ["","input 1","state 0","state 0\nunknown 2","state 0\ninput 1 trailing"] $ \src ->
+    check "invalid caller domain" (fails (Select.parseDomain src)) src
+  domain <- either fail pure (Select.parseDomain "state 0\nstate []\ninput 0\ninput 1")
+  let closed = Select.certify Digits R.Standard [] domain
+  check "duplicate states collapse" (fmap fst (closed [Zero]) == Right 2) ""
+  check "different output rejected" (fails (closed [Zero,Pair Zero Id])) ""
+  check "different successor rejected" (fails (closed [Zero,Pair Id Zero])) ""
   forM_ [Reference,Digits] $ \model -> forM_ [R.Standard, R.WithAllocation] $ \schema -> do
     let p = R.predictor model schema (Pair Id Id)
         src = R.printPredictor p

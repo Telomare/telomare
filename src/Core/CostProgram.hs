@@ -1,6 +1,6 @@
 -- | Appendix B. Generate a core predictor with step-local storage bounds.
 module Core.CostProgram
-  ( costTerm, wrapper, initialSpace, spineInfo
+  ( costTerm, wrapper, initialSpace, spineInfo, localReport
   ) where
 
 import qualified Core.Demand as D
@@ -309,6 +309,15 @@ wrapper model t = lam $ \x -> do
   logical <- share (sucE (sucE (sucE (plus n n))))
   w <- share (Ap initialWidth logical)
   initial <- share (Ap initialSpace (logical :& x))
+  account model t x w initial
+
+-- | The same computation with the initial width supplied by the caller
+-- and the inherited reserve factored out. Used for symbolic analysis.
+localReport :: Model -> Term -> Term
+localReport model t = lam $ \x -> account model t (Fs x) (Sn x) Z
+
+account :: Model -> Term -> E -> E -> E -> G E
+account model t x w initial = do
   r <- share (Ap (translate model t) (node x w Z Z Z Z Z))
   pure (val (Fs r) :& ((time r :& plus initial (lo (peak r) (alloc r))) :& (peak r :& alloc r)))
 

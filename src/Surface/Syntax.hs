@@ -1,11 +1,14 @@
+{-# LANGUAGE DeriveAnyClass #-}
 -- | Surface syntax. The concrete grammar is not fixed by the spec (see
 -- "Not covered", a); this is a small Haskell-like one.
 module Surface.Syntax where
 
+import Data.Binary (Binary)
+import GHC.Generics (Generic)
 import Numeric.Natural (Natural)
 
 data Pos = Pos { posFile :: String, posLine :: !Int, posCol :: !Int }
-  deriving (Eq, Ord)
+  deriving (Eq, Ord, Generic, Binary)
 
 instance Show Pos where
   show (Pos f l c) = f ++ ":" ++ show l ++ ":" ++ show c
@@ -23,7 +26,7 @@ data Expr
   | ECase Pos Expr [(Pat, Expr)]
   | EPair Expr Expr
   | EAnn Pos Expr Expr            -- ^ @e :: p@ (spec 9.1; written @e : p@ there)
-  deriving Show
+  deriving (Show,Generic,Binary)
 
 data Pat
   = PVar Pos String
@@ -31,10 +34,10 @@ data Pat
   | PNat Natural
   | PPair Pat Pat
   | PCon Pos String [Pat]
-  deriving Show
+  deriving (Show,Generic,Binary)
 
 data Clause = Clause { clPos :: Pos, clPats :: [Pat], clBody :: Expr }
-  deriving Show
+  deriving (Show,Generic,Binary)
 
 -- | A contract header (9.2, 11.3):
 -- @name params [requires e] [ensures e] [decreasing e]@.
@@ -44,7 +47,7 @@ data Header = Header
   , hdRequires :: Maybe Expr
   , hdEnsures :: Maybe Expr
   , hdDecreasing :: Maybe Expr
-  } deriving Show
+  } deriving (Show,Generic,Binary)
 
 -- | One named definition of a store: its clauses and any contract.
 data Def = Def
@@ -53,7 +56,7 @@ data Def = Def
   , defClauses :: [Clause]
   , defHeader :: Maybe Header
   , defSig :: Maybe [Expr]          -- ^ @f :: A -> B@: predicates, result last
-  } deriving Show
+  } deriving (Show,Generic,Binary)
 
 defArity :: Def -> Int
 defArity d = case defClauses d of
@@ -61,10 +64,10 @@ defArity d = case defClauses d of
   [] -> 0
 
 data DataDecl = DataDecl { ddPos :: Pos, ddName :: String, ddCons :: [(String, [Expr])] }
-  deriving Show
+  deriving (Show,Generic,Binary)
 
 data Module = Module
   { modImports :: [(Pos, String)]
   , modData :: [DataDecl]
   , modDefs :: [Def]
-  } deriving Show
+  } deriving (Show,Generic,Binary)

@@ -11,6 +11,7 @@ extra-source-files: lib/*.surface
                     test/prelude/*.surface
                     examples/*.surface
                     examples/surface/*.surface
+                    examples/surface/*.domain
                     examples/tictactoe-hs/*.hs
                     examples/tictactoe-c/*.h
                     examples/tictactoe-c/*.c
@@ -23,7 +24,7 @@ common shared
 library internal
     import:           shared
     hs-source-dirs:   src
-    build-depends:    array, bytestring, process, transformers
+    build-depends:    array, binary, bytestring, process, transformers
     exposed-modules:  Backend.Arena
                       Backend.Arena.Checked
                       Backend.Arena.ArithmeticRule
@@ -51,6 +52,9 @@ library internal
                       Bindgen.Haskell
                       Bindgen.C
                       Core.Term
+                      Core.Content
+                      Core.Dag
+                      Core.SHA256
                       Core.Growth
                       Core.Value
                       Core.Library
@@ -60,6 +64,10 @@ library internal
                       Core.CostProgram
                       Core.Demand
                       Core.Report
+                      Core.Selection
+                      Core.Recurrence
+                      Core.Potential
+                      Core.Symbolic
                       Core.Opt
                       Core.Text
                       Surface.Typed
@@ -72,12 +80,14 @@ library internal
                       Surface.Typed.Calculus
                       Surface.Typed.Proof
                       Surface.Typed.Mapping
+                      Surface.Typed.Optimize
                       Surface.Typed.Product
                       Surface.Typed.Symbolic
                       Surface.Typed.Interface
                       Surface.Typed.Conditions
                       Surface.Typed.Verify
                       Surface.Syntax
+                      Surface.Semantic
                       Surface.Lexer
                       Surface.Parser
                       Surface.IR
@@ -85,8 +95,12 @@ library internal
                       Surface.Elab
                       Surface.Prelude
                       Surface.Compile
+                      Surface.Plans
+                      Surface.Traversal
+                      Surface.EGraph
                       Surface.Lower
                       Surface.Prove
+                      Surface.ProofCache
                       Surface.Linear
                       Surface.Recursion
                       Surface.Interp
@@ -102,6 +116,7 @@ library
                     , Bindgen.Haskell
                     , Bindgen.C
                     , Core.Term
+                    , Core.Content
                     , Core.Growth
                     , Core.Value
                     , Core.Library
@@ -110,6 +125,9 @@ library
                     , Core.Build
                     , Core.CostProgram
                     , Core.Report
+                    , Core.Selection
+                    , Core.Recurrence
+                    , Core.Symbolic
                     , Core.Opt
                     , Core.Text
                     , Surface.Syntax
@@ -120,6 +138,7 @@ library
                     , Surface.Elab
                     , Surface.Prelude
                     , Surface.Compile
+                    , Surface.Plans
                     , Surface.Lower
                     , Surface.Prove
                     , Surface.Interp
@@ -127,10 +146,10 @@ library
 executable newlang
     import:           shared
     hs-source-dirs:   app
-    other-modules:    Options, ArenaHost, ParallelHost
+    other-modules:    Options, ArenaHost, ParallelHost, ProofHost, StoreHost
     ghc-options:      -threaded
     main-is:          Main.hs
-    build-depends:    newlang:internal, directory, filepath, text, stm
+    build-depends:    newlang:internal, bytestring, directory, filepath, text, stm
 
 test-suite newlang-test
     import:           shared
@@ -138,7 +157,7 @@ test-suite newlang-test
     hs-source-dirs:   test
     other-modules:    Literal
     main-is:          Main.hs
-    build-depends:    newlang:internal, directory
+    build-depends:    newlang:internal, bytestring, directory
 
 test-suite linear-test
     import:           shared

@@ -1,5 +1,8 @@
+{-# LANGUAGE DeriveAnyClass #-}
 module Surface.Typed.Environment where
 
+import Data.Binary (Binary)
+import GHC.Generics (Generic)
 import Control.Monad (forM, unless)
 import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
@@ -11,12 +14,25 @@ import Surface.Typed.Types
 -- The checker sees only exported entries. The erased program uses unique
 -- symbols so a private binding in another import cannot shadow a public one.
 data Entry = Entry { symbol :: String, scheme :: Scheme, constructor :: Maybe Constructor }
+  deriving (Generic,Binary)
+
+-- Keep the representation explicit so a stored environment contains
+-- exactly the same pattern compiler inputs as a freshly checked one.
+data Encoding = Numeral | Fields | Variant deriving (Generic,Binary)
 
 data Constructor = Constructor
   { branch :: Int
   , arities :: [Int]
-  , unpack :: [Pat] -> Pat
-  }
+  , encoding :: Encoding
+  } deriving (Generic,Binary)
+
+unpack :: Constructor -> [Pat] -> Pat
+unpack c = case encoding c of
+  Numeral -> const (PNat (fromIntegral (branch c)))
+  Fields -> \ps -> case ps of
+    [x,y] -> PPair x y
+    _ -> PWild
+  Variant -> constructorPat (branch c) (length (arities c))
 
 data Env = Env
   { guarded :: Bool
@@ -24,7 +40,7 @@ data Env = Env
   , domains :: Domains
   , descriptions :: M.Map String Description
   , algebras :: M.Map String Algebra
-  }
+  } deriving (Generic,Binary)
 
 empty :: Env
 empty = Env False M.empty M.empty M.empty M.empty
@@ -58,7 +74,7 @@ declaration d = do
   cons <- forM (zip [0..] cs) $ \(i,(n,args)) -> do
     sig <- closed (foldr (~>) (nameOf d) args)
     pure (n,Entry (constructorName d n) sig
-              (Just (Constructor i ns (constructorPat i (length cs)))))
+              (Just (Constructor i ns Variant)))
   pure (shape:cons)
 
 -- The ordinary prelude implements these bindings. Raw is confined to
@@ -80,20 +96,16 @@ standard = do
         , ("rawFst",raw ~> raw), ("rawSnd",raw ~> raw)
         , ("rawLt",raw ~> raw ~> bool) ] ++
         [(op,raw ~> raw ~> raw) | op <- ["rawAdd","rawSub","rawMul"]]
-      nullary v = const (PNat v)
-      binary ps = case ps of
-        [x,y] -> PPair x y
-        _ -> PWild
       ctors =
-        [ ("False",bool,0,[0,0],nullary 0)
-        , ("True",bool,1,[0,0],nullary 1)
-        , ("Unit",unit,0,[0],nullary 0)
-        , ("Nil",list a,0,[0,2],nullary 0)
-        , ("Cons",a ~> list a ~> list a,1,[0,2],binary)
-        , ("RawZero",raw,0,[0,2],nullary 0)
-        , ("RawPair",raw ~> raw ~> raw,1,[0,2],binary)
-        , ("L",a ~> plus a b,0,[1,1],constructorPat 0 2)
-        , ("R",b ~> plus a b,1,[1,1],constructorPat 1 2) ]
+        [ ("False",bool,0,[0,0],Numeral)
+        , ("True",bool,1,[0,0],Numeral)
+        , ("Unit",unit,0,[0],Numeral)
+        , ("Nil",list a,0,[0,2],Numeral)
+        , ("Cons",a ~> list a ~> list a,1,[0,2],Fields)
+        , ("RawZero",raw,0,[0,2],Numeral)
+        , ("RawPair",raw ~> raw ~> raw,1,[0,2],Fields)
+        , ("L",a ~> plus a b,0,[1,1],Variant)
+        , ("R",b ~> plus a b,1,[1,1],Variant) ]
       types = [(n,(n,[])) | n <- ["Nat","Positive","Bool","Raw","Unit","Text","Char"]] ++
               [("List",("List",[Ordinary])),("NonEmpty",("NonEmpty",[Ordinary])),
                ("Sum",("+",[Ordinary,Ordinary]))]

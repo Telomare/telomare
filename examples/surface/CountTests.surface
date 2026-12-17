@@ -1,0 +1,5 @@
+import Counts
+
+testEmpty = tally [] == 0
+testThree = tally [2, 5, 7] == 3
+testSum = 2 + 3 == 5

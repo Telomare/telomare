@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveAnyClass #-}
 -- | First-order intermediate form: what is left of a surface program after
 -- specialization (item 10) and match compilation. Function values are gone;
 -- recursive functions survive as instances that call each other.
@@ -9,6 +10,8 @@ module Surface.IR
   , ppProgram, ppBlock
   ) where
 
+import Data.Binary (Binary)
+import GHC.Generics (Generic)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import qualified Data.Set as S
@@ -27,7 +30,7 @@ type Path = [Bool]
 type Origin = (Int, Path)
 
 data Atom = AVar Name | ANat Natural
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Show, Generic, Binary)
 
 data Rhs
   = RAtom Atom
@@ -39,10 +42,10 @@ data Rhs
   | RCall Int [Atom] [Maybe Origin] (Maybe Atom)
     -- ^ instance, arguments, their origins, and (after the size pass) a
     -- node-count bound for the argument that fuels the callee
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Show, Generic, Binary)
 
 data Oblig = Oblig { obPos :: Pos, obWhat :: String }
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Show, Generic, Binary)
 
 data Stmt
   = SLet Name Rhs
@@ -53,10 +56,10 @@ data Stmt
   | SDecr Pos Int Int Atom Atom
     -- ^ caller, callee, callee's measure at the call, caller's measure:
     -- must strictly decrease when both are in one recursive group (11.3)
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Show, Generic, Binary)
 
 data Block = Block [Stmt] Atom
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Show, Generic, Binary)
 
 data Inst = Inst
   { instId :: Int
@@ -68,7 +71,7 @@ data Inst = Inst
   , instIsNat :: Bool                       -- ^ the prelude's Nat predicate
   , instIsSame :: Bool                      -- ^ the prelude's structural equality
   , instContract :: Bool                    -- ^ the definition states a contract
-  } deriving Show
+  } deriving (Show,Generic,Binary)
 
 data Program = Program
   { progInsts :: IM.IntMap Inst
@@ -76,7 +79,7 @@ data Program = Program
     -- ^ free variables: the four parts of the boundary value (8.2)
   , progInputs :: (Name, Name, Name, Name)  -- ^ |s|, |i|, s, i
   , progStepPos :: Pos
-  }
+  } deriving (Generic,Binary)
 
 -- | Remove everything that exists only for proofs (5.2: no trace is left).
 erase :: Block -> Block

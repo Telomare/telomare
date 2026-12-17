@@ -2,3 +2,4 @@ dist-newstyle/
 result
 result-*
 *.core
+.newlang/

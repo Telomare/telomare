@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveAnyClass #-}
 -- | The library of defining terms (spec 7.2, Appendix A.2).
 module Core.Library
   ( Prim (..), allPrims, primName, primTerm
@@ -6,6 +7,8 @@ module Core.Library
   , primVal
   ) where
 
+import Data.Binary (Binary)
+import GHC.Generics (Generic)
 import Data.List (sortOn, isPrefixOf)
 import Numeric.Natural (Natural)
 
@@ -13,7 +16,7 @@ import Core.Term
 import Core.Value
 
 data Prim = PAdd | PMonus | PMul | PLt | PEq | PDivmod
-  deriving (Eq, Ord, Show, Enum, Bounded)
+  deriving (Eq, Ord, Show, Enum, Bounded, Generic, Binary)
 
 allPrims :: [Prim]
 allPrims = [minBound .. maxBound]

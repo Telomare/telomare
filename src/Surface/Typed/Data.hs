@@ -1,7 +1,10 @@
+{-# LANGUAGE DeriveAnyClass #-}
 -- | A declaration has one finite sum-of-products description. Constructor
 -- code, patterns, library interpretation and recursive layers share it.
 module Surface.Typed.Data where
 
+import Data.Binary (Binary)
+import GHC.Generics (Generic)
 import Control.Monad (forM, forM_, unless, when, zipWithM)
 import Data.Char (isLower, ord)
 import Numeric.Natural (Natural)
@@ -10,7 +13,7 @@ import qualified Data.Map.Strict as M
 import Surface.Syntax
 import Surface.Typed.Types
 
-data Kind = Ordinary | Unary deriving (Eq,Show)
+data Kind = Ordinary | Unary deriving (Eq,Show,Generic,Binary)
 type Domains = M.Map String (String,[Kind])
 
 -- A parameter used as a head or passed to another constructor slot
@@ -46,7 +49,7 @@ data Description = Description
   , identity :: String
   , parameters :: [Kind]
   , alternatives :: [(String,[Type])]
-  } deriving Show
+  } deriving (Show,Generic,Binary)
 
 nameOf :: Description -> Type
 nameOf d = T (identity d) (zipWith index (parameters d) (map Slot [0..]))

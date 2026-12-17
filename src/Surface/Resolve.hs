@@ -3,7 +3,7 @@
 -- (13.4), and finds which definitions are recursive (item 11).
 module Surface.Resolve
   ( Resolved (..), resolveProgram
-  , fvExpr, fvDef, reachableDefs, patVars, dataDefs, builtinNames
+  , fvExpr, fvDef, fvTypedDef, reachableDefs, patVars, dataDefs, builtinNames
   ) where
 
 import Control.Monad (forM_, when)
@@ -31,28 +31,43 @@ patVars p = case p of
   _ -> []
 
 fvExpr :: Expr -> S.Set String
-fvExpr e = case e of
+fvExpr = freeExpr True
+
+freeExpr :: Bool -> Expr -> S.Set String
+freeExpr predicates e = case e of
   EVar _ x -> S.singleton x
   ENat _ -> S.empty
   EApp a b -> S.union (fvExpr a) (fvExpr b)
   ELam _ ps b -> fvExpr b `S.difference` S.fromList (map snd (concatMap patVars ps))
-  ELet _ ds b -> S.unions (fvExpr b : map fvDef ds) `S.difference` S.fromList (map defName ds)
+  ELet _ ds b -> S.unions (fvExpr b : map (freeDef predicates) ds) `S.difference` S.fromList (map defName ds)
   EIf _ a b c -> S.unions [fvExpr a, fvExpr b, fvExpr c]
   ECase _ s alts ->
     S.unions (fvExpr s : [ fvExpr b `S.difference` S.fromList (map snd (patVars p)) | (p, b) <- alts ])
   EPair a b -> S.union (fvExpr a) (fvExpr b)
-  EAnn _ a b -> S.union (fvExpr a) (fvExpr b)
+  EAnn _ a b | predicates -> S.union (fvExpr a) (fvExpr b)
+             | otherwise -> fvExpr a
+  where fvExpr = freeExpr predicates
 
 -- | Free names of a definition (its own name included if it recurses).
 fvDef :: Def -> S.Set String
-fvDef d = S.unions (map clause (defClauses d) ++ [hdr, sig])
+fvDef = freeDef True
+
+-- A type variable sharing a term's spelling does not add a recursive
+-- edge. In the linked language the same fields hold executable predicates.
+fvTypedDef :: Def -> S.Set String
+fvTypedDef = freeDef False
+
+freeDef :: Bool -> Def -> S.Set String
+freeDef predicates d = S.unions (map clause (defClauses d) ++ [hdr, sig])
   where
+    fvExpr = freeExpr predicates
     clause c = fvExpr (clBody c) `S.difference` S.fromList (map snd (concatMap patVars (clPats c)))
     hdr = case defHeader d of
       Nothing -> S.empty
       Just h -> S.unions [ fvExpr x | Just x <- [hdRequires h, hdEnsures h, hdDecreasing h] ]
                   `S.difference` S.fromList (map snd (concatMap patVars (hdParams h)))
-    sig = maybe S.empty (S.unions . map fvExpr) (defSig d)
+    sig | predicates = maybe S.empty (S.unions . map fvExpr) (defSig d)
+        | otherwise = S.empty
 
 -- | Transitive dependencies within one scope, including the roots.
 reachableDefs :: M.Map String Def -> [String] -> S.Set String

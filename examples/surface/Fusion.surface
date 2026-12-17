@@ -1,0 +1,10 @@
+-- The map laws are inherited by both arguments.
+nested outer inner h = fmap outer (fmap inner h)
+law identity f g xs = nested f g id xs === xs
+law fusion f g p q xs = nested f g q (nested f g p xs) === nested f g (compose q p) xs
+square x = x * x
+step (_, (s,i)) =
+  let n = readNat 0 i
+      xs = [Just n, Nothing, Just 3]
+      ys = nested listOps maybeOps square (nested listOps maybeOps succ xs)
+  in (s, sum (catMaybes ys))

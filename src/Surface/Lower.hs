@@ -6,7 +6,7 @@
 -- site can use a separate counted loop for unwinding. Entry fuel comes from
 -- the rule that accepted the recursion (11.2, 11.3); where that rule needs
 -- a node count, bounds are threaded alongside the values (11.7).
-module Surface.Lower (lower, checkTermination, checkMeasureDependencies) where
+module Surface.Lower (lower, lowerWithFunctions, lowerWithBody, checkTermination, checkMeasureDependencies) where
 
 import Control.Monad (forM, guard, unless)
 import Control.Monad.State.Strict
@@ -26,6 +26,7 @@ import Core.Opt (simplify)
 import Core.Term
 import Surface.IR
 import qualified Surface.Recursion as P
+import qualified Surface.Traversal as T
 
 -- | How a recursive group's number of calls is bounded.
 data Kind
@@ -45,7 +46,21 @@ data Group = Group
 -- | @lower linear program@: @linear@ holds the instances for which the
 -- prover established 11.3a. The program must already be erased.
 lower :: IS.IntSet -> Program -> Either String (Term, [String], Maybe P.Plan)
-lower linear prog0 = do
+lower linear prog = do
+  (step,warnings,plan,_) <- lowerWithFunctions linear prog
+  pure (step,warnings,plan)
+
+-- Keep standalone specializations for resource analysis. The executable
+-- still goes through the ordinary whole-step simplifier.
+lowerWithFunctions :: IS.IntSet -> Program
+                   -> Either String (Term, [String], Maybe P.Plan, [(Name,Term)])
+lowerWithFunctions linear prog = do
+  (step,warnings,plan,functions,_) <- lowerWithBody linear prog
+  pure (step,warnings,plan,functions)
+
+lowerWithBody :: IS.IntSet -> Program
+              -> Either String (Term, [String], Maybe P.Plan, [(Name,Term)], T.Body)
+lowerWithBody linear prog0 = do
   let reach = reachable prog0
       insts0 = IM.restrictKeys (progInsts prog0) reach
       sccs = stronglyConnComp
@@ -57,9 +72,8 @@ lower linear prog0 = do
     pure (Group ms k)
   let groupOf = IM.fromList [ (i, g) | g <- groups, i <- grMembers g ]
       prog1 = sizePass groupOf prog0 { progInsts = insts0 }
-      (term, warns) = codegen groupOf prog1
-      step = simplify term
-  pure (step, warns, candidate groupOf prog1)
+      (body, warns, functions) = codegen groupOf prog1
+  pure (T.emit body, warns, candidate groupOf prog1, functions, body)
 
 -- Fuel must be computable before entering the machine. A measure edge
 -- inside a component would also change the groups used by the prover.
@@ -446,12 +460,21 @@ powT :: Natural -> Term
 powT b = lam $ \e ->
   pure (Loop e oneE ("s", oneE :& ap2 mulT (V "s") (natE b)))
 
-codegen :: IM.IntMap Group -> Program -> (Term, [String])
+codegen :: IM.IntMap Group -> Program -> (T.Body, [String], [(Name,Term)])
 codegen groupOf prog =
   let (ins, ini, iss, ii) = progInputs prog
       env = [ (ins, Fst >>> Fst), (ini, Fst >>> Snd), (iss, Snd >>> Fst), (ii, Snd >>> Snd) ]
       (e, st) = runState (blockE (progMain prog)) (CG IM.empty IM.empty IM.empty [] 0)
-  in (compileE env (optE e), reverse (cgWarn st))
+      -- A unary, single-entry spine traversal uses the argument plus
+      -- one final fuel node. Other layouts require different contracts.
+      functions =
+        [ (instName inst, simplify (Pair suc Id >>> loop))
+        | (i,(loop,b,Arguments,1)) <- IM.toList (cgMachines st)
+        , let inst = insts IM.! i
+        , [_] <- [instParams inst]
+        , KStruct _ True disjoint <- [grKind (groupOf IM.! i)]
+        , disjoint || b <= 1 ]
+  in (T.Body env e, reverse (cgWarn st), functions)
   where
     insts = progInsts prog
 

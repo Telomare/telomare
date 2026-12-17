@@ -5,11 +5,12 @@
 -- unfolded; each recursive definition becomes one instance per distinct
 -- shape of its function-valued arguments (10.5). Pattern matching becomes
 -- zero tests, and contracts become proof obligations in the IR (item 9).
-module Surface.Elab (elaborate, elaborateProof) where
+module Surface.Elab (elaborate, elaborateProof, elaborateTest, specialize) where
 
 import Control.Monad
+import Control.Monad.Except (MonadError, liftEither, catchError)
 import Control.Monad.State.Strict
-import Data.List (findIndex, sort)
+import Data.List (findIndex, sortOn)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import qualified Data.Map as M
@@ -20,7 +21,9 @@ import Numeric.Natural (Natural)
 import Core.Library (Prim (..), primVal)
 import Core.Value
 import Surface.IR
+import qualified Surface.ProofCache as Proof
 import Surface.Resolve
+import qualified Surface.Semantic as Sem
 import Surface.Syntax
 
 -- Compile-time values --------------------------------------------------------
@@ -495,8 +498,8 @@ fvOf p compute = do
       modify (\st -> st { esFv = M.insert p compute (esFv st) })
       pure compute
 
--- | The runtime values a piece of code captures, by binding id, in a
--- deterministic order.
+-- | Capture the most recent binding first. The shape and parameter order
+-- must agree even if lexical renaming changes the traversal of the set.
 capturedOf :: Code -> M [(Int, V)]
 capturedOf code = do
   r <- case code of
@@ -506,7 +509,7 @@ capturedOf code = do
       evalStateT (capNames env fv) S.empty
     CSusp p env e -> evalStateT (capNames env (fvExpr e)) (S.singleton p)
     _ -> pure []
-  pure (dedup IS.empty r)
+  pure (sortOn (negate . fst) (dedup IS.empty r))
   where
     dedup _ [] = []
     dedup seen ((i, v) : rest)
@@ -519,7 +522,7 @@ capturedOf code = do
         put (S.insert p seen)
         fv <- lift (fvOf p (fvDef (drDef r)))
         capNames (drEnv r) fv
-    capNames env names = fmap concat $ forM (sort (S.toList names)) $ \n ->
+    capNames env names = fmap concat $ forM (S.toList names) $ \n ->
       case M.lookup n env of
         Just (BVal i v) -> do
           ov <- lift (gets (IM.lookup i . esOverride))
@@ -755,18 +758,56 @@ moduleEnv p name = do
 -- | Elaborate a program: the prelude, all modules by name, and the name of
 -- the main module, whose @step@ is the entry point (13.10).
 elaborate :: Module -> M.Map String Module -> String -> Either String (Program, [String])
-elaborate = elaborateWith False
+elaborate = elaborateWith False Nothing
+
+-- A checked nullary Bool needs no host boundary. Retain the normal
+-- store semantics within its dependency closure, including a local step.
+elaborateTest :: String -> Module -> M.Map String Module -> String -> Either String (Program,[String])
+elaborateTest name prelude mods =
+  let (pre,linked) = testSources name prelude mods
+  in elaborateWith False (Just name) pre linked
+
+testSources :: String -> Module -> M.Map String Module -> (Module,M.Map String Module)
+testSources name prelude mods =
+  let index = M.fromList [(defName d,d) | m <- prelude : M.elems mods, d <- modDefs m]
+      used = reachableDefs index [name]
+      keep m = m {modDefs = filter ((`S.member` used) . defName) (modDefs m)}
+  in (keep prelude,M.map keep mods)
+
+-- Resolve against the current source even on a hit. Warnings can change
+-- under alpha renaming and never belong to a stored specialization.
+specialize :: MonadError String m => Proof.Checker m -> Proof.Goal -> Maybe String
+           -> Module -> M.Map String Module -> String -> m (Program,[String])
+specialize checker goal test prelude mods owner =
+  let (proof,label) = case goal of
+        Proof.Promise name -> (True,name)
+        Proof.Entry name -> (False,name)
+      (pre,linked) = maybe (prelude,mods) (\name -> testSources name prelude mods) test
+      raw = liftEither (elaborateWith proof test pre linked owner)
+      resolved = resolveProgram pre linked owner
+      entry = fromMaybe "step" test
+  in if not (Proof.enabled checker) || not (null (resErrors resolved)) then raw else
+       case Sem.linked Proof.fingerprint entry pre linked owner of
+         Nothing -> raw
+         Just (graph,kernel,modules,key,restore) -> do
+           let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
+               reuse = do
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/2/"
+                         (proof,isJust test,graph) compute
+                 pure (restore ir,resWarnings resolved)
+           catchError reuse (const raw)
 
 -- Each application of an unknown callback can have a different result.
 -- The synthetic host containing these inputs is discarded after proving.
 elaborateProof :: Module -> M.Map String Module -> String -> Either String Program
-elaborateProof prelude mods mainName = fst <$> elaborateWith True prelude mods mainName
+elaborateProof prelude mods mainName = fst <$> elaborateWith True Nothing prelude mods mainName
 
-elaborateWith :: Bool -> Module -> M.Map String Module -> String -> Either String (Program,[String])
-elaborateWith proof prelude mods mainName = do
+elaborateWith :: Bool -> Maybe String -> Module -> M.Map String Module -> String -> Either String (Program,[String])
+elaborateWith proof test prelude mods mainName = do
   let res = resolveProgram prelude mods mainName
   unless (null (resErrors res)) $ Left (unlines (resErrors res))
-  let stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == "step" ] of
+  let entry = fromMaybe "step" test
+      stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
         p : _ -> p
         [] -> noPos
       st0 = ES proof 0 [] IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
@@ -775,6 +816,10 @@ elaborateWith proof prelude mods mainName = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)
         modify (\s -> s { esPrelude = penv })
         env <- moduleEnv noPos mainName
+        case test of
+          Just name -> lookupVar env stepPos name >>= toAtom
+          Nothing -> host env
+      host env = do
         stepV <- case M.lookup "step" env of
           Just _ -> lookupVar env noPos "step"
           Nothing -> lift (Left (Err (mainName ++ ": the program does not define step (spec 13.10)")))

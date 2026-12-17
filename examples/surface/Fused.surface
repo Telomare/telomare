@@ -1,0 +1,6 @@
+-- Both traversals of Tradeoffs already use composition.
+step (_, (s,i)) =
+  let xs = rawList i
+      left = fmap listOps (compose succ (readNat 0)) xs
+      right = fmap listOps (compose odd succ) [2,3,4]
+  in (s,(left,right))

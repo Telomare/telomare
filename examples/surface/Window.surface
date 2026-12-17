@@ -1,0 +1,2 @@
+-- Store the current input and return the last two, starting at state 0.
+step (_, (s,i)) = (i, (s,i))

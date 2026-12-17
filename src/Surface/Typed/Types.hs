@@ -1,8 +1,12 @@
+{-# LANGUAGE DeriveAnyClass #-}
 -- | Rank-one inference for open definitions. Variables constrained to be
 -- data retain that constraint when a definition is generalized.
 module Surface.Typed.Types where
 
+import Data.Binary (Binary)
+import GHC.Generics (Generic)
 import Control.Monad (forM, when, zipWithM_)
+import Control.Monad.Except (MonadError, liftEither)
 import Control.Monad.State.Strict
 import Data.Bifunctor (first)
 import qualified Data.IntMap.Strict as IM
@@ -13,19 +17,22 @@ import Surface.Syntax (Pos)
 -- Slot is bound by a data description or an operation family. Rigid is
 -- introduced locally while checking a universal promise.
 data Type = Var Int | Rigid Int | Slot Int | T String [Type]
-  deriving (Eq,Ord,Show)
+  deriving (Eq,Ord,Show,Generic,Binary)
 
-data Scheme = Forall [Int] IS.IntSet Type deriving Show
+data Scheme = Forall [Int] IS.IntSet Type deriving (Show,Generic,Binary)
 
 -- Delay interface uses until the enclosing group has seen every
 -- requirement on an inferred parameter, regardless of source order.
-data View = View Pos String Type Type
+data View = View Pos String Type Type deriving (Generic,Binary)
 data Store = Store { counter :: !Int, solutions :: IM.IntMap Type, values :: IS.IntSet
-                   , pendingViews :: [View] }
+                   , pendingViews :: [View] } deriving (Generic,Binary)
 type Infer = StateT Store (Either String)
 
-run :: Infer a -> Either String a
+run :: Monad m => StateT Store m a -> m a
 run m = evalStateT m (Store 0 IM.empty IS.empty [])
+
+infer :: MonadError String m => Infer a -> StateT Store m a
+infer = mapStateT liftEither
 
 reject :: String -> Infer a
 reject = lift . Left

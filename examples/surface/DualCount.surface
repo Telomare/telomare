@@ -1,0 +1,4 @@
+import Counts
+
+-- Compare the lengths of the previous and current inputs.
+step (_, (s,i)) = (i, (tally (rawList s), tally (rawList i)))

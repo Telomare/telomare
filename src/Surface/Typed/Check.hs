@@ -1,16 +1,25 @@
 -- | Check open definitions before emitting any first-order instances.
-module Surface.Typed.Check (definitions, boundary) where
+module Surface.Typed.Check (definitions, definitionsUsing, boundary) where
 
 import Control.Monad (forM, forM_, foldM, unless, when, zipWithM)
-import Control.Monad.State.Strict (gets)
+import Control.Monad.Except (MonadError, liftEither, catchError)
+import Control.Monad.State.Strict (StateT(..), gets, runState)
+import Data.ByteString (ByteString)
 import qualified Data.Graph as G
+import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
+import Data.List (intercalate, isPrefixOf, partition, stripPrefix)
+import Data.Maybe (isJust)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import Surface.Resolve (fvDef)
+import qualified Surface.ProofCache as Proof
+import Surface.Resolve (fvTypedDef)
 import Surface.Syntax
+import qualified Surface.Semantic as Sem
+import Text.Read (readMaybe)
 import Surface.Typed.Data
 import Surface.Typed.Environment
+import qualified Surface.Typed.Equation as EQ
 import Surface.Typed.Family (derive)
 import Surface.Typed.Interface (requireView, solveViews, withViews)
 import Surface.Typed.Types
@@ -118,7 +127,12 @@ expression env expr = case expr of
     (out,body') <- expression env' body
     pure (foldr (~>) out args,ELam p ps' body')
   ELet p ds body -> do
-    (env',ds') <- definitions Nothing M.empty env ds
+    -- SCC traversal visits independent roots in reverse order. Seed
+    -- it with the ready bindings in reverse declaration order so that
+    -- eager values start in source order, then follow dependency edges.
+    let names = S.fromList (map defName ds)
+        (ready,dependent) = partition (S.disjoint names . fvTypedDef) ds
+    (env',ds') <- definitions Nothing M.empty env (dependent ++ reverse ready)
     (t,body') <- expression env' body
     pure (t,ELet p ds' body')
   EIf p cond yes no -> do
@@ -327,20 +341,40 @@ contract env args out h = at (hdPos h) "in contract" $ do
 -- Order definitions by dependency. Within a recursive group use
 -- monomorphic placeholders, generalizing only after checking every body.
 definitions :: Maybe (String,Bool) -> M.Map String Type -> Env -> [Def] -> Infer (Env,[Def])
-definitions owner promises initial defs = foldM group (initial,[]) groups
+definitions = definitionsUsing Proof.verify
+
+definitionsUsing :: MonadError String m => Proof.Checker m -> Maybe (String,Bool)
+                 -> M.Map String Type -> Env -> [Def] -> StateT Store m (Env,[Def])
+definitionsUsing checker owner promises initial defs = foldM group (initial,[]) groups
   where
-    groups = G.stronglyConnComp [(d,defName d,S.toList (fvDef d)) | d <- defs]
+    -- The SCC order is also the order in which independent eager lets
+    -- reach the specializer. It must survive renaming their binders.
+    indicesByName = M.fromList (zip (map defName defs) [0::Int ..])
+    edges d = IS.toAscList (IS.fromList [i | n <- S.toList (fvTypedDef d),
+                                           Just i <- [M.lookup n indicesByName]])
+    groups = G.stronglyConnComp [(d,i,edges d) | (i,d) <- zip [0..] defs]
+    -- Domains and interfaces are fixed while we extend the term scope.
+    -- Share this digest across groups. Inference needs the linearized
+    -- ancestry and field order, not the recursively nested proof trees.
+    interface a = [(EQ.identity b,[(n,t) | (_,n,t) <- EQ.ownMethods b]) | b <- EQ.lineage a]
+    context = Proof.fingerprint (guarded initial,domains initial,M.map (\d -> d {location = noPos}) (descriptions initial),
+                                 M.map interface (algebras initial))
     name n = case owner of
       Nothing -> n
       Just (_,True) | n == "step" -> n
       Just (prefix,_) -> "@" ++ prefix ++ "." ++ n
     group (env,done) scc = do
       let ds = G.flattenSCC scc
+          check = inferGroup scc name promises env ds
+      (bindings,bodies) <- case owner of
+        Just scope | Proof.enabled checker -> cachedGroup checker context scope promises env ds (inferGroup scc id) check
+        _ -> infer check
+      pure (extend env [(n,Entry (name n) sig Nothing) | (n,sig) <- bindings],done ++ bodies)
+    inferGroup scc name promises env ds = do
       outer <- variables env
       entries <- forM ds $ \d -> do
         let n = defName d
-        when (n `elem` ["assert","derive","structure","layer","roll","descend","Nat","False","True","L","R",
-                        "Unit","Cons","Nil","RawPair","RawZero"])
+        when (Sem.special n)
           (reject (show (defPos d) ++ ": reserved binding " ++ n))
         ty <- fresh
         when (name n == "step" && isMain) $ do
@@ -361,6 +395,84 @@ definitions owner promises initial defs = foldM group (initial,[]) groups
       inherited <- variables env
       bindings <- forM checked $ \(n,t,_) -> do
         sig <- generalize inherited t
-        pure (n,Entry (name n) sig Nothing)
-      pure (extend env bindings,done ++ views ++ [d | (_,_,d) <- checked])
+        pure (n,sig)
+      pure (bindings,views ++ [d | (_,_,d) <- checked])
     isMain = maybe False snd owner
+
+-- A top-level group generalizes its own variables. Never replay a group
+-- that could refine an enclosing variable or defer a view to its caller.
+type GroupResult = ([(String,Scheme)],[Def])
+
+mapScheme :: (Int -> Int) -> Scheme -> Scheme
+mapScheme f (Forall vs constrained ty) = Forall (map f vs) (IS.map f constrained) (go ty)
+  where
+    go (Var i) = Var (f i)
+    go (T n xs) = T n (map go xs)
+    go t = t
+
+-- Closed imports can share the same negative binder numbers. Instantiation
+-- replaces them before unification, and the group's own supply starts at 0.
+canonicalEntry :: Entry -> Entry
+canonicalEntry e = e {scheme = mapScheme (numbers IM.!) (scheme e)}
+  where
+    Forall bound _ _ = scheme e
+    numbers = IM.fromList (zip bound [-1,-2..])
+
+cachedGroup :: MonadError String m => Proof.Checker m -> ByteString -> (String,Bool)
+            -> M.Map String Type -> Env -> [Def]
+            -> (M.Map String Type -> Env -> [Def] -> Infer GroupResult)
+            -> Infer GroupResult -> StateT Store m GroupResult
+cachedGroup checker context (owner,main) promises env ds check raw = StateT $ \s ->
+  let closed e = case scheme e of
+        Forall bound _ ty -> IS.isSubsetOf (free ty) (IS.fromList bound)
+      fresh = liftEither (runStateT raw s)
+      start = counter s
+      names = map defName ds
+      label = "infer " ++ owner ++ "." ++ intercalate "," names
+      -- Leave intrinsic operators and constructor tags nominal. Other
+      -- dependencies are identified by first use and their closed type.
+      global n = not (Sem.special n || (main && n == "step")) &&
+        (elem n names || case M.lookup n (terms env) of
+          Just e -> elem '.' (symbol e) && not (isJust (constructor e))
+          _ -> False)
+      (group,origins) = runState (mapM (Sem.canonical True global) ds) Sem.empty
+      key = Sem.referenceKey origins
+      expected = M.fromList [(key n,t) | n <- names, Just t <- [M.lookup n promises]]
+      used = S.unions (map fvTypedDef group)
+      relevant n e = S.member n used || isJust (constructor e) || isPrefixOf "structure " n
+      implicit = M.filterWithKey relevant (terms env)
+      imports = [(key n,e) | n <- Sem.references origins, notElem n names,
+                             Just e <- [M.lookup n (terms env)]]
+      inputs = M.map canonicalEntry (M.union
+        (M.fromList [(k,e {symbol = k}) | (k,e) <- imports]) implicit)
+      shapes = M.elems (descriptions env)
+      shapeSites = IM.fromList (zip [0..] (map location shapes))
+      desc = M.fromAscList [(k,d {location = Pos "shape" i 0}) |
+                             (i,(k,d)) <- zip [0..] (M.toAscList (descriptions env))]
+      scope = env {terms = inputs, descriptions = desc}
+      input = (group,expected,context,inputs)
+      compute = do
+        (result,next) <- liftEither (runStateT (check expected scope group) (Store 0 IM.empty IS.empty []))
+        pure (result,counter next)
+      -- Only the closed schemes and generated definitions escape. Private
+      -- unification solutions cannot be reached by subsequent groups.
+      replay = do
+        ((bindings,bodies),size) <- Proof.memo checker label "infer/2/" input compute
+        let symbols = M.fromList ([(key n,"@" ++ owner ++ "." ++ n) | n <- names,global n] ++
+                                  [(k,symbol e) | (k,e) <- imports])
+            name n | Just suffix <- stripPrefix "@@view." n, Just i <- readMaybe suffix =
+                       "@@view." ++ show (start+i)
+                   | otherwise = M.findWithDefault (Sem.originalName origins n) n symbols
+            pos p | p == noPos = p
+                  | isPrefixOf "<builtin>" (posFile p) = p
+                  | posFile p == "shape" = shapeSites IM.! posLine p
+                  | Just v <- stripPrefix "<@@view." (posFile p) =
+                      original {posFile = "<" ++ name ("@@view." ++ init v) ++ ">"}
+                  | otherwise = original {posFile = posFile original ++ posFile p}
+              where original = Sem.originalPos origins p
+            result = ([(Sem.originalName origins n,mapScheme (+start) ty) | (n,ty) <- bindings],
+                      map (Sem.mapDef pos name) bodies)
+        pure (result,s {counter = start + size})
+  in if null (pendingViews s) && all closed (terms env)
+       then catchError replay (const fresh) -- report failures in the original vocabulary
+       else fresh

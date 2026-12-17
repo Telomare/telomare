@@ -1,14 +1,14 @@
 module Main (main) where
 
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless)
+import Control.Monad (forM_, unless, when)
 import Data.List (isInfixOf, isPrefixOf)
 import System.Directory
 import System.Exit
 import System.FilePath ((</>))
 import System.IO
 import System.Process (CreateProcess(..), StdStream(CreatePipe), proc,
-                       readProcessWithExitCode, waitForProcess, withCreateProcess)
+                       readProcess, readProcessWithExitCode, waitForProcess, withCreateProcess)
 import System.Timeout (timeout)
 import Typed (typedTests)
 
@@ -68,8 +68,623 @@ fatalOpenPipe args = do
     _ -> fail "missing CLI pipe"
 
 
+proofOptimization :: FilePath -> IO ()
+proofOptimization dir = do
+  let demo = "examples/surface/Fusion.surface"
+      optimized file = ["run",file,"--backend","interpreter","--proof-opt","--model","digits"]
+      fixture name body = do
+        let file = dir </> (name ++ ".surface")
+        writeFile file (unlines body)
+        pure file
+      unchanged name body expected = do
+        file <- fixture name body
+        check (optimized file) "2\n" ExitSuccess expected ["no applicable law"]
+  check (optimized demo ++ ["--schema","allocation","--cost","--measure","--budget","1500"])
+    "2\n" ExitSuccess "25\n" ["Fusion.fusion","chose rewrite",
+    "bound:    time 1499, space 141, allocation 680","measured: time 1326, space 53"]
+  check ["run",demo,"--backend","interpreter","--model","digits","--budget","1500"]
+    "2\n" ExitSuccess "" ["exceeds the budget"]
+  (code,_,err) <- readProcessWithExitCode "newlang"
+    ["build","--proof-opt",demo,"-o",dir,"--model","digits"] ""
+  unless (code == ExitSuccess && "chose rewrite" `isInfixOf` err) (fail err)
+  check ["run",dir </> "Fusion.core"] "0\n2\n3\n" ExitSuccess "17\n25\n32\n" []
+  check ["eval",dir </> "Fusion.cost.core","((0,2),(0,2))"] "" ExitSuccess "(1499, 141)\n" []
+  check ["run",dir </> "Fusion.core","--backend","interpreter","--proof-opt"] ""
+    (ExitFailure 1) "" ["requires a .surface"]
+  check ["run",demo,"--proof-opt"] "" (ExitFailure 1) "" ["requires --backend interpreter"]
+
+  -- The middle record has a faster alternative but its space bound rises.
+  -- Switch in both directions, using the actual previous state each time.
+  stream <- fixture "Stream"
+    ["step (_, (s,i)) = (i, (s,fmap listOps succ (fmap listOps (readNat 0) (rawList i))))"]
+  check (optimized stream ++ ["--cost","--measure"]) "[]\n[1,2]\n[]\n"
+    ExitSuccess "1\n[0, 2, 3]\n([1, 2], 0)\n"
+    ["chose rewrite","kept original","bound:    time 508, space 36","measured: time 463, space 25"]
+  check (optimized stream ++ ["--budget","400"]) "[]\n[1,2]\n[]\n"
+    ExitSuccess "1\n1\n" ["exceeds the budget"]
+  check (optimized stream ++ ["--max-time","400","--max-space","44","--cost"])
+    "[]\n[1,2]\n[]\n" ExitSuccess "1\n[0, 2, 3]\n([1, 2], 0)\n"
+    ["bound:    time 378, space 44"]
+  check (optimized stream ++ ["--max-time","400","--max-space","36"])
+    "[]\n[1,2]\n[]\n" ExitSuccess "1\n1\n" ["no checked plan meets all ceilings"]
+  check (optimized stream ++ ["--prediction-timeout-ms","0","--measure"])
+    "[]\n[1,2]\n" ExitSuccess "" ["prediction incomplete (timeout)","selection:"]
+  check (optimized demo ++ ["--max-allocation","679"]) "2\n" ExitSuccess ""
+    ["allocation 680","no checked plan meets all ceilings"]
+  check (optimized demo ++ ["--max-allocation","680","--schema","standard"])
+    "" (ExitFailure 1) "" ["requires --schema allocation"]
+  check (optimized demo ++ ["--max-time","-1"]) "" (ExitFailure 1) "" ["nonnegative"]
+  check (optimized demo ++ ["--rewrite-limit","0"]) "" (ExitFailure 1) "" ["--rewrite-limit"]
+  check ["build",demo,"--max-time","100"] "" (ExitFailure 1) "" ["require --domain"]
+  let trade = "examples/surface/Tradeoffs.surface"
+      domain = "examples/surface/Tradeoffs.domain"
+      constrained = ["build",trade,"--domain",domain,"--model","digits","--proof-opt","-o",dir]
+      bounds time = ["--max-time",time,"--max-space","71"]
+      artifact = dir </> "Tradeoffs.core"
+  check (optimized trade ++ ["--measure","--max-space","71"]) "[]\n[1,2]\n"
+    ExitSuccess "[0, 1, 0, 1]\n[[2, 3], 1, 0, 1]\n"
+    ["frontier [1,2]","chose rewrite 1","chose rewrite 2","predictor setup:","ns elapsed, 4 plans"]
+  -- Neither the original nor full fusion fits. One partial rewrite does.
+  check (constrained ++ bounds "874" ++ ["--rewrite-limit","1"]) "" (ExitFailure 1) ""
+    ["rewrite search limit reached","no single checked plan"]
+  check (constrained ++ bounds "873") "" (ExitFailure 1) "" ["no single checked plan"]
+  exists <- doesFileExist artifact
+  unless (not exists) (fail "failed certification wrote a program")
+  (built,_,message) <- readProcessWithExitCode "newlang" (constrained ++ bounds "874") ""
+  unless (built == ExitSuccess && "chose rewrite 2" `isInfixOf` message &&
+          "2 boundaries" `isInfixOf` message) (fail message)
+  check ["run",artifact] "[]\n[1,2]\n" ExitSuccess "[0, 1, 0, 1]\n[[2, 3], 1, 0, 1]\n" []
+  check ["eval",dir </> "Tradeoffs.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(874, 71)\n" []
+  check ["build",stream,"--domain",domain,"-o",dir] "" (ExitFailure 1) "" ["successor outside domain"]
+  let relay = "examples/surface/Relay.surface"
+      universal = ["build",relay,"--all-inputs","--model","digits","-o",dir]
+      symbolic = "--proof-opt"
+      refuse flags msg = check (universal ++ flags) "" (ExitFailure 1) "" [msg]
+  refuse ["--max-time","4+2D"] "could not certify"
+  refuse [symbolic,"--max-time","1000+D"] "could not certify"
+  refuse [symbolic,"--max-allocation","2D"] "could not certify"
+  refuse [symbolic,"--max-space","H0+2D"] "could not certify"
+  refuse [symbolic,"--max-space","900"] "must include inherited storage"
+  refuse ["--max-time","-1+D"] "nonnegative integers"
+  forM_ ["L+D","3L+4L","1+","DL","2*LD","D++L"] $ \bad ->
+    refuse ["--max-time",bad] "nonnegative integers"
+  refuse ["--domain",domain] "mutually exclusive"
+  check ["build",demo,"--all-inputs","--model","digits",symbolic,"-o",dir] ""
+    (ExitFailure 1) "" ["plan 0: inconclusive","plan 1: inconclusive","could not certify"]
+  (ok,_,details) <- readProcessWithExitCode "newlang"
+    (universal ++ [symbolic,"--max-time","4+2D","--max-space","H0+1+2D","--max-allocation","1+2D"]) ""
+  unless (ok == ExitSuccess && all (`isInfixOf` details)
+          ["plan 0: time <=","time <= 4+2D","space <= H0+1+2D","chose rewrite 1"]) (fail details)
+  check ["run",dir </> "Relay.core","--state","[3,4]"] "0\n2\n[1,2]\n" ExitSuccess "0\n2\n[1, 2]\n" []
+  check ["eval",dir </> "Relay.cost.core","((0,2),(0,2))"] "" ExitSuccess "(9, 9, 6)\n" []
+  let project = ["build","examples/surface/Projections.surface","--model","digits","--all-inputs","-o",dir]
+      limits = ["--max-time","120LD","--max-space","H0+100LD","--max-allocation","100LD"]
+  check (project ++ limits) "" (ExitFailure 1) "" ["could not certify"]
+  check (project ++ [symbolic,"--max-time","149+25D+121L+18LD"])
+    "" (ExitFailure 1) "" ["could not certify"]
+  check (project ++ [symbolic,"--max-time","1000000+1000000L"])
+    "" (ExitFailure 1) "" ["could not certify"]
+  (passed,_,trace) <- readProcessWithExitCode "newlang" (project ++ (symbolic:limits)) ""
+  unless (passed == ExitSuccess && all (`isInfixOf` trace)
+          ["Functor.composition","149+25D+121L+19LD","chose rewrite 1"]) (fail trace)
+  check ["run",dir </> "Projections.core","--state","[1,2]"]
+    "[]\n3\n[(1,2,3),(4,5,6)]\n" ExitSuccess "0\n3\n[2, 5]\n" []
+  check ["eval",dir </> "Projections.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(137, 17, 65)\n" []
+  let count = ["build","examples/surface/Length.surface","--all-inputs","-o",dir] ++ limits
+  check (count ++ ["--model","reference"]) "" (ExitFailure 1) "" ["inconclusive","could not certify"]
+  (counted,_,info) <- readProcessWithExitCode "newlang" (count ++ ["--model","digits"]) ""
+  unless (counted == ExitSuccess && "kept original" `isInfixOf` info) (fail info)
+  check ["run",dir </> "Length.core"] "[]\n3\n[(1,2),0,7]\n" ExitSuccess "0\n3\n3\n" []
+  check ["eval",dir </> "Length.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(137, 18, 67)\n" []
+  let dual = ["build","examples/surface/DualCount.surface","--contracts","--model","digits","-o",dir]
+      ceilings = ["--all-inputs","--max-time","230LD","--max-space","H0+200LD","--max-allocation","200LD"]
+  check dual "" (ExitFailure 1) "" ["--contracts requires --all-inputs"]
+  check (dual ++ ["--all-inputs","--max-time","120LD"]) "" (ExitFailure 1) ""
+    ["applied @Counts.tally#1, @Counts.tally#1","could not certify"]
+  (builtDual,_,logDual) <- readProcessWithExitCode "newlang" (dual ++ ceilings) ""
+  unless (builtDual == ExitSuccess && all (`isInfixOf` logDual)
+          ["contract @Counts.tally#1: time <= 111+18D+126L+20LD",
+           "applied @Counts.tally#1, @Counts.tally#1","time <= 274+46D+252L+40LD"]) (fail logDual)
+  check ["run",dir </> "DualCount.core","--state","[7]"] "[1,2]\n4\n[(1,2),0,7]\n"
+    ExitSuccess "(1, 2)\n(2, 4)\n(4, 3)\n" []
+  check ["eval",dir </> "DualCount.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(174, 18, 85)\n" []
+  (fused,_,fusedLog) <- readProcessWithExitCode "newlang" (project ++ [symbolic,"--contracts"] ++ limits) ""
+  unless (fused == ExitSuccess && all (`isInfixOf` fusedLog)
+          ["applied @Prelude.map#1, @Prelude.map#2","applied @Prelude.map#3","chose rewrite 1"]) (fail fusedLog)
+  (backwards,_,stats) <- readProcessWithExitCode "newlang"
+    ["build","examples/surface/ReverseProject.surface","--model","digits","--all-inputs","-o",dir,
+     "--max-time","190LD","--max-space","H0+165LD","--max-allocation","165LD"] ""
+  unless (backwards == ExitSuccess && "kept original" `isInfixOf` stats) (fail stats)
+  check ["run",dir </> "ReverseProject.core"] "[]\n4\n[(1,2),(3,4),(5,6)]\n"
+    ExitSuccess "0\n4\n[5, 3, 1]\n" []
+  check ["eval",dir </> "ReverseProject.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(224, 22, 105)\n" []
+  chain <- fixture "Chain"
+    ["step (_, (s,i)) = (s, catMaybes (mapNested listOps maybeOps id",
+     "  (mapNested listOps maybeOps odd (mapNested listOps maybeOps succ [Just (readNat 0 i)]))))"]
+  check (optimized chain) "2\n" ExitSuccess "(1, 0)\n"
+    ["Prelude.nestedComposition","Prelude.nestedIdentity","chose rewrite"]
+  custom <- fixture "Custom"
+    ["interface Action f where","  act :: (a -> b) -> f a -> f b",
+     "  law merge g h x = act (compose g h) x === act g (act h x)",
+     "implementation via :: Action List where","  act = fmap listOps",
+     "step (_, (s,i)) = (s, act via succ (act via (\\x -> x * x) [readNat 0 i]))"]
+  check (optimized custom) "2\n" ExitSuccess "(5, 0)\n" ["Custom.Action.merge","chose rewrite"]
+
+  unchanged "Weaker"
+    ["interface Action f where","  act :: (a -> b) -> f a -> f b",
+     "interface Good f extends Action f where","  law unit x = act id x === x",
+     "implementation plain :: Action Maybe where","  act _ _ = Nothing",
+     "liftIt d h x = act d h x","law stronger d x = liftIt (d :: Good f) id x === x",
+     "step (_, (s,i)) = (s, fromMaybe 77 (liftIt plain id (act plain id (Just (readNat 0 i)))))"] "77\n"
+  unchanged "Mixed"
+    ["implementation lists :: Functor List where","  fmap = map",
+     "step (_, (s,i)) = (s, fmap listOps succ (fmap lists (\\x -> x * x) [readNat 0 i]))"] "(5, 0)\n"
+  unchanged "Shadow"
+    ["step (_, (s,i)) =","  let compose q p a = p (q a)",
+     "  in (s, fmap listOps succ (fmap listOps (\\x -> x * x) [readNat 0 i]))"] "(5, 0)\n"
+  unchanged "Scoped"
+    ["step (_, (s,i)) =","  let fmap _ _ _ = [19]",
+     "  in (s,fmap listOps id [readNat 0 i])"] "(19, 0)\n"
+  unchanged "NoProof"
+    ["nested f g h = fmap f (fmap g h)",
+     "step (_, (s,_)) = (s, catMaybes (nested listOps maybeOps id [Just 2]))"] "(2, 0)\n"
+  partial <- fixture "Partial"
+    ["bad x requires x > 0","bad x = 12 % x",
+     "step (_, (s,_)) = (s, fmap listOps id (fmap listOps bad [0]))"]
+  check (optimized partial) "" (ExitFailure 1) "" ["cannot prove: the precondition"]
+
+contentStore :: FilePath -> IO ()
+contentStore dir = do
+  let root = dir </> "store"
+      file = dir </> "Tests.surface"
+      helper = dir </> "Counts.surface"
+      flags = ["--store",root]
+      runTests more status messages = do
+        (code,out,err) <- readProcessWithExitCode "newlang" (["test",file] ++ flags ++ more) ""
+        unless (code == status && null err && all (`isInfixOf` out) messages)
+          (fail (show (code,out,err,messages)))
+      failed = ExitFailure 1
+      old = copyFile "examples/surface/Counts.surface" helper
+      warm = runTests [] ExitSuccess ["prelude [cached]","infer Counts.tally [cached]",
+                                      "specialize testSum [cached]","proof @Counts.tally [cached]","proof testSum [cached]",
+                                      "0 ran, 3 cached, 0 failed"]
+  old
+  copyFile "examples/surface/CountTests.surface" file
+  runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
+  exists <- doesDirectoryExist root
+  when exists (fail "--no-cache populated the store")
+  runTests [] ExitSuccess ["proof @Counts.tally [miss]","proof testThree [miss]","3 ran, 0 cached, 0 failed"]
+  warm
+  runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
+  writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
+  runTests [] failed ["PASS testEmpty [ran]","FAIL testThree [ran]","PASS testSum [cached]",
+                      "infer Tests.testThree [cached]","specialize testThree [miss]","specialize testSum [cached]",
+                      "proof @Counts.tally [miss]","proof testThree [miss]","proof testSum [cached]",
+                      "2 ran, 1 cached, 1 failed"]
+  runTests [] failed ["FAIL testThree [cached]","0 ran, 3 cached, 1 failed"]
+  old
+  warm
+  writeFile file "export (testRenamed)\nimport Counts\ntestRenamed = tally [2,5,7] == 3\n"
+  runTests [] ExitSuccess ["infer Tests.testRenamed [cached]","specialize testRenamed [cached]",
+                           "proof testRenamed [cached]","PASS testRenamed [cached]"]
+  appendFile file "test_bad = 1\n"
+  check (["test",file] ++ flags) "" failed "" ["test_bad must have type Bool"]
+  writeFile file "export (x)\nx = 1\ntest_private = True\n"
+  runTests [] ExitSuccess ["PASS test_private [cached]"]
+  -- Erasing this annotation would give exactly the same term as above.
+  writeFile file "test_private = assert (\\_ -> False) True\n"
+  check (["test",file] ++ flags) "" failed "" ["cannot prove"]
+  writeFile file "x = True\n"
+  check (["test",file] ++ flags) "" failed "" ["no tests found"]
+  -- A checksum failure must cause evaluation, even on an otherwise warm run.
+  copyFile "examples/surface/CountTests.surface" file
+  let results = root </> "artifacts"
+  shards <- listDirectory results
+  forM_ shards $ \shard -> do
+    files <- listDirectory (results </> shard)
+    forM_ files $ \f -> writeFile (results </> shard </> f) "true"
+  runTests [] ExitSuccess ["prelude [miss]","infer Counts.tally [miss]","specialize testSum [miss]",
+                           "proof @Counts.tally [miss]","proof testSum [miss]","3 ran, 0 cached, 0 failed"]
+  warm
+  let src = dir </> "Canonical.core"
+      address body = do
+        writeFile src body
+        (code,out,err) <- readProcessWithExitCode "newlang" (["hash",src] ++ flags) ""
+        unless (code == ExitSuccess && length out == 65 && null err) (fail (show (out,err)))
+        pure (take 64 out)
+      lookupTerm key = readProcessWithExitCode "newlang" (["show",key] ++ flags) ""
+  first <- address "root = <(fst ; id) ; snd, iter(zero)>\n"
+  second <- address "-- renamed\npart = fst ; snd\nrenamed = <part, iter(zero)>\n"
+  unless (first == second) (fail "names or identity affect term IDs")
+  (code,printed,err) <- lookupTerm first
+  again <- address printed
+  unless (code == ExitSuccess && null err && first == again) (fail "Core store round trip")
+  child <- address "child = iter(zero)\n"
+  writeFile (root </> "objects" </> take 2 child </> drop 2 child) "corrupt"
+  check (["show",first] ++ flags) "" failed "" ["missing or corrupt"]
+  check (["show","../unsafe"] ++ flags) "" failed "" ["SHA-256 ID"]
+  _ <- address printed
+  check (["show",first] ++ flags) "" ExitSuccess printed []
+
+proofStore :: FilePath -> IO ()
+proofStore dir = do
+  let file = dir </> "Incremental.surface"
+      helper = dir </> "Counts.surface"
+      store = ["--store",dir </> "proofs"]
+      verify = ["check",file] ++ store
+      run = ["run",file,"--backend","interpreter"] ++ store
+      names = ["@Counts.tally","@Incremental.nextIndex","@Incremental.double","step"]
+      hits = ["proof " ++ name ++ " [cached]" | name <- names]
+      misses = ["proof " ++ name ++ " [miss]" | name <- names]
+      restore = copyFile "examples/surface/Counts.surface" helper
+  original <- readFile' "examples/surface/Incremental.surface"
+  writeFile file original
+  restore
+  check verify "" ExitSuccess "ok\n"
+    (["prelude [miss]","infer Incremental.nextIndex [miss]","specialize step [miss]"] ++ misses)
+  check verify "" ExitSuccess "ok\n"
+    (["prelude [cached]","infer Incremental.nextIndex [cached]","specialize step [cached]"] ++ hits)
+  -- Locations and spellings belong to the invocation, even across modules.
+  writeFile file ("-- new positions\n" ++ original)
+  check verify "" ExitSuccess "ok\n" (["infer Incremental.step [cached]","specialize step [cached]"] ++ hits)
+  writeFile helper "export (countItems)\n\ncountItems [] = 0\ncountItems (_:rest) = 1 + countItems rest\n"
+  writeFile file (unlines [if line == "nextIndex xs = tally xs + 1"
+                           then "nextIndex items = countItems items + 1" else line
+                          | line <- lines original])
+  check verify "" ExitSuccess "ok\n"
+    ["infer Counts.countItems [cached]","infer Incremental.nextIndex [cached]",
+     "specialize @Counts.countItems [cached]","proof @Counts.countItems [cached]",
+     "specialize @Incremental.nextIndex [cached]","specialize step [cached]"]
+  let moved = dir </> "App.surface"
+  copyFile file moved
+  check (["check",moved] ++ store) "" ExitSuccess "ok\n"
+    ["infer App.nextIndex [cached]","specialize @App.nextIndex [cached]","specialize step [cached]"]
+  -- An unused function changes the fresh supply but has no runtime role.
+  appendFile file "extra f x = f (f x)\n"
+  check verify "" ExitSuccess "ok\n"
+    ["infer Incremental.extra [miss]","infer Incremental.double [cached]",
+     "infer Incremental.nextIndex [cached]","specialize step [cached]"]
+  restore
+  writeFile file original
+  check run "3\n" ExitSuccess "(3, 6)\n" ("specialize step [cached]" : hits)
+  writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
+  check verify "" ExitSuccess "ok\n"
+    ["infer Counts.tally [miss]","infer Incremental.nextIndex [cached]",
+     "infer Incremental.double [cached]","infer Incremental.step [cached]",
+     "specialize @Incremental.nextIndex [miss]","specialize @Incremental.double [cached]",
+     "specialize step [miss]","proof @Counts.tally [miss]","proof @Incremental.nextIndex [miss]",
+     "proof @Incremental.double [cached]","proof step [miss]"]
+  check run "3\n" ExitSuccess "(5, 6)\n" hits
+  -- The client depends on the imported type even if its own source and
+  -- the provider's allocation of inference variables stay the same.
+  let constant x = writeFile helper ("export (tally)\ntally [] = " ++ x ++ "\ntally (_:xs) = tally xs\n")
+  constant "0"
+  check verify "" ExitSuccess "ok\n" ["specialize @Counts.tally [miss]"]
+  constant "False"
+  check verify "" (ExitFailure 1) "" ["in definition nextIndex","cannot unify Bool with Nat"]
+  restore
+  check verify "" ExitSuccess "ok\n" hits
+  -- The emitted Core is unchanged by this annotation. A cached success
+  -- must never mask a new obligation, even after a source position change.
+  let invalid = unlines [if line == "double x = x + x"
+                         then "double x = assert (\\_ -> False) (x + x)" else line
+                        | line <- lines original]
+  writeFile file invalid
+  check verify "" (ExitFailure 1) "" ["checking @Incremental.double",":8:12: cannot prove"]
+  writeFile file ("\n" ++ invalid)
+  check verify "" (ExitFailure 1) "" [":9:12: cannot prove"]
+  -- A specialization survives a failed proof. Rebind both the label
+  -- inside its obligation and the site when checking it again.
+  writeFile file "first n ensures \\r -> False\nfirst n = n\n"
+  check verify "" (ExitFailure 1) "" [":2:1: cannot prove: the postcondition of @Incremental.first"]
+  writeFile file "\nrenamed x ensures \\y -> False\nrenamed x = x\n"
+  check verify "" (ExitFailure 1) "" [":3:1: cannot prove: the postcondition of @Incremental.renamed"]
+  writeFile file original
+  check verify "" ExitSuccess "ok\n" hits
+  let scope = dir </> "Scope.surface"
+      scoped = ["run",scope,"--backend","interpreter"] ++ store
+  writeFile scope "step (_, (s, i)) = (s, (\\x -> x) i)\n"
+  check scoped "3\n" ExitSuccess "3\n" ["infer Scope.step [miss]"]
+  writeFile scope "\nstep (_, (seed, raw)) = (seed, (\\seed -> seed) raw)\n"
+  check scoped "3\n" ExitSuccess "3\n"
+    ["infer Scope.step [cached]","specialize step [cached]",
+     scope ++ ":2:34: warning: seed shadows an existing name"]
+  writeFile scope "step (_, (seed, raw)) = (seed, (\\v -> seed) raw)\n"
+  check scoped "3\n" ExitSuccess "0\n" ["infer Scope.step [miss]","specialize step [miss]"]
+  writeFile scope "step (_, (seed, seed)) = (seed, (\\v -> v) seed)\n"
+  check scoped "3\n" (ExitFailure 1) "" ["duplicate pattern binding"]
+  -- The TotalOrder argument needs a generated adapter for le. Give the
+  -- adapter a different fresh ID and rename both type and term variables.
+  let adapters = dir </> "Adapters.surface"
+      adapt = ["run",adapters,"--backend","interpreter"] ++ store
+      program a parameter = unlines
+        ["import OrderInstances","pick :: TotalOrder " ++ a ++ " -> " ++ a ++ " -> " ++ a ++ " -> " ++ a,
+         "pick " ++ parameter ++ " x y = if le " ++ parameter ++ " x y then x else y",
+         "step (_, (s,i)) = (s, pick ascending (readNat 0 i) 2)"]
+  writeFile adapters (program "a" "order")
+  check adapt "3\n" ExitSuccess "2\n" ["infer Adapters.pick [miss]"]
+  writeFile adapters (program "item" "ordering" ++ "longer f x = f (f (f x))\n")
+  check adapt "3\n" ExitSuccess "2\n"
+    ["infer Adapters.longer [miss]","infer Adapters.pick [cached]",
+     "specialize @Adapters.pick [cached]","specialize step [cached]"]
+  -- A mutually recursive component must be checked and recovered as a unit.
+  let mutual = dir </> "Mutual.surface"
+      verifyMutual = ["check",mutual] ++ store
+      group = "infer Mutual.even,odd "
+  copyFile "test/cases/ok_mutual.surface" mutual
+  check verifyMutual "" ExitSuccess "ok\n" [group ++ "[miss]"]
+  check verifyMutual "" ExitSuccess "ok\n" [group ++ "[cached]","specialize @Mutual.odd [cached]"]
+  src <- readFile' mutual
+  writeFile mutual (unlines [if line == "odd RawZero = 0" then "odd RawZero = 2" else line
+                            | line <- lines src])
+  check verifyMutual "" ExitSuccess "ok\n"
+    [group ++ "[miss]","specialize @Mutual.even [miss]","specialize @Mutual.odd [miss]"]
+  check (["run",mutual,"--backend","interpreter"] ++ store) "1\n" ExitSuccess "2\n" [group ++ "[cached]"]
+  let optimized = ["build","examples/surface/Projections.surface","-o",dir,
+                   "--proof-opt","--rewrite-limit","1"] ++ store
+  forM_ ["[miss]","[cached]"] $ \status -> do
+    (code,_,err) <- readProcessWithExitCode "newlang" optimized ""
+    unless (code == ExitSuccess && all (`isInfixOf` err)
+            ["specialize step " ++ status,"specialize proposal 1 " ++ status,
+             "proof step " ++ status,"proof proposal 1 " ++ status,"chose rewrite 1"])
+      (fail err)
+
+analysisStore :: FilePath -> IO ()
+analysisStore dir = do
+  let root = dir </> "analysis"
+      output = dir </> "programs"
+      store = ["--store",root]
+      dual = "examples/surface/DualCount.surface"
+      len = "examples/surface/Length.surface"
+      build file = ["build",file,"-o",output] ++ store
+      contracts file = build file ++ ["--all-inputs","--contracts"]
+      digits = ["--model","digits"]
+      tally = contracts dual ++ digits
+      cached = "store: contract @Counts.tally#1 digits [cached]"
+      hit = "store: predictor digits/standard [cached]"
+      miss = "store: predictor digits/standard [miss]"
+      compiled args messages = do
+        (code,_,err) <- readProcessWithExitCode "newlang" args ""
+        unless (code == ExitSuccess && all (\msg -> isInfixOf msg err) messages)
+          (fail (show (args,err,messages)))
+      failed = ExitFailure 1
+      cost = output </> "DualCount.cost.core"
+  compiled tally ["store: contract @Counts.tally#1 digits [miss]",miss]
+  cold <- readFile' cost
+  compiled tally [cached,hit,"applied @Counts.tally#1, @Counts.tally#1","274+46D+252L+40LD"]
+  warm <- readFile' cost
+  unless (cold == warm) (fail "warm predictor changed the emitted program")
+  -- Same traversal in another module, with a different caller and name.
+  compiled (contracts len ++ digits)
+    ["store: contract @Prelude.length#1 digits [cached]","applied @Prelude.length#1",miss]
+  -- The cached proof does not certify new limits or another model.
+  check (tally ++ ["--max-time","120LD"]) "" failed "" [cached,"could not certify"]
+  check (contracts dual ++ ["--model","reference"]) "" failed ""
+    ["store: contract @Counts.tally#1 reference [miss]","inconclusive","could not certify"]
+  let domain = build len ++ digits ++ ["--domain","examples/surface/Tradeoffs.domain"]
+  check (domain ++ ["--max-time","136"]) "" failed "" [hit,"no single checked plan"]
+  compiled (domain ++ ["--max-time","137"]) [hit,"2 boundaries"]
+  let run = ["run",output </> "DualCount.core","--backend","interpreter","--cost"] ++ store
+  check (run ++ digits) "[1,2]\n" ExitSuccess "3\n" [hit,"time 174, space 18"]
+  check (run ++ digits ++ ["--budget","173"]) "[1,2]\n" ExitSuccess "" [hit,"exceeds the budget"]
+  check (run ++ ["--model","reference"]) "[1,2]\n" ExitSuccess "3\n"
+    ["store: predictor reference/standard [miss]","time 192, space 18"]
+  compiled (tally ++ ["--schema","allocation"]) [cached,"store: predictor digits/allocation [miss]"]
+  check (run ++ digits ++ ["--schema","allocation"]) "[1,2]\n" ExitSuccess "3\n"
+    ["store: predictor digits/allocation [cached]","time 174, space 18, allocation 85"]
+  check (["run",dual] ++ store) "" failed "" ["requires --backend interpreter"]
+  -- Damage the target of a valid predictor reference. Rebuild only that predictor.
+  writeFile cost cold
+  key <- take 64 <$> readProcess "newlang" (["hash",cost] ++ store) ""
+  writeFile (root </> "objects" </> take 2 key </> drop 2 key) "damaged"
+  compiled tally [cached,miss]
+  compiled tally [cached,hit]
+
+equivalenceGraph :: FilePath -> IO ()
+equivalenceGraph dir = do
+  let root = dir </> "graph"
+      output = dir </> "graph-output"
+      store = ["--store",root]
+      common = store ++ ["--model","digits"]
+      build file = ["build",file,"-o",output] ++ common
+      optimized file = build file ++ ["--proof-opt"]
+      successful args messages = do
+        (code,_,err) <- readProcessWithExitCode "newlang" args ""
+        unless (code == ExitSuccess && all (\msg -> isInfixOf msg err) messages)
+          (fail (show (args,err,messages)))
+        pure err
+      failed = ExitFailure 1
+      frontierHit = "frontier digits [cached]"
+      frontierMiss = "frontier digits [miss]"
+      stepKey name = take 64 <$> readProcess "newlang" (["hash",output </> name] ++ store) ""
+      damageIncoming key = do
+        let links = root </> "links"
+        shards <- listDirectory links
+        forM_ shards $ \shard -> do
+          sources <- listDirectory (links </> shard)
+          forM_ sources $ \source -> do
+            let edge = links </> shard </> source </> key
+            found <- doesFileExist edge
+            if found then writeFile edge "damaged" else pure ()
+      direct = dir </> "Direct.surface"
+      same = "step (_, (s,i)) = (s, map id (rawList i))\n"
+      limits = ["--all-inputs","--contracts","--max-time","4+2D"]
+      tight = optimized direct ++ limits
+  writeFile direct same
+  check tight "" failed "" ["no applicable law","could not certify"]
+  -- Knowing that mapping id over a singleton is harmless doesn't
+  -- establish a traversal equality on every argument.
+  let singleton = dir </> "Singleton.surface"
+  writeFile singleton "step (_, (s,i)) = (s, fmap listOps id [i])\n"
+  _ <- successful (optimized singleton) ["stored 1 checked step equivalence"]
+  check tight "" failed "" ["no applicable law","could not certify"]
+  _ <- successful (optimized "examples/surface/Relay.surface" ++ limits)
+    ["stored 1 checked step equivalence","Functor.identity"]
+  check (build direct ++ limits) "" failed "" ["could not certify"]
+  _ <- successful tight ["stored equivalence from plan 0 (forward)","Functor.identity",
+                         "time <= 4+2D","chose rewrite 1"]
+  -- The whole-step link no longer matches. Reuse the traversal only,
+  -- recomputing the bound for the new state update.
+  writeFile direct "step (_, (s,i)) = (i, map id (rawList i))\n"
+  check tight "" failed "" ["stored traversal","time <= 3+3D","could not certify"]
+  _ <- successful (optimized direct ++ ["--all-inputs","--max-time","3+3D"])
+    ["stored traversal","calls 1","chose rewrite 1"]
+  writeFile direct "step (_, (s,i)) = (s, map rawFst (rawList i))\n"
+  check tight "" failed "" ["could not certify"]
+  writeFile direct "step (_, (s,i)) = (s, assert (\\_ -> False) (map id (rawList i)))\n"
+  check tight "" failed "" ["cannot prove"]
+  writeFile direct same
+  _ <- successful tight ["stored equivalence from plan 0 (forward)"]
+
+  let pair = "examples/surface/ProjectPair.surface"
+      composed = optimized pair ++ ["--all-inputs","--contracts","--max-time","272+45D+242L+38LD"]
+      rows = "[(1,2,3),(4,5,6)]\n[]\n"
+      projected = "[0, 2, 5]\n([2, 5], 0)\n"
+  check composed "" failed "" ["could not certify"]
+  let both = "examples/surface/Combined.surface"
+      combine = optimized both ++ ["--all-inputs","--contracts","--max-time","154+26D+121L+19LD"]
+      combinedRows = "[0, 2, 5]\n([(1, 2, 3), (4, 5, 6)], 0)\n"
+  check combine "" failed "" [frontierMiss,"Functor.identity","could not certify"]
+  check combine "" failed "" [frontierHit,"could not certify"]
+  -- Previously empty lookups must be invalidated by a new fusion proof.
+  -- Keep the checked source rewrite as Projections.core so the damage
+  -- test below targets the proof endpoint, not another extracted plan.
+  _ <- successful (optimized "examples/surface/Projections.surface" ++
+                   ["--all-inputs","--contracts","--rewrite-limit","1"])
+    ["Functor.composition","stored 1 checked step equivalence","chose rewrite 1"]
+  _ <- successful combine [frontierMiss,"e-graph used 2 traversal proofs","Functor.identity","Functor.composition",
+                           "342+49D+273L+37LD","272+45D+236L+37LD","chose rewrite 1"]
+  _ <- successful (combine ++ ["--rewrite-limit","1"]) ["chose rewrite 1","154+26D+121L+19LD"]
+  check ["run",output </> "Combined.core"] rows ExitSuccess combinedRows []
+  check ["run",both] rows ExitSuccess combinedRows []
+  check (["run",both,"--backend","interpreter","--cost","--proof-opt"] ++ common)
+    rows ExitSuccess combinedRows ["time 309, space 39","time 139, space 34","time 40, space 33"]
+  -- The identity separates the two calls in the source. A second round
+  -- must find the fusion by matching through the merged argument class.
+  let hidden = optimized "examples/surface/HiddenFusion.surface" ++
+               ["--all-inputs","--contracts","--max-time","143+24D+121L+19LD"]
+  check (hidden ++ ["--rewrite-limit","1"]) "" failed "" ["Functor.identity","could not certify"]
+  hiddenLog <- successful (hidden ++ ["--rewrite-limit","2"])
+    ["Functor.composition","time <= 143+24D+121L+19LD"]
+  let chosen = [n | line <- lines hiddenLog, ["proof-opt:","chose","rewrite",n] <- [words line]]
+  unless (any (\n -> isInfixOf ("plan " ++ n ++ " e-graph used 2 traversal proofs") hiddenLog) chosen)
+    (fail hiddenLog)
+  check ["run",output </> "HiddenFusion.core"] rows ExitSuccess "[2, 5]\n0\n" []
+  -- Equal arguments must make the two projections congruent. Sharing
+  -- their result is required to meet the single-traversal ceiling.
+  let congruent = "examples/surface/Congruent.surface"
+      oneSlot = optimized congruent ++ ["--rewrite-limit","1"]
+      priced = oneSlot ++ ["--all-inputs","--contracts"]
+      cap = ["--max-time","151+25D+116L+18LD"]
+      guided = "cost-directed extraction (digits)"
+      congruentRows = "[[1, 4], 1, 4]\n1\n"
+  -- Both implementations have 117 nodes. With a single slot the size
+  -- heuristic misses the one that meets this universal ceiling.
+  check (oneSlot ++ ["--all-inputs"] ++ cap) "" failed "" ["161+27D+116L+18LD","could not certify"]
+  logOne <- successful (priced ++ cap) [guided,"Functor.identity","151+25D+116L+18LD","chose rewrite 1"]
+  unless (not (isInfixOf "plan 2:" logOne)) (fail logOne)
+  check (priced ++ ["--max-time","150+25D+116L+18LD"]) "" failed "" [guided,"could not certify"]
+  check (priced ++ ["--max-space","H0+128+25D+95L+18LD"]) "" failed "" [guided,"could not certify"]
+  _ <- successful (priced ++ ["--max-allocation","129+25D+95L+18LD"]) [guided,"chose rewrite 1"]
+  -- Several edits yield the same best step after dead code elimination.
+  -- The second slot must still reach a different implementation.
+  logTwo <- successful (optimized congruent ++ ["--all-inputs","--contracts","--rewrite-limit","2"])
+    ["plan 1: time <= 151+25D+116L+18LD","plan 2: time <="]
+  unless (not (isInfixOf "plan 2: time <= 151+25D+116L+18LD" logTwo || isInfixOf "plan 3:" logTwo))
+    (fail logTwo)
+  check ["run",output </> "Congruent.core"] rows ExitSuccess congruentRows []
+  let finite = oneSlot ++ ["--domain","examples/surface/Tradeoffs.domain","--max-time"]
+  check (finite ++ ["136"]) "" failed "" [guided,"no single checked plan"]
+  _ <- successful (finite ++ ["137"]) [guided,"2 boundaries","time 137, space 17"]
+  check (["run",congruent,"--backend","interpreter","--cost","--proof-opt","--rewrite-limit","1"] ++ common)
+    rows ExitSuccess congruentRows [guided,"time 139, space 34","time 43, space 8"]
+  _ <- successful composed ["no applicable law","stored traversal","calls 2","applied stored-",
+                            "272+45D+242L+38LD","chose rewrite 1"]
+  check ["run",output </> "ProjectPair.core"] rows ExitSuccess projected []
+  check ["run",pair] rows ExitSuccess projected []
+  check (["run",pair,"--backend","interpreter","--cost","--proof-opt"] ++ common)
+    rows ExitSuccess projected ["time 347, space 39","time 171, space 34","chose rewrite 1"]
+  -- A separate consumer still needs the inner traversal's result.
+  let shared = dir </> "Shared.surface"
+  writeFile shared "step (_, (s,i)) = let tails = map rawSnd (rawList i) in (s,(tails, map rawFst tails))\n"
+  _ <- successful (optimized shared ++ ["--contracts","--all-inputs","--max-time","281+47D+241L+38LD"])
+    ["stored traversal","calls 1","chose rewrite 1"]
+  check ["run",output </> "Shared.core"] "[(1,2,3),(4,5,6)]\n" ExitSuccess "[[(2, 3), (5, 6)], 2, 5]\n" []
+
+  -- Ordering partial combinations by time growth alone loses the fused
+  -- plan. Keep both under the same limit, then price the actual record.
+  let frontier = "examples/surface/Frontier.surface"
+      comparePlans = ["run",frontier,"--backend","interpreter","--proof-opt","--cost",
+                      "--rewrite-limit","2"] ++ common
+      record = "[1,2,3,4,5]\n"
+      answer = "(1, [0, 1, 2, 3, 4], 5)\n"
+      tightSpace = comparePlans ++ ["--max-space","69"]
+  check comparePlans record ExitSuccess answer
+    [frontierMiss,"Pareto frontier","frontier [1,2], chose rewrite 1","bound:    time 613, space 110"]
+  check tightSpace record ExitSuccess answer
+    [frontierHit,"frontier [1,2], chose rewrite 2","bound:    time 619, space 69"]
+  check (tightSpace ++ ["--schema","allocation"]) record ExitSuccess answer
+    [frontierHit,"predictor digits/allocation [miss]","bound:    time 619, space 69, allocation 320"]
+  check (tightSpace ++ ["--max-time","613"]) record ExitSuccess ""
+    [frontierHit,"frontier [1,2], no plan fits","no checked plan meets all ceilings"]
+  -- Universal ceilings can reorder the two retained finalists. Earlier
+  -- pruning decisions still have to match, even for the same caller.
+  let universal n = optimized frontier ++ ["--all-inputs","--contracts","--rewrite-limit",n]
+      fusedTime = "299+50D+241L+38LD"
+      sharedTime = "358+51D+273L+37LD"
+      changedPrefix = ["--max-time","417+69D+356L+56LD"]
+  _ <- successful (universal "2" ++ ["--max-time",fusedTime])
+    [frontierHit,"plan 1: time <= " ++ fusedTime,"plan 1 e-graph used 2 traversal proofs","chose rewrite 1"]
+  -- A damaged finalist cannot be recovered from an intact frontier alone.
+  fusedKey <- stepKey "Frontier.core"
+  writeFile (root </> "objects" </> take 2 fusedKey </> drop 2 fusedKey) "damaged"
+  check tightSpace record ExitSuccess answer [frontierMiss,"chose rewrite 2"]
+  _ <- successful (universal "2") [frontierHit,"plan 1: time <= " ++ sharedTime]
+  _ <- successful (universal "1") [frontierMiss,"plan 1: time <= " ++ sharedTime]
+  _ <- successful (universal "1" ++ changedPrefix) [frontierMiss,"plan 1: time <= " ++ fusedTime]
+  _ <- successful (universal "1" ++ changedPrefix) [frontierHit,"plan 1: time <= " ++ fusedTime]
+  _ <- successful (["build",frontier,"-o",output,"--model","reference","--proof-opt",
+                    "--all-inputs","--contracts","--rewrite-limit","2"] ++ store)
+    ["frontier reference [miss]"]
+
+  -- Fully fused -> original -> partially fused. Only the last fits.
+  let fused = "examples/surface/Fused.surface"
+      domain = ["--domain","examples/surface/Tradeoffs.domain","--max-space","71","--max-time","874"]
+      certify = optimized fused ++ domain
+      learn = optimized "examples/surface/Tradeoffs.surface"
+  check certify "" failed "" ["no applicable law","no single checked plan"]
+  _ <- successful learn ["stored 3 checked step equivalences","chose rewrite 1"]
+  check (certify ++ ["--rewrite-limit","1"]) "" failed ""
+    ["stored equivalence from plan 0 (backward)","no single checked plan"]
+  trace <- successful certify ["stored equivalence from plan 0 (backward)",
+                               "stored equivalence from plan 1 (forward)","time 874, space 71"]
+  unless (length (filter (isInfixOf "stored equivalence from") (lines trace)) == 3)
+    (fail "stored cycle duplicated an alternative")
+  check ["eval",output </> "Fused.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(874, 71)\n" []
+  check (["run",fused,"--backend","interpreter","--cost","--max-space","71","--proof-opt"] ++ common)
+    "[]\n[1,2]\n" ExitSuccess "[0, 1, 0, 1]\n[[2, 3], 1, 0, 1]\n"
+    ["kept original","chose rewrite","time 383, space 62","time 874, space 71"]
+
+  -- The selected term must remain reachable through a valid checked link.
+  key <- stepKey "Fused.core"
+  damageIncoming key
+  check certify "" failed "" ["no single checked plan"]
+  _ <- successful learn ["stored 3 checked step equivalences"]
+  writeFile (root </> "objects" </> take 2 key </> drop 2 key) "damaged"
+  check certify "" failed "" ["no single checked plan"]
+  -- Unrelated proofs leave the frontier valid. Damage to a supporting
+  -- checked link must revoke its derived traversal even on a warm run.
+  check tightSpace record ExitSuccess answer [frontierHit,"chose rewrite 2"]
+  stepKey "Projections.core" >>= damageIncoming
+  check tightSpace record ExitSuccess "" [frontierMiss,"no checked plan meets all ceilings"]
+
 main :: IO ()
 main = withScratch $ \dir -> do
+  contentStore dir
+  proofStore dir
+  analysisStore dir
+  equivalenceGraph dir
+  proofOptimization dir
   typedTests dir
   let counter = "examples/counter.surface"
       run = ["run",counter]

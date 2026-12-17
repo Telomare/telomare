@@ -1,0 +1,10 @@
+import Counts
+
+-- Only nextIndex depends on the imported traversal.
+nextIndex :: List Nat -> Nat
+nextIndex xs = tally xs + 1
+
+double :: Nat -> Nat
+double x = x + x
+
+step (_, (s,i)) = (s,(nextIndex [1,2], double (readNat 0 i)))

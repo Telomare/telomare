@@ -1,0 +1,3 @@
+-- Removing the inner identity exposes a pair of maps that can fuse.
+step (_, (s,i)) =
+  (i, map rawFst (map id (map rawSnd (rawList i))))

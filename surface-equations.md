@@ -176,7 +176,10 @@ proof pointwise, then uses the identity law of `m`.
 Search works from either end, preferring the smaller side as the
 result of a scalar rewrite. A failed search can mean the strategy
 ran out of moves. Replay uses the same fixed rules as search. The
-compiler discards certificates before specialization. The existing
+compiler discards certificates before specialization. For
+[proof-directed optimization](surface-language.md#optimizing-maps) it
+can retain the name and shape of a successfully replayed mapping
+equation to propose an alternative step. The existing
 carrier, product and mapping checkers can still establish equations
 independently. Providers, structural induction, predicates, guards and
 inequalities keep their existing checks.

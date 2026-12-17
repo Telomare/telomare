@@ -1,7 +1,10 @@
+{-# LANGUAGE DeriveAnyClass #-}
 -- | Parser for the surface language.
 module Surface.Parser (parseModule, parseTyped, TypedModule(..),
                        InterfaceDecl(..), Implementation(..), Equation(..), Relation(..)) where
 
+import Data.Binary (Binary)
+import GHC.Generics (Generic)
 import Control.Monad (when)
 import Data.Char (ord)
 
@@ -101,7 +104,7 @@ data TypedModule = TypedModule
   } deriving Show
 
 data Relation a = Equal a a | Distinct a a
-  deriving (Eq, Show, Functor, Foldable, Traversable)
+  deriving (Eq, Show, Functor, Foldable, Traversable, Generic, Binary)
 data Equation = Equation Pos String [String] [Relation Expr] (Relation Expr) deriving Show
 data InterfaceDecl = InterfaceDecl Pos String String [String] [(Pos,String,[Expr])] [Equation]
   deriving Show

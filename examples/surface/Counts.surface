@@ -1,0 +1,4 @@
+export (tally)
+
+tally [] = 0
+tally (_:xs) = 1 + tally xs

@@ -1,0 +1,3 @@
+-- Count the input's right spine. The recursive result starts at zero
+-- and stays a numeral as each frame adds one.
+step (_, (s,i)) = (s, length (rawList i))

@@ -1,0 +1,462 @@
+-- | Universal bounds for traversals. Work on the same Code that the
+-- predictor translates, including its choice of arithmetic intrinsics.
+module Core.Recurrence
+  ( Formula(..), atSize, within, render, bounds, select
+  , Contract, inferContract, cachedContract, contractBounds, boundsWith
+  , Bounds, extractionEstimate, extractionOrder, paretoOrder
+  ) where
+
+import Control.Monad (unless)
+import qualified Data.ByteString.Char8 as B
+import Data.Function (on)
+import Data.List (intercalate, minimumBy, nubBy, partition, sortOn, stripPrefix)
+import Data.Maybe (listToMaybe)
+import Data.Ord (comparing)
+import Numeric.Natural (Natural)
+import Text.Read (readMaybe)
+import Core.Content
+import Core.Cost (Model(..),modelName)
+import Core.Library (Code(..), Prim(..), compile)
+import Core.Potential (Side(..), Destination(..), Transfer(..), transfer)
+import Core.Report (Field(..))
+import qualified Core.Symbolic as S
+import Core.Term (Term)
+import Core.Value (digits)
+
+-- a + bD + cL + dLD where L is the whole boundary size and D = digits L.
+data Formula = Formula !Natural !Natural !Natural !Natural deriving (Eq,Read,Show)
+
+atSize :: Natural -> Formula -> Natural
+atSize l (Formula a b c d) = a + b*w + l*(c+d*w)
+  where w = digits l
+
+-- Let x = D-2, y = L-3. Then 0 <= x <= y because increasing L by
+-- one adds at most one digit. Compare in the basis 1, x, y-x, xy.
+within :: Formula -> Formula -> Bool
+within x y = and (zipWith (<=) (shift x) (shift y))
+  where shift (Formula a b c d) = [a+2*b+3*c+6*d,b+c+5*d,c+2*d,d]
+
+render :: Formula -> String
+render (Formula 0 0 0 0) = "0"
+render (Formula a b c d) = intercalate "+"
+  [ (if n == 1 && suffix /= "" then "" else show n) ++ suffix
+  | (n,suffix) <- [(a,""),(b,"D"),(c,"L"),(d,"LD")], n /= 0 ]
+
+-- Constant, logical height, outer spine length, descriptor magnitude.
+-- They coincide at the boundary and in a loop's local induction, but
+-- differ at call sites (especially after another traversal).
+data Line = Line !Natural !Natural !Natural !Natural deriving (Eq,Show,Read)
+
+constant :: Natural -> Line
+constant a = Line a 0 0 0
+
+input, zero, unit :: Line
+input = Line 0 1 0 0
+zero = constant 0
+unit = constant 1
+
+add, cover :: Line -> Line -> Line
+add (Line a b c d) (Line e f g h) = Line (a+e) (b+f) (c+g) (d+h)
+cover (Line a b c d) (Line e f g h) = Line (max a e) (max b f) (max c g) (max d h)
+
+scale :: Line -> Natural -> Line
+scale (Line a b c d) k = Line (k*a) (k*b) (k*c) (k*d)
+
+common :: Line -> (Natural,Natural)
+common (Line a b c d) = (a,b+c+d)
+
+substitute :: Line -> Line -> Line -> Line -> Line
+substitute heightBound lengthBound magnitude (Line a b c d) =
+  add (add (constant a) (scale heightBound b)) (add (scale lengthBound c) (scale magnitude d))
+
+-- Logical structure is independent of predictor metadata. A leaf bounds
+-- every spine in its value. A fork records both actual logical children,
+-- even when the predictor has discarded their individual descriptions.
+data Kind = Numeral | Arbitrary deriving (Eq,Show,Read)
+-- A leaf carries an all-spines bound and a possibly tighter outer length.
+data Shape = Empty | Leaf Kind Line Line | Fork !Int Shape Shape deriving (Eq,Show,Read)
+
+leaf :: Kind -> Line -> Shape
+leaf k n = Leaf k n n
+
+-- Repeatedly pairing a value with itself would otherwise make a join
+-- visit exponentially many paths. Forget structure, keeping valid bounds.
+fork :: Shape -> Shape -> Shape
+fork a b
+  | n <= 256 = Fork n a b
+  | otherwise = Fork 3 (collapse a) (collapse b)
+  where
+    n = 1 + size a + size b
+    size (Fork count _ _) = count
+    size _ = 1
+    collapse Empty = Empty
+    collapse x = Leaf (kind x) (height x) (spine x)
+
+kind :: Shape -> Kind
+kind Empty = Numeral
+kind (Leaf k _ _) = k
+kind (Fork _ Empty r) = kind r
+kind Fork{} = Arbitrary
+
+height, spine :: Shape -> Line
+height Empty = zero
+height (Leaf _ n _) = n
+height (Fork _ l r) = cover (height l) (add unit (height r))
+spine (Fork _ _ r) = add unit (spine r)
+spine (Leaf _ _ n) = n
+spine Empty = zero
+
+first, second :: Shape -> Shape
+first (Fork _ l _) = l
+first (Leaf Numeral _ _) = Empty
+first (Leaf Arbitrary h _) = leaf Arbitrary h
+first Empty = Empty
+second (Fork _ _ r) = r
+second x = x
+
+join :: Shape -> Shape -> Shape
+join Empty Empty = Empty
+join (Fork _ a b) (Fork _ c d) = fork (join a c) (join b d)
+join x y = Leaf k (cover (height x) (height y)) (cover (spine x) (spine y))
+  where k = if kind x == Numeral && kind y == Numeral then Numeral else Arbitrary
+
+-- A loop retains the common tuple prefix and any proven zero or numeral
+-- fields. Use a fresh variable for the maximum height across its leaves.
+rebase :: Line -> Shape -> Shape
+rebase _ Empty = Empty
+rebase n (Leaf k _ _) = leaf k n
+rebase n (Fork count a b) = Fork count (rebase n a) (rebase n b)
+
+-- Ignore only tuple nodes known to survive the loop. If a field lost
+-- its own structure during closure, include that entire initial value.
+fields :: Shape -> Shape -> Line
+fields (Fork _ a b) (Fork _ l r) = cover (fields a l) (fields b r)
+fields _ v = height v
+
+-- Ordinary charges + wide charges times B. B bounds the digits of
+-- every intermediate magnitude and is fixed only after composition.
+data Charge = Charge !Line !Line deriving (Show,Read)
+
+data Summary = Summary
+  { shape :: Shape, result :: !Line, peak :: !Line
+  , work :: !Charge, allocation :: !Charge, uses :: [String] }
+
+free, tick, wide :: Charge
+free = Charge zero zero
+tick = Charge unit zero
+wide = Charge zero unit
+
+infixl 6 <+>
+(<+>) :: Charge -> Charge -> Charge
+Charge a b <+> Charge c d = Charge (add a c) (add b d)
+
+identity :: Shape -> Line -> Summary
+identity x m = Summary x m m free free []
+
+-- All summaries in a sequence use the same size variable.
+thenRun :: Summary -> Summary -> Summary
+thenRun p q = q {peak = cover (peak p) (peak q),
+                 work = work p <+> work q, allocation = allocation p <+> allocation q,
+                 uses = uses p ++ uses q}
+
+alternative :: Summary -> Summary -> Summary
+alternative p q =
+  let larger (Charge a b) (Charge c d) = Charge (cover a c) (cover b d)
+  in Summary (join (shape p) (shape q)) (cover (result p) (result q))
+       (cover (peak p) (peak q)) (larger (work p) (work q)) (larger (allocation p) (allocation q))
+       (uses p ++ uses q)
+
+-- A bounded right spine limits ordinary-prefix work. With a bounded
+-- numeral on the left and a numeral accumulator on the right, addition
+-- instead reads and produces at most B digits, regardless of spine length.
+arithmetic :: Prim -> Shape -> Line -> Either String Summary
+arithmetic p x m =
+  let a = first x
+      b = second x
+      priced y out cost cells = Right (Summary y out (cover m out) (tick <+> cost <+> cells) cells [])
+      fixed k = Charge (constant k) zero
+      boolean k = priced (leaf Numeral unit) unit (fixed k) tick
+      plusK n k = add n (constant k)
+  in case (p,common (spine b)) of
+    (PAdd,(k,0)) -> priced (Leaf (kind a) (plusK (height a) k) (plusK (spine a) k)) (plusK m k)
+                              (fixed k) (fixed k <+> wide)
+    (PAdd,_) | (k,0) <- common (spine a), kind a == Numeral, kind b == Numeral ->
+      priced (leaf Numeral (plusK (spine b) k)) (plusK m k) wide wide
+    (PMonus,(k,0)) -> priced (Leaf (kind a) (height a) (spine a)) m (fixed (2*k)) wide
+    (PLt,(k,0)) -> boolean k
+    (PEq,(k,0)) -> boolean k
+    _ -> Left "arithmetic without a supported spine bound"
+
+-- A contract is opaque. The complete compiled specialization, including
+-- the unwind loop, must match before any of its guarantees are used.
+data Contract = Contract Model Code [Code] Summary
+type Contracts = [(String,Contract)]
+
+-- Lowering supplies fuel from the same argument used to initialize
+-- the payload. Recover the argument only when both copies agree.
+entryArgument :: Code -> Maybe (Code,Code)
+entryArgument (KPair (KPair KZero arg) seed)
+  | seed == arg = Just (arg,KPair fuel ident)
+  | seed == KPair arg KZero = Just (arg,KPair fuel (KPair ident KZero))
+  where
+    ident = KSeq []
+    fuel = KPair KZero ident
+entryArgument _ = Nothing
+
+inferContract :: Model -> Term -> Either String Contract
+inferContract model term = do
+  (attach,proof) <- standalone model term
+  attach <$> proof
+
+-- Always recover the matching instructions from the current specialization.
+-- The second component is lazy so a hit skips the standalone proof.
+standalone :: Model -> Term -> Either String (Summary -> Contract,Either String Summary)
+standalone model term = case compile (model == Digits) term of
+  code@(KSeq (entry:body@(KRepeat{}:_)))
+    | Just (KSeq [],_) <- entryArgument entry ->
+        Right (Contract model entry body, summarize [] code
+          (Leaf Arbitrary input (Line 0 0 1 0)) (Line 0 0 0 1))
+  _ -> Left "expected a standalone unary spine traversal"
+
+-- | Persist only successful open summaries in a trusted store. The
+-- standalone proof has no callees. Names, caller ceilings and the final
+-- digit-width substitution must never become part of this summary.
+-- Bump the version for any change to pricing, instruction selection,
+-- recurrence rules, summary representation or interpretation.
+cachedContract :: FilePath -> Model -> Term -> IO (Either String Contract,Bool)
+cachedContract dir model term = case standalone model term of
+  Left reason -> pure (Left reason,False)
+  Right (attach,proof) -> do
+    source <- storeTerm dir term
+    let key = artifactKey (B.pack ("contract/1/" ++ modelName model)) [source]
+    record <- loadArtifact dir key
+    case record >>= readMaybe . B.unpack of
+      Just (x,m,h,t,a) -> pure (Right (attach (Summary x m h t a [])),True)
+      Nothing -> case proof of
+        Left reason -> pure (Left reason,False)
+        Right s -> do
+          let payload = (shape s,result s,peak s,work s,allocation s)
+          storeArtifact dir key (B.pack (show payload))
+          pure (Right (attach s),False)
+
+-- For display only. Composition uses the open charges below, so all
+-- callees share the caller's bound on intermediate digit widths.
+contractBounds :: Contract -> [(Field,Formula)]
+contractBounds (Contract _ _ _ s) = finish s
+
+matchCall :: Contracts -> [Code] -> Maybe (String,Code,Summary,[Code])
+matchCall [] _ = Nothing
+matchCall env (entry:cs) = do
+  (arg,template) <- entryArgument entry
+  listToMaybe [(name,arg,s,rest) | (name,Contract _ start body s) <- env,
+                start == template, Just rest <- [stripPrefix body cs]]
+matchCall _ [] = Nothing
+
+-- Instantiate the argument's logical height separately from its
+-- descriptor magnitude. The latter may include inherited parent width.
+-- The two argument evaluations replace two free identities in the entry.
+applyContract :: String -> Summary -> Summary -> Summary
+applyContract name arg s =
+  let sub = substitute (height (shape arg)) (spine (shape arg)) (result arg)
+      value Empty = Empty
+      value (Leaf k h n) = Leaf k (sub h) (sub n)
+      value (Fork count a b) = Fork count (value a) (value b)
+      cost (Charge a b) = Charge (sub a) (sub b)
+  in thenRun (thenRun arg arg)
+       (Summary (value (shape s)) (sub (result s)) (sub (peak s))
+                (cost (work s)) (cost (allocation s)) [name])
+
+summarize :: Contracts -> Code -> Shape -> Line -> Either String Summary
+summarize _ KZero _ m = pure (Summary Empty zero m tick free [])
+summarize _ KFst x m = pure (identity (first x) m) {work = tick}
+summarize _ KSnd x m = case first x of
+  Fork{} -> pure (identity (second x) m) {work = tick}
+  _ -> pure (identity (second x) m) {work = wide, allocation = wide}
+summarize env (KPair f g) x m = do
+  a <- summarize env f x m
+  b <- summarize env g x m
+  let out = cover (result a) (add unit (result b))
+      cells = case shape a of Fork{} -> tick; _ -> wide
+  pure (Summary (fork (shape a) (shape b)) out (cover out (cover (peak a) (peak b)))
+          (work a <+> work b <+> cells) (allocation a <+> allocation b <+> cells)
+          (uses a ++ uses b))
+summarize env (KSeq cs) x m = run cs (identity x m)
+  where
+    run [] acc = Right acc
+    run codes acc | Just (name,arg,s,rest) <- matchCall env codes = do
+      a <- summarize env arg (shape acc) (result acc)
+      run rest (thenRun acc (applyContract name a s))
+    run (entry : KRepeat h : rest) acc
+      | Just proof <- transfer entry h = do
+          start <- advance entry acc
+          loop <- traversal env (Just proof) h (shape start) (result start)
+          run rest (thenRun start loop)
+    -- Keep the branch flag correlated with the payload through the
+    -- second test. Joining earlier can put a frame in the result slot.
+    run (KRepeat h@(KPair KZero _) : t@(KRepeat (KPair KZero _)) : rest) acc = do
+      paths <- once env h (shape acc) (result acc) (advance t)
+      run rest (thenRun acc paths)
+    run (c:rest) acc = advance c acc >>= run rest
+    advance c acc = thenRun acc <$> summarize env c (shape acc) (result acc)
+summarize _ (KPrim p) x m = arithmetic p x m
+summarize env (KRepeat h@(KPair KZero _)) x m = once env h x m pure
+summarize env (KRepeat h) x m = traversal env Nothing h x m
+
+-- An explicit stop flag allows at most one trip. With nonempty fuel
+-- the first split is free. The body result can still cost B to split.
+once :: Contracts -> Code -> Shape -> Line -> (Summary -> Either String Summary) -> Either String Summary
+once env h x m continue = case first x of
+  Empty -> continue skip
+  Fork{} -> step
+  Leaf{} -> alternative <$> continue skip <*> step
+  where
+    skip = Summary (second x) m m (tick <+> wide) wide []
+    step = do
+      s <- summarize env h (second x) m
+      continue s {shape = second (shape s),work = tick <+> work s <+> wide,
+                  allocation = allocation s <+> wide}
+
+-- Only constrain the accumulator's outer length. A single element
+-- may itself contain a much longer spine. Keep one entire upper bound
+-- since taking coefficientwise minima need not be sound.
+transferResult :: Transfer -> Shape -> Shape -> Shape
+transferResult proof (Fork _ a b) out =
+  let p = add (spine a) (spine b)
+      rank n = let (c,d) = common n in (d,c)
+      limit (Leaf k h n) | rank p < rank n = Leaf k h p
+      limit other = other
+      place OnLeft = fork (limit (first out)) Empty
+      place OnRight = fork Empty (limit (second out))
+  in case proof of
+    Counted OnLeft -> place OnRight
+    Counted OnRight -> place OnLeft
+    Guarded _ Whole -> limit out
+    Guarded _ (InField side) -> place side
+transferResult _ _ out = out
+
+traversal :: Contracts -> Maybe Transfer -> Code -> Shape -> Line -> Either String Summary
+traversal env proof body x m = do
+  let seed = second x
+      trips = spine (first x)
+      -- Each retry drops a fork, a known zero or a numeral fact. The
+      -- stable shape covers both zero trips and all body exits.
+      close template = do
+        h <- summarize env body template input
+        let joined = join template (second (shape h))
+            next = rebase input joined
+        if next == template then Right (h,joined) else close next
+  (h,inv) <- close (rebase input seed)
+  let (g,k) = common (result h)
+      (delta,slope) = common (fields inv inv)
+  unless (k <= 1 && slope <= 1) (Left "loop body may grow magnitude multiplicatively")
+  -- Only payload fields persist. Tuple wrappers and the control flag
+  -- do not add to the logical spine growth on each trip.
+  let generic = rebase (add (fields inv seed) (scale trips delta)) inv
+      out = maybe generic (\p -> transferResult p seed generic) proof
+      repeatCharge (Charge x y) | (a,0) <- common x, (b,0) <- common y =
+        Right (Charge (scale trips a) (scale trips b))
+      repeatCharge _ = Left "nested traversal has size-dependent work per trip"
+      -- Positive fuel and a continue flag make both payload splits
+      -- free. Dropping fuel costs at most B. Rebuilding costs one
+      -- unless this was the last node. A stop costs only its split.
+      overhead = wide <+> tick
+  time <- repeatCharge (tick <+> work h <+> overhead)
+  cells <- repeatCharge (allocation h <+> overhead)
+  -- Descriptor widths can still inherit the whole pair after a trim.
+  let final = add m (scale trips (g+1))
+      high = cover final (substitute final final final (peak h))
+      -- Pay once for a potentially compressed last rebuild and the
+      -- empty-fuel test and split. A guarded transfer stops before both.
+      (endTime,endCells) = case proof of
+        Just Guarded{} -> (free,free)
+        _ -> (tick <+> wide <+> wide,wide <+> wide)
+  pure (Summary out final high (endTime <+> time) (endCells <+> cells) (uses h))
+
+-- For L >= 3, a+bL <= qL where q = b+ceil(a/3).
+-- Therefore digits(a+bL) <= D + ceil(log2 q).
+finish :: Summary -> [(Field,Formula)]
+finish s =
+  let (a,b) = common (peak s)
+      q = max 1 (b + (a+2) `div` 3)
+      extra = digits (q-1)
+      price (Charge x y) =
+        let (u,v) = common x
+            (w,z) = common y
+        in Formula (u+w*extra) w (v+z*extra) z
+      cells = price (allocation s)
+  in [(Time,price (work s)),(Space,cells),(Allocation,cells)]
+
+-- Retain the more precise analysis of bounded computations. The
+-- recurrence fallback bounds extra live space by total allocation.
+bounds :: Model -> Term -> Either String [(Field,Formula)]
+bounds model term = case S.bounds model term of
+  Right fs -> Right [(f,Formula a b 0 0) | (f,S.Affine a b) <- fs]
+  Left reason -> case summarize [] (compile (model == Digits) term) (leaf Arbitrary input) input of
+    Left why -> Left (reason ++ ", " ++ why)
+    Right s -> Right (finish s)
+
+analyze :: Model -> Contracts -> Term -> Either String Summary
+analyze model contracts =
+  let env = [(name,c) | (name,c@(Contract m _ _ _)) <- contracts, m == model]
+  in \term -> summarize env (compile (model == Digits) term) (leaf Arbitrary input) input
+
+-- Try composition before expanding the whole cost program. A contract
+-- can lose caller-specific facts, so retain the ordinary proof fallback.
+boundsWith :: Model -> Contracts -> Term -> Either String ([(Field,Formula)],[String])
+boundsWith model contracts term = case analyze model contracts term of
+  Right s | not (null (uses s)) -> Right (finish s,uses s)
+  _ -> (,[]) <$> bounds model term
+
+type Bounds = [(Field,Formula)]
+type Growth = (Natural,Natural,Natural,Natural)
+
+coefficients :: Formula -> Growth
+coefficients (Formula a b c d) = (d,c,b,a)
+
+growth :: Bounds -> [Growth]
+growth bs = [coefficients f | field <- [Time,Space,Allocation], Just f <- [lookup field bs]]
+
+fits :: Bounds -> Bounds -> Bool
+fits caps bs = all (\(field,limit) -> maybe False (`within` limit) (lookup field bs)) caps
+
+-- Order whole callers without building predictors. The final analysis
+-- can still succeed for unknown or over-budget estimates.
+extractionEstimate :: Model -> Contracts -> Term -> Either String Bounds
+extractionEstimate model contracts = fmap finish . analyze model contracts
+
+extractionOrder :: Model -> Contracts -> Bounds -> [(Term,a)] -> [a]
+extractionOrder model contracts caps callers =
+  paretoOrder caps [(extractionEstimate model contracts term,x) | (term,x) <- callers]
+
+-- Estimates have the same three fields and arrive in size order.
+-- Retain one representative per nondominated profile first, followed
+-- by the remaining implementations as backups for later expansions.
+paretoOrder :: Bounds -> [(Either String Bounds,a)] -> [a]
+paretoOrder caps estimates = prioritize feasible ++ unknown ++ prioritize over
+  where
+    unknown = [x | (Left _,x) <- estimates]
+    (feasible,over) = partition (fits caps . fst) [(bs,x) | (Right bs,x) <- estimates]
+    prioritize xs =
+      let (front,backups) = sweep [] (sortOn (growth . fst) xs)
+      in map snd (spread front ++ backups)
+
+    -- A strict improvement under 'within' sorts earlier by growth.
+    -- Compare against the actual formulas, since bounds can cross.
+    sweep _ [] = ([],[])
+    sweep seen (entry@(bs,_):rest)
+      | any (fits bs) seen = let (fs,bs') = sweep seen rest in (fs,entry:bs')
+      | otherwise = let (fs,bs') = sweep (bs:seen) rest in (entry:fs,bs')
+
+    -- A narrow beam gets the time leader, then the space and allocation
+    -- leaders if distinct. Break ties by growth, then original size order.
+    spread [] = []
+    spread front =
+      let best field = minimumBy (comparing (fmap coefficients . lookup field . fst)) front
+      in nubBy ((==) `on` fst) (map best [Time,Space,Allocation] ++ front)
+
+select :: [(Field,Formula)] -> [Either String [(Field,Formula)]] -> Maybe Int
+select caps results =
+  let feasible = [(i,bs) | (i,Right bs) <- zip [0..] results, fits caps bs]
+  in case feasible of
+       [] -> Nothing
+       _ -> Just (fst (minimumBy (comparing (growth . snd)) feasible))

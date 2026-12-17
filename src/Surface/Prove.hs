@@ -13,7 +13,7 @@
 --                  assumed by the statements that follow the call
 --   5. Arithmetic  exact linear feasibility over the naturals
 --   6. Induction   on demand, for a predicate of a recursive call's result
-module Surface.Prove (Failure (..), prove) where
+module Surface.Prove (Failure (..), prove, totalLength) where
 
 import Control.Monad
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -677,9 +677,12 @@ expressionInduction cx env original
   where
     b = erase original
     names = S.toList (freeVarsBlock b)
-    total i = let f = cxInsts cx IM.! i
-              in (instName f,posFile (instPos f)) `elem`
-                   [("length","<prelude>"),("@Prelude.length","<lib/Prelude.surface>")]
+    total i = totalLength (cxInsts cx IM.! i)
+
+-- This use of provenance affects proof search, not just diagnostics.
+totalLength :: Inst -> Bool
+totalLength f = (instName f,posFile (instPos f)) `elem`
+  [("length","<prelude>"),("@Prelude.length","<lib/Prelude.surface>")]
 
 -- | Verify an instance's body against a lemma. Hypotheses that recursive
 -- calls fail to re-establish are dropped and the proof is retried.

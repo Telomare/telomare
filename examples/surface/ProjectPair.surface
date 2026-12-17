@@ -1,0 +1,4 @@
+-- Extract the second field from each triple in the previous and current
+-- input. The helper uses ordinary map, with no local fusion law.
+get xs = map rawFst (map rawSnd (rawList xs))
+step (_, (s,i)) = (i,(get s,get i))

@@ -18,50 +18,20 @@ import Data.Char (isAlphaNum, isAlpha, isSpace)
 import qualified Data.IntMap as IM
 import qualified Data.Map.Strict as M
 
+import Core.Dag
 import Core.Library
 import Core.Term
 
-data Node = NId | NZero | NFst | NSnd | NComp !Int !Int | NPair !Int !Int | NIter !Int
-  deriving (Eq, Ord)
-
-data Dag = Dag { dIds :: !(M.Map Node Int), dNodes :: !(IM.IntMap Node), dUses :: !(IM.IntMap Int) }
-
-intern :: Term -> State Dag Int
-intern t = case t of
-  Id -> node NId
-  Zero -> node NZero
-  Fst -> node NFst
-  Snd -> node NSnd
-  Comp a b -> two NComp a b
-  Pair a b -> two NPair a b
-  Iter h -> intern h >>= node . NIter
-  where
-    two c a b = do
-      i <- intern a
-      j <- intern b
-      node (c i j)
-    node n = do
-      d <- get
-      case M.lookup n (dIds d) of
-        Just i -> do
-          put d { dUses = IM.insertWith (+) i 1 (dUses d) }
-          pure i
-        Nothing -> do
-          let i = M.size (dIds d)
-          put d { dIds = M.insert n i (dIds d), dNodes = IM.insert i n (dNodes d)
-                , dUses = IM.insert i 1 (dUses d) }
-          pure i
-
 -- | Number of distinct subterms.
 dagSize :: Term -> Int
-dagSize t = M.size (dIds (execState (intern (canon t)) (Dag M.empty IM.empty IM.empty)))
+dagSize t = M.size (dIds (execState (intern (canon t)) emptyDag))
 
 -- | Print a term as a file whose last definition is @name@.
 printTerm :: String -> Term -> String
 printTerm name t0 = unlines (defs ++ [name ++ " = " ++ body root])
   where
     t = canon t0
-    ((root, primIds), dag) = flip runState (Dag M.empty IM.empty IM.empty) $ do
+    ((root, primIds), dag) = flip runState emptyDag $ do
       ps <- forM allPrims $ \p -> do
         i <- intern (canon (primTerm p))
         pure (i, primName p)

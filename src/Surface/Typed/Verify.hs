@@ -2,14 +2,13 @@
 -- synthetic step is never passed to code generation or cost analysis.
 module Surface.Typed.Verify (Candidate, verifyInterfaces) where
 
-import Control.Monad (foldM, unless)
-import Data.Bifunctor (first)
+import Control.Monad (foldM)
+import Control.Monad.Except (MonadError, catchError, throwError)
 import Data.List (isInfixOf, isPrefixOf, stripPrefix)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import Surface.Elab (elaborateProof)
-import Surface.Lower (checkMeasureDependencies, checkTermination)
-import Surface.Prove (prove)
+import Surface.Elab (specialize)
+import Surface.ProofCache (Checker, Goal(Promise), checkProgram)
 import Surface.Resolve (fvExpr, patVars, reachableDefs, resolveProgram, resRecursive)
 import Surface.Syntax
 import Surface.Typed.Conditions (suggest)
@@ -79,8 +78,9 @@ ranked d ty = case hdDecreasing hdr of
     params = [PVar p ("@rank" ++ show i) | i <- [1..defArity d]]
     hdr = maybe (Header p params Nothing Nothing Nothing) id (defHeader d)
 
-verifyInterfaces :: Module -> [Candidate] -> M.Map String Module -> Either String (M.Map String Module)
-verifyInterfaces prelude candidates modules = do
+verifyInterfaces :: MonadError String m => Checker m -> Module -> [Candidate]
+                 -> M.Map String Module -> m (M.Map String Module)
+verifyInterfaces check prelude candidates modules = do
   verified <- foldM verify modules candidates
   -- A store evaluates all its nullary bindings on entry. Check those
   -- together once, including ones unused by any individual proof.
@@ -93,12 +93,13 @@ verifyInterfaces prelude candidates modules = do
     marker = Def "@universal" noPos [Clause noPos [] (ENat 0)] Nothing Nothing
     proofPrelude = prelude {modDefs = marker:modDefs prelude}
     checkStore mods (owner,m) = case [defName d | d <- modDefs m, defArity d == 0, defName d /= "step"] of
-      [] -> Right ()
-      roots -> checkProof mods owner (Def "step" noPos [Clause noPos [PWild] (ENat 0)] Nothing Nothing) roots
+      [] -> pure ()
+      roots -> checkProof (owner ++ " constants") mods owner
+                 (Def "step" noPos [Clause noPos [PWild] (ENat 0)] Nothing Nothing) roots
     -- Typed definitions have unique resolved names. Follow their free
     -- references (including contracts) without rebuilding the entire
     -- prelude's store for each synthetic host. Retain declaration order.
-    checkProof mods owner entry roots = do
+    checkProof label mods owner entry roots = do
       -- The program's step is the sole unqualified client definition.
       -- Replace it even when proving a different module.
       let withoutStep m = m {modDefs = filter ((/= "step") . defName) (modDefs m)}
@@ -106,31 +107,29 @@ verifyInterfaces prelude candidates modules = do
           index = M.fromList [(defName d,d) | m <- proofPrelude : M.elems linked, d <- modDefs m]
           used = reachableDefs index ("step":roots)
           keep m = m {modDefs = filter ((`S.member` used) . defName) (modDefs m)}
-      ir <- elaborateProof (keep proofPrelude) (M.map keep linked) owner
-      checkMeasureDependencies ir
-      let (failures,linear) = prove ir
-      unless (null failures) (Left (unlines (map show failures)))
-      checkTermination linear ir
+      (ir,_) <- specialize check (Promise label) Nothing (keep proofPrelude) (M.map keep linked) owner
+      _ <- checkProgram check (Promise label) ir
+      pure ()
     verify mods (owner,d,t,promised,algebras)
-      | defName d == "step" = Right mods
-      | null (inputs t), not (("@" ++ owner ++ ".@impl.") `isPrefixOf` defName d) = Right mods
-      | not promised && not rec, Nothing <- inferred = Right mods
-      | otherwise = first ((show (defPos d) ++ ": checking " ++ label ++ "\n") ++) $
-          case attempt d of
-            Right () -> Right mods
-            Left msg
-              | rec && "no argument gets structurally smaller" `isInfixOf` msg ->
-                  case [candidate | candidate <- ranked d t, Right () <- [attempt candidate]] of
-                    chosen:_ -> Right (install chosen)
-                    [] -> Left msg
-              | not promised, Just h <- inferred, Just req <- hdRequires h
-              , let params = S.fromList (map snd (concatMap patVars (hdParams h)))
-              , not (S.disjoint params (fvExpr req)) -> do
-                  let guarded = d {defHeader = Just h}
-                  attempt guarded
-                  Right (install guarded)
-              | otherwise -> Left msg
+      | defName d == "step" = pure mods
+      | null (inputs t), not (("@" ++ owner ++ ".@impl.") `isPrefixOf` defName d) = pure mods
+      | not promised && not rec, Nothing <- inferred = pure mods
+      | otherwise = ((attempt d >> pure mods) `catchError` retry) `catchError` \msg ->
+          throwError (show (defPos d) ++ ": checking " ++ label ++ "\n" ++ msg)
       where
+        retry msg
+          | rec && "no argument gets structurally smaller" `isInfixOf` msg =
+              tryRanks msg (ranked d t)
+          | not promised, Just h <- inferred, Just req <- hdRequires h
+          , let params = S.fromList (map snd (concatMap patVars (hdParams h)))
+          , not (S.disjoint params (fvExpr req)) = do
+              let guarded = d {defHeader = Just h}
+              attempt guarded
+              pure (install guarded)
+          | otherwise = throwError msg
+        tryRanks msg [] = throwError msg
+        tryRanks msg (candidate:rest) =
+          (attempt candidate >> pure (install candidate)) `catchError` const (tryRanks msg rest)
         label = case stripPrefix ("@" ++ owner ++ ".@law.") (defName d) of
           Just name -> "law " ++ name
           Nothing -> defName d
@@ -139,4 +138,4 @@ verifyInterfaces prelude candidates modules = do
         install candidate = M.adjust (\m -> m {modDefs = map replace (modDefs m)}) owner mods
           where replace old | defName old == defName d = candidate
                             | otherwise = old
-        attempt candidate = checkProof (install candidate) owner (host algebras candidate t) []
+        attempt candidate = checkProof label (install candidate) owner (host algebras candidate t) []

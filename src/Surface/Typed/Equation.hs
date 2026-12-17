@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveAnyClass #-}
 -- | Interface declarations, inheritance and equational proofs. Keep
 -- homogeneous rewriting separate from reasoning about observations.
 module Surface.Typed.Equation
@@ -6,6 +7,8 @@ module Surface.Typed.Equation
   , booleanTerm, predicates, arguments, result, relationsOf, spine, provable, small
   ) where
 
+import Data.Binary (Binary)
+import GHC.Generics (Generic)
 import Control.Monad (foldM, forM, replicateM, unless, when)
 import Control.Monad.State.Strict (StateT, evalStateT, get, put, lift)
 import qualified Data.Graph as G
@@ -18,10 +21,10 @@ import Surface.Syntax
 import qualified Surface.Typed.Data as D
 import Surface.Typed.Types
 
-data Term = V String | Op String [Term] deriving (Eq,Ord,Show)
-data Rule = Rule String [String] [Relation Term] (Relation Term)
-data Mapping = Identity | Composition deriving (Eq,Ord,Show)
-data MapLaw = MapLaw String String Mapping
+data Term = V String | Op String [Term] deriving (Eq,Ord,Show,Generic,Binary)
+data Rule = Rule String [String] [Relation Term] (Relation Term) deriving (Generic,Binary)
+data Mapping = Identity | Composition deriving (Eq,Ord,Show,Generic,Binary)
+data MapLaw = MapLaw String String Mapping deriving (Generic,Binary)
 data Algebra = Algebra
   { identity :: String
   , provider :: String
@@ -30,7 +33,7 @@ data Algebra = Algebra
   , ownMethods :: [(Pos,String,Type)]
   , ownRules :: [Rule]
   , ownMapLaws :: [MapLaw]
-  }
+  } deriving (Generic,Binary)
 
 -- Linearize by declaration identity, not by spelling or structural
 -- similarity. A common ancestor contributes exactly one set of fields.
