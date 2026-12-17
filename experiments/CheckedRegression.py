@@ -20,7 +20,7 @@ dest = root / "output"
 
 
 def measure(binary, mode, program, source):
-    cmd = [root / binary, "run", f"examples/{program}.surface", *args]
+    cmd = [root / binary, "stream", f"examples/{program}.surface", *args]
     # Cabal executables have RTS flags disabled. Measure complete child
     # processes for this panel without changing the package build flags.
     if binary.endswith("Cabal"):

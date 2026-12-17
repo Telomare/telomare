@@ -148,7 +148,7 @@ library
 executable newlang
     import:           shared
     hs-source-dirs:   app
-    other-modules:    Options, ArenaHost, ParallelHost, ProofHost, StoreHost
+    other-modules:    Options, TerminalHost, ArenaHost, ParallelHost, ProofHost, StoreHost
     ghc-options:      -threaded
     main-is:          Main.hs
     build-depends:    newlang:internal, bytestring, directory, filepath, text, stm

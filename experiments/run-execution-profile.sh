@@ -39,9 +39,9 @@ profile() {
   name=$1 n=$2 file=$3 input=$4
   shift 4
   awk -v n="$n" -v v="$input" 'BEGIN{for(i=0;i<n;i++)print v}' >"$out/in"
-  "$out/app" run "$file" --backend arena "$@" +RTS -pj -i0.0001 "-po$out/$name" -RTS < "$out/in" > "$out/$name.output"
+  "$out/app" stream "$file" --backend arena "$@" +RTS -pj -i0.0001 "-po$out/$name" -RTS < "$out/in" > "$out/$name.output"
   test "$(wc -l < "$out/$name.output")" -eq "$n"
-  "$exe" run "$file" --model digits < "$out/in" > "$out/expected"
+  "$exe" stream "$file" --backend interpreter --model digits < "$out/in" > "$out/expected"
   cmp "$out/expected" "$out/$name.output"
   jq -r --arg case "$name" --argjson records "$n" -f experiments/ExecutionCentres.jq "$out/$name.prof"
 }

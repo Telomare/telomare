@@ -21,7 +21,7 @@ traverse :: Traversable t -> Applicative f -> (a -> f b) -> t a -> f (t b)
 ```
 
 Try the [executable example](examples/surface/Traverse.surface) with
-`printf '0\n1\n2\n' | newlang run examples/surface/Traverse.surface`.
+`printf '0\n1\n2\n' | newlang stream examples/surface/Traverse.surface`.
 Each result gives the number of choices and the sum of the predecessors,
 using zero if the check failed.
 
@@ -101,7 +101,7 @@ requires only two `Foldable` arguments. `composeApplicative` and
 fields use `Product f g a`. For example, `Product [2,3] (Just 4)` has
 type `Product List Maybe Nat`. Use `productFunctor` to map both fields.
 
-Run `printf '2\n' | newlang run examples/surface/Composed.surface` to
+Run `printf '2\n' | newlang stream examples/surface/Composed.surface` to
 see `([3, 4], 7)`. The [example](examples/surface/Composed.surface)
 also proves identity and composition using the imported builder.
 

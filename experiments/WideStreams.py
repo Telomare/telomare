@@ -66,8 +66,8 @@ def run(root):
     for engine in ENGINES:
         digits = engine == "digits"
         binary = root / ("base" if digits else engine) / "check"
-        flags = ["--model", "digits"] if digits else ["--backend", "arena"]
-        commands[engine] = [binary, "run", "examples/gcd.surface", *flags]
+        flags = ["--backend", "interpreter", "--model", "digits"] if digits else ["--backend", "arena"]
+        commands[engine] = [binary, "stream", "examples/gcd.surface", *flags]
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(["stream", "records", "seed", "wide_positive", "certified",
                   "round", "position", "engine", "elapsed_ns"])

@@ -298,8 +298,8 @@ gcAndRollbackTests env dir = do
   (tc, to, te) <- readProcessWithExitCode tttExe ["--cells", "512"] tttInputs
   unless (tc == ExitSuccess && null te && length (lines to) == 10) $
     fail ("tight GC tictactoe failed: " ++ show (tc, to, te))
-  -- Compare exact output against `newlang run --backend arena`!
-  (ac, ao, ae) <- readProcessWithExitCode "newlang" ["run", "examples/tictactoe.surface", "--backend", "arena"] tttInputs
+  -- Compare exact output against `newlang stream --backend arena`!
+  (ac, ao, ae) <- readProcessWithExitCode "newlang" ["stream", "examples/tictactoe.surface", "--backend", "arena"] tttInputs
   unless (ac == ExitSuccess && null ae && to == ao) $
     fail ("tictactoe x86 vs arena mismatch!")
 

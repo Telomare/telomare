@@ -10,7 +10,7 @@ run_batch() {
   local args=(--backend interpreter --model "$mode")
   if [[ $mode == arena ]]; then args=(--backend arena); fi
   if [[ $mode == arena128 ]]; then args=(--backend arena --parse-slots 128); fi
-  "$exe" run "$src" "${args[@]}" < "$tmp/input" > "$tmp/$mode"
+  "$exe" stream "$src" "${args[@]}" < "$tmp/input" > "$tmp/$mode"
 }
 measure() {
   local name=$1 src=$2 n=$3 value=$4 mode round idx start end

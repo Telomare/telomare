@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM_, replicateM, unless, when)
 import Data.List (isInfixOf, isPrefixOf)
 import System.Directory
 import System.Exit
@@ -73,7 +73,7 @@ fatalOpenPipe args = do
 -- from 168272 to 45254. The per-record predictor is tighter still.
 timeAdmission :: FilePath -> IO ()
 timeAdmission saved = do
-  let run file = ["run",file,"--backend","interpreter"]
+  let run file = ["stream",file,"--backend","interpreter"]
       count = run saved ++ ["--model","digits"]
       cap n = ["--max-time",show (n :: Int)]
       fits = cap 45254
@@ -149,7 +149,7 @@ streamContracts dir = do
   accept (window ++ limits ++ ["--max-time","56","--max-space","2125","--max-allocation","52"])
     ["inductive stream (digits/allocation)","successor nodes <= 1024, time <= 56, space <= 2125, allocation <= 52"]
   let saved = dir </> "Window.core"
-  check ["run",saved,"--state","2"] "3\n4\n" ExitSuccess "(2, 3)\n(3, 4)\n" []
+  check ["stream",saved,"--state","2"] "3\n4\n" ExitSuccess "(2, 3)\n(3, 4)\n" []
   check ["eval",dir </> "Window.cost.core","((2,3),(2,3))"] "" ExitSuccess "(8, 13, 2)\n" []
   accept (window ++ nodes "0" "0") ["successor nodes <= 0"]
   accept (build "examples/surface/Relay.surface" ++ limits ++ ["--proof-opt","--max-time","29"])
@@ -166,7 +166,7 @@ streamContracts dir = do
   reject (wrap ++ ["--max-time","188"]) "time bound 189"
   accept (wrap ++ ["--max-time","189","--max-space","170","--max-allocation","140"])
     ["proved state invariant valid","successor nodes <= 15, time <= 189, space <= 170, allocation <= 140"]
-  check ["run",dir </> "WrappingCounter.core","--state","14"] "1\n2\n3\n" ExitSuccess "15\n0\n1\n" []
+  check ["stream",dir </> "WrappingCounter.core","--state","14"] "1\n2\n3\n" ExitSuccess "15\n0\n1\n" []
   putSource ["bad s = Nat s && s > 0","valid s = Nat s && s < 16",
              "wrong :: Raw -> Nat","wrong s = 1","partial s requires Nat s","partial s = True",
              "step (_, (s,_)) = (rawAdd s (rawNat 1), s)"]
@@ -190,7 +190,7 @@ streamContracts dir = do
 proofOptimization :: FilePath -> IO ()
 proofOptimization dir = do
   let demo = "examples/surface/Fusion.surface"
-      optimized file = ["run",file,"--backend","interpreter","--proof-opt","--model","digits"]
+      optimized file = ["stream",file,"--backend","interpreter","--proof-opt","--model","digits"]
       fixture name body = do
         let file = dir </> (name ++ ".surface")
         writeFile file (unlines body)
@@ -226,16 +226,16 @@ proofOptimization dir = do
   check (optimized demo ++ ["--schema","allocation","--cost","--measure","--budget","1500"])
     "2\n" ExitSuccess "25\n" ["Fusion.fusion","chose rewrite",
     "bound:    time 1499, space 141, allocation 680","measured: time 1326, space 53"]
-  check ["run",demo,"--backend","interpreter","--model","digits","--budget","1500"]
+  check ["stream",demo,"--backend","interpreter","--model","digits","--budget","1500"]
     "2\n" ExitSuccess "" ["exceeds the budget"]
   (code,_,err) <- readProcessWithExitCode "newlang"
     ["build","--proof-opt",demo,"-o",dir,"--model","digits"] ""
   unless (code == ExitSuccess && "chose rewrite" `isInfixOf` err) (fail err)
-  check ["run",dir </> "Fusion.core"] "0\n2\n3\n" ExitSuccess "17\n25\n32\n" []
+  check ["stream",dir </> "Fusion.core"] "0\n2\n3\n" ExitSuccess "17\n25\n32\n" []
   check ["eval",dir </> "Fusion.cost.core","((0,2),(0,2))"] "" ExitSuccess "(1499, 141)\n" []
-  check ["run",dir </> "Fusion.core","--backend","interpreter","--proof-opt"] ""
+  check ["stream",dir </> "Fusion.core","--backend","interpreter","--proof-opt"] ""
     (ExitFailure 1) "" ["requires a .surface"]
-  check ["run",demo,"--proof-opt"] "" (ExitFailure 1) "" ["requires --backend interpreter"]
+  check ["stream",demo,"--proof-opt"] "" (ExitFailure 1) "" ["requires --backend interpreter"]
 
   -- The middle record has a faster alternative but its space bound rises.
   -- Switch in both directions, using the actual previous state each time.
@@ -284,7 +284,7 @@ proofOptimization dir = do
   (built,_,message) <- readProcessWithExitCode "newlang" (constrained ++ bounds "874") ""
   unless (built == ExitSuccess && "chose rewrite 2" `isInfixOf` message &&
           "2 boundaries" `isInfixOf` message) (fail message)
-  check ["run",artifact] "[]\n[1,2]\n" ExitSuccess "[0, 1, 0, 1]\n[[2, 3], 1, 0, 1]\n" []
+  check ["stream",artifact] "[]\n[1,2]\n" ExitSuccess "[0, 1, 0, 1]\n[[2, 3], 1, 0, 1]\n" []
   check ["eval",dir </> "Tradeoffs.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(874, 71)\n" []
   check ["build",stream,"--domain",domain,"-o",dir] "" (ExitFailure 1) "" ["successor outside domain"]
   let relay = "examples/surface/Relay.surface"
@@ -306,7 +306,7 @@ proofOptimization dir = do
     (universal ++ [symbolic,"--max-time","4+2D","--max-space","H0+1+2D","--max-allocation","1+2D"]) ""
   unless (ok == ExitSuccess && all (`isInfixOf` details)
           ["plan 0: time <=","time <= 4+2D","space <= H0+1+2D","chose rewrite 1"]) (fail details)
-  check ["run",dir </> "Relay.core","--state","[3,4]"] "0\n2\n[1,2]\n" ExitSuccess "0\n2\n[1, 2]\n" []
+  check ["stream",dir </> "Relay.core","--state","[3,4]"] "0\n2\n[1,2]\n" ExitSuccess "0\n2\n[1, 2]\n" []
   check ["eval",dir </> "Relay.cost.core","((0,2),(0,2))"] "" ExitSuccess "(9, 9, 6)\n" []
   let project = ["build","examples/surface/Projections.surface","--model","digits","--all-inputs","-o",dir]
       limits = ["--max-time","120LD","--max-space","H0+100LD","--max-allocation","100LD"]
@@ -318,14 +318,14 @@ proofOptimization dir = do
   (passed,_,trace) <- readProcessWithExitCode "newlang" (project ++ (symbolic:limits)) ""
   unless (passed == ExitSuccess && all (`isInfixOf` trace)
           ["Functor.composition","149+25D+121L+19LD","chose rewrite 1"]) (fail trace)
-  check ["run",dir </> "Projections.core","--state","[1,2]"]
+  check ["stream",dir </> "Projections.core","--state","[1,2]"]
     "[]\n3\n[(1,2,3),(4,5,6)]\n" ExitSuccess "0\n3\n[2, 5]\n" []
   check ["eval",dir </> "Projections.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(137, 17, 65)\n" []
   let count = ["build","examples/surface/Length.surface","--all-inputs","-o",dir] ++ limits
   check (count ++ ["--model","reference"]) "" (ExitFailure 1) "" ["inconclusive","could not certify"]
   (counted,_,info) <- readProcessWithExitCode "newlang" (count ++ ["--model","digits"]) ""
   unless (counted == ExitSuccess && "kept original" `isInfixOf` info) (fail info)
-  check ["run",dir </> "Length.core"] "[]\n3\n[(1,2),0,7]\n" ExitSuccess "0\n3\n3\n" []
+  check ["stream",dir </> "Length.core"] "[]\n3\n[(1,2),0,7]\n" ExitSuccess "0\n3\n3\n" []
   check ["eval",dir </> "Length.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(137, 18, 67)\n" []
   timeAdmission (dir </> "Length.core")
   let dual = ["build","examples/surface/DualCount.surface","--contracts","--model","digits","-o",dir]
@@ -337,7 +337,7 @@ proofOptimization dir = do
   unless (builtDual == ExitSuccess && all (`isInfixOf` logDual)
           ["contract @Counts.tally#1: time <= 111+18D+126L+20LD",
            "applied @Counts.tally#1, @Counts.tally#1","time <= 274+46D+252L+40LD"]) (fail logDual)
-  check ["run",dir </> "DualCount.core","--state","[7]"] "[1,2]\n4\n[(1,2),0,7]\n"
+  check ["stream",dir </> "DualCount.core","--state","[7]"] "[1,2]\n4\n[(1,2),0,7]\n"
     ExitSuccess "(1, 2)\n(2, 4)\n(4, 3)\n" []
   check ["eval",dir </> "DualCount.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(174, 18, 85)\n" []
   (fused,_,fusedLog) <- readProcessWithExitCode "newlang" (project ++ [symbolic,"--contracts"] ++ limits) ""
@@ -347,7 +347,7 @@ proofOptimization dir = do
     ["build","examples/surface/ReverseProject.surface","--model","digits","--all-inputs","-o",dir,
      "--max-time","190LD","--max-space","H0+165LD","--max-allocation","165LD"] ""
   unless (backwards == ExitSuccess && "kept original" `isInfixOf` stats) (fail stats)
-  check ["run",dir </> "ReverseProject.core"] "[]\n4\n[(1,2),(3,4),(5,6)]\n"
+  check ["stream",dir </> "ReverseProject.core"] "[]\n4\n[(1,2),(3,4),(5,6)]\n"
     ExitSuccess "0\n4\n[5, 3, 1]\n" []
   check ["eval",dir </> "ReverseProject.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(224, 22, 105)\n" []
   chain <- fixture "Chain"
@@ -464,7 +464,7 @@ proofStore dir = do
       helper = dir </> "Counts.surface"
       store = ["--store",dir </> "proofs"]
       verify = ["check",file] ++ store
-      run = ["run",file,"--backend","interpreter"] ++ store
+      run = ["stream",file,"--backend","interpreter"] ++ store
       names = ["@Counts.tally","@Incremental.nextIndex","@Incremental.double","step"]
       hits = ["proof " ++ name ++ " [cached]" | name <- names]
       misses = ["proof " ++ name ++ " [miss]" | name <- names]
@@ -534,7 +534,7 @@ proofStore dir = do
   writeFile file original
   check verify "" ExitSuccess "ok\n" hits
   let scope = dir </> "Scope.surface"
-      scoped = ["run",scope,"--backend","interpreter"] ++ store
+      scoped = ["stream",scope,"--backend","interpreter"] ++ store
   writeFile scope "step (_, (s, i)) = (s, (\\x -> x) i)\n"
   check scoped "3\n" ExitSuccess "3\n" ["infer Scope.step [miss]"]
   writeFile scope "\nstep (_, (seed, raw)) = (seed, (\\seed -> seed) raw)\n"
@@ -548,7 +548,7 @@ proofStore dir = do
   -- The TotalOrder argument needs a generated adapter for le. Give the
   -- adapter a different fresh ID and rename both type and term variables.
   let adapters = dir </> "Adapters.surface"
-      adapt = ["run",adapters,"--backend","interpreter"] ++ store
+      adapt = ["stream",adapters,"--backend","interpreter"] ++ store
       program a parameter = unlines
         ["import OrderInstances","pick :: TotalOrder " ++ a ++ " -> " ++ a ++ " -> " ++ a ++ " -> " ++ a,
          "pick " ++ parameter ++ " x y = if le " ++ parameter ++ " x y then x else y",
@@ -571,7 +571,7 @@ proofStore dir = do
                             | line <- lines src])
   check verifyMutual "" ExitSuccess "ok\n"
     [group ++ "[miss]","specialize @Mutual.even [miss]","specialize @Mutual.odd [miss]"]
-  check (["run",mutual,"--backend","interpreter"] ++ store) "1\n" ExitSuccess "2\n" [group ++ "[cached]"]
+  check (["stream",mutual,"--backend","interpreter"] ++ store) "1\n" ExitSuccess "2\n" [group ++ "[cached]"]
   let optimized = ["build","examples/surface/Projections.surface","-o",dir,
                    "--proof-opt","--rewrite-limit","1"] ++ store
   forM_ ["[miss]","[cached]"] $ \status -> do
@@ -616,7 +616,7 @@ analysisStore dir = do
   let domain = build len ++ digits ++ ["--domain","examples/surface/Tradeoffs.domain"]
   check (domain ++ ["--max-time","136"]) "" failed "" [hit,"no single checked plan"]
   compiled (domain ++ ["--max-time","137"]) [hit,"2 boundaries"]
-  let run = ["run",output </> "DualCount.core","--backend","interpreter","--cost"] ++ store
+  let run = ["stream",output </> "DualCount.core","--backend","interpreter","--cost"] ++ store
   check (run ++ digits) "[1,2]\n" ExitSuccess "3\n" [hit,"time 174, space 18"]
   check (run ++ digits ++ ["--budget","173"]) "[1,2]\n" ExitSuccess "" [hit,"exceeds the budget"]
   check (run ++ ["--model","reference"]) "[1,2]\n" ExitSuccess "3\n"
@@ -624,7 +624,7 @@ analysisStore dir = do
   compiled (tally ++ ["--schema","allocation"]) [cached,"store: predictor digits/allocation [miss]"]
   check (run ++ digits ++ ["--schema","allocation"]) "[1,2]\n" ExitSuccess "3\n"
     ["store: predictor digits/allocation [cached]","time 174, space 18, allocation 85"]
-  check (["run",dual] ++ store) "" failed "" ["requires --backend interpreter"]
+  check (["stream",dual] ++ store) "" failed "" ["requires --backend interpreter"]
   -- Damage the target of a valid predictor reference. Rebuild only that predictor.
   writeFile cost cold
   key <- take 64 <$> readProcess "newlang" (["hash",cost] ++ store) ""
@@ -707,9 +707,9 @@ equivalenceGraph dir = do
   _ <- successful combine [frontierMiss,"e-graph used 2 traversal proofs","Functor.identity","Functor.composition",
                            "342+49D+273L+37LD","272+45D+236L+37LD","chose rewrite 1"]
   _ <- successful (combine ++ ["--rewrite-limit","1"]) ["chose rewrite 1","154+26D+121L+19LD"]
-  check ["run",output </> "Combined.core"] rows ExitSuccess combinedRows []
-  check ["run",both] rows ExitSuccess combinedRows []
-  check (["run",both,"--backend","interpreter","--cost","--proof-opt"] ++ common)
+  check ["stream",output </> "Combined.core"] rows ExitSuccess combinedRows []
+  check ["stream",both] rows ExitSuccess combinedRows []
+  check (["stream",both,"--backend","interpreter","--cost","--proof-opt"] ++ common)
     rows ExitSuccess combinedRows ["time 309, space 39","time 139, space 34","time 40, space 33"]
   -- The identity separates the two calls in the source. A second round
   -- must find the fusion by matching through the merged argument class.
@@ -721,7 +721,7 @@ equivalenceGraph dir = do
   let chosen = [n | line <- lines hiddenLog, ["proof-opt:","chose","rewrite",n] <- [words line]]
   unless (any (\n -> isInfixOf ("plan " ++ n ++ " e-graph used 2 traversal proofs") hiddenLog) chosen)
     (fail hiddenLog)
-  check ["run",output </> "HiddenFusion.core"] rows ExitSuccess "[2, 5]\n0\n" []
+  check ["stream",output </> "HiddenFusion.core"] rows ExitSuccess "[2, 5]\n0\n" []
   -- Equal arguments must make the two projections congruent. Sharing
   -- their result is required to meet the single-traversal ceiling.
   let congruent = "examples/surface/Congruent.surface"
@@ -744,29 +744,29 @@ equivalenceGraph dir = do
     ["plan 1: time <= 151+25D+116L+18LD","plan 2: time <="]
   unless (not (isInfixOf "plan 2: time <= 151+25D+116L+18LD" logTwo || isInfixOf "plan 3:" logTwo))
     (fail logTwo)
-  check ["run",output </> "Congruent.core"] rows ExitSuccess congruentRows []
+  check ["stream",output </> "Congruent.core"] rows ExitSuccess congruentRows []
   let finite = oneSlot ++ ["--domain","examples/surface/Tradeoffs.domain","--max-time"]
   check (finite ++ ["136"]) "" failed "" [guided,"no single checked plan"]
   _ <- successful (finite ++ ["137"]) [guided,"2 boundaries","time 137, space 17"]
-  check (["run",congruent,"--backend","interpreter","--cost","--proof-opt","--rewrite-limit","1"] ++ common)
+  check (["stream",congruent,"--backend","interpreter","--cost","--proof-opt","--rewrite-limit","1"] ++ common)
     rows ExitSuccess congruentRows [guided,"time 139, space 34","time 43, space 8"]
   _ <- successful composed ["no applicable law","stored traversal","calls 2","applied stored-",
                             "272+45D+242L+38LD","chose rewrite 1"]
-  check ["run",output </> "ProjectPair.core"] rows ExitSuccess projected []
-  check ["run",pair] rows ExitSuccess projected []
-  check (["run",pair,"--backend","interpreter","--cost","--proof-opt"] ++ common)
+  check ["stream",output </> "ProjectPair.core"] rows ExitSuccess projected []
+  check ["stream",pair] rows ExitSuccess projected []
+  check (["stream",pair,"--backend","interpreter","--cost","--proof-opt"] ++ common)
     rows ExitSuccess projected ["time 347, space 39","time 171, space 34","chose rewrite 1"]
   -- A separate consumer still needs the inner traversal's result.
   let shared = dir </> "Shared.surface"
   writeFile shared "step (_, (s,i)) = let tails = map rawSnd (rawList i) in (s,(tails, map rawFst tails))\n"
   _ <- successful (optimized shared ++ ["--contracts","--all-inputs","--max-time","281+47D+241L+38LD"])
     ["stored traversal","calls 1","chose rewrite 1"]
-  check ["run",output </> "Shared.core"] "[(1,2,3),(4,5,6)]\n" ExitSuccess "[[(2, 3), (5, 6)], 2, 5]\n" []
+  check ["stream",output </> "Shared.core"] "[(1,2,3),(4,5,6)]\n" ExitSuccess "[[(2, 3), (5, 6)], 2, 5]\n" []
 
   -- Ordering partial combinations by time growth alone loses the fused
   -- plan. Keep both under the same limit, then price the actual record.
   let frontier = "examples/surface/Frontier.surface"
-      comparePlans = ["run",frontier,"--backend","interpreter","--proof-opt","--cost",
+      comparePlans = ["stream",frontier,"--backend","interpreter","--proof-opt","--cost",
                       "--rewrite-limit","2"] ++ common
       record = "[1,2,3,4,5]\n"
       answer = "(1, [0, 1, 2, 3, 4], 5)\n"
@@ -813,7 +813,7 @@ equivalenceGraph dir = do
   unless (length (filter (isInfixOf "stored equivalence from") (lines trace)) == 3)
     (fail "stored cycle duplicated an alternative")
   check ["eval",output </> "Fused.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(874, 71)\n" []
-  check (["run",fused,"--backend","interpreter","--cost","--max-space","71","--proof-opt"] ++ common)
+  check (["stream",fused,"--backend","interpreter","--cost","--max-space","71","--proof-opt"] ++ common)
     "[]\n[1,2]\n" ExitSuccess "[0, 1, 0, 1]\n[[2, 3], 1, 0, 1]\n"
     ["kept original","chose rewrite","time 383, space 62","time 874, space 71"]
 
@@ -830,8 +830,51 @@ equivalenceGraph dir = do
   stepKey "Projections.core" >>= damageIncoming
   check tightSpace record ExitSuccess "" [frontierMiss,"no checked plan meets all ceilings"]
 
+terminalTests :: FilePath -> IO ()
+terminalTests dir = do
+  let hello = ["run","examples/hello.surface"]
+      game = ["run","examples/tictactoe.surface"]
+      failure = ExitFailure 1
+      prompt = "Your name? "
+      command = (proc "newlang" hello) {std_in=CreatePipe, std_out=CreatePipe}
+  -- A prompt has no newline. It must arrive before the first line of input,
+  -- and Exit must terminate even when the input pipe is still open.
+  withCreateProcess command $ \input output _ child -> case (input,output) of
+    (Just src,Just dst) -> do
+      result <- timeout 10000000 $ do
+        first <- replicateM (length prompt) (hGetChar dst)
+        unless (first == prompt) (fail (show first))
+        hPutStrLn src "Ada"
+        hFlush src
+        (,) <$> hGetLine dst <*> waitForProcess child
+      unless (result == Just ("Hello, Ada!",ExitSuccess)) (fail (show result))
+    _ -> fail "missing terminal pipes"
+  check hello " Zoë 🌍 \r\n" ExitSuccess (prompt ++ "Hello,  Zoë 🌍 !\n") []
+  check hello "\n" ExitSuccess (prompt ++ "Hello, !\n") []
+  check hello "" ExitSuccess prompt []
+  let board = "\n 1 | 2 | 3\n---+---+---\n 4 | 5 | 6\n---+---+---\n 7 | 8 | 9\n\n"
+      turn p = "Player " ++ p ++ "'s turn (1-9, 0=new, q=quit): "
+      center = "\n 1 | 2 | 3\n---+---+---\n 4 | X | 6\n---+---+---\n 7 | 8 | 9\n\n"
+      initial = board ++ turn "X"
+  check game "\n5\n5\n?\n0\nq\n1\n" ExitSuccess
+    (initial ++ center ++ turn "O" ++ center ++ "Square taken! " ++ turn "O" ++
+     center ++ "Enter 1-9 (0=new, q=quit). " ++ turn "O" ++ initial ++ "Goodbye!\n") []
+  check game "" ExitSuccess (initial ++ "Goodbye!\n") []
+  let app = dir </> "Conversation.surface"
+  writeFile app (unlines ["import Terminal","wire Output = List Action",
+    "respond s Start = (s, [])", "respond s (Line t) = (s, [Print t])",
+    "respond s Quit = (s, [Print \"!\", Exit 7, Print \"ignored\"])", "step = terminal respond"])
+  check ["run",app] "q\nlast" (ExitFailure 7) "qlast!" []
+  writeFile app (unlines ["import Terminal","wire Output = List Action",
+    "step (_, (s, _)) = (s, [rawNat 0])"])
+  check ["run",app] "" failure "" ["invalid action"]
+  check ["run","examples/counter.surface"] "1\n" failure "" ["terminal interface","newlang stream"]
+  check ["run","example.core"] "" failure "" ["newlang run FILE.surface","newlang stream"]
+  check (hello ++ ["--backend","arena"]) "" failure "" ["newlang stream"]
+
 main :: IO ()
 main = withScratch $ \dir -> do
+  terminalTests dir
   withScratch streamContracts
   contentStore dir
   proofStore dir
@@ -840,7 +883,7 @@ main = withScratch $ \dir -> do
   proofOptimization dir
   typedTests dir
   let counter = "examples/counter.surface"
-      run = ["run",counter]
+      run = ["stream",counter]
       arena = ["--backend","arena"]
       host = run ++ arena
       failure = ExitFailure 1
@@ -851,6 +894,10 @@ main = withScratch $ \dir -> do
       echo = dir </> "echo.surface"
       sizes = dir </> "sizes.core"
       spin = dir </> "spin.core"
+      bad = dir </> "bad.core"
+  writeFile bad "-- comment\n\nstep = id | zero\n"
+  forM_ [["stream",bad],["eval",bad,"0"]] $ \args ->
+    check args "" failure "" [bad ++ ":3:11: unexpected character '|'"]
   -- Exercise the real build artifact, the default arena and both
   -- placements of backend selection.
   (code,_,err) <- readProcessWithExitCode "newlang"
@@ -864,9 +911,9 @@ main = withScratch $ \dir -> do
        "dispatch-instructions 7","entry-cells 3","fresh-cells 2",
        "capacity-cells 5","bank-words 1","output-bytes 2"]) []
     forM_ [[],["--backend","interpreter"],arena] $ \backend ->
-      check (["run",file,"--state","5"] ++ backend) "1\n2\n3" ExitSuccess "6\n8\n11\n" []
-    check (["run"] ++ arena ++ [file]) " \t\r\n1\r\n\r\n 2\r\n3" ExitSuccess "1\n3\n6\n" []
-    check ["run",file] "1\n[\n2" failure "1\n" ["line 2 (InvalidSyntax)"]
+      check (["stream",file,"--state","5"] ++ backend) "1\n2\n3" ExitSuccess "6\n8\n11\n" []
+    check (["stream"] ++ arena ++ [file]) " \t\r\n1\r\n\r\n 2\r\n3" ExitSuccess "1\n3\n6\n" []
+    check ["stream",file] "1\n[\n2" failure "1\n" ["line 2 (InvalidSyntax)"]
   check (run ++ ["--instructions","0"]) "1" failure "" ["InstructionLimit"]
   streaming host
   check ["arena-cost",counter,"[","1"] "" failure "" ["cannot parse value"]
@@ -882,24 +929,24 @@ main = withScratch $ \dir -> do
   check (run ++ ["--backend","interpreter","--budget","0"]) "1\n" ExitSuccess "" ["exceeds the budget"]
   forM_ [("gcd","(12, 18)","6"),("sumlist","[1, 2, 3]","6"),
          ("tree","2","1"),("shapes","0","0")] $ \(name,input,output) ->
-    check (["run","examples/" ++ name ++ ".surface"] ++ arena) input ExitSuccess (output ++ "\n") []
+    check (["stream","examples/" ++ name ++ ".surface"] ++ arena) input ExitSuccess (output ++ "\n") []
 
   writeFile echo "step (_, (s, i)) = let unused = 3 in (s, i)\n"
-  check (["run",echo] ++ arena ++ ["--input-bytes","4"]) "\"é\"\n\"漢\"\n9"
+  check (["stream",echo] ++ arena ++ ["--input-bytes","4"]) "\"é\"\n\"漢\"\n9"
     failure "(233, 0)\n9\n" ["warning: unused","line 2 (InputLimit)"]
   let jobs = ["--jobs","3"]
-      independent = ["run",echo] ++ jobs
+      independent = ["stream",echo] ++ jobs
       ordered = concat (replicate 12 "14\n1\n2\n0\n")
   reject ["--jobs","0"] "--jobs"
   streaming (host ++ jobs)
-  check (["run","test/cases/ok_map_chain.surface"] ++ jobs ++ ["--state","[2,3]"])
+  check (["stream","test/cases/ok_map_chain.surface"] ++ jobs ++ ["--state","[2,3]"])
     (concat (replicate 16 "[0,1,2,3]\n2\n")) ExitSuccess
     (concat (replicate 16 "(1, 1, 2)\n[1, 1]\n")) []
-  check (["run","test/cases/ok_map_square.surface"] ++ jobs)
+  check (["stream","test/cases/ok_map_square.surface"] ++ jobs)
     (concat (replicate 16 "[1,2,3]\n2\n")) ExitSuccess
     (concat (replicate 16 "[4, 7, 12]\n[3, 3]\n")) []
   check (run ++ jobs ++ ["--state","5"]) "1\n2\n3" ExitSuccess "6\n8\n11\n" []
-  check (["run","test/cases/ok_fib.surface"] ++ jobs) ordered ExitSuccess
+  check (["stream","test/cases/ok_fib.surface"] ++ jobs) ordered ExitSuccess
     (concat (replicate 12 "377\n1\n1\n0\n")) ["warning:"]
   -- Sharing must preserve the tape's refusal and the next record,
   -- including when records are dispatched across independent sessions.
@@ -907,7 +954,7 @@ main = withScratch $ \dir -> do
   (built,_,_) <- readProcessWithExitCode "newlang" ["build",fib,"-o",dir] ""
   unless (built == ExitSuccess) (fail "build Fibonacci")
   forM_ [fib,dir </> "ok_fib.core"] $ \file ->
-    check (["run",file,"--instructions","149"] ++ jobs) "2\n3\n2\n"
+    check (["stream",file,"--instructions","149"] ++ jobs) "2\n3\n2\n"
       failure "1\n1\n" ["line 2 (InstructionLimit)"]
   check (independent ++ ["--input-bytes","4"])
     ("\t\r\n\"é\"\r\n\"漢\"\n" ++ replicate 100000 '9' ++ "\n9") failure "(233, 0)\n9\n"
@@ -921,7 +968,7 @@ main = withScratch $ \dir -> do
   writeFile echo "step (_, (s, i)) = if isPair i then (s, i) else (rawNat 1, s)\n"
   check independent "0\n0\n0" ExitSuccess "0\n1\n1\n" []
   writeFile sizes "step = <snd;snd, fst;fst>\n"
-  let resume s = ["run",sizes,"--state",s] ++ arena
+  let resume s = ["stream",sizes,"--state",s] ++ arena
   check (resume "[1,2]") "[3,4]\n0" ExitSuccess "5\n9\n" []
   check (resume "18446744073709551616") "1" ExitSuccess "18446744073709551616\n" []
   check (resume "(18446744073709551615,0)" ++ ["--bank-words","1"])
@@ -940,7 +987,7 @@ main = withScratch $ \dir -> do
   refuse ["--output-bytes","1"] "1\n12\n2" "OutputLimit" "1\n3\n"
   refuse [] "1\n[\n2" "InvalidSyntax" "1\n"
   writeFile spin "step = <snd;snd,<snd;snd,snd;fst>;iter(<zero,id>;snd)>\n"
-  check (["run",spin] ++ arena ++ ["--instructions","50"]) "3\n999\n1" failure
+  check (["stream",spin] ++ arena ++ ["--instructions","50"]) "3\n999\n1" failure
     "0\n3\n" ["line 2 (InstructionLimit)"]
   check (host ++ ["--input-bytes","1"]) (replicate 100000 ' ' ++ "\n2") ExitSuccess "2\n" []
   check (host ++ ["--instructions","0"]) "1" failure "" ["InstructionLimit"]
@@ -973,17 +1020,17 @@ main = withScratch $ \dir -> do
       model = "arena-requirements-draft1"
       wide = "1\n18446744073709551616\n2"
       refusal flags reason = check (checkedHost ++ flags) wide failure "1\n3\n" ["line 2 (" ++ reason]
-      spinRun = ["run",spin]
+      spinRun = ["stream",spin]
       series = "1\r\n \t\r\n20\n2"
   streaming checkedHost
   streaming (checkedHost ++ ["--jobs","3"])
-  check (["run","test/cases/ok_map_add.surface"] ++ ample ++ ["--show-demand"])
+  check (["stream","test/cases/ok_map_add.surface"] ++ ample ++ ["--show-demand"])
     "[1,2]\n" ExitSuccess "[8, 9]\n" ["arena line 1 " ++ model,"instructions=79 "]
   forM_ [counter,saved] $ \file -> do
-    check (["run"] ++ ample ++ [file,"--state","5"]) "1\r\n2\n3" ExitSuccess "6\n8\n11\n" []
-    check (["run",file] ++ caps "11" "370" "5461357" ++ ["--state","5","--show-demand"])
+    check (["stream"] ++ ample ++ [file,"--state","5"]) "1\r\n2\n3" ExitSuccess "6\n8\n11\n" []
+    check (["stream",file] ++ caps "11" "370" "5461357" ++ ["--state","5","--show-demand"])
       "7" ExitSuccess "12\n" ["arena line 1 " ++ model ++ " work=11 space=370 instructions=7 fresh-cells=2 capacity-cells=5 bank-words=1"]
-    check (["run",file] ++ caps "11" "370" "5461356" ++ ["--state","["])
+    check (["stream",file] ++ caps "11" "370" "5461356" ++ ["--state","["])
       "1" failure "" ["initialization failed (ArraysRequired 5461357)"]
   check (checkedHost ++ ["--state","["]) "1" failure "" ["SeedFailure InvalidSyntax"]
   check (run ++ caps "10" "370" "16000000" ++ ["--state","5"]) "7" failure "" ["declined [Work]"]

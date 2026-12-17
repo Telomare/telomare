@@ -148,7 +148,7 @@ would therefore change which implementations qualify.
 ```sh
 newlang check lib/Composition.surface
 newlang check examples/surface/Composed.surface
-printf '0\n2\n' | newlang run examples/surface/Composed.surface
+printf '0\n2\n' | newlang stream examples/surface/Composed.surface
 ```
 
 The client combines `List` and `Maybe`. The two results are

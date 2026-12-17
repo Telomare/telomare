@@ -15,9 +15,9 @@ three different results across invocations.
 **Choose a trusted local store.** Checksums detect accidental damage.
 Anyone with write access can influence proof acceptance and execution.
 `test`, `hash` and `show` default to `.newlang/store`. Give `check`, `build`
-or `run --backend interpreter` an explicit `--store DIR` to enable reuse.
+or `stream --backend interpreter` an explicit `--store DIR` to enable reuse.
 
-Run the examples from the repository root after [building newlang](../README.md#run-a-counter).
+Run the examples from the repository root after [building newlang](../README.md#run-a-terminal-app).
 
 ## Content-addressed tests
 
@@ -122,7 +122,7 @@ current program. It parses the source and checks module exports and
 equations on each invocation. A failed proof reports the current source
 location.
 
-`check`, `build` and `run --backend interpreter` share these artifacts when
+`check`, `build` and `stream --backend interpreter` share these artifacts when
 given the same `--store DIR`. The test runner uses its usual store.
 Use a **trusted local directory**. Checksums detect damaged records,
 but anyone who can write valid records can influence proof acceptance
@@ -153,7 +153,7 @@ because the checksums only detect accidental damage.
 
 ## Sharing analysis across builds
 
-Pass `--store DIR` to `build` or `run --backend interpreter` to reuse
+Pass `--store DIR` to `build` or `stream --backend interpreter` to reuse
 analysis from a trusted local directory. Omit it to recompute everything.
 The store can influence resource decisions, so only use a directory whose
 writers you trust.
@@ -164,7 +164,7 @@ for program in DualCount Length DualCount; do
   newlang build "examples/surface/$program.surface" --model digits \
     --all-inputs --contracts --store "$work/store" -o "$work"
 done
-printf '[1,2]\n' | newlang run "$work/DualCount.core" --state '[7]' \
+printf '[1,2]\n' | newlang stream "$work/DualCount.core" --state '[7]' \
   --backend interpreter --model digits --cost --store "$work/store"
 ```
 

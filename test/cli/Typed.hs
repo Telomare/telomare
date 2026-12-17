@@ -18,7 +18,7 @@ typedTests dir = do
         unless (code == ExitSuccess) (fail (show args ++ ": " ++ err))
         pure out
       program file input expected = forM_ ["arena","interpreter"] $ \backend -> do
-        out <- success ["run",file,"--backend",backend] input
+        out <- success ["stream",file,"--backend",backend] input
         unless (out == expected) (fail (show (file,backend,out,expected)))
       api file expected = do
         out <- success ["types",file] ""
@@ -492,7 +492,7 @@ typedTests dir = do
   forM_ ["Main.core","Main.cost.core"] $ \f ->
     doesFileExist (dir </> f) >>= \ok -> unless ok (fail ("missing " ++ f))
   program (dir </> "Main.core") "(1,3)\n" "2\n"
-  (code,out,cost) <- call ["run",example "Main","--backend","interpreter","--measure","--cost"] "(1,3)\n"
+  (code,out,cost) <- call ["stream",example "Main","--backend","interpreter","--measure","--cost"] "(1,3)\n"
   unless (code == ExitSuccess && out == "2\n" && all (`isInfixOf` cost) ["bound:", "measured:"])
     (fail (show (code,out,cost)))
   accept "Generic" ["import Transform","data Packet a b = Empty | One a | Two a b",

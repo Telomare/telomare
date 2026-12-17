@@ -1,4 +1,4 @@
-module Options (Run(..), Policy(..), BuildScope(..), Checked(..), BindLang(..), EmitKind(..), runOptions, buildOptions, bindgenOptions, compileOptions, storeOptions, checkOptions) where
+module Options (Stream(..), Policy(..), BuildScope(..), Checked(..), BindLang(..), EmitKind(..), streamOptions, buildOptions, bindgenOptions, compileOptions, storeOptions, checkOptions) where
 
 import qualified Backend.Arena as A
 import qualified Backend.Arena.Checked as C
@@ -23,7 +23,7 @@ data Policy = Policy
 data BuildScope = Smallest | FiniteDomain FilePath | AllInputs Bool [(Field,Formula)]
                 | InductiveStream Natural Natural (Maybe String)
 
-data Run
+data Stream
   = Interpreter Policy Bool Bool (Maybe Integer) Val (Maybe Int)
   | Arena A.Limits (Maybe String) (Maybe Checked) Int
 
@@ -181,8 +181,8 @@ allowance opts name = case lookup name opts of
     Just n | n >= 0 -> Right (fromInteger n)
     _ -> Left (name ++ " requires a nonnegative integer")
 
-runOptions :: [String] -> Either String (FilePath,Run)
-runOptions args = do
+streamOptions :: [String] -> Either String (FilePath,Stream)
+streamOptions args = do
   let switches = ["--cost","--measure","--proof-opt"]
       checks = ["--max-work","--array-bytes","--prediction-fuel",
                 "--prediction-cells","--prediction-words"]
@@ -195,7 +195,7 @@ runOptions args = do
         [] -> Right ()
         name:_ -> Left (name ++ " requires --backend " ++ backend)
       seed = lookup "--state" opts
-  run <- case fromMaybe "arena" (lookup "--backend" opts) of
+  stream <- case fromMaybe "arena" (lookup "--backend" opts) of
     "interpreter" -> do
       reject (resources ++ ["--checked","--show-demand"] ++ checks) "arena"
       p <- policy opts
@@ -232,4 +232,4 @@ runOptions args = do
       jobs <- limit opts "--jobs" 1 maxBound 1
       pure (Arena limits seed checked jobs)
     name -> Left ("unknown backend " ++ name)
-  pure (file,run)
+  pure (file,stream)

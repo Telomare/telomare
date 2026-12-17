@@ -13,11 +13,11 @@ case ${1:-check} in
   check)
     PATH="$out:$PATH" runghc -XGHC2021 test/cli/Main.hs
     ;;
-  run|--help) "$out/newlang" "$@" ;;
+  stream|--help) "$out/newlang" "$@" ;;
   profile)
     # Only the historical comparison needs the pre-integration executable.
     mkdir -p "$out/app"
-    cp app/{Options,ArenaHost,Main}.hs "$out/app/"
+    cp app/{Options,ArenaHost,TerminalHost,ParallelHost,Main}.hs "$out/app/"
     patch -sfR -F0 -p1 -d "$out" < experiments/CheckedCLI.patch
     build "$out/app" original
     echo 'program,records,round,variant,elapsed_ns'
@@ -38,7 +38,7 @@ case ${1:-check} in
           esac
           for variant in "${order[@]}"; do
             exe="$out/newlang"
-            args=(run "$file" --backend arena)
+            args=(stream "$file" --backend arena)
             case $variant in
               original) exe="$out/original" ;;
               checked) args+=(--checked --max-work 1000000 --max-space 1048576 --array-bytes 16777216) ;;
@@ -54,5 +54,5 @@ case ${1:-check} in
       done
     done
     ;;
-  *) echo "expected check, profile, run or --help" >&2; exit 2 ;;
+  *) echo "expected check, profile, stream or --help" >&2; exit 2 ;;
 esac

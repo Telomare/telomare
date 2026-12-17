@@ -30,8 +30,10 @@ lexSource file src = layout <$> raw 1 1 src
     raw l c s = case s of
       [] -> Right [Token (pos l c) TEOF]
       '\n' : r -> raw (l + 1) 1 r
-      '-' : '-' : r | all (== '-') (takeWhile isSymC r) -> raw l c (dropWhile (/= '\n') r)
-      '{' : '-' : r -> comment l (c + 2) r
+      '-' : '-' : r | all (== '-') (takeWhile isSymC r) ->
+        let (text, rest) = break (== '\n') r
+        in raw l (c + 2 + length text) rest
+      '{' : '-' : r -> comment (pos l c) l (c + 2) r
       ch : r
         | isSpace ch -> raw l (c + 1) r
         | isDigit ch ->
@@ -54,16 +56,17 @@ lexSource file src = layout <$> raw 1 1 src
         | otherwise -> Left (show (pos l c) ++ ": unexpected character " ++ show ch)
     isIdC x = isAlphaNum x || x == '_' || x == '\''
     isSymC x = x `elem` "+-*/%<>=&|:!.#$^~?@"
-    comment l c s = case s of
+    comment start l c s = case s of
       '-' : '}' : r -> raw l (c + 2) r
-      '\n' : r -> comment (l + 1) 1 r
-      _ : r -> comment l (c + 1) r
-      [] -> Left (file ++ ": unterminated comment")
+      '\n' : r -> comment start (l + 1) 1 r
+      _ : r -> comment start l (c + 1) r
+      [] -> Left (show start ++ ": unterminated comment")
     str l c s p acc = case s of
       '"' : r -> (Token p (TStr (reverse acc)) :) <$> raw l (c + 1) r
       '\\' : 'n' : r -> str l (c + 2) r p ('\n' : acc)
       '\\' : 't' : r -> str l (c + 2) r p ('\t' : acc)
       '\\' : 'r' : r -> str l (c + 2) r p ('\r' : acc)
+      '\\' : '\n' : r -> str (l + 1) 1 r p ('\n' : acc)
       '\\' : x : r -> str l (c + 2) r p (x : acc)
       x : r | x /= '\n' -> str l (c + 1) r p (x : acc)
       _ -> Left (show p ++ ": unterminated string")

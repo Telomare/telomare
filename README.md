@@ -15,7 +15,7 @@ fits a particular budget.
 [Language guide](surface-language.md) · [Examples](examples/surface) ·
 [Specification](spec.txt) · [Compiler internals](docs/compiler.md)
 
-## Run a counter
+## Run a terminal app
 
 From the repository root with Nix and flakes enabled, build the compiler
 and put it on your shell's path. [GHC and Cabal](#development) also work.
@@ -23,7 +23,19 @@ and put it on your shell's path. [GHC and Cabal](#development) also work.
 ```sh
 nix build
 export PATH="$PWD/result/bin:$PATH"
+newlang run examples/tictactoe.surface
 ```
+
+Choose squares with 1–9, enter 0 to restart, or type q to quit.
+For a smaller example, try `newlang run examples/hello.surface`.
+The [terminal interface](docs/execution.md#terminal-applications) handles
+prompts, text input and exit codes.
+
+## Run a counter
+
+Use `newlang stream` for raw input and output. Existing scripts that
+passed values or backend options to `run` can switch to `stream` and
+keep their arguments.
 
 Here is the entire [running total](examples/counter.surface).
 
@@ -36,7 +48,7 @@ The host starts with state `s = 0` and reads one input `i` per line.
 as the next state and prints the second.
 
 ```sh
-printf '2\n3\n5\n' | newlang run examples/counter.surface
+printf '2\n3\n5\n' | newlang stream examples/counter.surface
 ```
 
 ```text
@@ -60,7 +72,7 @@ newlang eval "$out/counter.core"      '((2,3),(2,3))'  # (5, 5)
 Why two copies of `(2,3)`? The argument is `((stateSize,inputSize),(state,input))`.
 Values are binary trees, and the numeral `n` contains exactly `n` pair nodes.
 So the sizes happen to equal the values here. The counter ignores the sizes
-with `_`. The host supplies them automatically when you use `run`.
+with `_`. The host supplies them automatically when you use `stream`.
 
 The first result bounds the step at **23 units of work and 18 units of
 peak storage** under the `digits` model. The second says to save `5` and
@@ -68,7 +80,7 @@ print `5`. To compare the prediction with the measured cost, resume the
 counter at state `2`.
 
 ```sh
-printf '3\n' | newlang run examples/counter.surface --state 2 \
+printf '3\n' | newlang stream examples/counter.surface --state 2 \
   --backend interpreter --model digits --cost --measure
 ```
 
@@ -99,7 +111,7 @@ in `[Just 2, Nothing, Just 3]`. Summing the present values gives
 `3² + 4² = 25`.
 
 ```sh
-printf '2\n' | newlang run examples/surface/Fusion.surface \
+printf '2\n' | newlang stream examples/surface/Fusion.surface \
   --backend interpreter --model digits --proof-opt --cost
 ```
 

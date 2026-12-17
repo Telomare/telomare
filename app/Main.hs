@@ -16,9 +16,10 @@ import qualified Backend.X86 as X86
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (defaultModuleName, generateHaskell)
 import Bindgen.Schema (Schema(..), extractSchema)
-import Options (BindLang(..), BuildScope(..), EmitKind(..), Policy(..), Run(..), bindgenOptions, buildOptions, checkOptions, compileOptions, runOptions)
+import Options (BindLang(..), BuildScope(..), EmitKind(..), Policy(..), Stream(..), bindgenOptions, buildOptions, checkOptions, compileOptions, streamOptions)
 import ProofHost (buildStep, interpreterHost)
 import StoreHost (storeCommand, showCommand, testCommand)
+import TerminalHost (terminalHost)
 
 import Core.Library (compile)
 import Core.Report
@@ -35,6 +36,7 @@ usage = unlines
   [ "newlang: compiler for a total language with a point-free core"
   , ""
   , "  Source files use .surface"
+  , "  newlang run FILE.surface         start an interactive terminal application"
   , "  newlang types FILE.surface       print the public interface"
   , "  newlang build FILE [-o DIR] [--schema S] [--model M] [--proof-opt]   compile to FILE.core and FILE.cost.core"
   , "      --domain FILE      certify one plan for all declared states and inputs"
@@ -44,7 +46,7 @@ usage = unlines
   , "      --all-inputs       prove ceilings a+bD+cL+dLD (prefix space with H0+)"
   , "                         L = annotated boundary size, D = digits(L)"
   , "      --contracts        infer, reuse and show traversal contracts with --all-inputs"
-  , "    Build and interpreter options"
+  , "    Build and stream interpreter options"
   , "      --store DIR        reuse predictors, contracts and checked rewrites in a trusted store"
   , "      --proof-opt        search checked mapping rewrites (.surface)"
   , "      --rewrite-limit N  cap source attempts and total alternatives (default 7)"
@@ -60,7 +62,7 @@ usage = unlines
   , "                                   run closed Bool tests (testName or test_name)"
   , "                                   default store is .newlang/store"
   , "  newlang arena-cost FILE STATE INPUT    forecast one arena step (experimental)"
-  , "  newlang run FILE [options]       run a program (.surface or .core) as a host:"
+  , "  newlang stream FILE [options]    process raw values (.surface or .core)"
   , "                                   one input value per line on stdin,"
   , "                                   one output per line on stdout"
   , "      --backend NAME     arena (default) or interpreter"
@@ -68,9 +70,9 @@ usage = unlines
   , "    Interpreter options (require --backend interpreter)"
   , "      --prediction-timeout-ms N  decline incomplete prediction after N milliseconds"
   , "      --cost             print model bounds before each step"
-  , "      --schema S         standard (default) or allocation for build and run"
+  , "      --schema S         standard (default) or allocation for build and stream"
   , "      --measure          print the step's exact cost under the model"
-  , "      --model M          reference (default) or digits for build and run"
+  , "      --model M          reference (default) or digits for build and stream"
   , "      --budget N         reject steps whose time bound exceeds N (15.5)"
   , "    Arena options"
   , "      --jobs N           workers for state-preserving unchecked steps (default 1)"
@@ -181,8 +183,10 @@ main = do
           writeFile srcPath src
           putStrLn hdrPath
           putStrLn srcPath
-    "run" : rest -> do
-      (file, opts) <- orDie (runOptions rest)
+    ["run",file] | sourceFile file -> terminalHost file
+    "run" : _ -> die "usage: newlang run FILE.surface (interactive terminal apps only)\nFor raw values and backend options use newlang stream FILE [options]."
+    "stream" : rest -> do
+      (file, opts) <- orDie (streamOptions rest)
       case opts of
         Arena limits seed checked jobs -> do
           program <- if sourceFile file then Right <$> loadSurface file else Left <$> loadStep file
@@ -215,7 +219,7 @@ main = do
       mapM_ traceStore notes
       mapM_ (hPutStrLn stderr) warnings
       putStrLn "ok"
-    _ | any ("--" `isPrefixOf`) args -> die "options are supported only for run, build, check, compile, bindgen, hash, show and test"
+    _ | any ("--" `isPrefixOf`) args -> die "options are supported only for stream, build, check, compile, bindgen, hash, show and test"
     ["types", file] -> do
       (_,api) <- loadTyped file >>= orDie
       mapM_ putStrLn api
@@ -223,7 +227,7 @@ main = do
       src <- readFile file
       apply <- case parsePredictor src of
         Right p -> pure (preparePredictor p)
-        Left _ -> evalWith True <$> orDie (parseTerm src)
+        Left _ -> evalWith True <$> orDie (parseTermAt file src)
       x <- orDie (parseVal v)
       putStrLn (showVal (apply x))
     ["ir", file] -> do
@@ -270,4 +274,4 @@ sourceFile file = ".surface" `isSuffixOf` file
 loadStep :: FilePath -> IO Term
 loadStep file
   | sourceFile file = cStep <$> loadSurface file
-  | otherwise = readFile file >>= orDie . parseTerm
+  | otherwise = readFile file >>= orDie . parseTermAt file

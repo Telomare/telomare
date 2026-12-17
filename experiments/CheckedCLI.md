@@ -1,7 +1,7 @@
 # Checked arena execution in the CLI
 
-The CLI supports `run --backend arena --checked` through the public
-[checked session API](../src/Backend/Arena/Checked.hs). Arena is now the default for plain `run`. Existing
+The CLI supports `stream --backend arena --checked` through the public
+[checked session API](../src/Backend/Arena/Checked.hs). Arena is now the default for plain `stream`. Existing
 interpreter `--budget` commands and `arena-cost`
 are unchanged. The [runner](run-checked-cli.sh) builds the integrated
 CLI. Only the profile command reverses the [patch](CheckedCLI.patch)
@@ -10,7 +10,7 @@ in a temporary directory to build the earlier executable for comparison.
 ~~~sh
 experiments/run-checked-cli.sh check
 printf '1\n18446744073709551616\n2\n' |
-  experiments/run-checked-cli.sh run examples/counter.surface --backend arena --checked \
+  experiments/run-checked-cli.sh stream examples/counter.surface --backend arena --checked \
     --max-work 11 --max-space 370 --array-bytes 16777216 --show-demand
 experiments/run-checked-cli.sh profile
 ~~~

@@ -14,8 +14,8 @@ cabal build exe:newlang
 compiler=$(cabal list-bin exe:newlang)
 "$compiler" types examples/surface/Compare.surface
 "$compiler" check examples/surface/Main.surface
-printf '(1,3)\n(2,3)\n(3,3)\n' | "$compiler" run examples/surface/Main.surface
-printf '3\n1\n' | "$compiler" run examples/surface/Tree.surface --backend interpreter --cost --measure
+printf '(1,3)\n(2,3)\n(3,3)\n' | "$compiler" stream examples/surface/Main.surface
+printf '3\n1\n' | "$compiler" stream examples/surface/Tree.surface --backend interpreter --cost --measure
 "$compiler" build examples/surface/Main.surface -o /tmp/newlang-example
 ```
 

@@ -57,7 +57,7 @@ def interactive(cmd, mode):
 
 
 if __name__ == "__main__":
-    args = ["run","examples/counter.surface","--backend","arena"]
+    args = ["stream","examples/counter.surface","--backend","arena"]
     readers = [("char",[Path(sys.argv[1]),*args]),("chunk",[Path(sys.argv[-1]),*args])]
     for i,(flags,data) in enumerate(cases(),1):
         a,b = (run(cmd, mode, flags, data) for mode,cmd in readers)

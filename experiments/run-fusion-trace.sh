@@ -17,8 +17,8 @@ ghc -XGHC2021 -O1 -Wno-x-partial -isrc -i"$tmp" -iarena -iapp -outputdir "$tmp/o
 echo program,first,second,adjacent_pc,count,instructions
 record() {
   local name=$1 file=$2 raw=$3
-  echo "$raw" | "$tmp/app" run "$file" --backend arena >"$tmp/out" 2>"$tmp/log"
-  echo "$raw" | "$tmp/app" run "$file" --model digits >"$tmp/ref" 2>/dev/null
+  echo "$raw" | "$tmp/app" stream "$file" --backend arena >"$tmp/out" 2>"$tmp/log"
+  echo "$raw" | "$tmp/app" stream "$file" --backend interpreter --model digits >"$tmp/ref" 2>/dev/null
   cmp "$tmp/ref" "$tmp/out"
   awk -v name="$name" '/^TRACE / {
     if(n++) pairs[last "," $3 "," ($2==pc+1)]++

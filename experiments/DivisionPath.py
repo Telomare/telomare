@@ -39,7 +39,7 @@ def run(root, discard, workspace):
             for i in range(6):
                 for j in range(3):
                     engine = names[(i+j) % 3]
-                    cmd = [root / engine / "check", "run", path, "--backend", "arena"]
+                    cmd = [root / engine / "check", "stream", path, "--backend", "arena"]
                     elapsed = measure(root, cmd, raw, expected)
                     print(offset+i, j, engine, name, bits, elapsed, len(rows), sep=",", flush=True)
         cases.reverse()

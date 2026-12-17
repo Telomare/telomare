@@ -33,7 +33,7 @@ def run(root, repeat=False, candidates=("exact", "bounded"), sums=False):
             for i in range(6 if len(engines) == 3 else len(engines)):
                 offset = i % len(engines)
                 for pos, name in enumerate(engines[offset:] + engines[:offset]):
-                    cmd = [root / name / "check", "run", program, "--backend", "arena"]
+                    cmd = [root / name / "check", "stream", program, "--backend", "arena"]
                     elapsed = measure(root, cmd, raw, expected)
                     out.writerow([width, len(rows), seed, i, pos, name, elapsed])
                 sys.stdout.flush()

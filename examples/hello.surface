@@ -1,0 +1,8 @@
+import Terminal
+wire Output = List Action
+
+greet s Start = (s, [Prompt "Your name? "])
+greet s (Line name) = (s, [Print (append "Hello, " (append name "!\n")), Exit 0])
+greet s Quit = (s, [Exit 0])
+
+step = terminal greet

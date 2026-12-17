@@ -25,8 +25,8 @@ elements, the coefficients become `[True,False,True]` and 3 becomes
 ```sh
 newlang types lib/Algebra.surface
 newlang check lib/AlgebraInstances.surface
-printf '0\n1\n2\n3\n' | newlang run examples/surface/Polynomial.surface
-printf '0\n1\n2\n5\n10\n' | newlang run examples/surface/Fibonacci.surface
+printf '0\n1\n2\n3\n' | newlang stream examples/surface/Polynomial.surface
+printf '0\n1\n2\n5\n10\n' | newlang stream examples/surface/Fibonacci.surface
 ```
 
 The [Fibonacci example](examples/surface/Fibonacci.surface) uses `pow`

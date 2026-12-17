@@ -61,13 +61,13 @@ measure() {
   local name=$1 src=$2 n=$3 value=$4 mode round idx start end
   n=$((n * ${PRIMITIVE_SCALE:-1}))
   awk -v n="$n" -v x="$value" 'BEGIN { for(i=0;i<n;i++)print x }' > "$tmp/input"
-  "$tmp/base/check" run "$src" --model digits < "$tmp/input" > "$tmp/expected"
+  "$tmp/base/check" stream "$src" --backend interpreter --model digits < "$tmp/input" > "$tmp/expected"
   test "$(wc -l < "$tmp/expected")" -eq "$n"
   for ((round=0;round<2*count;round++)); do
     for ((idx=0;idx<count;idx++)); do
       mode=${modes[(round+idx)%count]}
-      local cmd=("$tmp/$mode/check" run "$src" --backend arena)
-      if [[ $mode == digits ]]; then cmd=("$tmp/base/check" run "$src" --model digits); fi
+      local cmd=("$tmp/$mode/check" stream "$src" --backend arena)
+      if [[ $mode == digits ]]; then cmd=("$tmp/base/check" stream "$src" --backend interpreter --model digits); fi
       start=$(date +%s%N)
       "${cmd[@]}" < "$tmp/input" > "$tmp/output"
       end=$(date +%s%N)

@@ -15,7 +15,7 @@ for seed in (15, 16):
         path, raw, expected = workload(name, seed)
         for i in range(4):
             for engine in (["arena", "digits"] if i % 2 == 0 else ["digits", "arena"]):
-                opts = ["--backend", "arena"] if engine == "arena" else ["--model", "digits"]
-                elapsed = measure(root, [exe, "run", path, *opts], raw, expected)
+                opts = ["--backend", "arena"] if engine == "arena" else ["--backend", "interpreter", "--model", "digits"]
+                elapsed = measure(root, [exe, "stream", path, *opts], raw, expected)
                 print(name, raw.count(b"\n"), (seed-15)*4+i, engine, elapsed, sep=",", flush=True)
     cases.reverse()

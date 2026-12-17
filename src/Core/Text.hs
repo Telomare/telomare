@@ -9,7 +9,7 @@
 -- The printer names repeated subterms so that files stay proportional to
 -- the term's size as a DAG.
 module Core.Text
-  ( printTerm, parseTerm, dagSize
+  ( printTerm, parseTerm, parseTermAt, dagSize
   ) where
 
 import Control.Monad (forM)
@@ -73,35 +73,54 @@ printTerm name t0 = unlines (defs ++ [name ++ " = " ++ body root])
 -- Parsing -------------------------------------------------------------------
 
 data Tok = TId String | TSym Char
-  deriving (Eq, Show)
 
-lexer :: String -> Either String [Tok]
-lexer s = case s of
-  [] -> Right []
-  '-' : '-' : r -> lexer (dropWhile (/= '\n') r)
-  c : r
-    | isSpace c -> lexer r
-    | c `elem` "<>,;()=" -> (TSym c :) <$> lexer r
-    | isAlpha c || c == '_' ->
-        let (w, r') = span (\x -> isAlphaNum x || x `elem` "_'") s
-        in (TId w :) <$> lexer r'
-    | otherwise -> Left ("core: unexpected character " ++ show c)
+-- Keep a position even at EOF, for missing terms and closing delimiters.
+data Tokens = Token !Int !Int Tok Tokens | End !Int !Int
 
+syntaxError :: FilePath -> Int -> Int -> String -> Either String a
+syntaxError file l c msg = Left (file ++ ":" ++ show l ++ ":" ++ show c ++ ": " ++ msg)
+
+lexer :: FilePath -> String -> Either String Tokens
+lexer file = go 1 1
+  where
+    go !l !c s = case s of
+      [] -> Right (End l c)
+      '\n' : r -> go (l + 1) 1 r
+      '-' : '-' : r ->
+        let (comment, rest) = break (== '\n') r
+        in go l (c + 2 + length comment) rest
+      ch : r
+        | isSpace ch -> go l (c + 1) r
+        | ch `elem` "<>,;()=" -> Token l c (TSym ch) <$> go l (c + 1) r
+        | isAlpha ch || ch == '_' ->
+            let (w, rest) = span (\x -> isAlphaNum x || x `elem` "_'") s
+            in Token l c (TId w) <$> go l (c + length w) rest
+        | otherwise -> syntaxError file l c ("unexpected character " ++ show ch)
 
 -- | Parse a core file; returns the last definition.
 parseTerm :: String -> Either String Term
-parseTerm src = do
-  toks <- lexer src
+parseTerm = parseTermAt "core"
+
+-- | Use the source path in diagnostics.
+parseTermAt :: FilePath -> String -> Either String Term
+parseTermAt path src = do
+  toks <- lexer path src
   (defs, rest) <- runStateT (file M.empty Nothing) toks
   case (defs, rest) of
-    (Just t, []) -> Right (canon t)
-    (Nothing, []) -> Left "core: no definitions"
-    (_, tk : _) -> Left ("core: unexpected " ++ show tk)
+    (Just t, End _ _) -> Right (canon t)
+    (Nothing, End _ _) -> at rest "no definitions"
+    _ -> unexpected rest
   where
+    at (Token l c _ _) = syntaxError path l c
+    at (End l c) = syntaxError path l c
+    describe (Token _ _ (TId w) _) = w
+    describe (Token _ _ (TSym c) _) = show c
+    describe (End _ _) = "end of file"
+    unexpected toks = at toks ("unexpected " ++ describe toks)
     file env lastT = do
       toks <- get
       case toks of
-        TId n : TSym '=' : r -> do
+        Token _ _ (TId n) (Token _ _ (TSym '=') r) -> do
           put r
           t <- term env
           file (M.insert n t env) (Just t)
@@ -110,24 +129,24 @@ parseTerm src = do
       a <- atom env
       toks <- get
       case toks of
-        TSym ';' : r -> put r >> Comp a <$> term env
+        Token _ _ (TSym ';') r -> put r >> Comp a <$> term env
         _ -> pure a
     expect c = do
       toks <- get
       case toks of
-        TSym c' : r | c == c' -> put r
-        _ -> lift (Left ("core: expected " ++ show c ++ " at " ++ show (take 3 toks)))
+        Token _ _ (TSym c') r | c == c' -> put r
+        _ -> lift (at toks ("expected " ++ show c ++ ", found " ++ describe toks))
     atom env = do
       toks <- get
       case toks of
-        TSym '(' : r -> do put r; t <- term env; expect ')'; pure t
-        TSym '<' : r -> do
+        Token _ _ (TSym '(') r -> do put r; t <- term env; expect ')'; pure t
+        Token _ _ (TSym '<') r -> do
           put r; a <- term env; expect ','; b <- term env; expect '>'
           pure (Pair a b)
-        TId "iter" : TSym '(' : r -> do
+        Token _ _ (TId "iter") (Token _ _ (TSym '(') r) -> do
           put r; a <- term env; expect ')'
           pure (Iter a)
-        TId w : r -> do
+        Token _ _ (TId w) r -> do
           put r
           case w of
             "id" -> pure Id
@@ -138,5 +157,5 @@ parseTerm src = do
               Just t -> pure t
               Nothing -> case [ p | p <- allPrims, primName p == w ] of
                 p : _ -> pure (primTerm p)
-                [] -> lift (Left ("core: undefined name " ++ w))
-        _ -> lift (Left ("core: unexpected " ++ show (take 3 toks)))
+                [] -> lift (at toks ("undefined name " ++ w))
+        _ -> lift (unexpected toks)

@@ -8,13 +8,13 @@ promise. Choose the scope of that promise before setting a budget.
 
 | Goal | Command | Selection |
 | --- | --- | --- |
-| [Compare one record](#resource-ceilings) | `run --backend interpreter --proof-opt` | Choose again for each state and input |
+| [Compare one record](#resource-ceilings) | `stream --backend interpreter --proof-opt` | Choose again for each state and input |
 | [Enumerate a domain](#certifying-a-build) | `build --proof-opt --domain FILE` | Choose one plan for all listed states and inputs |
 | [Certify a stream](#inductive-stream-contracts) | `build --max-state-nodes S --max-input-nodes I` | Prove state closure and fixed per-step bounds |
 | [Cover arbitrary trees](#certifying-all-inputs) | `build --proof-opt --all-inputs` | Prove a symbolic bound for one plan |
 | Minimize Core size | `build --proof-opt` | Choose the fewest Core nodes |
 
-Run these commands from the repository root with [newlang on your path](../README.md#run-a-counter).
+Run these commands from the repository root with [newlang on your path](../README.md#run-a-terminal-app).
 The [arena's execution limits](execution.md#arena-backend) use separate units.
 
 ## Cost reports
@@ -59,7 +59,7 @@ each number inside a list of optional values, squares the results and
 sums them. Its `fusion` law lets the compiler combine the two traversals.
 
 ```sh
-printf '2\n' | newlang run examples/surface/Fusion.surface \
+printf '2\n' | newlang stream examples/surface/Fusion.surface \
   --backend interpreter --proof-opt --model digits --cost --measure
 ```
 
@@ -81,7 +81,7 @@ source attempts (including failures and duplicates) and the total number
 of alternatives, including [stored equivalents](#reusing-checked-rewrites).
 The default is seven. A limited search can miss a feasible plan.
 
-* **`run --backend interpreter --proof-opt`** compares plans on the current
+* **`stream --backend interpreter --proof-opt`** compares plans on the current
   state and input. By default a rewrite must improve at
   least one bound without raising any, including allocation when published.
   Only the chosen step executes.
@@ -102,7 +102,7 @@ writes the selected step and its own predictor.
 
 ```sh
 newlang build examples/surface/Fusion.surface --proof-opt --model digits -o /tmp/fusion
-printf '2\n' | newlang run /tmp/fusion/Fusion.core
+printf '2\n' | newlang stream /tmp/fusion/Fusion.core
 ```
 
 ### Resource ceilings
@@ -123,7 +123,7 @@ favors the earlier plan. All bounds must belong to the same plan.
 Try the [two traversals](../examples/surface/Tradeoffs.surface) on two inputs.
 
 ```sh
-printf '[]\n[1,2]\n' | newlang run examples/surface/Tradeoffs.surface \
+printf '[]\n[1,2]\n' | newlang stream examples/surface/Tradeoffs.surface \
   --backend interpreter --proof-opt --model digits --max-space 71 --cost --measure
 ```
 
@@ -155,7 +155,7 @@ to prove upper and lower bounds once at startup. This works with either
 `--max-time` or `--budget`, for surface programs and saved Core steps.
 
 ```sh
-printf '256\n' | newlang run examples/surface/Length.surface \
+printf '256\n' | newlang stream examples/surface/Length.surface \
   --backend interpreter --model digits --max-time 45254 --measure
 ```
 
@@ -181,7 +181,7 @@ counts work that a recognized traversal must do. A record can be rejected
 early only if that bound **exceeds** the limit. For example, try
 
 ```sh
-printf '128\n[128]\n64\n' | newlang run examples/surface/Length.surface \
+printf '128\n[128]\n64\n' | newlang stream examples/surface/Length.surface \
   --backend interpreter --model digits --max-time 10000 --measure
 ```
 
@@ -211,7 +211,7 @@ choose a rewrite without evaluating any cost program. Try removing an
 identity traversal with the [relay](../examples/surface/Relay.surface).
 
 ```sh
-printf '8\n' | newlang run examples/surface/Relay.surface \
+printf '8\n' | newlang stream examples/surface/Relay.surface \
   --backend interpreter --proof-opt --model digits --max-time 14 --measure
 ```
 
@@ -225,7 +225,7 @@ increasing mandatory time. Each reported time that fits can rule out other plans
 For example, run the [projection step](../examples/surface/Projections.surface).
 
 ```sh
-printf '1\n2\n8\n' | newlang run examples/surface/Projections.surface \
+printf '1\n2\n8\n' | newlang stream examples/surface/Projections.surface \
   --backend interpreter --proof-opt --model digits --max-time 150 --measure
 ```
 
@@ -253,7 +253,7 @@ counts only storage allocated by the step. Both checks work with one
 plan or several.
 
 ```sh
-printf '8\n' | newlang run examples/surface/Projections.surface \
+printf '8\n' | newlang stream examples/surface/Projections.surface \
   --backend interpreter --proof-opt --model digits --max-space 12
 ```
 
@@ -267,7 +267,7 @@ A faster plan can eliminate slower plans only after it fits **every**
 ceiling. Try the [tradeoff example](../examples/surface/Tradeoffs.surface).
 
 ```sh
-printf '[1,2]\n' | newlang run examples/surface/Tradeoffs.surface \
+printf '[1,2]\n' | newlang stream examples/surface/Tradeoffs.surface \
   --backend interpreter --proof-opt --model digits --max-space 71 --max-allocation 395
 ```
 
@@ -385,7 +385,7 @@ step (_, (s,_)) =
 newlang build examples/surface/WrappingCounter.surface --model digits \
   --max-state-nodes 15 --max-input-nodes 5 --state-invariant valid \
   --max-time 189 --max-space 170 --max-allocation 140 -o /tmp/ticks
-printf '1\n2\n3\n' | newlang run /tmp/ticks/WrappingCounter.core --state 14
+printf '1\n2\n3\n' | newlang stream /tmp/ticks/WrappingCounter.core --state 14
 # 15
 # 0
 # 1
@@ -456,7 +456,7 @@ law lets one traversal extract the second field of each triple.
 newlang build examples/surface/Projections.surface --proof-opt --all-inputs \
   --model digits --max-time 120LD --max-space H0+100LD \
   --max-allocation 100LD -o /tmp/projections
-echo '[(1,2,3),(4,5,6)]' | newlang run /tmp/projections/Projections.core
+echo '[(1,2,3),(4,5,6)]' | newlang stream /tmp/projections/Projections.core
 # [2, 5]
 ```
 
@@ -486,7 +486,7 @@ input contains large nested elements.
 ```sh
 newlang build examples/surface/ReverseProject.surface --all-inputs --model digits \
   --max-time 190LD --max-space H0+165LD --max-allocation 165LD -o /tmp/reverse
-echo '[(1,2),(3,4),(5,6)]' | newlang run /tmp/reverse/ReverseProject.core
+echo '[(1,2),(3,4),(5,6)]' | newlang stream /tmp/reverse/ReverseProject.core
 # [5, 3, 1]
 ```
 
@@ -515,7 +515,7 @@ previous input and the current one.
 newlang build examples/surface/DualCount.surface --all-inputs --contracts \
   --model digits --max-time 230LD --max-space H0+200LD \
   --max-allocation 200LD -o /tmp/counts
-printf '[1,2]\n4\n' | newlang run /tmp/counts/DualCount.core --state '[7]'
+printf '[1,2]\n4\n' | newlang stream /tmp/counts/DualCount.core --state '[7]'
 # (1, 2)
 # (2, 4)
 ```
@@ -577,7 +577,7 @@ the current domain and selects that version at **time 874, space 71**.
 With `--rewrite-limit 1` the search stops after the first link and fails
 to find a qualifying plan.
 
-Both `build` and `run --backend interpreter` use the
+Both `build` and `stream --backend interpreter` use the
 [equivalence graph](../src/Surface/Plans.hs) when given **both** `--proof-opt`
 and `--store DIR`. Freshly checked alternatives come first, followed by
 stored steps in breadth-first order and then [traversal substitutions](#reusing-a-traversal-in-another-caller).
@@ -606,7 +606,7 @@ The two programs have different step IDs and different state updates.
 work=$(mktemp -d)
 newlang build examples/surface/Projections.surface --proof-opt --model digits \
   --store "$work/store" -o "$work"
-printf '[(1,2,3),(4,5,6)]\n[]\n' | newlang run examples/surface/ProjectPair.surface \
+printf '[(1,2,3),(4,5,6)]\n[]\n' | newlang stream examples/surface/ProjectPair.surface \
   --backend interpreter --model digits --proof-opt --cost --store "$work/store"
 ```
 
@@ -652,7 +652,7 @@ done
 newlang build examples/surface/Combined.surface --model digits \
   --proof-opt --store "$work/store" -o "$work" --all-inputs --contracts \
   --max-time 154+26D+121L+19LD
-printf '[(1,2,3),(4,5,6)]\n[]\n' | newlang run examples/surface/Combined.surface \
+printf '[(1,2,3),(4,5,6)]\n[]\n' | newlang stream examples/surface/Combined.surface \
   --backend interpreter --model digits --proof-opt --store "$work/store" --cost
 ```
 
@@ -729,7 +729,7 @@ for program in Relay Projections; do
     --proof-opt --store "$work/store" -o "$work"
 done
 run_frontier() {
-  printf '[1,2,3,4,5]\n' | newlang run examples/surface/Frontier.surface \
+  printf '[1,2,3,4,5]\n' | newlang stream examples/surface/Frontier.surface \
     --backend interpreter --model digits --cost --proof-opt \
     --store "$work/store" --rewrite-limit 2 "$@"
 }

@@ -145,5 +145,5 @@ parsePredictor src = case lines src of
       (Left "duplicate cost metadata")
     case words header of
       ["--","newlang-cost","1",model,name] ->
-        Predictor <$> parseModel model <*> parseSchema name <*> parseTerm (unlines body)
+        Predictor <$> parseModel model <*> parseSchema name <*> parseTerm src
       _ -> Left "missing or unsupported cost metadata"

@@ -6,8 +6,8 @@ import statistics
 import subprocess
 
 
-def execute(binary, program, limits, inputs, full):
-    args = [binary, "run", f"examples/surface/{program}.surface",
+def execute(binary, program, limits, inputs, full, command="stream"):
+    args = [binary, command, f"examples/surface/{program}.surface",
             "--backend", "interpreter", "--proof-opt", "--model", "digits",
             "--measure"]
     for field, cap in limits.items():
@@ -56,10 +56,12 @@ def compare_stream(previous, binary, program, inputs, **limits):
     # every plan's fields, including the candidates that lost.
     samples = {"previous": [], "current": []}
     expected = None
-    versions = [("previous", previous), ("current", binary)]
+    help_text = subprocess.check_output([previous, "--help"], text=True)
+    old_command = "stream" if "newlang stream " in help_text else "run"
+    versions = [("previous", previous, old_command), ("current", binary, "stream")]
     for _ in range(5):
-        for name, exe in versions:
-            output, setup, records = execute(exe, program, limits, inputs, True)
+        for name, exe, command in versions:
+            output, setup, records = execute(exe, program, limits, inputs, True, command)
             reports = output, [(count, trace) for _, count, trace in records]
             if expected is None:
                 expected = reports

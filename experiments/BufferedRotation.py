@@ -41,7 +41,7 @@ def run(root):
                 for j,engine in enumerate(("base","rotate") if i%2 == 0 else ("rotate","base")):
                     binary = (root/engine/"newlang" if layout=="default" else
                               root/f"{engine}Lib{layout}"/"check")
-                    elapsed = measure(root,[binary,"run",path,"--backend","arena",*flags],raw,expected)
+                    elapsed = measure(root,[binary,"stream",path,"--backend","arena",*flags],raw,expected)
                     print(name,layout,seed,i,j,engine,expected.count(b"\n"),elapsed,sep=",",flush=True)
 
 

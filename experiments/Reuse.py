@@ -32,7 +32,7 @@ def coverage(root):
         for cells in (65536, 256):
             previous = None
             for engine in ("rotate", "copy"):
-                cmd = [root / engine / "probe/check", "run", "examples/gcd.surface",
+                cmd = [root / engine / "probe/check", "stream", "examples/gcd.surface",
                        "--backend", "arena", "--cells", str(cells)]
                 proc = subprocess.run(cmd, input=raw, capture_output=True)
                 if proc.returncode or proc.stdout != expected:
@@ -57,7 +57,7 @@ def allocated(root):
         expected = "".join(f"{gcd(a,b)}\n" for a, b in rows).encode()
         costs = []
         for engine in ("base", "cold", "copy", "rotate"):
-            cmd = [root / engine / "check", "run", "examples/gcd.surface",
+            cmd = [root / engine / "check", "stream", "examples/gcd.surface",
                    "--backend", "arena", "+RTS", "-s"]
             proc = subprocess.run(cmd, input=raw, capture_output=True, check=True)
             match = re.search(rb"([\d,]+) bytes allocated in the heap", proc.stderr)
@@ -77,7 +77,7 @@ def exact(root):
         for i in range(6):
             j = i % 3
             for pos, engine in enumerate(engines[j:] + engines[:j]):
-                cmd = [root / engine / "check", "run", "examples/gcd.surface", "--backend", "arena"]
+                cmd = [root / engine / "check", "stream", "examples/gcd.surface", "--backend", "arena"]
                 print(256, len(rows), seed, i, pos, engine, measure(root, cmd, raw, expected), sep=",")
         engines.reverse()
 

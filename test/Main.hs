@@ -181,6 +181,30 @@ main = do
            all (\(f,v) -> maybe False (<= v) (R.lookupBound (R.fieldName f) actual)) limits)
           (show (model,term,x,actual,limits))
 
+  section "syntax error locations"
+  let checkError expected result = case result of
+        Left msg -> check expected (msg == expected) msg
+        Right _ -> check expected False "unexpected success"
+  forM_ [ ("-- ignored |\n\nt = id | zero", "3:8: unexpected character '|'")
+        , ("t = <id,\n  )", "2:3: unexpected ')'")
+        , ("t = <id\n  snd>", "2:3: expected ',', found snd")
+        , ("t = iter(\n  id", "2:5: expected ')', found end of file")
+        , ("t = id;\n", "2:1: unexpected end of file")
+        , ("t = id\n  >", "2:3: unexpected '>'")
+        , ("t = id;\n  missing\n", "2:3: undefined name missing")
+        , ("-- empty\n", "2:1: no definitions")
+        ] $ \(src,msg) -> checkError ("bad.core:" ++ msg) (parseTermAt "bad.core" src)
+  checkError "core:2:8: unexpected character '|'"
+    (R.parsePredictor "-- newlang-cost 1 reference standard\ncost = |")
+  forM_ [ ("x = 1\n  {- open\n", "2:3: unterminated comment")
+        , ("export ()\n\nexport ()", "3:1: duplicate export list")
+        , ("\nf :: Nat", "2:1: f: contract without a definition")
+        , ("\nf x = implementation\n  g y = y", "2:1: f: implementation construction needs a signature followed by one definition")
+        , ("x = 1\ny = then", "2:5: expected an expression, found 'then'")
+        , ("x = -- comment", "1:15: expected an expression, found end of block")
+        , ("x = \"a\\\nb\" then", "2:4: expected end of item, found 'then'")
+        ] $ \(src,msg) -> checkError ("bad.surface:" ++ msg) (parseTyped "bad.surface" src)
+
   section "unary repeat and derived control flow"
   section "counted iteration and fixed points"
   let guarded = Iter (cond Fst Id (Pair Zero Snd))

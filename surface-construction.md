@@ -143,7 +143,7 @@ step (_, (s,i)) = (s, summarize (map (readNat 0) (rawList i)))
 
 ```sh
 newlang ir Summary.surface
-printf '[2,3,4]\n' | newlang run Summary.surface --backend interpreter --cost --measure
+printf '[2,3,4]\n' | newlang stream Summary.surface --backend interpreter --cost --measure
 ```
 
 The output is `((9, 24), 3)`. The interpreter reports the bound and

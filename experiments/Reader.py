@@ -45,7 +45,7 @@ def time_readers(root,layouts,standalone):
                         if standalone:
                             binary = root / ("readerOriginal" if mode == "char" else "readerBuffered") / "newlang"
                         os.environ["ARENA_READER"] = mode
-                        elapsed = measure(root,[binary,"run",path,"--backend","arena"],raw,expected)
+                        elapsed = measure(root,[binary,"stream",path,"--backend","arena"],raw,expected)
                         print(label,backend,layout,i,k,mode,expected.count(b"\n"),len(raw),elapsed,sep=",",flush=True)
 
 
@@ -75,7 +75,7 @@ def residency(root):
             src = root/"in"
             src.write_bytes(raw)
             with src.open("rb") as inp:
-                p = subprocess.run([root/"baseReader/newlang","run","experiments/DivisionDiscard.surface",
+                p = subprocess.run([root/"baseReader/newlang","stream","experiments/DivisionDiscard.surface",
                                     "--backend","arena","+RTS","-s"],env=dict(os.environ,ARENA_READER=mode),
                                    stdin=inp,capture_output=True,check=True)
             if p.stdout != b"0\n"*(128*size):
@@ -96,7 +96,7 @@ def rejected(root):
             stream.write(b"\r\n2\n")
         for name in ("Original","Buffered"):
             with src.open("rb") as inp:
-                p = subprocess.run([root/("reader"+name)/"newlang","run","examples/counter.surface",
+                p = subprocess.run([root/("reader"+name)/"newlang","stream","examples/counter.surface",
                                     "--backend","arena","--input-bytes","4","+RTS","-s"],
                                    stdin=inp,capture_output=True,timeout=15)
             if (p.returncode != 1 or p.stdout != b"1\n3\n" or

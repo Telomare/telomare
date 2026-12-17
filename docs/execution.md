@@ -2,19 +2,67 @@
 
 [newlang](../README.md) · [Resource bounds](optimization.md) · [Tests and reuse](store.md) · [Compiler internals](compiler.md)
 
-Run commands from the repository root after [building newlang](../README.md#run-a-counter).
-A host keeps the state, reads one input per line, supplies exact node
-counts and prints one output per line ([specification](../spec.txt) §8).
-Both `run` backends accept a surface program or a saved Core step.
+Run commands from the repository root after [building newlang](../README.md#run-a-terminal-app).
+The host keeps the state and supplies exact node counts on each step
+([specification](../spec.txt) §8).
 
 | I want to… | Use |
 | --- | --- |
-| Run with fixed storage and instruction limits | [`run` (arena by default)](#arena-backend) |
-| Refuse a record before executing it | [`run --checked`](#checking-arena-budgets-from-the-cli) |
-| Process independent records in parallel | [`run --jobs N`](#multicore-record-processing) |
-| Compare a bound against measured work and space | [`run --backend interpreter`](#interpreter) |
+| Launch a terminal application | [`run FILE.surface`](#terminal-applications) |
+| Run with fixed storage and instruction limits | [`stream` (arena by default)](#arena-backend) |
+| Refuse a record before executing it | [`stream --checked`](#checking-arena-budgets-from-the-cli) |
+| Process independent records in parallel | [`stream --jobs N`](#multicore-record-processing) |
+| Compare a bound against measured work and space | [`stream --backend interpreter`](#interpreter) |
 | Produce a standalone x86-64 executable | [`compile`](#native-compilation) |
 | Embed a step in another program | [Haskell API](#haskell-api) or [generated bindings](#host-bindings-haskell-and-c) |
+
+## Terminal applications
+
+```sh
+newlang run examples/tictactoe.surface
+```
+
+The board and first prompt appear immediately. Enter a square number,
+0 for a new game or q to quit. The host uses a single arena session
+with the default limits and state initially zero.
+
+To write a [text application](../examples/hello.surface), import the
+bundled [Terminal module](../lib/Terminal.surface).
+
+```haskell
+import Terminal
+wire Output = List Action
+
+greet s Start = (s, [Prompt "Your name? "])
+greet s (Line name) = (s, [Print (append "Hello, " (append name "!\n")), Exit 0])
+greet s Quit = (s, [Exit 0])
+
+step = terminal greet
+```
+
+`terminal` wraps a function from the current raw state and an input
+event to the next state and a list of actions. It handles the wire
+encoding. The host sends `Start` once, then `Line text` for each UTF-8
+line, preserving whitespace and empty lines. At EOF it sends `Quit`
+once and finishes. The application decides what words like "quit" mean.
+
+`Print text` and `Prompt text` write the supplied text in order, with
+no added newline. The host flushes before waiting for input. `Exit n`
+stops immediately with status 0–255, skipping any remaining actions.
+
+For numeric menus like tic-tac-toe, the host also recognizes
+`data Input = Start | Play Nat | Quit | BadInput` with the same actions.
+The single numeric constructor can have any name. The host skips blank
+lines, trims surrounding whitespace, and sends `Quit` for q, Q, quit or
+exit. Other nonnumeric input becomes `BadInput`. As with generated
+[bindings](#host-bindings-haskell-and-c), the declared constructor order
+determines the wire tags.
+
+## Raw value streams
+
+Use `newlang stream FILE [options]` for scripts, Core files and resource
+analysis. This command takes the former raw `run` arguments. Both backends
+read one value per line and print one value per successful step.
 
 ## Arena backend
 
@@ -22,7 +70,7 @@ Use `--backend arena` to select the default explicitly. Both backends accept
 `--state VALUE`. The arena parses the seed under the input and storage
 limits and computes its exact size before reading stdin.
 
-    $ printf '1\n2\n3\n' | newlang run examples/counter.surface --state 5
+    $ printf '1\n2\n3\n' | newlang stream examples/counter.surface --state 5
     6
     8
     11
@@ -58,13 +106,13 @@ process-memory guarantee. The interpreter retains its own `--cost`,
 
 ### Checking arena budgets from the CLI
 
-Add `--checked` to `run` to predict each record before
+Add `--checked` to `stream` to predict each record before
 executing it. Supply all three caps. The first two apply to each step,
 and the third applies when opening the session.
 
 ```sh
 printf '1\n18446744073709551616\n2\n' |
-  newlang run examples/counter.surface --backend arena --checked \
+  newlang stream examples/counter.surface --backend arena --checked \
     --max-work 11 --max-space 370 --array-bytes 16777216 --show-demand
 ```
 
@@ -124,7 +172,7 @@ Use `--jobs N` to request up to N arena workers, capped at the number
 of processors available to the runtime. The default is one.
 
 ```sh
-printf '(12,18)\n(1000,35)\n' | newlang run examples/gcd.surface --jobs 4
+printf '(12,18)\n(1000,35)\n' | newlang stream examples/gcd.surface --jobs 4
 ```
 
 The compiler checks whether the step always returns the original state,
@@ -157,7 +205,7 @@ or [compare equivalent steps](optimization.md#proof-directed-optimization).
 The host prints predictions and measurements to stderr and outputs to stdout.
 
 ```sh
-printf '(12, 18)\n(1000, 35)\n' | newlang run examples/gcd.surface \
+printf '(12, 18)\n(1000, 35)\n' | newlang stream examples/gcd.surface \
   --backend interpreter --cost --measure --model digits
 ```
 

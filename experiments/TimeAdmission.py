@@ -6,7 +6,7 @@ import subprocess
 
 
 def run(binary, name, limit, inputs, full):
-    args = [binary, "run", f"examples/surface/{name}.surface",
+    args = [binary, "stream", f"examples/surface/{name}.surface",
             "--backend", "interpreter", "--model", "digits",
             "--max-time", str(limit), "--measure"]
     if full:

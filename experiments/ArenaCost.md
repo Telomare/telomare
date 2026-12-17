@@ -27,7 +27,7 @@ adds a newline outside the output byte count. The same step can be
 tried with the forecast limits.
 
 ~~~sh
-printf '%s\n' '(55,34)' | newlang run examples/gcd.surface --backend arena \
+printf '%s\n' '(55,34)' | newlang stream examples/gcd.surface --backend arena \
   --cells 36 --bank-words 1 --instructions 125 --output-bytes 1
 ~~~
 

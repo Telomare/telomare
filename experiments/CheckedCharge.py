@@ -22,7 +22,7 @@ def run(src, variant, options):
     env = dict(os.environ, CHARGE=variant)
     with (root / "in").open("rb") as source, (root / "out").open("wb") as dest:
         start = perf_counter_ns()
-        subprocess.run([root / "both", "run", src, *options], stdin=source,
+        subprocess.run([root / "both", "stream", src, *options], stdin=source,
                        stdout=dest, stderr=subprocess.PIPE, env=env, check=True)
         elapsed = (perf_counter_ns() - start) / 1e6
     return elapsed, (root / "out").read_bytes()

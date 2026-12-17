@@ -7,6 +7,7 @@ import Data.Binary (Binary)
 import GHC.Generics (Generic)
 import Control.Monad (when)
 import Data.Char (ord)
+import Data.List (nubBy)
 
 import Surface.Lexer
 import Surface.Syntax
@@ -121,14 +122,14 @@ parse mode file src = do
   let imports = [ i | TopImport i <- items ]
       datas = [ d | TopData _ d <- items ]
       params = [ (ddName d,vs) | TopData vs d <- items ]
-  shown <- case [ xs | TopExport xs <- items ] of
+  shown <- case [ (p,xs) | TopExport p xs <- items ] of
     [] -> Right Nothing
-    [xs] -> Right (Just xs)
-    _ -> Left (file ++ ": duplicate export list")
+    [(_,xs)] -> Right (Just xs)
+    _ : (p,_) : _ -> Left (show p ++ ": duplicate export list")
   let ds = concatMap declarations items
-      builders = [n | DConstruction n _ _ _ <- ds]
+      builders = [(n,p) | DConstruction n p _ _ <- ds]
   impls <- mapM (construction ds) builders
-  defs <- groupDefs mode [d | d <- ds, declName d `notElem` builders]
+  defs <- groupDefs mode [d | d <- ds, declName d `notElem` map fst builders]
   let aliases = [(p,n,e) | TopWire p n e <- items]
   mapM_ (\(p,n,_) -> when (n `elem` map ddName datas || length [() | (_,k,_) <- aliases,k == n] > 1)
           (Left (show p ++ ": duplicate wire declaration " ++ n))) aliases
@@ -150,7 +151,7 @@ declarations (TopLaw n (Clause p args body)) =
 declarations _ = []
 
 data Top = TopImport (Pos, String) | TopData [String] DataDecl | TopDecl Decl
-         | TopWire Pos String Expr | TopLaw String Clause | TopExport [(Pos,String)]
+         | TopWire Pos String Expr | TopLaw String Clause | TopExport Pos [(Pos,String)]
          | TopInterface InterfaceDecl | TopImplementation Implementation | TopEquation Equation
 
 identifier :: P String
@@ -224,23 +225,26 @@ data Decl
   | DSig String Pos [Expr]
   | DConstruction String Pos [Pat] [(String,Clause)]
 
+declInfo :: Decl -> (String, Pos)
+declInfo (DClause n c) = (n, clPos c)
+declInfo (DHeader n h) = (n, hdPos h)
+declInfo (DSig n p _) = (n, p)
+declInfo (DConstruction n p _ _) = (n, p)
+
 declName :: Decl -> String
-declName (DClause n _) = n
-declName (DHeader n _) = n
-declName (DSig n _ _) = n
-declName (DConstruction n _ _ _) = n
+declName = fst . declInfo
 
 -- The enclosing signature supplies the method context and the result
 -- interface. A literal is the whole body of one named definition.
-construction :: [Decl] -> String -> Either String Implementation
-construction ds n = case filter ((== n) . declName) ds of
+construction :: [Decl] -> (String, Pos) -> Either String Implementation
+construction ds (n,start) = case filter ((== n) . declName) ds of
   [DSig _ _ ts,DConstruction _ p ps fields]
     | EApp (EVar _ iface) carrier : rev <- reverse ts,
       length rev == length ps, not (null ps),
       let names = [x | PVar _ x <- ps], length names == length ps ->
         Right (Implementation p n (zip names (reverse rev)) iface carrier fields)
     | otherwise -> Left (show p ++ ": expected named implementation arguments and an interface result")
-  _ -> Left (n ++ ": implementation construction needs a signature followed by one definition")
+  _ -> Left (show start ++ ": " ++ n ++ ": implementation construction needs a signature followed by one definition")
 
 topItem :: P Top
 topItem = do
@@ -282,8 +286,8 @@ topItem = do
       advance
       expect (TSym '(')
       empty <- accept (TSym ')')
-      if empty then pure (TopExport []) else
-        TopExport <$> commaSep exportName <* expect (TSym ')')
+      if empty then pure (TopExport p []) else
+        TopExport p <$> commaSep exportName <* expect (TSym ')')
     TKw "import" -> do
       advance
       n <- peek
@@ -399,22 +403,16 @@ declaration top = do
         _ -> failP "expected '=' or a contract clause"
 
 groupDefs :: Bool -> [Decl] -> Either String [Def]
-groupDefs mode ds = do
-  let names = dedup [ n | d <- ds, let n = declName d ]
-  mapM build names
+groupDefs mode ds = mapM build (nubBy (\a b -> fst a == fst b) (map declInfo ds))
   where
-    dedup = go' []
-      where go' seen (x : xs) | x `elem` seen = go' seen xs
-                              | otherwise = x : go' (x : seen) xs
-            go' _ [] = []
-    build n = do
+    build (n,start) = do
       let mine = [ d | d <- ds, declName d == n ]
           clauses = [ c | DClause _ c <- mine ]
           headers = [ h | DHeader _ h <- mine ]
           sigs = [ (p, s) | DSig _ p s <- mine ]
       p <- case clauses of
         c : _ -> Right (clPos c)
-        [] -> Left (n ++ ": contract without a definition")
+        [] -> Left (show start ++ ": " ++ n ++ ": contract without a definition")
       let ar = length (clPats (head clauses))
       when (any ((/= ar) . length . clPats) clauses) $
         Left (show p ++ ": clauses of " ++ n ++ " have different numbers of arguments")
