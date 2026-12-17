@@ -1,10 +1,12 @@
 # Checked arena sessions
 
 [Backend.Arena.Checked](../src/Backend/Arena/Checked.hs) exposes opt-in
-budget checks using the same [session engine](../arena/Backend/Arena/Session.hs)
+budget checks using the same [session engine](../src/Backend/Arena/Session.hs)
 as ordinary execution. The planner, workspace and admission gate stay
 private. The command-line defaults and existing forecast are unchanged.
-See the [Haskell example and units](../README.md#checked-arena-sessions).
+This study predates removal of the portable planner. See the
+[Haskell example and units](../docs/execution.md#checked-arena-sessions)
+for the current API.
 
 ## Contract
 
@@ -82,8 +84,8 @@ all 612 program cases above. The [terminal study](TerminalStudy.md)
 also covers nested choices, joins and loop exits, with 641 terms and
 10,302 records. The two studies overlap. They share the low-level
 placement and arithmetic rules, so matching terms alone cannot validate
-those rules. The [arena regression tests](../test/arena/PlannerChecks.hs)
-evaluate the core terms and compare the six report fields with native
+those rules. The former `PlannerChecks.hs` regression tests
+evaluated the core terms and compared the six report fields with native
 prediction on staged inputs.
 
 ~~~sh
@@ -97,14 +99,14 @@ experiments/run-terminal-study.sh generated
 
 ## Integration status
 
-1. The private gate, machine snapshot and [workspace constructor](../arena/Backend/Arena/Prediction.hs)
+1. The private gate, machine snapshot and [workspace constructor](../src/Backend/Arena/Prediction.hs)
    tied to the step tape are in place. The machine checks the destination
    before copying. Indexed sessions conservatively copy the full capacity
    because occupied cells can be scattered.
-2. The [requirements model](../arena/Backend/Arena/Requirements.hs)
+2. The [requirements model](../src/Backend/Arena/Requirements.hs)
    defines the demand record and prediction result. The
-   [planner](../arena/Backend/Arena/Planner.hs) specializes the cumulative
-   allocation pass and its [survey terms](../arena/Backend/Arena/Planner/Surveys.hs).
+   planner in this study specializes the cumulative
+   allocation pass and its survey terms.
    When the last instruction constructs the result pair, the planner
    selects child staging directly. Other graphs use the full descriptor
    analysis. The [startup profile](CheckedProfile.md) measures the effect.

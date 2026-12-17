@@ -1,121 +1,1072 @@
-LANGUAGE SPEC (working draft)
-Last updated: 2026-12-16
-
-Status: the reference space rules are settled. Prediction must terminate
-and return sound bounds (14.2-14.3). See the end for deferred guarantees,
-provisional syntax and reserved extensions. The compiler and tests are in src/
-and test/Main.hs. Appendix B describes the reference construction used
-by the compiler in src/Core/CostProgram.hs.
+NEWLANG LANGUAGE AND RESOURCE SPECIFICATION
+Working draft, 2026-12-16
 
 
-SURFACE LANGUAGE DESIGN PRINCIPLES
+A newlang program is a total function from a previous state and an input to
+a next state and an output. A build produces two programs. One computes
+that transition. The other bounds the work and storage needed to do it.
 
-These guide the typed surface language implemented for .surface sources.
-See surface-language.md for the grammar and checked interfaces.
-Sections 9-13 describe checking and specialization. Library definitions
-and checked laws are in lib/Prelude.surface.
+The language lets a library author say what an operation promises, a caller
+choose which implementation to use, and the compiler prove what follows
+from that choice. An equation can justify a different way of computing the
+same answer. A resource bound must cover the implementation that will run.
 
- 1. Simplicity. Keep the number of independent language mechanisms small.
- 2. Expressivity. Make those mechanisms general and composable.
- 3. Constraints liberate. Grant an implementation only the observations
-    it needs. A client can rely on the distinctions it cannot make.
- 4. Automatic inference. Whenever a programmer must supply information,
-    ask whether the compiler could reasonably infer it.
- 5. Declarative verification. Programmers state the properties they care
-    about. The compiler discharges the proof obligations.
- 6. Structural programming. Expose and exploit the algebraic structure of
-    data and computation wherever the interface permits it.
- 7. Library extensibility. Prefer ordinary library definitions for derived
-    functionality. Apply the test in 9.3 to operations on data declarations.
- 8. Representation independence. Let an implementation change its private
-    representation while preserving the behavior its interface promises.
- 9. Erasure. Remove purely static abstractions during compilation.
-10. Totality. Preserve termination and sound resource prediction.
+For example, here is the complete program in examples/surface/Projections.surface.
 
-Rationale for the interface boundary
+    step (_, (s,i)) = (s, fmap listOps rawFst (fmap listOps rawSnd (rawList i)))
 
-    Check a generic definition using only the operations and laws in its
-    signature. A particular caller might supply naturals, but a definition
-    over an abstract field cannot assume a numeral encoding. Inference can
-    discover a helper's requirements. A published contract must cover all
-    the inputs it promises, even if current callers use a smaller set.
+On [(1,2,3),(4,5,6)] it keeps the state and returns [2,5]. The inner map
+takes the tail of each triple. The outer map takes the first field of that
+tail. The composition law of the list implementation permits one traversal.
 
-    Bind choices where the caller has the information to make them. For
-    example, equalEdit = equal (structure Edit) fixes the data description
-    while leaving the field comparison open. Two clients can choose exact
-    equality and equality by parity for the same type. An author can export
-    equalEdit without exposing the private constructors or their layout.
+    step (_, (s,i)) = (s, fmap listOps (compose rawFst rawSnd) (rawList i))
 
-    Keep distinct promises separate. An equation about a callback's result
-    alone cannot justify calling it outside its domain, or establish how
-    often or in what order it runs. Likewise, a writer and reader that round
-    trip their own values may disagree with an earlier format. A claim of
-    compatibility across versions needs evidence for each promised pairing
-    of writers and readers. These examples explain the limits of ordinary
-    value equations. They add no tracing or persistence rules.
+Three different questions arise even in this small program.
 
+    Is the step defined on every input?
+        Every finite tree has a finite right spine. The raw projections
+        also have a meaning on zero. No assumption about triples enters
+        the program through the example.
 
-1. COST PROGRAM REQUIREMENT
+    Why may the compiler fuse these calls?
+        Both select the same checked implementation. The law holds for
+        arbitrary elements and total callbacks. Merely knowing the type
+        of a mapping function would leave its behavior unspecified.
 
-1.1 Compiling a program yields two artifacts: the program, and a cost program.
-1.2 The cost program takes the same boundary value as step (8.2) and returns
-    upper bounds for the resources in its report schema (14.1). The default
-    report is (time, space). Bounds refer to a named cost model (item 7),
-    by default the target backend's.
-1.3 The spec requires soundness only. There is no tightness guarantee.
-1.4 Exact cost is defined per cost model and is obtained by running the program
-    under that model. It is not a separate compiler output. The reference model
-    is item 6.
-1.5 Program meaning is portable across backends. Cost is not.
+    Which step should run?
+        Each has its own cost program. The answer depends on the cost
+        model, on the caller's inputs and on which bounds must hold.
+        A caller can ask for a decision on one record, for a closed set
+        of states and inputs, or for every possible boundary.
+
+Reading guide
+
+    Parts I–III specify the language from the caller's point of view.
+    Part IV defines the machine on which those guarantees rest. The
+    appendices give exact terms and one sound translation. Clause numbers
+    are stable identifiers used by diagnostics and proofs.
+
+    I    Programs and values             1, 2, 8
+    II   Abstraction and proof           13, 9, 10, 11, 12, 5
+    III  Choosing an implementation      4, 14, 16, 17, 15
+    IV   Core and cost semantics         3, 6, 7
+         Defining terms and translation  Appendices A and B
+
+Examples illustrate the rules. Passages marked "Compiler" describe the
+current implementation. Numerical examples can change with code generation.
+See surface-language.md for source syntax and README.md for commands,
+host options and runnable examples.
 
 
-2. DATA MODEL
+I. PROGRAMS AND VALUES
+======================
 
-2.1 Values are finite binary trees:  v ::= 0 | (v, v).  There are no other values.
-2.2 The natural number N is the spine of N zeros:
-        nat(0)   = 0
-        nat(N+1) = (0, nat(N))
-2.3 Lists:  [] = 0,  x : xs = (x, xs).
-    Consequence: the list of N zeros and the natural N are the same value.
-2.4 Equality of values is structural.
-2.5 An implementation may store any zero-spine as an integer. The representation
-    is not observable by programs. The cost semantics (item 6) charges
-    zero-spines by a dedicated rule, not per node.
+1. The two programs
+
+1.1 A successful Core build of an executable program produces a step P
+    and a matching cost program C. Both are ordinary, closed Core terms.
+    A library can be checked without an entry point. A host can also run
+    a step directly or compile it to native code.
+
+1.2 Fix a model M and a report schema S. For every valid boundary b,
+    both programs terminate and, for every field r of S,
+
+        P(b)                 = (next state, output)
+        usage(M, P, b, r)   <= C(b)[r]
+
+    The inequality holds for every initial representation permitted by M.
+    Every schema includes time and peak space. Section 14 defines the
+    fields and their scope. Sections 6 and 7 define the units.
+
+1.3 A conservative bound may reject a step that would have fit. There is
+    no required approximation ratio and no requirement that calculating
+    the bound be cheaper than running the step.
+
+1.4 Exact cost belongs to an execution under M. The cost program predicts
+    an upper bound without requiring the host to commit that execution.
+
+1.5 All implementations must agree on the complete value of P(b). A
+    different implementation or model can change every field of C(b).
+    In particular, an abstract space bound gives no process memory limit
+    without the additional guarantees in 15.1.
 
 
-3. TERM GRAMMAR
+2. The common representation
 
-3.1 The core is point-free. Every term denotes a total function from values to
-    values. There are no variables, no definitions and no multi-argument
-    functions. The environment is an ordinary value.
+2.1 A runtime value is a finite binary tree.
 
-3.2 Forms (f ; g means f then g):
+        v ::= 0 | (v, v)
 
-        t ::= id                    x -> x
-            | t ; t                 x -> t2 (t1 x)
-            | zero                  x -> 0
-            | <t, t>                x -> (t1 x, t2 x)
-            | fst                   (a, b) -> a ;  0 -> 0
-            | snd                   (a, b) -> b ;  0 -> 0
-            | iter(t)
+2.2 Naturals use the right spine. Each successor adds a zero head.
 
-3.3 iter(f) x, where n = fst x and s = snd x:
+        nat(0) = 0                 nat(n+1) = (0, nat(n))
 
-        n = 0       ->  s
-        n = (a, b)  ->  iter(f) (b, f s)
+2.3 Lists use the same representation.
 
-    The body receives only the state. The result is f applied to s once
-    per node of the right spine of n. There is no special return format.
-    The implementation may skip applications at a known fixed point (§6).
+        [] = 0                     x : xs = (x, xs)
 
-3.4 Totality. Every term terminates on every value by induction on the term
-    and, for iter, by induction on the right spine of n.
+    Thus [0,0] and the numeral 2 are the same tree. The surface language
+    distinguishes List Nat from Nat. A Raw value makes the underlying
+    tree available for inspection.
 
-3.5 Names are abbreviations for terms. They are not part of the core.
-    Files use unary iter. Readers also expand repeat(h) and the older
-    two-argument iter(z, h) according to §3.6.
+2.4 Value equality is structural. The identity of a heap cell, sharing
+    and evaluation history cannot be observed by a program.
 
-3.6 Derived forms:
+2.5 A machine may store a zero spine as an integer. The logical node
+    count still counts every pair. Models specify how to charge for the
+    physical representation and for operations on it (6.1, 7.3).
+
+
+8. The host boundary
+
+8.1 The host owns the input stream and the current state. A program
+    defines one transition, step. All effects belong to the host.
+
+8.2 The argument and result have the following shapes.
+
+        step ((|s|, |i|), (s, i)) = (s', o)
+
+        s    previous state           s'   next state
+        i    current input            o    output
+        |0| = 0                       |(x,y)| = 1 + |x| + |y|
+
+    The surface argument has type ((Nat,Nat),(Raw,Raw)). Both components
+    of the result must be data. The next call receives the saved tree as
+    Raw even if the previous step constructed it at a more specific type.
+
+8.3 A fresh stream starts at zero. To resume, a host can supply a saved
+    state. Returning zero resets the state. For example,
+
+        step (_, (s,i)) = (i, (s,i))
+
+    produces (0,4) then (4,9) on inputs 4 and 9 from a fresh start.
+
+8.4 The host supplies exact node counts as numerals. Count a shared
+    subtree at every occurrence. The program can inspect these numbers
+    and the compiler uses them to bound recursion. An overestimate can
+    change the answer. An underestimate can also exhaust the loop fuel.
+    Counting nodes is host work.
+
+8.5 Every state and input tree is admissible with its exact sizes.
+    A program expecting a narrower domain must establish it. A total
+    decoder can return an explicit failure value or choose a default.
+    A contract on a helper cannot impose a hidden restriction on the host.
+
+8.6 The host decides when to stop. Totality applies to each step, even
+    when the stream itself has no final record.
+
+8.7 External encodings belong to the host. Generated Haskell and C
+    bindings implement the wire conventions in 9.3. A wire declaration
+    alone cannot establish that an arbitrary input follows the protocol.
+
+8.8 The step cost covers evaluation on the complete boundary. Reading,
+    framing, predicting, choosing a plan and delivering output are separate
+    host operations. Storage retained by the host outside the boundary is
+    the host's responsibility.
+
+8.9 All storage reachable from the boundary is inherited, including both
+    sizes and the enclosing pairs. Storage allocated during the step is
+    fresh. Under 6.4, let
+
+        H0   bound the inherited storage at entry
+        P    bound the peak simultaneously live fresh storage
+        A    bound cumulative fresh allocation
+
+    Then H0 + min(P,A) bounds peak space. Inherited cells reachable at
+    any instant are a subset of the initial cells. Each live fresh cell
+    has been allocated and counts once however many paths reach it.
+    If only A is available, use P = A.
+
+    Appendix B computes H0 by counting each occurrence in the compressed
+    boundary tree. Zero contributes nothing, a positive numeral n costs
+    digits(n), and any other pair costs one plus its children's sizes.
+    Apply compression to the enclosing pairs too. Sharing can only reduce
+    this amount. A graph with distinct cells at every occurrence attains
+    it, so a smaller reserve needs an additional guarantee.
+
+
+II. ABSTRACTION AND PROOF
+==========================
+
+The design favors a few general mechanisms. An ordinary function can
+take an operation as an argument. An interface adds the laws that a
+client can rely on. A structural description lets a library define the
+operation once for many data types. Specialization removes the static
+choices before execution.
+
+Give an implementation only the observations it needs. For example, a
+function of type a -> a -> a with no other arguments cannot inspect
+the encoding of its inputs. Giving it an order permits comparison.
+Requiring a total order also gives the function laws it can use to prove
+properties of its result. Infer requirements where possible and check
+explicit promises independently of current callers.
+
+
+13. Names, modules and visibility
+
+13.1 A module gives names to definitions, data, interfaces and
+     implementations. An open definition must make sense using just
+     the types, operations and promises available at its definition.
+     A client can supply an implementation without exposing its body.
+
+13.2 Names resolve lexically. Shadowing changes which declaration a use
+     denotes, including in laws and optimization rules.
+
+13.3 Parameters and local definitions have lexical scope. Data domains
+     have their own namespace. An unresolved reference is an error.
+
+13.4 A module can export a type, individual constructors and the ability
+     to inspect its structure separately. A public type, contract or
+     inferred requirement must not leak private names. For example,
+
+         export (Edit, keep, set, replace, equalEdit)
+
+     allows clients to construct and compare edits while keeping their
+     layout private. Without an export list local declarations are public
+     by default, except for the named handlers of derive.
+
+13.5 An import selects the named sibling .surface file, falling back to
+     a bundled module if absent. Resolve each file in its own scope.
+     Reject import cycles and ambiguous imported names. The same checks
+     apply to bundled and local definitions.
+
+13.6 Module selection and name resolution are static. Bound data may
+     depend on the current input. The program can pass operations as
+     arguments under the specialization rules in §10.
+
+13.7 The members of a module or a let group are mutually visible.
+     A reference to the name being defined denotes that definition.
+     Reject cyclic values. Recursive functions must satisfy §11.
+
+13.8 A parameterless binding shares its evaluation within each entry to
+     its scope. In the following example expensive x runs at most once
+     per call of f.
+
+         f x = let y = expensive x in (y, y)
+
+13.9 Check published signatures and contracts in the provider. Check
+     the closed program again after linking and specialization.
+
+13.10 A program's main module defines step. Libraries and test modules
+      may omit it.
+
+
+9. Types, data and laws
+
+9.1 Infer argument and result types. A conditional tests a Bool.
+    A type annotation e :: T checks that e supplies T, including any
+    refinement such as Positive, NonEmpty a or Char. A Char is a Unicode
+    scalar value. Text uses lists of natural code points.
+
+    In assert p e the predicate p must take the type of e to Bool.
+    Prove p e and return e unchanged. The predicate is a proof obligation.
+
+9.2 A contract divides the obligations between caller and provider.
+
+        remainder a b requires b > 0
+                      ensures \r -> r < b
+        remainder a b = a % b
+
+    Each caller proves the precondition. The provider assumes it and
+    proves the postcondition for every admitted call. The caller can
+    then rely on the postcondition. A public signature without a
+    precondition promises the whole stated domain.
+
+9.3 A data declaration defines a type and its constructors.
+
+        data Edit a = Keep | Set a | Replace a a
+
+    a. Its visible layer is a right-associated sum of constructor
+       payloads. Each payload is a right-associated product of fields.
+       An empty payload is Unit. The description records constructor
+       names. The operations layer and roll open and rebuild one layer.
+
+       The form derive interprets unit, product, sum and constructor
+       names with supplied handlers. Field operations remain
+       ordinary parameters. For example, equal (structure Edit) fixes
+       the cases while leaving the comparison of fields to the caller.
+       The same definition supports exact equality and equality by parity.
+       Prefer expressing a new structural operation as a library over
+       this description. Recursive descriptions use 11.2.
+
+    b. The host wire format is separate. Input and Output may be data
+       declarations or aliases such as wire Output = List Action.
+       An enumeration uses bare numeral tags. Other constructors use
+       (tag,[fields]). Number tags from zero in declaration order.
+
+    c. A step explicitly encodes or decodes the wire values. Changing a
+       private representation can preserve all interface laws and still
+       change a saved value. Cross-version compatibility requires each
+       promised reader to agree with each promised writer.
+
+9.4 Every required obligation must be discharged statically. A failed
+    proof, including exhausted proof search, rejects the claim. The
+    compiler cannot insert a runtime assertion in its place.
+
+9.5 A partial match requires proof that some case applies. A helper can
+    infer a requirement and pass it to callers. Branch facts can discharge
+    the requirement under precisely the guard that makes the call safe.
+
+        first (x:_) = x
+        pick b xs d = if b then first xs else d
+        use xs d = pick (nonempty xs) xs d
+
+    Here pick requires nonempty xs when b is true. The test in use
+    establishes that condition. A callback must be safe at every call.
+    Equality of results alone says nothing about call order or count.
+
+9.6 Infer a recursive group with monomorphic assumptions within the
+    group. Generalize remaining free type variables at its boundary.
+    Explicit type variables are universal. An abstract parameter grants
+    only the observations supplied by its interface. A restriction to
+    data persists across instantiation.
+
+9.7 A normalizer chooses a canonical representative. On Raw trees,
+    assert (fixedBy n) x checks structural equality of n x and x.
+    For abstract data use an explicitly supplied comparison.
+
+9.8 A Boolean law is a proposition to prove for every choice of its
+    parameters, even if unused. A test is an executable example.
+
+        law cancel n = pred (succ n) == n
+        testThree = pred (succ 3) == 3
+
+    The compiler must prove cancel for every Nat. Evaluating testThree
+    establishes one result. A Boolean law introduces no executable binding
+    or rewrite rule. Use ensures to publish a result fact to callers.
+
+    Compiler. The test runner selects top-level names beginning with
+    test followed by an uppercase letter or underscore in the requested
+    module, including private definitions. Each must be a closed Bool.
+    An empty suite is an error.
+
+9.9 Every module implicitly receives the checked prelude. The prelude
+    itself is checked against the primitive environment. It defines
+    interfaces, operations and proofs in the same language as clients.
+    Importing an implementation makes its name available. The caller
+    chooses it explicitly.
+
+         foldWith listOps addition       [2,3,4]     -- 9
+         foldWith listOps multiplication [2,3,4]     -- 24
+
+    The choice is a static argument. Once made, it can be shared by
+    ordinary lexical binding. See lib/Prelude.surface.
+
+9.10 Interfaces and implementations. An interface is a named collection
+     of method signatures and laws. A carrier is the type on which the
+     operations act. An implementation supplies the operations and must
+     prove the laws. The caller gains exactly those laws for the chosen
+     implementation. For example, the prelude includes
+
+         interface Magma a where
+           combine :: a -> a -> a
+
+         interface Semigroup a extends Magma a where
+           law associative x y z = combine (combine x y) z === combine x (combine y z)
+
+     The selector combine takes an explicit implementation before x and
+     y. A client given only Magma a may combine values. Regrouping them
+     requires additional evidence such as the Semigroup law. A method
+     signature never supplies an equation by itself.
+
+     For a scalar interface, methods take zero or more carrier arguments
+     and return a carrier value. An equation uses === for equality of
+     values and !== for inequality. A requires clause can guard it with
+     comma-separated premises. Each use must establish all premises with
+     the same substitution. Inequality cannot replace a term by another.
+     A guard limits the conclusion. Methods must still be total.
+
+     Check each implementation at its declared type, including unused
+     ones. Prove each law from the actual methods without assuming the
+     pending laws. No comparison function chosen by a user defines the
+     equality used in proofs.
+
+9.11 Inheritance. A child may extend several interfaces of the same kind
+     on the same parameter. It may add methods, laws or both. For example,
+     Monoid extends Semigroup and UnitalMagma. They share the declaration
+     of combine in Magma. The implementation supplies it once and proves
+     both associativity and the unit laws for that same operation.
+
+     Include ancestors once by declaration identity. Reject cycles,
+     repeated direct parents, overrides and conflicts between distinct
+     declarations. Order of parents and order of declarations do not
+     change the obligations. Exporting or re-exporting an interface
+     preserves its methods, laws, ancestors and declaration identity.
+     A conflicting local method makes the export invalid.
+
+     A child implementation can serve as any parent. All paths to a
+     shared ancestor preserve the original choice of operations. A parent
+     alone grants no child laws. Infer the strongest requested interface
+     when it entails all the others. Otherwise require an explicit common
+     refinement. There is no search for instances or descendants.
+
+9.12 Constructors as parameters. A parameter used as f a ranges over
+     unary type constructors. For example, in the signature
+
+         fmap :: (a -> b) -> f a -> f b
+
+     a and b vary independently for each use. Selection gives fmap the
+     type Functor f -> (a -> b) -> f a -> f b. Each method must mention
+     the interface parameter. Quantify its other variables independently.
+     An implementation must provide the full polymorphic signature, even
+     for inherited methods. A method may take callbacks or further static
+     implementations.
+
+     Data declarations may take constructors too.
+
+         data Compose f g a = Compose (f (g a))
+
+     Infer the kind of a parameter from application and its uses as an
+     argument throughout the mutually visible declarations. Inherit the
+     parent's kind. Default unconstrained parameters to ordinary types.
+     Reject inconsistent kinds. Publish the kinds even for an opaque type.
+
+     To supply a named unary constructor, leave exactly its final ordinary
+     argument open. Thus mapping over Either e preserves e. Mapping over
+     Compose f g preserves f and g. Unification may split off the last
+     ordinary argument without searching for type-level functions.
+     Constructors used as parameters are static. The field f (g a)
+     contains data and takes one structural operation.
+
+9.13 Mapping laws. A method with the signature in 9.12 may carry either
+     or both of the following laws. Here is the prelude declaration.
+
+         interface Functor f where
+           fmap :: (a -> b) -> f a -> f b
+           law identity xs = fmap id xs === xs
+           law composition p q xs = fmap q (fmap p xs) === fmap (compose q p) xs
+
+     Recognize the operations by binding and the equations by shape.
+     Names of methods, laws and binders, binder order and orientation
+     are immaterial. Use the checked prelude id and compose. Composition
+     quantifies over independent types a, b and c, arbitrary total
+     p : a -> b and q : b -> c, and xs : f a. Equality is at f c.
+
+     Check each inherited obligation. A method may delegate to a verified
+     implementation. For structural induction, consider every visible case
+     with independent arbitrary fields. Use induction only for strict
+     recursive children. Composition may use a child's image for the
+     second application. Keep the same ordered implementation arguments
+     on each recursive call. Private structure supplies no cases.
+
+     A client can use the laws for the chosen operation and implementation.
+     The proof may compare callbacks on a fresh arbitrary argument. Two
+     implementations of the same type can act differently. In particular,
+     the composition law above does not cover maps using different ones.
+
+9.14 Predicate interfaces. Instead of carrier operations, every method in
+     the interface and its parents can take one or more carrier arguments
+     and return Bool. Each premise or conclusion compares two carrier
+     variables or two Boolean terms. Boolean terms admit True, False,
+     predicates and conditionals. For example,
+
+         law antisymmetric x y requires le x y === True, le y x === True = x === y
+
+     A provider proves each law on its concrete data. An abstract client
+     can use the predicates to select among the original inputs. Under
+     a total order, selecting x when le x y holds and y otherwise gives
+     the same result in either argument order. Under a partial order,
+     incomparable arguments cause each call to select its second input.
+
+     For this fragment, enumerate partitions of the inputs by equality
+     and predicate tables satisfying all laws on each partition. This
+     suffices because restriction preserves universal laws and selection
+     introduces no fresh carrier value. Exceeding the search budget fails
+     the proof.
+
+9.15 Building implementations. A builder establishes a new interface
+     under the assumptions of its parameters. For example,
+
+         productMonoid :: Monoid a -> Monoid b -> Monoid (a,b)
+         productMonoid m n = implementation
+           empty = (empty m, empty n)
+           combine (x,y) (u,v) = (combine m x u, combine n y v)
+
+     The left unit law reduces to two claims, one for m and one for n.
+     Even when a and b coincide, using empty m with combine n would
+     require a separate justification.
+
+     A builder has a signature and one top-level definition with distinct
+     named parameters. Its body is the implementation block. Arguments
+     and result are all implementations over carriers or all over unary
+     constructors. The result interface determines the required methods
+     and laws. Check one definition of each method and verify every law
+     at fresh arbitrary inputs. Only the parameters supply assumptions.
+
+     For a constructor builder such as composeFunctor in
+     lib/Composition.surface, use 9.13 independently at each layer.
+     For an unconditional product equality, compare fields separately.
+     A visible nonrecursive type with one constructor allows the same
+     comparison on its payload. Use independent arbitrary field values.
+     A supplied operation on a whole product stays opaque.
+
+     Each scalar field proof can rely on one input implementation.
+     The same decomposition applies to generic client claims. It cannot
+     distribute inequality or guarded premises across fields. In
+     particular, a nonzero pair can have a zero component.
+
+9.16 Client equations. Fix the types and the identities of the parameters
+     before searching. Each method use identifies its declaring selector
+     and the implementation supplying it. A parent view preserves this
+     identity. A builder result is identified by its builder and ordered
+     implementation arguments. Clients can use the public laws without
+     seeing the private definitions.
+
+         law twoSteps m n x = combine m (empty m) (combine n x (empty n)) === x
+         law callback m = combine m (empty m) === id
+
+     In twoSteps, use left identity for m at the whole inner application,
+     then right identity for n. Each law uses one implementation. An
+     unconditional proof may combine several. Guarded scalar proofs use
+     one abstract implementation. In callback, apply both sides to the
+     same arbitrary argument and use left identity.
+
+     The equational calculus works on typed variables, constants and
+     applications. It can unfold simple local definitions and reduce
+     saturated prelude id and compose. Replay a certificate against the
+     fixed assumptions using these rules.
+
+       a. Identical terms after reduction are equal.
+       b. Applications are equal when both functions and both arguments
+          are respectively equal at the appropriate types.
+       c. Total functions are equal when their applications to the same
+          fresh rigid argument are equal. The checker chooses the argument.
+       d. From either end of a goal, instantiate an unconditional law of
+          one implementation. Prove the chosen end equal to the first
+          side of the instance and its second side equal to the other end.
+
+     Only law variables admit substitution. Require a proof within the
+     checking limits or an independent derivation under 9.10–9.15.
+     Pointwise equality grants no executable comparison of functions.
+
+
+10. Specialization
+
+10.1 Functions can be curried, partially applied, passed and returned.
+     Lambdas can capture data from their lexical environment.
+
+10.2 Every application must resolve to known code during compilation.
+     Specialization removes functions and static implementation arguments.
+     Captured data can still depend on the current record.
+
+10.3 A callback can pass unchanged through recursive calls. For example,
+
+         addAll n xs = map (\x -> x + n) xs
+
+     specializes map to the addition code. The compiled traversal receives
+     n as ordinary data. A conditional choice between known operations
+     can be expressed by branching inside their application.
+
+10.4 Reject any use requiring
+     a. a function or implementation inside stored data,
+     b. a function or implementation in the next state or output, or
+     c. an unbounded sequence of growing closures through recursion,
+        as in go k (x:xs) = go (\r -> k (x:r)) xs.
+
+     Direct recursion can instead save ordinary data on a stack (11.1).
+
+10.5 Distinct static function arguments specialize a callee separately.
+     Dynamic values captured by the same code need no new code per value.
+     The resulting intermediate program is first order.
+
+
+11. Termination and fuel
+
+11.1 Self recursion, mutual recursion and non-tail calls are permitted.
+     The compiler turns each recursive group into a bounded machine.
+     A transition can enter a call or resume a saved continuation.
+     Non-tail calls save pending work as data. For a single return
+     continuation with no joins and at most one call per path, the
+     machine can stop at the base case and unwind using the stack itself
+     as fuel. See proofs/termination-and-fuel.md.
+
+11.2 Structural descent. Identify an argument position whose recursive
+     uses are strict subpatterns of the corresponding parameter.
+
+         size Leaf = 0
+         size (Node l _ r) = 1 + size l + size r
+
+     A library can also express structural recursion through descend.
+     Its visitor receives the current layer, a changing argument and
+     two operations on a fresh child type. One recovers the original
+     subtree and the other recurses with a new argument. Only recursive
+     positions supply children. The type cannot escape the visitor.
+     Rebuilding a parent or recovering a child's ordinary value does
+     not confer permission to recurse on that value.
+
+     With one call per path or provably disjoint subtrees, the number
+     of calls is linear in the node count plus one. For a single call
+     along the right spine, prefixing one node includes the base case.
+     Overlapping recursive calls can require 11.3b with node count as
+     measure. Allow enough transitions for both calls and returns.
+
+11.3 Measured descent. A natural-valued expression can supply the rank.
+
+         gcd a b decreasing b
+         gcd a 0 = a
+         gcd a b = gcd b (a % b)
+
+     In the second clause b is positive and the remainder is smaller
+     than b. Prove strict decrease before relying on a recursive result
+     or its postcondition. Computing a rank cannot depend, directly or
+     indirectly, on the group it bounds.
+
+     Let m be the entry rank. Let B bound direct calls into the group
+     along one path through any member's body. Count the entry and base
+     cases. With B <= 1 use m+1 calls. For B >= 2 use
+
+       a. 2*B*m+1 when the child ranks provably sum to at most the
+          parent's rank at every invocation, or
+       b. B^(m+1) otherwise.
+
+     The compiler tries the sum proof automatically. These are call
+     bounds. A machine can need more than one transition per call.
+
+11.4 Early exit skips unused iterations. Creating, storing and advancing
+     the fuel still incur the costs of the selected plan.
+
+11.5 The compiler tries structural descent and natural argument projections.
+     A computed rank may require an explicit decreasing clause.
+
+11.6 There is no unchecked recursion or general lexicographic rank.
+     An explicit fuel parameter permits structural recursion on that fuel.
+
+11.7 For non-spine recursion the compiler threads upper bounds on logical
+     node counts from the exact boundary sizes, updating them as values
+     are built. This supplies enough fuel. The resource calculation then
+     prices the resulting code, including its size arithmetic.
+
+11.8 The argument for fuel sufficiency applies once to the rules in
+     11.2–11.3. Each program must satisfy the premises of the rule used.
+     Proving that a computation ends does not establish that it fits a
+     particular budget.
+
+
+12. Discharging obligations
+
+12.1 The Boolean prover asks whether an expression must be nonzero under
+     the current facts. This covers contracts, assertions, matches, Boolean
+     laws and decrease. Check nested obligations even when the enclosing
+     result is already known. Interface proofs also use 9.10–9.16.
+
+12.2 The following rules define the minimum proof system. An implementation
+     may establish additional facts by sound methods.
+
+     1. Compute expressions on known inputs. Unfold a recursive call when
+        the constructor it matches is known.
+     2. Split on a match or conditional. Add the corresponding fact to
+        each branch.
+     3. Assume the facts in scope, including branch conditions, pattern
+        shapes and preconditions.
+     4. Summarize a recursive call by its contract. Within its own group,
+        establish the precondition and descent first. Include calls used
+        only in proofs and calls with discarded results when determining
+        dependencies.
+     5. Decide quantifier-free linear implications over naturals with
+        integer constants and coefficients. Use the contracts of library
+        arithmetic. Products of unknowns fall outside this guarantee.
+        See proofs/linear-arithmetic.md.
+     6. For a requested property P of a recursive result f a, try once to
+        verify the body using the available facts about a as precondition
+        and P as postcondition. Reestablish the facts before invoking the
+        hypothesis on smaller arguments. A retry with fewer assumptions
+        must discard every conclusion that depended on a dropped one.
+
+     Compiler. The prover also checks bounded polynomial identities by
+     expanding known products and collecting coefficients. It compares
+     known pairs field by field. Equal spine lengths establish equality
+     only for numerals. Search limits, restricted unfolding and limited
+     induction mean the compiler can miss derivations. The acceptance
+     floor and the soundness of successful proofs are separate questions.
+
+12.3 A programmer can supply a stronger contract or make a test explicit.
+     Inside the true branch of if p x then ... else ..., p x is a fact.
+     This is how a step establishes requirements on untrusted input.
+
+12.4 Obligations justify program behavior. Fuel analysis justifies the
+     loop bounds used to implement that behavior. Cost translation bounds
+     the resources used by the resulting loops. See proofs/obligations.md
+     for the assumptions of the first argument.
+
+
+5. What survives checking
+
+5.1 Core has no failing operation. Every term denotes a function on all
+    finite trees. For example, surface division requires a positive divisor
+    while the underlying Core operation has a value even at zero (A.3).
+
+5.2 Discharge obligations before erasing them. An unreachable branch may
+    contain zero. Retain the computations needed for data and control,
+    including explicit validation and fuel. Types, proofs and interface
+    selection occupy no fields in runtime values. The compiler may retain
+    evidence separately to justify a transformation or a later check.
+
+
+III. CHOOSING AN IMPLEMENTATION
+================================
+
+4. Proof-directed optimization
+
+4.1 A plan is a particular implementation of step. First accept the
+    original program in full. A rewrite cannot remove the need to prove
+    an assertion, a precondition or termination in the original. Keep
+    the original as a candidate. A rejected proposal does not invalidate
+    an accepted source program.
+
+4.2 A source transformation needs a law that covers the call as written.
+    For the mapping laws in 9.13 the useful alternatives are
+
+        fmap m id xs                   ->  xs
+        fmap m q (fmap m p xs)         ->  fmap m (compose q p) xs
+
+    Each transformation needs its own law. Check the resolved operation,
+    the actual implementation and the scope of every assumption. Two
+    maps at the same type can select different implementations. A local
+    function called id can shadow the prelude function.
+
+    A generic helper can supply its own checked, unconditional pointwise
+    equation. For instance, the following maps through two layers.
+
+        nested f g h = fmap f (fmap g h)
+        law fuse f g p q xs =
+          nested f g q (nested f g p xs) === nested f g (compose q p) xs
+
+    Apply outer composition and then prove the inner callback equality
+    pointwise by inner composition. This licenses fusion for nested.
+    A law assuming more than the helper's signature grants cannot
+    justify all its calls.
+
+4.3 Compiler. With proof optimization enabled, consider transformations
+    inside step and its local definitions. Recheck each proposed source
+    program, including types, contracts and termination. Discard failed
+    rechecks and duplicate Core terms. A successful recheck establishes
+    admissibility. The applied law establishes equality.
+
+4.4 Whole steps are interchangeable when they agree on both components
+    of the result at every valid boundary. Agreement on sample inputs
+    or a finite caller domain cannot establish this relation. A proof
+    about a whole step does not by itself license substitution inside
+    an unrelated expression.
+
+4.5 A traversal can be replaced in another caller when its equality
+    holds for every argument tree. For example, suppose a corresponding
+    result field in two equivalent steps is f(i) in one and g(i) in the
+    other. Every tree can be i. Consequently f(x) = g(x) for every tree x.
+    The same argument works for s. It fails for a restricted projection
+    such as the size numeral |i|.
+
+    Compiler. Match the complete specialized traversal, including its
+    callback, fuel and return code. An e-graph groups equal computations.
+    Applying the same operation to equal arguments permits further
+    combinations and sharing. Keep shared intermediate results still
+    needed elsewhere. Only unrestricted traversal equalities enter this
+    substitution process.
+
+4.6 Search can stop before finding the best or even a feasible plan.
+    Estimates can prioritize candidates. A final resource claim requires
+    the selected plan's own analysis under the requested model. No value
+    equation establishes a time or space inequality.
+
+
+14. What a cost program reports
+
+14.1 A cost program is an ordinary Core term on the same boundary as
+     step. Its result is a tree of numerals. The model defines the units.
+     A static schema assigns each field a unique name and location.
+
+        standard       (time, space)
+        allocation     (time, (space, allocation))
+
+     Time counts modeled work. Space counts peak live storage including
+     inherited input. Allocation counts all storage created during the
+     step, including cells released before return. An omitted field gives
+     no guarantee for that resource.
+
+     Compiler. Core builds emit .core and .cost.core files. The latter
+     identifies the model and schema in a versioned header. The default
+     model is reference and the default schema is standard. The digits
+     model changes how recognized library operations are charged (7.3).
+     A valid header alone cannot establish which step a predictor covers.
+
+14.2 Soundness. Every reported numeral must bound the corresponding
+     resource for that step on that boundary under the named model.
+     Execution, measurement, prediction and budget comparisons must
+     agree on the selected plan and model.
+
+14.3 Termination. Prediction must return a report for every valid
+     boundary on the abstract machine. It can be expensive. Interrupting
+     prediction before it finishes yields no decision.
+
+14.4 Appendix B gives a construction. Carry exact logical values alongside
+     resource descriptions, follow the selected control flow, and track
+     bounds on time, live fresh storage and allocation. Return space as
+     H0 + min(P,A) under 8.9.
+
+     Each charge and result description must cover every representation
+     consistent with the available information. Discarding detail may
+     weaken precision but must preserve the inequalities. To count shared
+     storage once, prove the overlap or bound the union. Structural
+     equality alone is insufficient. Account for every root that might
+     remain live, including enclosing frames.
+
+14.5 Other sound translations are permitted. For instance, when control
+     depends only on sizes the compiler can replace an instrumented loop
+     with a recurrence or closed form.
+
+14.6 The report bounds execution of the step. The host separately budgets
+     prediction. A bound on prediction time in terms of the reported time
+     would still leave open how it relates to the actual step time (1.3).
+
+
+16. Resource decisions and certificates
+
+16.1 A ceiling is an inclusive limit on a named resource. One plan must
+     satisfy all applicable limits. A host cannot take the time of one
+     plan and the space of another. The scope of a decision matters.
+
+        Scope            Evidence                         Choice
+        One record       Reports at the actual boundary   One plan this time
+        Finite domain    Reports at every listed pair     One plan throughout
+        All inputs       Symbolic upper bounds            One plan throughout
+
+     A build without a resource request may choose by Core term size.
+     A smaller term carries no promise of cheaper execution.
+
+16.2 One record. Evaluate the predictors on the current state and input.
+     Run only the selected step. The next record may select a different
+     equivalent plan. If prediction is incomplete or no plan fits, a
+     budgeted interpreter skips the record and keeps the previous state.
+
+     Compiler example. On the opening input with state zero, the digits
+     reports for the two maps and the fused map are (270,39) and (138,34).
+     Both steps return the state 0 and the output [2,5].
+
+16.3 Finite domain. Supply a finite set of states containing zero and a
+     nonempty finite set of inputs. Form every state/input combination
+     with its exact sizes. Check that each successor under the original
+     step belongs to the state set. Compare every alternative's complete
+     result with the original and evaluate the corresponding predictors.
+
+     Closure extends the per-step guarantee to streams of arbitrary
+     length by induction. The fixed ceilings apply only inside the
+     declared domain. The emitted step and predictor remain total outside it.
+
+16.4 Compiler selection policy for records and finite domains. Compare
+     the same fields under the same model at corresponding boundaries.
+     A plan dominates another if it raises no bound and lowers at least
+     one. Retain the undominated plans. Without explicit ceilings require
+     every bound to be no worse than the original at every boundary.
+     With ceilings require each requested field to fit everywhere.
+
+     Rank eligible plans by worst reported time, then worst space, then
+     worst allocation when present. Break exact ties by candidate order.
+     A finite build with no eligible plan fails.
+
+     In examples/surface/Tradeoffs.surface two traversals can be fused
+     independently. For state 0 and inputs [] and [1,2], the digits
+     model gives these maxima over the two records.
+
+        Traversals fused       Time      Space
+        Neither                1005         78
+        Both                    705         75
+        Left only               874         71
+        Right only              836         75
+
+     At ceilings of 874 and 71 only the left rewrite qualifies. A time
+     limit of 705 combined with a space limit of 71 admits none.
+
+16.5 All inputs. A universal certificate bounds the report for every
+     valid state and input, including malformed application data. For a
+     field r and a proposed ceiling U, the argument is
+
+         usage(M,P,b,r) <= C(b)[r] <= U(b)
+
+     The first inequality comes from 14.2. The second requires separate
+     evidence. A finite sample cannot supply it.
+
+     Compiler. Let L be the logical size of the entire boundary,
+     D its binary digit count and H0 the reserve in 8.9.
+
+         L = 2*(|s| + |i|) + 3       D = digits(L)
+         allowance = a + b*D + c*L + d*L*D
+
+     Coefficients are nonnegative integers. Time and allocation use the
+     allowance directly. Space adds H0 once. A fixed total space limit
+     cannot cover unbounded initial values.
+
+     The compiler tries abstract execution of the predictor and recurrence
+     analysis of the selected operations. It must prove the requested
+     inequalities. Among certified candidates compare time coefficients
+     in order LD, L, D, constant, then space and allocation in that order.
+     Ranking formulas this way does not order the reports on every input.
+     If no candidate qualifies, certification fails. Inconclusive analysis
+     leaves the ordinary per-boundary predictor available.
+
+     For the fused step in the opening example, the compiler derives
+     a digits time bound of 149 + 25D + 121L + 19LD. This covers even
+     a state and input the compiler has never evaluated. The resulting
+     build still contains the step and its ordinary cost program.
+
+16.6 A resource contract summarizes a specialized computation. Reuse it
+     only for matching code under the same model, after establishing its
+     input assumptions. Charge every execution, plus the surrounding code.
+     A shared proof alone saves no work in the running step.
+
+     Compiler. Contracts currently cover eligible unary traversals along
+     the right spine. The standalone magnitude parameter must bound the
+     argument description and be at least three. Its space allowance is
+     additional to inherited storage. See proofs/symbolic-bounds.md.
+
+
+17. Content identity and reuse
+
+17.1 Content identity answers whether two artifacts have the same
+     canonical representation. A proof of equivalence can relate two
+     different identities. Conversely, identical executable code can
+     arise from sources with different obligations.
+
+     Compiler. Canonical Core drops composition identities and associates
+     composition to the right. A node ID is the SHA-256 digest of the
+     format prefix, constructor tag and ordered child IDs. Names, comments
+     and source paths contribute nothing to that ID. Shared subterms can
+     be stored once. Their uses still count where the term executes.
+
+17.2 Reuse requires all assumptions of the particular computation to
+     remain valid. Version each operation and include its dependencies.
+
+        Artifact           Relevant information
+        Inferred types     Binding group, scope, imported types and layouts
+        Specialization     Reachable definitions and eager bindings
+        Symbolic proof     Program before erasure, assumptions and measures
+        Predictor          Step ID, model, schema and generator version
+        Resource contract  Specialized traversal, model and analysis version
+        Test outcome       Closed test term and evaluation convention
+
+     For example, editing the body of a helper can preserve a caller's
+     inferred type but change its specialization. Adding an assertion
+     can require a new proof even if erasure leaves the same Core term.
+
+17.3 Compiler. Parse the current source and check exports and equations.
+     Reuse only successful symbolic checks. Recheck measure dependencies
+     and termination against the current program. Report diagnostics at
+     current source locations. The test runner may cache either Boolean
+     outcome for a closed test. Test results cannot establish a law.
+
+17.4 A saved whole-step equivalence may be followed in either direction
+     after checking the current program. Keep traversal links separate
+     under 4.5. Cached candidate sets must account for changes in the
+     available rules, including newly successful lookups. Reapply the
+     current resource requirements and any finite-domain checks.
+
+17.5 Trust boundary. The optional local store is part of the trusted
+     compilation environment. Checksums catch accidental damage. A writer
+     can supply false evidence because a hit can reuse a proof or link
+     without replaying its derivation. Recompute missing or damaged
+     derived results or skip unavailable alternatives. Changing available
+     alternatives can affect which plan is chosen.
+
+
+15. Execution and host guarantees
+
+15.1 A backend claiming physical resource conformance must
+
+     a. compute the value defined by the Core term,
+     b. justify each intrinsic on all inputs,
+     c. publish the model, schemas, physical units and constants satisfying
+
+            real time    <= c1 * model time  + c2
+            real memory  <= c3 * model space + c4
+
+        with sound reports for every published field, and
+     d. operate on boundaries with exact host-supplied sizes.
+
+15.2 Include management overhead, retained roots, storage awaiting
+     reclamation and reclamation work within those guarantees. In-place
+     reuse must preserve all observable values, including host references.
+
+15.3 Timing is per step. There is no latency guarantee for an individual
+     operation.
+
+15.4 After a successful step the host may receive shared references to
+     the output and successor state. Only state carries program data into
+     the next step. Host-retained outputs remain the host's responsibility.
+
+15.5 A host can compare each field with its budget, using 15.1 for any
+     conversion to physical units. An over-budget prediction is a reason
+     to decline execution. An incomplete prediction establishes neither
+     that the bound exceeds the limit nor that execution would exceed it.
+
+15.6 On a finite machine, a backend claiming the guarantees in 15.1 must
+     be able to execute a step within its declared, sufficient resources.
+     The host decides how to handle a bound that exceeds those resources.
+
+15.7 Evaluation strategy, storage management and the algorithm for
+     obtaining exact node counts are implementation choices, subject to
+     the semantic and resource guarantees above.
+
+Compiler and host status
+
+    The interpreter evaluates Core and measures reference or digits
+    costs. These are abstract units. No conversion to wall time or process
+    memory is claimed for the current implementations.
+
+    The default arena host enforces its own limits on cells, arithmetic
+    banks, instructions and I/O. A checked session can forecast demand
+    before dispatch. Prediction can be incomplete. Even an admitted step
+    can fail during output. The host commits the successor only after
+    flushing output successfully. A declined or failed step preserves
+    the previous state.
+
+    The x86-64 backend generates native code using the arena runtime.
+    Native compilation and host binding generation are additional
+    outputs. Neither turns an interpreter cost report into a physical
+    guarantee for that executable.
+
+
+IV. CORE AND COST SEMANTICS
+===========================
+
+The preceding rules apply to source programs and their builds. The rules
+below define the smaller language shared by a step and its predictor.
+They also apply to Core terms supplied directly, without a surface proof.
+
+
+3. Seven forms
+
+3.1 A Core term denotes a total function from one tree to one tree.
+    The environment, if needed, is part of the argument. The grammar
+    has no variables, named definitions or recursive calls.
+
+3.2 For terms f and g, the following table gives each form applied to x.
+    Composition runs the left term first.
+
+        id           x
+        zero         0
+        fst          a if x = (a,b), otherwise 0
+        snd          b if x = (a,b), otherwise 0
+        <f,g>        (f x, g x)
+        f ; g        g (f x)
+        iter(f)      §3.3
+
+3.3 Let n = fst x and s = snd x. Count the right-spine nodes of n.
+
+        iter(f) x = s                      if n = 0
+                  = iter(f) (b, f s)       if n = (a,b)
+
+    The body receives only the state. For example, iter(<zero,id>) on
+    (3,5) prepends three zeros to 5, giving 8. A known fixed point
+    permits early exit without changing the result.
+
+3.4 Totality follows by induction on the term, with an inner induction
+    on the length of the remaining fuel spine. This argument applies to
+    the predictor as well as to the program it describes.
+
+3.5 Core files can name repeated subterms. Expand names as abbreviations
+    defined before use. The last definition denotes the file's term.
+    The file grammar uses unary iter. The following control forms are
+    notation for ordinary terms.
+
+3.6 Branching and early exit
 
         one           = <zero, zero>
         succ          = <zero, id>
@@ -133,51 +1084,30 @@ Rationale for the interface boundary
 
     repeat starts with (1, s). A nonzero first field permits h to replace
     the tagged state. A zero first field makes the state a fixed point.
-    The last projection returns the payload even on exhaustion. An atom
-    returned by h stops with zero, by the projection rules.
+    The last projection returns the payload even on exhaustion. If h
+    returns zero, both projections yield zero and the loop stops.
 
-    For input (xs, acc), carry the remaining list explicitly in the state:
+    For input (xs, acc), carry the remaining list explicitly in the state.
 
         walk(u) = <fst, id> ; repeat(go(<fst ; snd, u>)) ; snd
         sum     = walk(<fst ; fst, snd> ; add)
         rev     = walk(<fst ; fst, snd>)
 
-    The former iter(z, h) is expressible without a new primitive:
-
-        iter(z, h) = <fst, id> ; repeat(body) ; cond(fst, snd ; z, snd)
-        body = <h, fst> ; cond(fst ; fst,
-                   stop(<one, fst ; snd>),
-                   go(<snd ; snd, fst ; snd>))
-
-    Each continuation keeps the remaining spine in the state. Exhaustion
-    leaves (0, s) or zero, so z receives s. Early exit leaves (1, s'), so
-    the result is s' even when the stop occurred on the last unit of fuel.
-
-3.7 Consequences.
-    a. The core computes exactly the primitive recursive functions.
-    b. There is no non-tail recursion. Non-tail and tree recursion are
-       elaborated to loops with an explicit stack held in the state.
-    c. No term can compute the node count of an arbitrary tree, because fuel is
-       the right spine only. Sizes of state and input are therefore supplied as
-       numerals at the program boundary (8.4).
-    d. <fst, snd> is not id on 0. The laws for projecting out of a pair hold;
-       the law for rebuilding a pair from its projections does not.
-
-(Item 4, rec, is folded into item 3: iter replaces it.)
+3.7 Consequences
+    a. On natural numbers the Core functions are exactly the primitive
+       recursive functions. Counted iteration implements primitive
+       recursion by carrying the index and accumulated result in the
+       state. Conversely, every loop has a finite primitive recursive
+       bound given by the length of its fuel spine.
+    b. Non-tail and tree recursion lower to loops with data for pending
+       work (11.1).
+    c. The right spine alone gives no upper bound on the size of a left
+       subtree. The host supplies whole-tree sizes for fuel (8.4).
+    d. Projecting an explicit pair recovers its fields. Rebuilding from
+       projections need not recover the argument. On zero it gives (0,0).
 
 
-5. OBLIGATIONS
-
-5.1 The core has no notion of error, assertion or unreachable code. A core term
-    means exactly the function it denotes.
-5.2 Branches the elaborator has proven dead hold zero. Proofs are discharged
-    during elaboration and leave no trace in the core term.
-5.3 Reserved for later, if auditability is wanted: a form `never` denoting the
-    same function as zero. Adding it would not change the meaning of any
-    existing term.
-
-
-6. COST SEMANTICS (THE REFERENCE COST MODEL)
+6. The reference machine
 
 6.0 Reference lowering. Measure the plan produced after reassociation
     and identity elimination. Recognize complete §3.6 repeat and cond
@@ -186,12 +1116,12 @@ Rationale for the interface boundary
     The machine instruction repeat(h) consumes (n,s). Empty fuel returns s.
     Otherwise compute r = h s. If fst r is zero, return snd r immediately.
     Else continue on (snd n, snd r). The repeat abbreviation lowers to
-    this instruction. The conditional lowers to the following instructions:
+    this instruction. The conditional lowers as follows.
 
         <p, <one, id>> ; repeat(stop(<zero, snd ; g>)) ; repeat(stop(f))
 
     For remaining iterators use these rules in order, with repeat on the
-    right denoting the machine instruction and cond lowered as above:
+    right denoting the machine instruction and cond lowered as above.
 
         iter(id)                -> snd
         iter(zero)              -> repeat(stop(zero))
@@ -205,7 +1135,7 @@ Rationale for the interface boundary
     Prediction uses the same lowered plan as execution.
 
 6.1 Reference machine. The state is a heap of cells, a current value, and a
-    stack of frames. The heap holds two kinds of cell:
+    stack of frames. The heap holds two kinds of cell.
 
         pair cell       size 1
         numeral cell    size digits(N), for a zero-spine of length N >= 1,
@@ -227,11 +1157,10 @@ Rationale for the interface boundary
         zero, fst       1
         <f, g>          time of f, plus time of g, plus the size of the cell created
         snd             the size of the cell created, or 1 if none is created
-        repeat(h)       1 per spine node tested, including the final 0;
-                        plus the time of each run of h;
+        repeat(h)       1 per fuel test, including a test of zero if reached,
+                        plus the time of each run of h,
                         plus, for each continuation, the cost of taking the
-                        tail of n (as snd) and of building (b, s') (as a pair
-                        construction)
+                        tail b = snd n and building the pair (b, s')
 
     When repeat splits x into n and s or splits h's result into c and s',
     the split itself is free except that a numeral cell it creates (6.2b)
@@ -253,8 +1182,8 @@ Rationale for the interface boundary
 
 6.5 Frames and order.
         f ; g           while f runs, a frame holds g
-        <f, g>          f runs first, with a frame holding g and the input;
-                        then g runs, with a frame holding f's result
+        <f, g>          while f runs, a frame holds g and the input
+                        while g runs next, a frame holds f's result
         repeat(h)       while h runs, a frame holds h and n
     Frames are not charged. Their number never exceeds the nesting depth of
     the term, because repeat is a loop and no other form repeats.
@@ -269,65 +1198,91 @@ Rationale for the interface boundary
        may allocate repeatedly while keeping only a small working set.
        A backend must account for any delay in reclaiming storage (15.2).
 
-6.7 Reserved for later: per-class event counts (pair operations, numeral
-    creations, numeral digits) from which the scalar time of 6.3 is computable,
-    so that backends can price classes separately.
+6.7 Allocation counts each creation event in 6.2 at the cell size in
+    6.1. Reclaiming a cell reduces live storage. Its allocation remains
+    in the cumulative total.
 
-6.8 The reference model has no intrinsics. It charges every term in full.
+6.8 The reference model uses the control lowering in 6.0 and no
+    arithmetic intrinsics. It charges the defining terms in Appendix A.
 
 
-7. BACKENDS, IMPLEMENTATION RULES AND COST MODELS
+7. Cost models and implementation rules
 
-7.1 An intrinsic is a core term that a backend replaces with native code
-    computing the same function on every input. Intrinsics are identified by
-    their defining term. The grammar gains nothing.
+7.1 An intrinsic replaces a recognized Core term with a machine operation.
+    It must compute the same function on every tree, including inputs
+    outside the intended surface types.
 
-7.2 The core spec contains no cost table. It includes a library of defining
-    terms, initially: add, monus, mul, divmod, lt, eq. The library fixes which
-    terms are worth recognizing and says nothing about cost.
-    (Appendix A gives the defining terms.)
+7.2 Appendix A defines add, monus, mul, divmod, lt and eq as terms. The
+    terms specify results. The selected model determines their charges.
 
-7.3 The compiler supplies the structural rules for sequencing, pairing and
-    iteration, including which values must remain available. A backend
-    publishes its machine operations, what they cost under its model and how
-    to bound them. Item 6 gives the reference model.
+7.3 The compiler supplies structural rules for sequencing, pairing and
+    iteration, including retention. The digits model uses the reference
+    rules except for these six intrinsics. Match the longest complete
+    defining term at the current position of a canonical composition.
 
-7.4 A backend owes:
-    a. each intrinsic equals its defining term on every input;
-    b. real execution stays within its published cost model as in 15.1;
-    c. the bounding interpretation covers execution under that model.
+    Let a and b be the two projections of the input. Reading the arguments
+    of an intrinsic creates no cell. Write len(v) for its logical spine
+    length, w(v) for the number of ordinary spine cells plus the binary
+    digits of the terminal numeral, and w1(v) for max(1,w(v)).
 
-7.5 Interpretations. A core term has several meanings, each defined form by
-    form: its value (item 3), its cost under a model (items 6 and 7), its
-    effect on sizes, and its cost program (item 14, a translation from core
-    terms to core terms). Code generation is one more interpretation.
+    Charge one unit per intrinsic, plus the size of every cell it creates,
+    plus the following work.
 
-7.6 Implementation selection. The compiler selects a common implementation
-    plan for code generation and bound generation. A rule may implement a
-    family of core expressions under a condition proven at the use site.
-    It must preserve the expression's meaning wherever applied. An intrinsic
-    (7.1) is an unconditional rule. Bounds must cover every alternative the
-    plan can select at runtime, including the cost of making that selection.
+        add       w(b)
+        monus     w(b) plus ordinary cells walked while dropping from a
+        mul       w1(a) * w(b)
+        lt, eq    min(w(a),w(b))
+        divmod    0                                     if b = 0
+                  min(w(a),w(b))                        if len(a) < len(b)
+                  w1(a) * w(b) plus drop work           otherwise
 
-7.7 Configurations. The language specifies the current logical value and
-    the values retained for later use. The backend defines:
-    a. which execution configurations represent each logical configuration;
-    b. which execution configurations each bounding configuration describes.
-    These relations may account for heap sharing, retained roots and
-    allocator state. The bounding configuration is encoded as a core value.
+    Addition prepends len(b) zeros, reusing a when b is zero. For a
+    numeral result construct one compressed cell if positive. Otherwise
+    construct one ordinary pair per prepended zero. Monus drops len(b)
+    nodes. Dropping stops at the end or reuses the untouched suffix.
+    If it enters a numeral with a positive drop count, it creates the
+    remaining positive numeral, if any. Each ordinary cell traversed
+    contributes one unit of drop work.
 
-7.8 Local obligations. For each machine operation, including any selected
-    implementation rule, the backend supplies execution and bounding rules.
-    For every execution configuration described on entry:
-    a. execution implements the logical operation and preserves the values
-       required by the surrounding computation;
-    b. the resulting bounding configuration describes the execution result,
-       including the retained context;
-    c. the reported bounds dominate the operation's model costs.
-    The bounding rule must be expressible as a core term.
+    Multiplication and comparison return numerals. Division constructs
+    the quotient and remainder pair. For a zero divisor or zero quotient
+    reuse a as the remainder. Otherwise drop quotient * len(b) nodes
+    from a to obtain it. Apply the compression rule to the result pair.
+    The exact work and allocation rules are implemented in src/Core/Cost.hs.
+
+7.4 A backend must establish
+    a. agreement of each intrinsic with its defining term on every input,
+    b. physical bounds under 15.1 when claiming physical conformance, and
+    c. soundness of the bounding interpretation for its model.
+
+7.5 Interpret each Core form for its value, cost, effect on size and
+    translation to a cost program. The value is independent of the
+    interpretation used to account for resources.
+
+7.6 Price the same plan that executes. A conditional implementation
+    rule must preserve meaning wherever its premise holds. Prove that
+    premise at each use. For a choice made inside the executing plan,
+    include the work of choosing and cover every possible alternative.
+    A host choosing among whole steps before execution separately
+    accounts for that decision (8.8).
+
+7.7 Configurations. The backend defines which machine configurations
+    represent a logical value and its retained context. It also defines
+    which machine configurations each resource description covers. A
+    description is a Core value and may account for sharing, retained
+    roots and allocator state.
+
+7.8 Local obligations. Supply execution and bounding rules for each
+    machine operation. For every configuration covered on entry,
+    a. the operation must compute its logical result and preserve every
+       value required by the surrounding computation,
+    b. the resulting description must cover the exit configuration,
+       including its retained context, and
+    c. the reported bounds must dominate the operation's model costs.
+    The bounding rule must be expressible as a Core term.
 
 7.9 Boundary. Initialization and finalization of the bounding computation
-    are core terms. From the boundary value alone, initialization must cover
+    are Core terms. From the boundary value alone, initialization must cover
     every permitted initial representation and its initial space. Finalization
     extracts bounds for the whole step, including any charged setup and
     cleanup. Representation choices invisible at the boundary cannot be
@@ -347,699 +1302,6 @@ Rationale for the interface boundary
      induction on the selected term and, for repeat, on the remaining right
      spine. This argument establishes soundness alone. See 14.3 for the
      termination requirement.
-
-
-8. PROGRAM INTERFACE
-
-8.1 A program is one core term, step.
-
-8.2     step ((|s|, |i|), (s, i)) = (s', o)
-
-        s     previous state
-        i     input
-        |v|   node count of v:  |0| = 0,  |(a, b)| = 1 + |a| + |b|
-        s'    next state
-        o     output
-
-8.3 On the first call s = 0. A program that returns state 0 has reset itself.
-
-8.4 Sizes. The host supplies |s| and |i| as numerals. A numeral N has node
-    count N. Computing sizes is the host's work and is not charged to the step.
-    The host owes correct sizes: if they are too small, fuel can run out and
-    the step returns a wrong answer, though it still terminates.
-
-8.5 Every value is a valid input. There is no boundary check. Validating input
-    happens inside the program.
-
-8.6 The spec defines no halting. The host decides when to stop supplying
-    inputs.
-
-8.7 How external data becomes a tree is the host's business.
-
-8.8 The cost of a step is the cost of the step term on the boundary value
-    under the cost model in use. Per 6.4, space includes the boundary value.
-
-8.9 The step is the primary ownership boundary. The step inherits the storage
-    reachable from the entire boundary value, including the size numerals
-    and enclosing pairs. Storage allocated during the step is fresh relative
-    to that step. Ownership of a reference allows sharing of its referent.
-
-    Under 6.4, let H0 bound initial storage, P bound the peak size of
-    simultaneously live fresh cells, and A bound the total size allocated
-    during the step. A sound reference space bound is
-
-        H0 + min(P, A)
-
-    At any instant the live inherited cells form a subset of the initial
-    cells. Every live fresh cell has been allocated during this step and
-    counts once regardless of sharing. If only A is available, take P = A.
-    Reserving H0 throughout is conservative even if execution releases
-    inherited cells early. Exact space still follows 6.4.
-
-    The construction in Appendix B takes H0 to be the compressed size of
-    the whole boundary tree, counting each occurrence independently. Zero
-    contributes nothing, a positive numeral N contributes digits(N), and
-    an ordinary pair contributes one plus the sizes of its children (6.1).
-    This includes compression of the enclosing pairs. Sharing can only
-    reduce storage. A graph with distinct cells for every occurrence
-    attains H0, so a smaller reserve requires an additional guarantee.
-    Other models must justify their own bounds.
-
-
-9. TYPES (SURFACE)
-
-9.1 Domains and assertions. Every source term has a statically checked
-    domain. The compiler infers function arguments and results, and checks
-    explicit signatures such as area :: Shape -> Nat. A conditional tests
-    a Bool. An annotation e :: T checks that e supplies T, including any
-    required refinement such as Positive, NonEmpty a or Char.
-
-        assert p e
-
-    Here p must take the domain of e to Bool. The compiler proves p e.
-    The resulting term has the value and domain of e.
-
-9.2 Contracts. A function may state a precondition on its arguments and
-    a postcondition on its result.
-
-        remainder a b requires b > 0
-                      ensures \r -> r < b
-        remainder a b = a % b
-
-    Callers prove the precondition. The body assumes it and proves the
-    postcondition. Callers can rely on the postcondition. Signatures with
-    explicit variables are universal promises. Verification checks an
-    open definition independently of its clients.
-
-9.3 Data and wire formats.
-
-        data Shape = Circle Nat | Rect Nat Nat
-
-    a. A declaration introduces a domain and its constructors. Its visible
-       layer is a right-associated sum of constructor payloads, each a
-       right-associated product of fields. An empty payload is Unit.
-    b. The binding generator uses a distinct host format. An enumeration
-       uses bare numeral tags. Other constructors use (tag, [fields]).
-       Tags start at zero in declaration order. Input and Output may be
-       data declarations or wire aliases such as wire Output = List Action.
-    c. The step receives Raw state and input and explicitly decodes them.
-       A program can use ordinary functions to validate, reject or supply
-       defaults for malformed data before calling a typed operation.
-
-    Design principle. Whenever we find ourselves adding special support for
-    some operation on data declarations, we should first see whether an
-    ordinary library can express it using the structural interface.
-
-    In .surface files, structure selects a visible description and derive
-    combines library handlers for unit, product, sum and constructor names.
-    The library receives the field operations as ordinary parameters. A
-    module can export a derived operation while keeping its description
-    private. See surface-language.md for syntax and limits.
-
-9.4 Static only. An obligation the compiler cannot prove is a compile error.
-    No runtime checks are inserted.
-
-9.5 Partial matches. A match need not be exhaustive. "The scrutinee matches one
-    of these patterns" is an implicit obligation on the scrutinee. When nothing
-    local proves it and the scrutinee comes from a parameter, it becomes an
-    implicit precondition of the function and passes to each caller, until
-    something proves it. At the top it meets the step's input, which can be any
-    tree (8.5), so the program must handle bad input explicitly there.
-
-9.6 Inference. Mutually recursive definitions share monomorphic assumptions
-    during checking. Generalize free type variables at the boundary of
-    each group. A restriction to data persists across instantiation.
-    An abstract parameter grants only the operations the caller supplies.
-
-9.7 Quotients. A normalizer n chooses a canonical representative. For Raw
-    values, assert (fixedBy n) x checks that n x equals x structurally.
-    For an abstract domain use its own explicit comparison operation.
-
-9.8 Boolean laws. A declaration such as
-
-        law cancel n = pred (succ n) == n
-
-    requires a Boolean body and proof for arbitrary arguments. A closed
-    law has no parameters. Each law is checked even when unreferenced.
-    A law supplies neither executable code nor an axiom. Use ensures to
-    publish a result property at a call boundary. Passing a finite suite
-    of examples does not discharge a law.
-
-9.9 Every module receives the checked exports of lib/Prelude.surface
-    implicitly. The prelude itself is checked against the primitive
-    environment. Its definitions obey the same rules as client code.
-    Its interfaces and named implementations are ordinary bindings.
-    Bringing an implementation into scope never selects it for a call.
-
-9.10 Equational interfaces. An interface I a names a carrier a, methods
-     of arity zero or more over a, and universally quantified equations
-     between method terms. A law uses === for equality or !== for
-     inequality. A requires clause may list comma-separated premises
-     of either form. All variables range over the same carrier.
-     This syntax grants no observation of the carrier. Exporting the
-     interface publishes its methods and equations together.
-
-     An implementation of I at a closed data type A supplies exactly one
-     definition of each method. Verify totality and every instantiated
-     equation independently of uses, without assuming the interface laws.
-     A guarded law requires the conclusion whenever all premises hold.
-     A guard never weakens the totality requirement on a method.
-     Equality here means equality of values, independent of any comparison
-     method a client might choose. Unproved obligations reject the module.
-
-     A method takes an explicit static argument of type I a before its
-     ordinary arguments. Implementations have nominal interface types.
-     They cannot occur in stored data. There is no instance search.
-     Specialization removes selection and packaging (10.2).
-
-     Use an interface equation under substitution and in a term context.
-     Each application of a law must select a single implementation for
-     all the methods in its statement. An unconditional client equality
-     may use several implementations (9.16). Guarded scalar proofs use
-     one abstract implementation. Products can give rise to several
-     independent unconditional proofs (9.15). The checker may unfold
-     simple local definitions. Use a guarded equation only after proving
-     every premise with the same substitution. An inequality may discharge
-     a premise or conclusion. It never permits substitution of one side
-     for the other. Establish each claim independently
-     of any concrete implementation. Search is bounded. Proof exhaustion
-     is an error. Equations do not authorize changes to execution costs.
-
-9.11 Interface inheritance. In
-
-         interface Child a extends LeftParent a, RightParent a
-
-     each parent must be a visible interface over the same carrier.
-     A child may add methods and equations in a where block. The block
-     is optional when there are parents. Parent order and declaration
-     order do not change the obligations. Reject cycles, repeated direct
-     parents, overrides and conflicts between independent declarations.
-
-     Include each ancestor once by declaration identity. Exporting a
-     child also exports its ancestors. An explicit export list may
-     re-export a visible interface. Preserve its declaration identity,
-     original methods, ancestors and equations. Reject a conflicting
-     local method binding. Check one definition per method
-     and every inherited equation against the same implementation.
-     The child may use inherited equations in generic proofs. A parent
-     gains no equations by having a child.
-
-     At a call expecting a parent, restrict the supplied implementation
-     to that parent's methods without changing the carrier. All paths
-     to a common ancestor select the same operations. Infer the strongest
-     of the requested interfaces if it entails all the others. Otherwise
-     require the client to name an interface satisfying the requirements.
-     Never search for an implementation or an unrequested descendant.
-
-9.12 Interfaces over unary data constructors. In
-
-         interface Functor f where
-           fmap :: (a -> b) -> f a -> f b
-
-     applying the parameter f in a method signature selects the
-     constructor kind. A child inherits its parents' kind. Reject mixed
-     kinds and any use of one variable as both a type and a constructor.
-     Every method must mention the interface parameter. Method arguments
-     may include callbacks and other explicit implementations. The
-     ordinary restrictions on storage still apply.
-
-     Each method independently quantifies its other parameters. For
-     example, the selector above has type
-
-         Functor f -> (a -> b) -> f a -> f b
-
-     Data parameters may also range over unary constructors. For example,
-
-         data Compose f g a = Compose (f (g a))
-
-     Here f and g take ordinary types to ordinary types. Infer this
-     kind by application or by use in a constructor parameter position.
-     Propagate these requirements through mutually visible declarations.
-     Default unconstrained parameters to ordinary types and reject
-     inconsistent uses. Export the parameter kinds with the type even
-     when its constructors and structural description are private.
-     Constructor arguments are static. Each stored field must still
-     be data. The nested field f (g a) takes one structural operation.
-
-     A named type can supply a unary constructor by leaving exactly
-     its last ordinary argument open. In Functor (Either e), e is
-     universal and the mapping preserves it. In Functor (Compose f g)
-     the mapping preserves both constructor arguments. Unify f a with
-     a named application by splitting off its final argument only when
-     that position takes an ordinary type. There is no type-level search.
-     Check every method at its full polymorphic signature, including
-     inherited methods and unused implementations. Selection, inheritance
-     and specialization follow 9.10 and 9.11.
-
-     Constructor interfaces may declare the equations in 9.13.
-     Boolean laws (9.8) may use constructor implementations and
-     ordinary library predicates. A signature alone implies no law.
-
-9.13 Mapping laws. A method m of type (a -> b) -> f a -> f b may
-     carry either or both of these unconditional equations.
-
-         law identity xs = m id xs === xs
-         law composition p q xs = m q (m p xs) === m (compose q p) xs
-
-     Here id and compose are the prelude definitions. The law names,
-     binder names and order, method name and orientation are immaterial.
-     In composition, quantify over independent types a, b, c, arbitrary
-     total p from a to b, q from b to c, and xs of type f a. Equality
-     is at f c. No comparison operation is required at any of these types.
-
-     Check every implementation, including inherited obligations.
-     A method may delegate to a previously checked implementation.
-     For structural induction consider every constructor with independent
-     arbitrary fields. Only strict recursive fields admit the hypotheses
-     for the method under proof. A composition step may use the image
-     of such a field for the second application. A hidden description
-     grants no cases to the prover.
-
-     A client may combine several explicit implementations. Compare
-     callbacks pointwise at a fresh arbitrary argument. Use each law
-     only for the method and implementation that supplied it. A view
-     of a parent preserves that identity. Sharing a type does not
-     establish equality of implementations. Reject unproved equations,
-     including those outside the supported fragment.
-
-9.14 Predicate interfaces. As an alternative to carrier operations
-     in 9.10, all methods of an interface and its parents may take one
-     or more carrier arguments and return Bool. Each side of an
-     interface equation or premise is a carrier variable or a Boolean
-     term. Both sides must have the same sort. Boolean terms allow
-     True, False, predicate applications and Boolean conditionals.
-     Carrier equality retains its meaning from 9.10. For example,
-
-         law antisymmetric x y requires le x y === True, le y x === True = x === y
-
-     requires equality of the values whenever both comparisons hold.
-     Check concrete predicates against all declared and inherited laws.
-     An abstract client can use observations to select among its inputs.
-     A counterexample in this fragment restricts to the distinct values
-     of those inputs, since all axioms are universal and no operation
-     produces a fresh carrier value. Check every partition of inputs
-     and every interpretation of the predicates satisfying the laws
-     on that partition. Reject a proof that exceeds the search budget.
-
-
-9.15 Implementation construction. A named top-level function can construct
-     an implementation under explicit assumptions. For example,
-
-         productMonoid :: Monoid a -> Monoid b -> Monoid (a,b)
-         productMonoid m n = implementation
-           empty = (empty m, empty n)
-           combine (x,y) (u,v) = (combine m x u, combine n y v)
-
-     Require a signature followed by one definition with distinct named
-     parameters. The arguments and result are all implementations over
-     ordinary carriers, or all over unary constructors (9.12).
-     The implementation block is the whole body.
-     Its expected result determines the methods and laws, including those
-     of all parents. Check exactly one definition per method at its full
-     type, including totality, even if the function has no callers.
-
-     Prove each law at fresh arbitrary inputs by substituting the actual
-     method definitions. The result under construction supplies no laws.
-     A successful proof makes the result available as an ordinary static
-     implementation (9.10). Repeated applications of the same builder to
-     the same ordered parameters can use the public laws of the result
-     without access to the builder's private definitions.
-
-     For constructor implementations, apply 9.13 with one independent
-     witness per input. For example,
-
-         composeFunctor :: Functor f -> Functor g -> Functor (Compose f g)
-         composeFunctor outer inner = implementation
-           fmap h (Compose xs) = Compose (fmap outer (fmap inner h) xs)
-
-     The method quantifies its element types independently of f and g.
-     The two mapping laws must hold for every permitted pair of inputs.
-     Preserve witness identity through restriction to a parent. An
-     induction hypothesis for a recursive method also requires the same
-     implementation arguments in the same order on each recursive call.
-
-     To prove an unconditional carrier equality, compare pairs component
-     by component. A visible, nonrecursive single-constructor description
-     permits the same comparison on its payload. Give distinct fields
-     independent arbitrary values even when their types coincide. Each
-     scalar proof can use the laws of one input implementation. Treat a
-     supplied operation on a whole product as opaque. Preserve
-     its identity through parent projections. Equal carrier types never
-     justify combining the laws of separate parameters.
-
-     This rule also applies to generic client equations. It does not
-     distribute inequality or guarded premises across fields. Reject
-     unsupported open obligations and exhausted proof searches. The
-     rules for closed implementations and for mapping laws still apply
-     independently. No new runtime representation is required.
-
-9.16 Unconditional client equalities. Fix the types and identities of
-     the parameters before proof search. A selected operation identifies
-     both its declaring selector and its implementation. Restricting to
-     a parent preserves that identity. A checked builder applied to
-     implementation arguments is identified by the builder and its
-     ordered arguments. Two parameters of the same type remain distinct.
-
-         law twoSteps m n x = combine m (empty m) (combine n x (empty n)) === x
-         law callback m = combine m (empty m) === id
-
-     In twoSteps, instantiate left identity for m at the entire term
-     combine n x (empty n). Then use right identity for n. Replacing
-     empty m with empty n in the first step would require another proof.
-     In callback, compare both functions at a fresh arbitrary argument
-     and use left identity. This also gives function equalities from
-     the pointwise mapping laws in 9.13.
-
-     The applicative calculus checks typed variables, constants and
-     applications. It may unfold simple local definitions and reduce
-     saturated applications of the prelude id and compose. Replay every
-     certificate against the same fixed assumptions using four rules.
-
-       a. Identical terms after reduction are equal.
-       b. Applications are equal if their functions and arguments are
-          respectively equal at the same types.
-       c. Total functions are equal if their applications to the same
-          fresh rigid argument are equal. The checker chooses the argument.
-       d. From either end of an equality, use an unconditional law of
-          one implementation. Instantiate its type and term variables
-          consistently. Prove the chosen end equal to the first side of
-          that instance and its second side equal to the remaining end.
-
-     Only law variables admit substitution. Require a proof within the
-     checker's bounds or a successful independent check under 9.10-9.15.
-     Discard proofs before specialization. These rules grant no runtime
-     comparison and imply no equality of costs.
-
-
-10. HIGHER-ORDER FUNCTIONS (SURFACE)
-
-10.1 The surface has lambdas, currying, partial application, and functions as
-     arguments and results.
-
-10.2 Function values exist only at compile time and are removed by
-     specialization. The rule: every application must resolve at compile time
-     to a known function body. Variables a lambda captures are ordinary runtime
-     values; only the code has to be known.
-
-10.3 Guaranteed accepted: function values that never sit inside runtime data,
-     and function arguments that pass unchanged through recursive calls.
-
-        map f (x : xs) = f x : map f xs
-        addAll n xs    = map (\x -> x + n) xs
-        pick c         = if c then inc else dec
-                         -- becomes \x -> if c then inc x else dec x
-
-10.4 Rejected, as a compile error:
-     a. functions in runtime data structures     handlers = [inc, dec, double]
-     b. functions in state or output             state' = (count, callback)
-     c. closures that grow through recursion     go k (x : xs) = go (\r -> k (x : r)) xs
-     For (c), write the function in direct style; the elaborator builds the
-     stack (3.7b).
-
-10.5 Each distinct function argument produces its own specialized copy of the
-     function it is passed to.
-
-10.6 Reserved for later: defunctionalization (function values as runtime data
-     with a generated apply). It would be a surface-only change.
-
-
-11. RECURSION (SURFACE)
-
-11.1 The surface allows self and mutual recursion, tail or not, with any number
-     of recursive calls. A fuelled repeat drives each recursive group.
-     Non-tail calls save pending returns on an explicit stack (3.7b).
-     When a single function has one return continuation, no joins and at
-     most one recursive call per path, repeat can stop at the base case.
-     A separate iter then consumes the stack as fuel, one frame per return.
-
-11.2 Guaranteed class 1: structural recursion. There is an argument position
-     where, in every recursive call, the argument is a variable bound by a
-     pattern strictly inside that parameter's pattern.
-
-        sum (x : xs) = x + sum xs
-        size (Node l _ r) = 1 + size l + size r
-
-     For one call per path or provably disjoint recursive subtrees, fuel
-     is linear in the argument's node count plus one. Otherwise use 11.3b
-     with the node count as measure. When the recursion follows
-     only the right spine with one invocation per repeat step, use the
-     argument prefixed by one node to include the base case. Each transition
-     consumes one fuel node from its loop, including each return.
-
-11.3 Guaranteed class 2: a stated measure.
-
-        gcd a b decreasing b
-        gcd a 0 = a
-        gcd a b = gcd b (a mod b)
-
-     The measure is a numeral-valued expression over the arguments. The
-     compiler must prove it strictly decreases before using the recursive
-     call's result or postcondition (9.4). Computing the measure must not
-     depend, even indirectly, on the recursive group it bounds.
-     Let m be the entry measure and B the maximum number of direct calls
-     into the group along one path through any member's body. Count the
-     entry call and all base cases. For B <= 1 use m+1. For B >= 2:
-     a. if the measures of the calls made by each invocation provably sum
-        to at most that invocation's measure, use 2*B*m+1 calls;
-     b. otherwise the total is at most B^(m+1).
-     The compiler tries (a) automatically.
-     (The `decreasing` syntax is provisional.)
-
-11.4 Early exit skips unused iterations. Constructing, storing and advancing
-     fuel still incur the costs of the selected implementation.
-
-11.5 Beyond the guaranteed classes, the compiler may infer a measure. What it
-     infers is implementation-defined. When inference fails, the error asks for
-     a decreasing clause.
-
-11.6 Not provided:
-     a. lexicographic measures;
-     b. any escape hatch for unproven recursion. The idiom is an explicit fuel
-        parameter, which makes the function structural on the fuel.
-
-11.7 Threaded size bounds. The elaborator carries an upper bound on node count
-     alongside any value that a non-spine recursion will consume. Bounds start
-     from the boundary sizes (8.4) and are updated by numeral arithmetic as
-     values are built. This size interpretation supplies logical fuel.
-     Resource bounding applies to the resulting implementation (7.6).
-     It need not maintain logical node counts for intermediate values.
-
-11.8 Sufficiency of fuel is a property of rules 11.2 and 11.3, established once
-     for the rules. It is not a per-program obligation. See
-     proofs/termination-and-fuel.md for the argument and its premises.
-
-
-12. DISCHARGING OBLIGATIONS (SURFACE)
-
-12.1 Each obligation sent to the Boolean prover asks whether, given some
-     facts, an expression is nonzero. This covers assertions, laws,
-     contracts, matches and measure decrease. Check nested obligations
-     even when the enclosing expression has a known nonzero result.
-     Interface proofs also use 9.10-9.14.
-
-12.2 The floor. Every compiler must accept any obligation derivable by these
-     rules. Anything beyond them is implementation-defined.
-
-     1. Compute. Evaluate the expression where its inputs are known. A
-        recursive function is unfolded only when the constructor it matches on
-        is known.
-     2. Split. Case-split on matches and conditionals. Each branch adds a fact.
-     3. Assume. Use the facts in scope: branch conditions, pattern shapes,
-        preconditions.
-     4. Summarize. At a call to a recursive function, use its contract instead
-        of unfolding it. Inside the function's own body, recursive calls may
-        use the contract after establishing the precondition and descent
-        (induction). Include calls used only in proofs and calls whose
-        results will be discarded when checking recursive dependencies.
-     5. Arithmetic. Linear arithmetic over numerals, plus the contracts of the
-        library arithmetic. For the linear facts in scope, decide every
-        quantifier-free linear implication over naturals. Coefficients and
-        constants may be arbitrary integers. Products of two unknowns
-        are outside this guarantee. See proofs/linear-arithmetic.md.
-     6. Induction on demand. To prove P of f a, where f is recursive and no
-        contract gives it: take the facts in scope about a as the precondition
-        and P as the postcondition, and try once to verify f's body against
-        that contract. Each use of the induction hypothesis requires the
-        facts again on smaller arguments. A compiler may drop facts that
-        fail this check and retry the whole proof. No conclusion dependent
-        on an abandoned hypothesis survives. There is no search for a
-        stronger invariant.
-
-     The reference prover also checks bounded polynomial identities.
-     Substitute the exact factors of a known product atom, distribute
-     products over sums, sort each monomial and add like coefficients.
-     A zero difference proves equality. Any remaining term or exhausted
-     budget leaves the original linear check in force. Matching lengths
-     prove structural equality only for numerals. Compare known pairs
-     component by component.
-
-12.3 When the floor is not enough, the programmer either states a contract
-     (for rule 4) or tests at runtime:  if p x then ... else ...  Inside the
-     first branch, p x is a fact by rule 3. This is how input validation works
-     at the top (8.5).
-
-12.4 The prover discharges obligations. The size interpretation (7.5, 11.7)
-     supplies fuel for accepted recursion. The cost translation (14.4)
-     bounds resource use of the resulting core program. See
-     proofs/obligations.md for the soundness argument and its assumptions.
-
-
-13. NAMES, LET, MODULES (SURFACE)
-
-13.1 Name binders. A binder supplies a static store of names and definitions,
-     and binds the free identifiers in the term beneath it. A term with free
-     identifiers implicitly requires them, and requirements propagate through
-     definitions.
-
-13.2 Resolution is purely lexical and happens right after parsing.
-
-13.3 Parameters and local definitions have lexical scope. Data domains
-     have their own namespace. An unresolved reference is an error.
-
-13.4 An export list selects public names. A domain, its constructors and
-     its structural description can be exposed separately. A public
-     signature or contract cannot reveal private implementation names.
-
-13.5 A let introduces a local store. An import brings the exported
-     bindings of a sibling .surface file into scope. When no such file
-     exists, the compiler checks the bundled sources for Semigroup,
-     Monoid, Commutative, Algebra, AlgebraInstances, Functional,
-     FunctionalInstances, FunctionalLaws, Order and OrderInstances. These
-     libraries use the same verification rules as local modules. Cyclic imports
-     and ambiguous imported names are errors.
-
-13.6 Stores exist only at compile time. Operations passed as function
-     arguments specialize according to 10.2.
-
-13.7 Recursive stores. The definitions in one store are mutually visible,
-     including to themselves. Recursion among them is handled by item 11.
-
-13.8 Sharing. A definition with no parameters of its own is evaluated at most
-     once per entry to its binder's scope. Resolution is a name-level matter;
-     this rule only fixes how often the work happens.
-
-        f x = let y = expensive x in (y, y)      -- expensive x runs once
-
-13.9 Public signatures and contracts are checked in the provider.
-     Specialization and proof of the closed program follow linking.
-
-13.10 Entry point. The program is the definition that the outermost store
-      gives for the name `step` (8.1).
-
-13.11 Not provided for now: an algebra of stores (merging, renaming,
-      restriction). Stores are literal.
-
-
-14. THE COST PROGRAM
-
-14.1 The cost program is a core term. It takes the same boundary value as step
-     (8.2) and returns a tree of numerals described by a static report schema.
-     a. The backend publishes the schema with the cost model. Each field has
-        a unique name, a meaning, a unit and a fixed position in the tree.
-        The compiler identifies the model and schema in the cost program's
-        metadata. Only the numerals and their tree structure occur at runtime.
-     b. Every schema must include time (computational work) and space (peak
-        storage) in the model's units. The default schema is (time, space).
-        Additional fields are optional. For example, (time, (space, allocation))
-        also bounds cumulative storage allocated during the step.
-     c. The host locates fields by name using the selected schema. An omitted
-        optional field gives no guarantee about that resource. Bounds do not
-        transfer between models merely because field names agree.
-
-14.2 Requirement: soundness. For every boundary value, each reported numeral
-     is at least the step's usage of that field's resource under the named
-     model. There is no tightness requirement (1.3).
-
-14.3 Termination. On every valid boundary input, the cost program must
-     terminate and return a report satisfying 14.2. This draft imposes no
-     efficiency requirement on prediction and specifies no time cutoff.
-
-14.4 Reference translation. Appendix B gives a construction for item 6.
-     It follows the step on the actual input, tracks possible numeral
-     widths, and bounds time, peak live fresh storage and total allocation.
-     The default report is (time, H0 + min(P, A)) as in 8.9.
-
-     A compiler may choose different descriptions and precision policies.
-     a. Each charge and result description must cover every representation
-        consistent with the information available to the cost program.
-     b. Discarding detail must preserve upper bounds. A compiler may use
-        a coarser description whenever a refinement cannot be established.
-     c. A bound that counts shared storage once must justify the overlap
-        or independently bound the union. Structural equality alone is
-        insufficient. A release may reduce a bound only to the extent
-        justified for all remaining roots, including enclosing frames.
-
-14.5 Compilers may do better. Where control flow depends only on sizes, the
-     instrumented loop may be replaced by a recurrence over sizes or a closed
-     form.
-
-14.6 Relation between the two programs. The reported time bound B can
-     exceed actual step time by an arbitrary factor (1.3). Even a bound on
-     prediction work in terms of B would give no corresponding guarantee
-     in terms of actual step time without an additional tightness result.
-
-14.7 Reserved for later: a second entry point taking only (|s|, |i|) and
-     returning a bound valid for every state and input of those sizes.
-
-
-15. RUNTIME AND BACKEND OBLIGATIONS
-
-15.1 Conformance. A backend conforms if it meets four obligations:
-     1. Value. It computes exactly the function the core term denotes.
-     2. Intrinsics. Each one equals its defining term on every input (7.4a).
-     3. Cost. It publishes its cost model and report schemas. Every schema
-        must provide sound bounds for time and space and for each additional
-        field it includes (14.1-14.2). The backend publishes four constants
-        such that
-            real time    <=  c1 * model time  + c2
-            real memory  <=  c3 * model space + c4
-        The constants must exist and be published. Their physical unit is not
-        fixed by the spec.
-     4. Boundary. The host supplies exact node counts for state and input
-        (8.4). Upper bounds are not enough: a program can read the sizes, so
-        rounding up would change its output, and program meaning is portable
-        (1.5).
-
-15.2 Any memory management technique satisfying 15.1 is permitted. The
-     backend must account for retained roots, management overhead, storage
-     awaiting reclamation and reclamation work within its guarantees.
-     Reuse in place is allowed when it preserves every observable value,
-     including those held by the host. No particular collector, region
-     layout or ownership annotation is required.
-
-15.3 Timing is per step. There is no per-operation latency promise.
-
-15.4 On return the host receives references to the next state and output.
-     They may share storage with each other and with the inherited values.
-     Only the next state carries program data into the next step. All cells
-     reachable through it are inherited on that call, regardless of when
-     they were allocated. The host accounts for outputs it retains outside
-     the step and must preserve any references shared with the state.
-
-15.5 Budget check. A completed report permits separate
-     checks of time and space against available budgets, using 15.1 for
-     physical units. The host must also allow for prediction itself.
-     The host may interrupt prediction and decline to run the step. An
-     interruption alone establishes neither that the report would exceed
-     a budget nor that the step would exceed it.
-
-     A finite set of boundaries can establish a per-step guarantee for
-     streams of arbitrary length. Include state zero and check every
-     admitted input at every listed state. If each successor is listed,
-     induction on the stream length keeps every step inside the checked
-     domain. When comparing equivalent plans, check the output and next
-     state together. Both ceilings must hold for the same plan at each
-     boundary. Taking the time bound from one plan and the space bound
-     from another could certify a budget that neither meets.
-
-15.6 Finite machines. If a step's bound exceeds what the machine has, what
-     happens is the host's policy. The spec only requires that a step whose
-     bound fits does not fail.
-
-15.7 Not specified: evaluation strategy beyond staying within the model (the
-     two halves of <f, g> may run in parallel if the bounds still hold), and
-     how the host measures sizes. A backend may cache each cell's node count
-     when the cell is built.
 
 
 APPENDIX A. LIBRARY OF DEFINING TERMS
@@ -1092,7 +1354,7 @@ and refinements used by the generated code.
 B.1 Descriptions and scope.
 
     A description carries the exact logical value, width information (B.2)
-    and upper bounds in reference storage units:
+    and these upper bounds in reference storage units.
 
         F   distinct fresh cells reachable from the value
         H   maximum fresh storage reachable from any one list element
@@ -1197,7 +1459,7 @@ B.3 Structural rules. Write Fx for F(x) and use subscripts for call results.
 
     repeat(h) follows the actual loop. Use (0,fst x) as simulation fuel.
     Its extra node permits the final exhaustion test. Start with cur = x,
-    t = A = 0, P = Fx. At each test:
+    t = A = 0, P = Fx. At each test apply these steps.
 
     a. Split cur into n and s. Add 1 for the test and charge the split.
        Include F(n)+F(s) in P. If n is zero, return s.
@@ -1236,23 +1498,18 @@ B.4 Boundary and report.
     or representation tag is required. A backend with another report
     schema must also supply the bounds required by 14.1.
 
-B.5 Evidence and implementation status (informative).
+B.5 Evidence and scope
 
-    a. Arithmetic terms and intrinsics are checked in test/Main.hs.
-    b. The compiler uses prefix pricing with the analyses in Core.Demand.
-       test/Main.hs compares reports with measured time and space,
-       including peak fresh storage on shared values.
-       experiments/InitialSpace.hs checks the boundary calculation against
-       the initial peak of identity with distinct cells per occurrence.
-    c. experiments/CoreBounds.hs compares pricing and grouping variants.
-       experiments/FreshSpace.hs tests the static analyses. See the
-       accompanying .md files for reproduction and limitations. Each of
-       the prefix and scan variants passed 7,206 cases in the investigation.
-       These are finite checks, not a proof or an efficiency guarantee.
-    d. proofs/resource-prediction.md gives a paper proof for the Reference
-       and Digits rules and lists implementation assumptions. Run
-       sh experiments/run-description-checks.sh to check local simulation
-       and retained frames on finite heaps.
+    proofs/resource-prediction.md derives the bounds for reference and
+    digits and lists the assumptions about the implementation. The Bend
+    development in proofs/bend covers selected control laws, structural
+    lowering and modeled charges. Neither establishes physical bounds
+    for a particular machine.
+
+    test/Main.hs compares the arithmetic operations to their definitions,
+    checks program results and compares the reported bounds with measured
+    costs, including peak fresh storage on shared inputs. These finite
+    checks complement the arguments above.
 
 B.6 Demand and recursive descriptions.
 
@@ -1319,40 +1576,3 @@ B.7 Collective storage across fields.
     selected body has the form <zero,g>. Such a body runs at most once.
     Both possible paths still contribute to any enclosing group proof.
     The reference predictor considers these bodies as well.
-
-
-STATUS OF THIS DRAFT
-
-Settled reference space rules:
-    6.4, 8.9, 14.4    live storage, step ownership and the reference bound
-    Appendix B        one construction, with optional precision refinements
-
-Current prediction guarantee:
-    14.2-14.3, 15.5   termination, sound bounds and host budget checks
-
-Deferred refinements:
-    14.6              relating prediction time to the reported time bound
-    15.5              a proven cutoff for budget checks
-
-Provisional syntax:
-    9.2    requires / ensures
-    9.3a   constructor layout
-    11.3   decreasing
-    13.9   contracts on required names
-
-Reserved extensions:
-    5.3    never
-    6.7    per-class event counts
-    10.6   defunctionalization
-    13.11  an algebra of stores
-    14.7   a size-only entry point for the cost program
-
-Not covered by this spec:
-    a. The concrete surface grammar: lexical syntax, layout, operators.
-    b. The elaboration algorithms in detail: specialization order, building the
-       stack for non-tail recursion (3.7b), threading size bounds (11.7), and
-       sharing (13.8). The spec says what they must achieve, not how.
-    c. Proofs that the implementation conforms to the obligation, fuel and
-       cost translation rules. See 12.4, 11.8 and B.5 for the arguments
-       about the rules themselves.
-    d. Any backend.

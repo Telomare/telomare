@@ -1,0 +1,278 @@
+# Compiler internals, testing and limits
+
+[newlang](../README.md) · [Running and hosting](execution.md) · [Resource bounds](optimization.md) · [Tests and reuse](store.md)
+
+Use [the counter](../README.md#run-a-counter) to inspect the stages of a build.
+Run these commands from the repository root with `newlang` on your path.
+
+```sh
+newlang types examples/counter.surface
+newlang ir examples/counter.surface
+out=$(mktemp -d)
+newlang build examples/counter.surface --model digits -o "$out"
+```
+
+The first command shows the public interface. The second shows what
+remains after specialization and proof. The last writes two Core terms
+to the same directory. The compiler derives `counter.cost.core` from the
+optimized step in `counter.core`. A rewrite can change the resources
+needed to run a step even when it preserves the step's result.
+
+## From source to Core
+
+### Checking a program
+
+This program accepts a list of raw trees, keeps the
+numerals and returns their sum. A raw input always has a finite right
+spine, so `rawList` can give us all the elements. `decodeNat` returns
+`Nothing` for a malformed numeral.
+
+```haskell
+total xs = sum (mapMaybe decodeNat xs)
+law emptyTotal = total [] == 0
+law singletonTotal n = total [rawNat n] == n
+
+step (_, (s,i)) = (s, total (rawList i))
+```
+
+The two laws are proof obligations. The host runs only the step.
+See the [language guide](../surface-language.md) for how signatures,
+patterns and recursion affect checking. The [prelude](../prelude.md)
+distinguishes a proved law from an executable property.
+
+### Proof obligations
+
+Contracts, annotations, match coverage and measure decrease all
+become "this value is nonzero" obligations in the intermediate form. The
+prover runs each body symbolically, forking on tests of unknown values,
+unfolding calls with known constructors or fully concrete inputs within
+the proof budget, and checking arithmetic by [integer elimination](../proofs/linear-arithmetic.md).
+Each branch remembers abstract primitive results so repeated tests can
+use earlier facts. When proving `step`, the compiler works backwards
+from obligations to determine which values only need a spine length.
+It can also bound a choice between two numeral literals by their interval.
+If the proof fails or exhausts its statement budget, it retries with
+the original bindings and exact branch splits. Neither optimization
+changes the emitted program. See the [completeness checks](../experiments/Completeness.md)
+for examples and remaining gaps. Projection can generate many constraints
+and large coefficients can require many cases. When a
+function with no contract of its own (say `map`) has obligations that depend
+on its caller, it is verified at each call against the facts known there,
+with hypotheses that recursive calls break dropped (rule 6, 9.8). After
+proving, obligations are erased. The [obligation soundness argument](../proofs/obligations.md)
+explains the six rules and their assumptions. Run
+`cabal exec --offline -- runghc -package=newlang -iexperiments experiments/ObligationChecks.hs` to test
+generated obligations against the direct interpreter.
+
+Rule 6 can also use an arithmetic annotation as the induction hypothesis.
+For example, the following step proves that mapping preserves list length
+without an explicit contract on `map`.
+
+```haskell
+step (_, (s, i)) =
+  let xs = rawList i
+  in (s, assert (\r -> length r == length xs) (map (\x -> rawAdd x (rawNat 1)) xs))
+```
+
+### Lowering recursion
+
+The seven Core forms are `id`, `zero`, `fst`, `snd`, pairing, composition
+and `iter(f)`. On `(fuel, state)`, the iterator applies `f` to the state
+once per right-spine node of fuel. For example, `iter(<zero,id>)`
+maps `(3,5)` to `8`. The body needs no continuation flag.
+
+Branches and early exit are [derived forms](../src/Core/Term.hs). The compiler
+recognizes their canonical expansions and uses the same short-circuit
+instructions for evaluation and prediction (spec §6.0). A stopped state
+is a fixed point, so further iterations can be skipped. Core files use
+unary `iter`. Rebuild cost artifacts together with programs.
+
+Each group of mutually recursive functions becomes one `repeat`
+running a small machine, one transition per iteration. If every recursive
+call is a tail call there is no stack. Otherwise frames hold the live
+variables of each continuation. With N a bound on the number of calls and c
+transitions per call, the fuel is c·N, including the base case.
+
+| Accepted by | N |
+| --- | --- |
+| 11.2, single call along the right spine | length of the argument + 1 (the argument with one extra spine node is the fuel when all calls are tail calls) |
+| 11.2, other single or disjoint calls | 2·bound + 1, where the bound on the argument's node count is threaded from the boundary sizes (11.7) |
+| 11.3, one call per path | m + 1 |
+| 11.3a, proven automatically | 2·B·m + 1 |
+| 11.2 overlapping calls, or 11.3b | B^(m+1), with a warning |
+
+The [termination and fuel argument](../proofs/termination-and-fuel.md) derives
+these bounds and accounts for the transitions used by continuation frames.
+
+## Predicting resources
+
+See [cost reports](optimization.md#cost-reports) for the fields in a
+saved predictor and [plan selection](optimization.md#resource-ceilings)
+for how the compiler compares alternatives.
+
+### Intrinsic prediction
+
+The `digits` predictor uses the same longest matching library terms as the
+evaluator. It prices `add`, `monus`, `mul`, `lt`, `eq` and `divmod` using
+`Core.Cost.primCV`. The generated file is still ordinary core. In Haskell,
+use `Core.Report.predictor Digits WithAllocation step` for the extended
+report.
+
+The host prepares either predictor once with `Core.Eval.preparePredictor`.
+It computes initial storage by walking compressed cells directly. The
+portable core definition uses a worklist with logical node count as fuel.
+See [initial storage](../experiments/InitialSpace.md) for measurements.
+The host also recognizes the complete `spineInfo` definition and walks ordinary pairs
+until it reaches the terminal numeral. It then computes the remaining
+length and work directly. Long ordinary lists still require a traversal.
+
+`newlang eval` uses this path for saved predictors with valid metadata.
+In Haskell, apply `preparePredictor` to the result of `parsePredictor` or
+`predictor` and reuse the resulting function across input boundaries.
+Ordinary step evaluation and measurement are unchanged. When the helper
+is unrecognized the portable core scan still runs, which can be expensive
+for large numerals. See [the experiment](../experiments/NumeralScans.md).
+See [prediction performance](../experiments/PredictionPerformance.md) for host CPU,
+heap and bound comparisons against direct execution.
+
+### Collective storage in loops
+
+Both predictors can bound a collection of elements once while a loop
+moves them between fields. The compiler checks which cells can come from
+the initial group and which can be newly allocated. For example, `monus`
+can create a fresh numeral tail while retaining only existing elements.
+A missing proof leaves the conservative field bounds in place.
+
+The `digits` predictor uses the Recurrent policy. It skips group setup
+for repeats whose body always returns a literal zero flag, including the
+one-shot branches used to implement conditionals. Those branches still
+contribute to the proof for any enclosing loop. The reference predictor
+continues to consider every repeat. See the [policy comparison](../experiments/DigitsGroups.md).
+
+## Module guide
+
+Clause numbers refer to the [specification](../spec.txt). The [Surface](../src/Surface)
+modules check the source and lower it to [Core](../src/Core). The
+[backends](../src/Backend) prepare it for execution.
+
+| Module | Spec | What it does |
+| --- | --- | --- |
+| `Core.Term`, `Core.Value` | 2, 3 | terms, values with zero-spines stored as integers |
+| `Core.Eval` | 3 | value semantics, optionally with intrinsics |
+| `Core.Library` | 7, A | defining terms, intrinsic recognition and native meanings |
+| `Core.Cost` | 6, 7 | the reference machine (exact time and space), and the `digits` model |
+| `Core.CostProgram` | 14, B | the reference and intrinsic cost translations |
+| `Core.Report` | 14.1 | model metadata, report layouts and named bounds |
+| `Core.Selection` | 16.1–16.4 | compare reports, check ceilings and certify finite caller domains |
+| `Core.Symbolic`, `Core.Recurrence` | 16.5–16.6 | prove bounds for all inputs and reuse traversal contracts |
+| `Core.Content`, `Surface.ProofCache` | 17 | identify Core terms and reuse checked artifacts |
+| `Core.Demand` | B.6, B.7 | loop descriptions and storage shared across fields |
+| `Core.Build`, `Core.Opt` | | variables to point-free terms, peephole simplifier |
+| `Core.Text` | 3.5 | `.core` files, with repeated subterms named |
+| `Surface.Parser`, `Lexer` | | [surface syntax](../surface-language.md) |
+| `Surface.Resolve` | 13 | lexical resolution, shadowing and unused warnings, recursion detection |
+| `Surface.Typed.Optimize` | 4.1–4.3, 9.13, 9.16 | recognize checked mapping laws and propose a rewritten step |
+| `Surface.Plans`, `Surface.EGraph` | 4.4–4.6, 17.4 | reuse and combine checked equivalences |
+| `Surface.Elab` | 9, 10, 13 | specialization by partial evaluation, match compilation, contracts as obligations |
+| `Surface.Prove` | 12 | symbolic execution with linear arithmetic, the six floor rules |
+| `Surface.Linear` | 12.2 rule 5 | exact feasibility of linear inequalities over naturals |
+| `Surface.Lower` | 11 | recursion to `repeat` with fuel, explicit stacks, threaded size bounds |
+| `Surface.Interp` | | direct interpreter of the intermediate form, for testing |
+
+## Testing
+
+Run `cabal test` for the complete suite or name a suite, for example
+`cabal test arena-test`. The [module test runner](store.md) checks
+tests written in newlang itself.
+
+| Cabal suite | What it checks |
+| --- | --- |
+| [newlang-test](../test/Main.hs) | Core evaluation, simplification, intrinsic definitions, serialization, cost bounds and [surface cases](../test/cases) |
+| [linear-test](../test/linear/LinearChecks.hs) | Solver feasibility against exhaustive search in bounded integer boxes |
+| [arena-test](../test/arena/Main.hs) | Collection, slot reuse, resource limits and rollback on read, write and flush failures |
+| [checked-test](../experiments/CheckedStudy.hs) | Admission, prediction and state recovery in checked sessions |
+| [cli-test](../test/cli/Main.hs) | Backend selection, record handling, [prelude examples](../test/prelude) and cache invalidation |
+| [bindgen-test](../test/bindgen/Main.hs) | Generated host interfaces and codecs |
+| [x86-test](../test/x86/Main.hs) | Native code generation and execution against the evaluator |
+
+For random Core terms and [surface programs](../test/cases), the tests
+compare the cost program's bounds with measurements under both models.
+The direct interpreter checks obligations at runtime and serves as a
+reference for the compiled step. Storage tests include shared cells
+and separately allocated equal elements.
+
+The [resource prediction proof](../proofs/resource-prediction.md) explains why
+the Reference and Digits rules bound a whole step and lists the assumptions
+behind the implementation. Run `sh experiments/run-description-checks.sh`
+to check intermediate descriptions and peak storage with retained inputs.
+
+On x86-64 Linux, `nix flake check` also runs the [Bend proofs](../proofs/bend/README.md).
+These cover a model of iteration, branching, loop fusion, structural
+lowering and Reference time and allocation. Separate checks compare
+the model with the Haskell compiler and arena.
+
+## Language and cost conventions
+
+* **Annotations** use `::` to check a domain or refinement. Use
+  `assert p e` to prove a local condition and return `e`.
+* **Equality** uses `==` for naturals and `same` for raw trees. For
+  declared data, `deriveEq` takes a description and explicit field
+  comparisons. See [Change](../examples/surface/Change.surface).
+* **Constructor layout** at the host boundary uses `(tag, [fields])`
+  for tagged sums. The [game](../examples/tictactoe.surface) decodes host
+  inputs and encodes outputs explicitly.
+* **The step's parameter** is taken to have the shape `((ns, ni), (s, i))`
+  with `ns` and `ni` numerals, since the host guarantees it (8.2, 8.4).
+  Nothing is assumed about `s` and `i`.
+* **A `let` is recursive** (13.7), so `let i = i + 1 in ...` is a cyclic
+  definition and an error.
+* **The `digits` cost model** (7.3) charges each intrinsic one unit plus
+  its work and allocation. The work table in `Core.Cost` counts ordinary
+  pairs on a spine and binary digits in its terminal numeral.
+
+* **The simplifier can change space slightly** in either direction, because
+  frames hold different values. It never increases reference time in the
+  tests, and it runs before the cost program is derived, so bounds stay
+  sound.
+
+## Current limits
+
+* First-class modules. Use imports and pass individual operations as
+  static arguments.
+* General inference for computed measures. The checker tries structural
+  descent and natural argument projections. Use `decreasing` for a
+  computed rank.
+* Implicit preconditions (9.5) propagate through unfolded (non-recursive)
+  callers and one level of recursive function. A recursive caller that
+  relies on a callee's partial match needs a stated contract.
+* Rule 6 tries one folded result at a time. Arithmetic predicates may
+  capture the function's arguments and use primitives and prelude
+  `length`. Unrelated captures, arbitrary recursive helpers in arithmetic
+  expressions and stronger invariants can still require a stated contract.
+* The interpreter offers a best-effort prediction timeout. A proven
+  cutoff relating prediction work to the step budget remains open (14.6).
+* Physical time and memory guarantees (§15.1) for the arena and native backends.
+* Local `where` bindings, pattern guards and as-patterns.
+
+## Implementation studies
+
+These reports record measurements and design decisions at the time
+of each experiment. For current behavior see the [execution guide](execution.md)
+and the [specification](../spec.txt).
+
+| Topic | Reports |
+| --- | --- |
+| Proving obligations | [Prover performance](../experiments/ProverPerformance.md) · [Branching](../experiments/Branching.md) |
+| Execution | [default backend](../experiments/DefaultStudy.md) · [execution](../experiments/ExecutionStudy.md) · [execution profile](../experiments/ExecutionProfile.md) · [dispatcher](../experiments/DispatcherStudy.md) · [shared dispatch](../experiments/SharedDispatch.md) |
+| Arithmetic and allocation | [division](../experiments/DivisionStudy.md) · [decimal](../experiments/DecimalStudy.md) · [limb](../experiments/LimbStudy.md) · [instruction and allocation](../experiments/CellStudy.md) |
+| Prediction and code generation | [prediction performance](../experiments/PredictionPerformance.md) · [native prediction](../experiments/NativeStudy.md) · [structured graph](../experiments/GraphStudy.md) · [value lifetime](../experiments/LifetimeStudy.md) |
+| Arena storage and control | [root map](../experiments/RootStudy.md) · [fixed-capacity evaluator](../experiments/ArenaStudy.md) · [arithmetic](../experiments/WorkspaceStudy.md) · [scratch bank rotation](../experiments/BufferedRotation.md) · [control](../experiments/ControlStudy.md) |
+| Hosting and collection | [boundary](../experiments/BoundaryStudy.md) · [stateful arena host](../experiments/HostStudy.md) · [reclamation](../experiments/ReclaimStudy.md) · [collection pause](../experiments/PauseStudy.md) · [static collection](../experiments/StaticStudy.md) · [loop field](../experiments/FieldStudy.md) |
+| Arena integration | [arena integration](../experiments/ArenaIntegration.md) · [conformance](../experiments/ArenaConformance.md) · [arena prediction](../experiments/PredictionStudy.md) |
+| Storage across instructions | [survivor](../experiments/SurvivorStudy.md) · [survivor windows](../experiments/WindowStudy.md) · [spaced root-sum](../experiments/SumWindowStudy.md) · [scheduled root-sum](../experiments/SiteWindowStudy.md) · [straight-line block](../experiments/BlockStudy.md) |
+| Subtree descriptions | [compressed subtree](../experiments/SurveyStudy.md) · [child reuse](../experiments/ChildStudy.md) · [tail projection](../experiments/TailStudy.md) · [nested head](../experiments/HeadStudy.md) |
+| Control flow | [conditional predictor](../experiments/BranchStudy.md) · [join](../experiments/JoinStudy.md) · [repeat](../experiments/RepeatStudy.md) · [loop state](../experiments/StateStudy.md) |
+| Traversal costs | [traversal profile](../experiments/ProfileStudy.md) · [suffix count](../experiments/CutStudy.md) · [joint survey](../experiments/JointStudy.md) · [branch demand](../experiments/DemandStudy.md) |
+| Projections | [right-child](../experiments/RightStudy.md) · [left prefix](../experiments/PrefixStudy.md) · [conditional return](../experiments/ReturnStudy.md) · [list head](../experiments/FlatStudy.md) |
+| Loop fuel and numerals | [fuel reuse](../experiments/LinkStudy.md) · [numeric head survey](../experiments/FrontStudy.md) · [numeral width](../experiments/WidthStudy.md) |
+| Collective storage | [Policy comparison](../experiments/DigitsGroups.md) · [Reproduction script](../experiments/run-digits-demand.sh) |

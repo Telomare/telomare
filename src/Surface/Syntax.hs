@@ -1,6 +1,6 @@
 {-# LANGUAGE DeriveAnyClass #-}
--- | Surface syntax. The concrete grammar is not fixed by the spec (see
--- "Not covered", a); this is a small Haskell-like one.
+-- | Surface syntax. See surface-language.md for concrete examples and
+-- spec.txt, Part II for the static rules.
 module Surface.Syntax where
 
 import Data.Binary (Binary)
@@ -25,7 +25,7 @@ data Expr
   | EIf Pos Expr Expr Expr
   | ECase Pos Expr [(Pat, Expr)]
   | EPair Expr Expr
-  | EAnn Pos Expr Expr            -- ^ @e :: p@ (spec 9.1; written @e : p@ there)
+  | EAnn Pos Expr Expr            -- ^ Refinement obligation (spec 9.1).
   deriving (Show,Generic,Binary)
 
 data Pat

@@ -27,7 +27,7 @@ The host prints their tree encodings `2`, `1` and `(1, 1)`. A pair
 `types` shows the inferred public interface. `check` also checks the
 closed values and the specialized program, if present. Libraries can
 omit `step`. With `--store DIR`, `check` can
-[reuse inferred types, specializations and proofs](README.md#incremental-proof-checking)
+[reuse inferred types, specializations and proofs](docs/store.md#incremental-proof-checking)
 for unchanged definitions. Use `ir` to see the executable first-order program after
 erasure. The [prelude](prelude.md) is available in every source module.
 Use `newlang types lib/Prelude.surface` to explore it.
@@ -242,7 +242,7 @@ static. Specialization removes the bundle and its method selections.
 
 ## Optimizing maps
 
-With [`--proof-opt`](README.md#proof-directed-optimization) a mapping
+With [`--proof-opt`](docs/optimization.md#proof-directed-optimization) a mapping
 method can use identity and composition laws declared with that method.
 Each law enables its own transformation. For example, the prelude
 `Functor` interface permits both of these replacements.
@@ -277,17 +277,17 @@ and shared intermediate results alone. At each opportunity it explores
 the rewritten expression first, then the unchanged one. Each branch
 matches its enclosing calls again. The compiler rechecks each proposal
 from source, including contracts and termination, up to the search limit.
-The [selection policy](README.md#resource-ceilings) can choose a partial
+The [selection policy](docs/optimization.md#resource-ceilings) can choose a partial
 rewrite when combining every transformation would exceed a bound.
 With an explicit `--store DIR`, the compiler also records checked
-whole-step equivalences. A later compilation can [reuse a rewrite](README.md#reusing-checked-rewrites)
+whole-step equivalences. A later compilation can [reuse a rewrite](docs/optimization.md#reusing-checked-rewrites)
 when its step has the same canonical Core ID as either endpoint, even if
 it spells the operation differently.
 When both implementations expose a traversal on the same unrestricted
-argument, the compiler can also [reuse that traversal in another caller](README.md#reusing-a-traversal-in-another-caller).
-An [e-graph](README.md#combining-proofs-with-an-e-graph) can combine several
+argument, the compiler can also [reuse that traversal in another caller](docs/optimization.md#reusing-a-traversal-in-another-caller).
+An [e-graph](docs/optimization.md#combining-proofs-with-an-e-graph) can combine several
 such proofs and use equal arguments to share a traversal result.
-Cost-directed searches can [reuse a saved frontier](README.md#reusing-a-pareto-frontier)
+Cost-directed searches can [reuse a saved frontier](docs/optimization.md#reusing-a-pareto-frontier)
 across invocations. The compiler checks the supporting proofs' stored
 links and applies the current resource limits to the recovered plans.
 
@@ -496,7 +496,7 @@ a wire alias such as `wire Output = List Action`. These names describe
 the host protocol. Write the conversions at `step`, as in
 [Tic-Tac-Toe](examples/tictactoe.surface). A nullary enumeration uses
 bare tags. Other host constructors use `(tag, [fields])` with tags
-numbered from zero. See [binding generation](README.md#host-bindings-haskell-and-c).
+numbered from zero. See [binding generation](docs/execution.md#host-bindings-haskell-and-c).
 
 This implementation supports regular direct recursive fields and
 structural interpreters with first-order residual operations. Inference
