@@ -76,6 +76,10 @@ their interval. Recursive function checks keep exact branches and can
 skip calls whose results and caller facts are unnecessary. If the smaller
 proof fails, exhausts its statement budget or misses a linear measure
 bound, the prover retries with the original bindings and exact splits.
+If those same recursive proof rules discharge every check in `step`,
+the prover can skip symbolic execution of the entry block altogether.
+This avoids exploring the combinations of lexer and parser results
+when the entry point only connects independently checked functions.
 These optimizations leave the emitted program intact.
 See the [completeness checks](../experiments/Completeness.md)
 for examples and remaining gaps. Projection can generate many constraints

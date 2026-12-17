@@ -145,6 +145,16 @@ the same incoming lemma cache with a fresh world and budgets. Select
 one complete result. If only the reduced attempt succeeds, it supplies
 its own linearity evidence. A failed retry supplies none.
 
+The entry block also discards its result during verification. After
+computing the final set of caller-dependent instances, apply these
+standalone rules to the entry block. If no statements remain, every
+obligation is already discharged. In particular a call with a discarded
+result that still needs caller facts would have survived, as would a
+check in any branch that could fail. Independent instance failures still
+reject the program and the full graph still goes through termination
+checking. When even one statement remains, discard this preliminary
+slice and use the ordinary main proof and retry described above.
+
 ## Rule 4 and recursive dependencies
 
 For each component of the call graph, assume the contracts of already

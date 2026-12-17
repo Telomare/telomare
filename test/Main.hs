@@ -1028,6 +1028,14 @@ main = do
         , "      outer (x:xs) = bounded x + outer xs"
         , "      ns = map (readNat 0) (rawList i)"
         , "  in (s,if all (\\x -> x < " ++ bound ++ ") ns then outer " ++ lists ++ " else 0)" ]
+  rejected "discarded assertion in step" $ compileInstance
+    [ "step (_, (s,i)) = let dead = assert (\\n -> n < 4) (spine i) in (s,0)" ]
+  rejected "discarded recursive call in step" $ compileInstance
+    [ "step (_, (s,i)) ="
+    , "  let bounded [] = 0"
+    , "      bounded (x:xs) = assert (\\n -> n < 4) x + bounded xs"
+    , "      dead = bounded (map spine (rawList i))"
+    , "  in (s,0)" ]
   guarded <- either fail pure (nestedLists False "4" "[ns,ns]")
   checkResult guarded (listV [N 1,N 3]) 8
   checkResult guarded (listV [N 1,N 4]) 0

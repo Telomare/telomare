@@ -1011,6 +1011,10 @@ prove prog =
       g3 | S.null (gFails trial) && gBudget trial > 0 = trial
          | otherwise = run False original
       mainFails
+        -- If the instance rules discharge the entire entry block, there
+        -- is no goal for symbolic execution. Otherwise keep the usual
+        -- main proof, including calls that might supply useful facts.
+        | (Block [] _, _) <- slice (InstanceProof (cxBad cx1)) Unused (progMain prog) = S.empty
         | gBudget g3 <= 0 = S.insert (Failure (progStepPos prog) "the prover gave up on step (too many cases)") (gFails g3)
         | otherwise = gFails g3
   in (S.toList (S.union fails2 mainFails), IS.difference linear (cxBad cx1))
