@@ -1,6 +1,7 @@
 -- | Appendix B. Generate a core predictor with step-local storage bounds.
 module Core.CostProgram
-  ( costTerm, wrapper, initialSpace, spineInfo, localReport
+  ( costTerm, wrapper, initialSpace, spineInfo, initialWidth, localReport
+  , make, firstD, splitD, pairReport, sequenceReport, sndReport, repeatBlocks
   ) where
 
 import qualified Core.Demand as D
@@ -210,6 +211,79 @@ intrinsic p = lam $ \x -> do
           -- remainder spine is strictly shorter than the dividend.
           dropped k (sucE (bitCount q)) productWork)
 
+-- Two successive shares leave (second report,(first report,input)).
+-- Keep the fixed accounting code separate from the two variable calls.
+pairReport :: Term
+pairReport = lam $ \env -> do
+  let b = Fs env; a = Fs (Sn env); x = Sn (Sn env)
+  tot <- share (plus (alloc a) (alloc b))
+  available <- share (plus (fcap x) tot)
+  z <- share (Ap make (available :& (Fs a :& Fs b)))
+  p <- share (plus (fcap x) (lo (peak a) (alloc a)))
+  q <- share (lo available (plus (fcap (Fs a)) (peak b)))
+  pure (report (Fs z) (plus (plus (time a) (time b)) (Sn z))
+               (hi (hi p q) (fcap (Fs z))) (plus tot (Sn z)))
+
+sequenceReport :: Term
+sequenceReport = lam $ \env -> do
+  let b = Fs env; a = Fs (Sn env)
+  pure (report (Fs b) (plus (time a) (time b)) (hi (peak a) (peak b))
+               (plus (alloc a) (alloc b)))
+
+-- Accounting for one trip, including the empty fuel and early exit paths.
+repeatStep :: Term -> Maybe D.Plan -> D.Mask -> Term
+repeatStep bodyTerm plan mask = lam $ \arg -> do
+  let prev = Fs arg; cur = Fs prev
+  n <- share (Ap firstD cur)
+  s <- share (Ap splitD cur)
+  t <- share (plus (sucE (time prev)) (Sn s))
+  a <- share (plus (alloc prev) (Sn s))
+  p <- share (hi (peak prev) (plus (fcap n) (fcap (Fs s))))
+  ifz (val n) (pure (Z :& report (Fs s) t p a)) $ do
+    body <- share (Ap bodyTerm (Fs s))
+    next <- share (Ap splitD (Fs body))
+    u <- share (case plan of
+      Nothing -> Fs next
+      Just proof -> Ap (refineD proof) (Sn arg :& Fs next))
+    t' <- share (plus t (plus (time body) (Sn next)))
+    a' <- share (plus a (plus (alloc body) (Sn next)))
+    p' <- share (hi p (plus (fcap n) (hi (peak body) (fcap u))))
+    ifz (Fs (val (Fs body))) (pure (Z :& report u t' p' a')) $ do
+      b <- share (Ap splitD n)
+      available <- share (plus (fcap cur) (plus (Sn s) (plus (alloc body) (plus (Sn next) (Sn b)))))
+      z <- share (Ap make (available :& (Fs b :& u)))
+      t'' <- share (plus t' (plus (hi oneE (Sn b)) (Sn z)))
+      a'' <- share (plus a' (plus (Sn b) (Sn z)))
+      p'' <- share (hi p' (hi (plus (fcap (Fs b)) (fcap u)) (fcap (Fs z))))
+      pure (oneE :& report (Ap (trimD mask) (Fs z)) t'' p'' a'')
+
+sndReport :: Term
+sndReport = lam $ \x -> do
+  r <- share (Ap splitD x)
+  pure (report (Fs r) (hi oneE (Sn r)) (hi (fcap x) (fcap (Fs r))) (Sn r))
+
+-- A share compiles to Pair rhs Id. Extract only runs of these bindings
+-- from a sample trip. The interpreter checks the entire compiled run
+-- before using it, so a different layout simply misses the shortcut.
+repeatBlocks :: [Term]
+repeatBlocks =
+  let (entry,afterTest) = bindings (repeatStep Id Nothing D.Leaf)
+      (active,afterFlag) = bindings afterTest
+      (rebuild,_) = bindings afterFlag
+      -- Two spines with a shared element budget are common in maps.
+      -- For any other refinement, match only the common accounting
+      -- after the body, result split and refinement bindings.
+      twoSpines = Just (D.Plan 2 Set.empty)
+      (_,afterTest') = bindings (repeatStep Id twoSpines D.Leaf)
+      (refined,_) = bindings afterTest'
+  in map comps [entry,drop 1 active,drop 1 refined,drop 3 active,rebuild]
+  where
+    bindings t = case span binding (chain t) of
+      (xs,[IfZero _ _ more]) -> (xs,more)
+      (xs,_) -> (xs,Id)
+    binding (Pair _ Id) = True
+    binding _ = False
+
 translate :: Model -> Term -> Term
 translate model = tr . compile (model == Digits)
   where
@@ -219,19 +293,8 @@ translate model = tr . compile (model == Digits)
     tr (KSeq []) = lam $ \x -> pure (report x Z (fcap x) Z)
     tr KZero = lam $ \x -> pure (report empty oneE (fcap x) Z)
     tr KFst = lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z)
-    tr KSnd = lam $ \x -> do
-      r <- share (Ap splitD x)
-      pure (report (Fs r) (hi oneE (Sn r)) (hi (fcap x) (fcap (Fs r))) (Sn r))
-    tr (KPair f g) = lam $ \x -> do
-      a <- share (Ap (tr f) x)
-      b <- share (Ap (tr g) x)
-      tot <- share (plus (alloc a) (alloc b))
-      available <- share (plus (fcap x) tot)
-      z <- share (Ap make (available :& (Fs a :& Fs b)))
-      p <- share (plus (fcap x) (lo (peak a) (alloc a)))
-      q <- share (lo available (plus (fcap (Fs a)) (peak b)))
-      pure (report (Fs z) (plus (plus (time a) (time b)) (Sn z))
-                   (hi (hi p q) (fcap (Fs z))) (plus tot (Sn z)))
+    tr KSnd = sndReport
+    tr (KPair f g) = Pair (tr f) Id >>> Pair (Snd >>> tr g) Id >>> pairReport
     tr (KRepeat h) = lam $ \x -> do
       let plan = D.inferGroup (model == Digits) h
           mask = D.codeMask h
@@ -239,39 +302,12 @@ translate model = tr . compile (model == Digits)
             Nothing -> Z
             Just p -> Ap (groupCap p) (Fs (Ap splitD x))
           -- One extra fuel node accounts for the final test.
-          step = lam $ \arg -> do
-            let prev = Fs arg; cur = Fs prev
-            n <- share (Ap firstD cur)
-            s <- share (Ap splitD cur)
-            t <- share (plus (sucE (time prev)) (Sn s))
-            a <- share (plus (alloc prev) (Sn s))
-            p <- share (hi (peak prev) (plus (fcap n) (fcap (Fs s))))
-            ifz (val n) (pure (Z :& report (Fs s) t p a)) $ do
-              body <- share (Ap (tr h) (Fs s))
-              next <- share (Ap splitD (Fs body))
-              u <- share (case plan of
-                Nothing -> Fs next
-                Just proof -> Ap (refineD proof) (Sn arg :& Fs next))
-              t' <- share (plus t (plus (time body) (Sn next)))
-              a' <- share (plus a (plus (alloc body) (Sn next)))
-              p' <- share (hi p (plus (fcap n) (hi (peak body) (fcap u))))
-              ifz (Fs (val (Fs body))) (pure (Z :& report u t' p' a')) $ do
-                b <- share (Ap splitD n)
-                available <- share (plus (fcap cur) (plus (Sn s) (plus (alloc body) (plus (Sn next) (Sn b)))))
-                z <- share (Ap make (available :& (Fs b :& u)))
-                t'' <- share (plus t' (plus (hi oneE (Sn b)) (Sn z)))
-                a'' <- share (plus a' (plus (Sn b) (Sn z)))
-                p'' <- share (hi p' (hi (plus (fcap (Fs b)) (fcap u)) (fcap (Fs z))))
-                pure (oneE :& report (Ap (trimD mask) (Fs z)) t'' p'' a'')
+          step = repeatStep (tr h) plan mask
       c <- share limit
       pure (Loop (sucE (Fs (val x))) (report x Z (fcap x) Z)
                  ("prev",Ap step (V "prev" :& c)))
 
-    sequenceD f g = lam $ \x -> do
-      a <- share (Ap f x)
-      b <- share (Ap g (Fs a))
-      pure (report (Fs b) (plus (time a) (time b)) (hi (peak a) (peak b))
-                   (plus (alloc a) (alloc b)))
+    sequenceD f g = Pair f Id >>> Pair (Fst >>> Fst >>> g) Id >>> sequenceReport
 
 -- | Compressed storage with sharing unfolded (8.9). Input is (fuel,value).
 -- Each transition counts one nonempty physical occurrence. L logical nodes

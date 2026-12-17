@@ -3,7 +3,7 @@
 module Core.Library
   ( Prim (..), allPrims, primName, primTerm
   , addT, monusT, mulT, ltT, eqT, divmodT
-  , Code (..), compile, primChains, matchPrim
+  , Code (..), compile, primChains, matchPrim, matchBranch
   , primVal
   ) where
 
@@ -88,6 +88,17 @@ compile intr = goT . canon
       Iter f -> KRepeat (goT (go f))
       Id       -> KSeq []
       Comp _ _ -> goT t
+
+-- | Recover both arms on the original argument only for the complete
+-- conditional emitted by compile. The nonzero arm skips its saved tag.
+matchBranch :: [Code] -> Maybe (Code,Code,Code,[Code])
+matchBranch (KPair p (KPair (KPair KZero KZero) (KSeq [])):
+             KRepeat (KPair KZero (KPair KZero g)):
+             KRepeat (KPair KZero f):rest) = case g of
+  KSnd -> Just (p,f,KSeq [],rest)
+  KSeq (KSnd:cs) -> Just (p,f,KSeq cs,rest)
+  _ -> Nothing
+matchBranch _ = Nothing
 
 -- | The defining terms as canonical chains, longest first, so that lt wins
 -- over the monus inside it.

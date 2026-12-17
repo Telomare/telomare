@@ -240,6 +240,198 @@ allocation bound. Sequential traversals compose by substitution.
 An inner traversal whose cost depends on the current payload fails
 the fixed per-iteration charge check.
 
+## Time bounds for one record
+
+The interpreter knows the exact node counts `S = |state|` and `I = |input|`.
+[`timeBound`](../src/Core/Recurrence.hs) runs the same recurrence rules
+with three independent variables in each line, `a + bS + cI + dL`. At
+the boundary, `L = 2(S+I)+3`. The logical shape is a pair of pairs. The
+first contains numerals with spine lengths S and I. The second contains
+arbitrary trees whose heights, and hence all their spine lengths, are
+bounded by S and I respectively. This follows by induction on node
+count. Projecting the input can thus give a loop bound of I even though
+its description may still inherit magnitude L.
+
+The loop induction still uses one fresh variable to bound all its
+fields. On return, the separate trip count and magnitude lines are
+substituted as before. All coefficients are nonnegative. Let the peak
+magnitude line be H and the time charge be U + V·B. Evaluating all
+three lines at the actual sizes gives a valid time bound
+`U + V * digits(H)`. The peak includes the initial L, so B is at least
+two. This avoids rounding H up to a multiple of L.
+
+This analysis also uses known constructor shapes to bound
+[`price`](../src/Core/CostProgram.hs). It returns zero for an empty value
+or a nonzero head in either of the first two positions. A pair with an
+empty tail costs at most one digit. A fork proves a nonzero value even
+if it represents a compressed numeral. An unknown head supplies no such
+proof. Construction and explicit tail projection still cost at least
+one time unit. A split inside a one-shot loop can use zero when the
+tail's price is known to be zero. Other cases keep the ordinary width
+bound. These refinements apply only to whole-step admission. Stored
+contract charges and the ranking of build candidates are unchanged.
+
+Both this bound and the ordinary all-inputs formula independently cover
+the published time field. Taking their pointwise minimum preserves
+that inequality. An upper bound above the ceiling cannot establish
+rejection. The host next tries a lower bound.
+
+### Mandatory traversal work
+
+[`timeLowerBound`](../src/Core/LowerBound.hs) checks the compiled
+instructions selected for the same model. It uses the inequality
+
+```text
+mandatory work <= modeled execution time <= predictor time
+```
+
+The second inequality follows from [predictor soundness](resource-prediction.md).
+The first counts only operations known to execute. In particular, both
+branches of a pair execute, so the analysis may add their lower bounds.
+It never adds alternative paths of a conditional.
+
+The lower bound checks a guarded traversal with initial source `v`,
+empty accumulator and fuel `(0,v)`. Let `n` be the right-spine length of
+`v`. For projections of the boundary the host walks the ordinary prefix
+and reads the terminal numeral directly. Node count would be unsafe
+because it includes subtrees that the loop never visits. A zero has
+length zero. A constructed pair adds one to its tail's known length,
+even when its head is unknown. This handles literal lists without
+evaluating their elements.
+
+The initial payload is either `(v,0)` or `((e,v),0)`. The source code
+for `v` must match the fuel's tail exactly. As in the
+[transfer proof](#shared-potential-for-two-spines), every continuing
+trip must leave the actual source tail in the same position. In the
+second form the environment `e` is opaque on every trip and may change.
+The proof separately runs the body symbolically on the empty source
+with an arbitrary accumulator. It requires a stop flag and the
+unchanged accumulator paired with zero. The extra fuel node guarantees
+this exit runs even when the initial source is empty.
+
+On trip `j`, for `0 <= j < n`, symbolic execution starts with a
+nonempty source and the numeral `j`. It must find a positive flag, the
+exact source tail and the numeral `j+1`. Prepending zero and applying
+digits addition to `(1,j)` both prove this increment. An unknown result
+cannot prove it. Induction gives exactly n continuing trips. The guarded
+exit must return `(n,0)`. If the next loop uses n as both fuel and source
+and the same induction succeeds on its body, it contributes another n
+trips. The first bound stands independently if the second proof fails.
+
+For a map, a second check replaces the numeral with an opaque stack.
+The new accumulator must be a pair with exactly that stack as its tail.
+Its length increases by one regardless of the new head. This check
+charges ordinary construction and assumes no digit cost for the stack.
+The guarded exit returns the accumulated stack paired with zero.
+An unwind using that stack as fuel and source also takes n continuing
+trips if it passes either check. Only the numeral proof permits charging
+the unwind fuel as compressed. After the final projection the result
+has spine length n. This fact travels through pairs and projections to
+subsequent traversals. It gives no information about an individual
+element. An unrecognized operation discards the fact.
+
+Outside repeats count one unit per instruction, including each
+constructor and the projections in the entry and return code. For
+each proved loop, charge the terminal test and any mandatory exit
+body separately. Each continuing trip pays at least one test, one
+fuel tail projection and one pair rebuild. The body charges one for each zero, ordinary
+projection and pair construction, except as refined below. A one-shot
+loop pays for a test. If the test is provably positive, also charge
+the zero flag, pair construction and the known body path. Other opaque
+instructions contribute only their minimum unit charge. An identity
+is an empty instruction sequence and contributes zero.
+
+For a conditional with an unknown test, recognize the two one-shot
+loops emitted by the compiler. With an empty test the first loop keeps
+the seed `((0,0),arg)` and the second executes its body. Otherwise the
+first executes a body that clears the second loop's fuel. The two tests
+and one stop cost at least four units in the first case. Clearing the
+fuel costs at least two more in the second. Add the corresponding
+branch code to each case and take the smaller coefficient for each
+charge. Forget the result. For a nested repeat with known positive
+fuel only the first trip is guaranteed.
+
+* Prepending zero to `j` allocates `digits(j+1) >= digits(j)` units.
+  Adding one on the left costs at least `1 + 2*digits(j)` including
+  work and allocation. At zero the intrinsic costs one.
+* A tail projection of a numeral source costs at least
+  `max(1,digits(n-j-1))`. The guarded fuel tail is one node longer.
+  For an arbitrary source charge only one unit per projection.
+* Under the digits model, addition with a nonempty right argument
+  costs at least three units for the instruction, spine work and
+  fresh result. Division with remainder always builds a result pair
+  and costs at least two units including the instruction.
+
+Let `d = digits(n)`. The sum of `digits(j)` over the n trips equals
+`n*d + 1 - 2^d` by counting the values at least each power of two.
+The same sum holds in reverse for `digits(n-j-1)`. The larger of that
+sum and n bounds the total numeral projection charges from below.
+This calculation also gives zero for an empty spine. No loop runs to
+compute the sum, even for a large compressed numeral.
+
+If the lower bound strictly exceeds the ceiling, the predictor cannot
+admit the record. Otherwise an inconclusive upper check still needs
+the ordinary predictor. A time limit on prediction covers both checks.
+
+### Storage bounds for one record
+
+The predictor reports `H0 + min(peak, allocation)` for space. With exact
+annotations, [`inheritedSpace`](../src/Core/Eval.hs) uses the same fuel
+and traversal as the predictor's initial storage calculation. This
+reserve is shared across plans. Each ordinary pair occurrence costs one,
+and each numeral costs its digit count.
+
+The specialized recurrence evaluates its allocation charge at the same
+sizes and width as the time charge. It bounds both published allocation
+and the fresh part of published space. As with time, take the minimum
+with the corresponding all-inputs upper bound for this plan.
+
+For a lower bound on allocation, count each mandatory pair construction
+once. Even a compressed result costs at least one unit. Outside repeats
+count both pair branches and every instruction in a sequence. Inside
+repeats include the fuel rebuild on continuing trips and the mandatory
+work of the exit and branches. No entry instruction is charged again
+as part of a trip. For a proved numeral, projecting the tail allocates
+its digit count, including zero for an empty tail. The same closed sum
+used for time bounds this allocation from below. Ordinary projections
+may allocate nothing.
+
+Every such construction has a live result. A guarded traversal gives
+a stronger lower bound on peak fresh space. Its accumulator starts empty
+and grows by one spine node per continuing trip. The new spine root is
+fresh, including when the body pushes by retaining its whole payload,
+which was itself built by the entry or the previous iteration. A numeral
+increment produces a fresh numeral or returns the freshly constructed
+one at zero. Thus at length n the accumulator alone occupies at least
+`digits(n)` fresh units. With p ordinary pairs followed by a compressed
+tail, `p + digits(n-p) >= digits(n)`. Use the maximum of individual
+peaks across traversals. Both predictor peak and allocation cover the
+measured fresh peak, so their minimum also covers this lower bound.
+
+### Comparing bounds across plans
+
+For one record, [`decideBounded`](../src/Core/Selection.hs) discards a
+plan when any lower bound strictly exceeds its corresponding ceiling.
+An upper bound on time sets a threshold for competitors only if the
+same plan has upper bounds meeting every requested ceiling. A completed
+report can tighten that threshold under the same condition. When time
+upper bounds are unavailable, trying the smallest time lower bound
+first can expose a feasible plan sooner. That ordering alone never
+excludes a candidate. A plan
+whose time lower bound strictly exceeds the threshold cannot win.
+If all candidates violate ceilings, reject. If one remains and its
+upper bounds satisfy every ceiling and any post-selection budget, it
+can run immediately.
+
+Without a ceiling, the original report is always eligible and must be
+evaluated first. A faster alternative that raises another field is
+ineligible and cannot lower the threshold. An excluded plan cannot
+dominate the winner because it exceeds a ceiling the winner meets
+or has strictly greater time.
+The surviving reports are compared in original order, so time ties still
+use space, allocation and candidate order. The frontier among survivors
+can differ from the full frontier. Requesting all reports disables pruning.
+
 ## Composing traversal contracts
 
 With `--contracts`, [lowering](../src/Surface/Lower.hs) retains the

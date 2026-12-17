@@ -4,7 +4,7 @@
 set -eu
 out=$(mktemp -d)
 mkdir "$out/Core"
-for module in Cost CostProgram; do
+for module in Cost CostProgram Report; do
   sed "/^module Core\.$module$/,/^  ) where$/c\\module Core.$module where" \
     "src/Core/$module.hs" > "$out/Core/$module.hs"
   grep -q "^module Core\.$module where" "$out/Core/$module.hs"

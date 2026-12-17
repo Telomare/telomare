@@ -244,6 +244,12 @@ main = do
         check (name ++ ": digits space <= reference") (ds <= rs) (show (t, showVal v, ds, rs))
         let t' = simplify t
             (r', Cost st _) = measure Reference t' v
+            nested = Pair (Comp Id t) (Comp t Id)
+            reassociated = Comp (Comp nested Fst) (Comp Id Snd)
+            result = simplify reassociated
+        check (name ++ ": canonical simplifier passes")
+          (result == canon result && result == simplify (Pair t t >>> Fst >>> Snd))
+          (show (reassociated,result))
         check (name ++ ": simplify value") (r' == r) (show (t, t'))
         check (name ++ ": simplify time") (st <= rt) (show (t, t', st, rt))
         check (name ++ ": text round trip") (parseTerm (printTerm "t" t) == Right (canon t)) (show t)
@@ -338,15 +344,54 @@ main = do
         ordinary = evalWith True t
     forM_ spineCases $ \x ->
       check "prepared and ordinary code agree" (prepared x == ordinary x) (show (t,x))
+  section "compiled predictor helpers"
+  -- Cost files are ordinary Core. A helper may receive an arbitrary
+  -- tree, including one that was never a valid storage description.
+  let arbitrary = spineCases ++ [fst (genVal 6 (Gen seed)) | seed <- [1..200]]
+      changed (Pair f _) = Pair f Zero
+      changed t = comps (init (chain t)) >>> Zero
+  let helpers = [make,firstD,splitD,pairReport,sequenceReport,sndReport,initialWidth] ++ repeatBlocks
+  check "saved predictors use the same accounting patterns"
+    (all (\t -> compile True t == compile True (simplify t)) helpers) ""
+  check "loop accounting blocks remain recognizable"
+    (length repeatBlocks == 5 && all (\t -> case compile True t of
+       KSeq (KPair{}:_) -> True
+       _ -> False) repeatBlocks) ""
+  forM_ helpers $ \helper ->
+    forM_ [helper,changed helper,Snd >>> helper >>> Fst,Repeat (stop helper)] $ \t -> do
+      p <- loadDigits t
+      let prepared = preparePredictor p
+          ordinary = evalWith True t
+      forM_ arbitrary $ \x ->
+        check "complete helper match preserves Core semantics"
+          (prepared x == ordinary x) (show (t,x))
+  let branch = cond Fst (Pair Snd Fst) Id
+      -- The first arm here reads the tag rather than the saved argument.
+      malformed = Pair Fst (Pair one Id) >>> Repeat (stop (Pair Zero Fst)) >>> Repeat (stop Snd)
+  forM_ [branch,branch >>> Snd,cond Snd Id (Fst >>> Snd),malformed] $ \t -> do
+    p <- loadDigits t
+    let prepared = preparePredictor p
+        ordinary = evalWith True t
+    forM_ arbitrary $ \x ->
+      check "conditional recognition preserves the selected arm and suffix"
+        (prepared x == ordinary x) (show (t,x))
   let huge = 2^(128::Int)
       boundaryOf a b = pairV (pairV (N (nodeCount a)) (N (nodeCount b))) (pairV a b)
       largeInputs = [boundaryOf (N huge) (N 3), boundaryOf (N 2) (N huge),
                      boundaryOf (pairV (N 1) (N huge)) (N 3)]
+  widthProgram <- loadDigits initialWidth
+  let width = preparePredictor widthProgram
+  forM_ ([N n | d <- [0..128::Int], n <- [2^d-1,2^d,2^d+1]] ++
+         [pairV (N 7) (N huge),mixed,longPrefix]) $ \x -> do
+    let d = digits (spineLen x)
+    check "width preserves the original tree and exact threshold"
+      (width x == pairV x (pairV (N d) (N (2^d)))) (show x)
   forM_ allPrims $ \prim -> forM_ [R.Standard,R.WithAllocation] $ \s -> do
     let t = Snd >>> primTerm prim
         p = R.predictor Digits s t
     loaded <- either fail pure (R.parsePredictor (R.printPredictor p))
     let prepared = preparePredictor loaded
+        direct = Select.forecast Digits s t
     forM_ largeInputs $ \x -> do
       let (_,Cost tw sw) = measure Digits t x
           expected = case s of
@@ -354,7 +399,7 @@ main = do
             R.WithAllocation -> Just (measureAllocation Digits t x)
           correct = case R.decodeReport s (prepared x) of
             Left _ -> False
-            Right r -> R.lookupBound "time" r == Just tw
+            Right r -> direct x == Right r && R.lookupBound "time" r == Just tw
                     && maybe False (>= sw) (R.lookupBound "space" r)
                     && R.lookupBound "allocation" r == expected
       -- A regression to the logical scan would require 2^128 iterations.
@@ -366,7 +411,19 @@ main = do
       bare = evalWith False initialSpace
       portable = evalWith True initialSpace
   section "symbolic ceilings for every boundary"
-  let relay = Pair (Snd >>> Fst) (Snd >>> Snd)
+  let checkUsage model term = case Rec.upperUsage model term of
+        Nothing -> \_ _ _ -> fail ("missing admission bound: " ++ show (model,term))
+        Just price -> \x report limit -> do
+          let sizes = fstV x
+              R.Usage t s a = price (spineLen (fstV sizes)) (spineLen (sndV sizes))
+          check "admission bounds cover space and allocation"
+            (maybe False (<= inheritedSpace x + s) (R.lookupBound "space" report)
+             && maybe False (<= a) (R.lookupBound "allocation" report))
+            (show (model,term,x,report,s,a))
+          check "report <= admission bound <= universal time"
+            (maybe False (<= t) (R.lookupBound "time" report) && t <= limit)
+            (show (model,term,x,report,t,limit))
+      relay = Pair (Snd >>> Fst) (Snd >>> Snd)
       affine = Symbolic.Affine
       universal = [(R.Time,affine 4 2),(R.Space,affine 1 2),(R.Allocation,affine 1 2)]
       terms = [Id,Pair Zero Zero,relay,Pair Zero (natT 4),
@@ -380,11 +437,13 @@ main = do
     forM_ terms $ \term -> do
       bounds <- either (fail . ((show term ++ ": ") ++)) pure (Symbolic.bounds model term)
       let predict = Select.forecast model R.WithAllocation term
+          admission = checkUsage model term
       forM_ (largeInputs ++ [boundaryOf zeroV (N huge)] ++ samples) $ \x -> do
         actual <- either fail pure (predict x)
         forM_ bounds $ \(field,formula) -> do
           let reserve = if field == R.Space then initial x else 0
               limit = reserve + Symbolic.atWidth (digits (nodeCount x)) formula
+          when (field == R.Time) (admission x actual limit)
           check "symbolic bound covers published report"
             (maybe False (<= limit) (R.lookupBound (R.fieldName field) actual))
             (show (model,term,x,field,formula,limit,actual))
@@ -398,11 +457,13 @@ main = do
       testBound model term = either fail (covers model term) (Rec.bounds model term)
       covers model term bs = do
         let predict = Select.forecast model R.WithAllocation term
+            admission = checkUsage model term
         forM_ cases $ \x -> do
           report <- either fail pure (predict x)
           forM_ bs $ \(field,formula) -> do
             let reserve = if field == R.Space then initial x else 0
                 limit = reserve + Rec.atSize (nodeCount x) formula
+            when (field == R.Time) (admission x report limit)
             check "recurrence covers published report"
               (maybe False (<= limit) (R.lookupBound (R.fieldName field) report))
               (show (model,x,field,formula,limit,report))
@@ -425,6 +486,39 @@ main = do
     testBound Digits (traversal (Pair Id (natT 3) >>> primTerm p))
   count <- compileFile "examples/surface/Length.surface" >>= either fail pure
   testBound Digits (cStep count)
+  Just price <- pure (Rec.timeBound Digits (cStep count))
+  check "state width matters but state size does not count as input trips"
+    (price 0 64 <= 10000 && price huge 1 < price 0 64 && price huge 1 > price 0 1) ""
+  -- The exact annotation is a numeral even for a nonnumeric input. This
+  -- addition needs that fact and cannot use the generic recurrence.
+  let bumpSize = Pair one (Fst >>> Snd) >>> addT
+      estimate = Select.forecast Digits R.Standard bumpSize
+  Just priceSize <- pure (Rec.timeBound Digits bumpSize)
+  forM_ (largeInputs ++ cases) $ \x -> do
+    report <- either fail pure (estimate x)
+    let t = priceSize (nodeCount (fstV (sndV x))) (nodeCount (sndV (sndV x)))
+    check "size annotation charges" (maybe False (<= t) (R.lookupBound "time" report))
+      (show (x,report,t))
+  section "admission bounds on arbitrary boundaries"
+  forM_ [1..100] $ \seed -> do
+    let (term,g) = genTerm 4 (Gen seed)
+        (s,g') = genVal 4 g
+        (i,_) = genVal 4 g'
+    forM_ [Reference,Digits] $ \model -> forM_ (Rec.upperUsage model term) $ \bound -> do
+      let predict = Select.forecast model R.WithAllocation term
+          lower = Rec.lowerUsage model term
+      forM_ [(s,i),(i,s),(zeroV,i),(s,zeroV)] $ \(a,b) -> do
+        let x = boundaryOf a b
+            reserve = inheritedSpace x
+            lo = lower x
+            hi = bound (nodeCount a) (nodeCount b)
+        report <- either fail pure (predict x)
+        let covers name offset field = maybe False
+              (\n -> offset + field lo <= n && n <= offset + field hi) (R.lookupBound name report)
+        check "admission covers full prediction"
+          (covers "time" 0 R.timeUnits && covers "space" reserve R.extraSpace
+           && covers "allocation" 0 R.allocationUnits)
+          (show (model,term,a,b,lo,hi,report))
   section "Pareto ordering of extraction estimates"
   let fixed n = formula n 0 0 0
       profile t s a = Right [(R.Time,t),(R.Space,fixed s),(R.Allocation,fixed a)]
@@ -538,9 +632,83 @@ main = do
     forM_ [moved,movedBack] $ \result -> do
       testBound model (result >>> Pair Id Zero >>> drain)
       testBound model (result >>> Pair Fst Zero >>> drain)
+  section "mandatory traversal work"
+  let stack = Pair (Pair Zero src) (Pair src Zero)
+      descend f = stack >>> Repeat (cond Fst (stop (Pair Snd Zero)) (go (Pair (Fst >>> Snd) f)))
+      pushZero = Pair Zero Snd
+      down = descend pushZero
+      up = counted >>> Repeat (go (Pair (Fst >>> Snd) bump))
+      carried arg step done =
+        Pair (Pair Zero src) (Pair (Pair Zero arg) Zero) >>>
+        Repeat (cond (Fst >>> Snd) (stop done)
+          (go (Pair (Pair (Fst >>> Fst) step) pushZero)))
+      advance = Fst >>> Snd >>> Snd
+      finish = Pair Snd Zero
+      withEnv = carried src advance finish
+      literal = Pair Zero (Pair Zero (Pair Id (Pair one Zero))) >>> down
+      lowerCases = map N [0,1,2,3,4,7,8,15,16,31,32,63,64] ++
+                   [mixed,longPrefix,pairV oneV (N 32),listV [N 128],listV (replicate 40 oneV)]
+      oneV = N 1
+  forM_ [Reference,Digits] $ \model ->
+    forM_ ([down,down >>> up,withEnv >>> up,literal,cStep count,cStep dual,descend (Pair one Snd)] ++ plans) $ \term -> do
+      Just lower <- pure (Rec.timeLowerBound model term)
+      let predict = Select.forecast model R.WithAllocation term
+          minimumUsage = Rec.lowerUsage model term
+      forM_ (zip lowerCases (reverse lowerCases)) $ \(a,b) -> do
+        let x = boundaryOf a b
+            Cost work fresh = snd (measureFresh model term x)
+            allocated = measureAllocation model term x
+            R.Usage t s k = minimumUsage x
+        report <- either fail pure (predict x)
+        check "mandatory storage <= measured <= report"
+          (t == lower x && s <= fresh && k <= allocated
+           && maybe False (>= inheritedSpace x + fresh) (R.lookupBound "space" report)
+           && maybe False (>= allocated) (R.lookupBound "allocation" report))
+          (show (model,term,a,b,s,k,fresh,allocated,report))
+        check "mandatory work <= measured <= report"
+          (lower x <= work && maybe False (>= work) (R.lookupBound "time" report))
+          (show (model,term,a,b,lower x,work,report))
+  Just lengthFloor <- pure (Rec.timeLowerBound Digits (cStep count))
+  check "closed sum on compressed fuel"
+    (lengthFloor (boundaryOf zeroV (N huge)) > 128*huge) ""
+  -- A push can preserve length without preserving numeral compression.
+  -- These variants break the transfer proof itself.
+  forM_ [descend Snd,stack >>> Repeat (stop Id),carried dst advance finish,
+         carried src (advance >>> Snd) finish,carried src advance (Pair Snd Snd)] $ \term ->
+    case Rec.timeLowerBound Digits term of
+      Nothing -> pure ()
+      Just _ -> fail ("unexpected traversal proof: " ++ show term)
+  Just firstOnly <- pure (Rec.timeLowerBound Digits (down >>> counted))
+  Just earlyStop <- pure (Rec.timeLowerBound Digits (down >>> counted >>> Repeat (stop Id)))
+  check "no unwinding charge without continued transfer"
+    (all (\x -> firstOnly x == earlyStop x) cases) ""
+  (trade,alternatives,_) <- compilePlans 7 "examples/surface/Tradeoffs.surface" >>= either fail pure
+  let candidates = cStep trade : map (cStep . fst) alternatives
+  check "both independent maps have rewrite alternatives" (length candidates == 4) ""
+  forM_ [Reference,Digits] $ \model -> forM_ candidates $ \term -> do
+    Just lower <- pure (Rec.timeLowerBound model term)
+    let usage = Rec.lowerUsage model term
+        records = [N 0,N 2,N 8,listV [N 1,N 2],mixed,pairV (pairV oneV oneV) (N 3)]
+    forM_ [R.Standard,R.WithAllocation] $ \schema -> do
+      let direct = Select.forecast model schema term
+          published = Select.forecastWith (R.predictor model schema term)
+          ordinary = evalWith True (R.reportTerm model schema term)
+      forM_ records $ \i -> do
+        let x = boundaryOf oneV i
+        expected <- either fail pure (R.decodeReport schema (ordinary x))
+        check "direct and published forecasts match ordinary Core on every field"
+          (direct x == Right expected && published x == Right expected)
+          (show (model,schema,i,expected,direct x,published x))
+    forM_ records $ \i -> do
+      let x = boundaryOf oneV i
+          Cost actual fresh = snd (measureFresh model term x)
+          R.Usage t s k = usage x
+      check "literal and input maps charge only mandatory instructions"
+        (lower x == t && t <= actual && s <= fresh && k <= measureAllocation model term x)
+        (show (model,i,usage x,actual,fresh))
   forM_ samples $ \x ->
     check "core reserve equals unshared peak"
-      (portable (pairV (N (nodeCount x)) x) == N (initial x)) (show x)
+      (portable (pairV (N (nodeCount x)) x) == N (initial x) && inheritedSpace x == initial x) (show x)
   forM_ [boundaryOf a b | a <- map N [0..3], b <- map N [0..3]] $ \x ->
     check "bare core reserve" (bare (pairV (N (nodeCount x)) x) == N (initial x)) (show x)
   -- The shortcut must match the defining term even with insufficient fuel.
@@ -622,6 +790,57 @@ main = do
   check "no combining different implementations"
     (pickPlan [(R.Space,10)] rows == Right Nothing) ""
   check "keep source on tie" (pickPlan [] [head rows,head rows] == Right (Just 0)) ""
+  section "time bounds preserve the selected plan"
+  let timedWinner (Select.Certified i _) = Just i
+      timedWinner (Select.OverLimit _) = Nothing
+      timedWinner (Select.Excluded _) = Nothing
+      timedWinner (Select.Compared ids d) = (ids !!) <$> Select.selected d
+      samples = [(0,Nothing,price 10 10 10),(10,Just 10,price 10 9 11),
+                 (9,Just 11,price 10 10 9),(5,Just 8,price 7 12 8),
+                 (7,Nothing,price 7 7 7),(11,Just 18,price 13 5 4)]
+  forM_ [Nothing,Just 6,Just 7,Just 10,Just 20] $ \limit ->
+    forM_ [Nothing,Just 6,Just 10] $ \budget ->
+      forM_ (sequence (replicate 3 samples)) $ \choices -> do
+        let full = pickPlan [(R.Time,t) | Just t <- [limit]] [[r] | (_,_,r) <- choices]
+            pruned = Select.decideTime limit budget [(lo,hi,Right r) | (lo,hi,r) <- choices]
+        check "time pruning preserves ties, eligibility and plan indices"
+          ((timedWinner <$> pruned) == full) (show (limit,budget,choices,full,pruned))
+  let unused = Left "discarded predictor was demanded"
+      values t s a = [(R.Time,t),(R.Space,s),(R.Allocation,a)]
+      limits = [(R.Space,7),(R.Allocation,8)]
+      alternatives =
+        [(values 2 5 4,values 6 9 7,price 4 8 6),
+         (values 5 6 8,values 7 7 8,price 7 7 8),
+         ([(R.Time,7)],[],price 7 6 9),
+         (values 7 6 4,[(R.Time,8)],price 7 7 7),
+         ([],values 7 6 8,price 7 6 8)]
+  forM_ [limits, (R.Time,6):limits, [(R.Space,6)], [(R.Allocation,7)]] $ \caps ->
+    forM_ (sequence (replicate 3 alternatives)) $ \choices -> do
+      let full = pickPlan caps [[r] | (_,_,r) <- choices]
+          pruned = Select.decideBounded caps Nothing [(lo,hi,Right r) | (lo,hi,r) <- choices]
+      check "pruning under storage limits preserves the winner"
+        ((timedWinner <$> pruned) == full) (show (caps,choices,full,pruned))
+  check "each plan violates a different ceiling"
+    (Select.decideBounded limits Nothing [(values 2 8 5,[],unused),(values 6 7 9,[],unused)]
+      == Right (Select.Excluded [(R.Space,8),(R.Allocation,9)])) ""
+  check "one complete proof fits both ceilings inclusively"
+    (Select.decideBounded limits Nothing [(values 2 8 5,[],unused),([],values 6 7 8,unused)]
+      == Right (Select.Certified 1 6)) ""
+  check "separated time ranges need no prediction"
+    (Select.decideTime (Just 20) Nothing [(11,Nothing,unused),(4,Just 10,unused)]
+      == Right (Select.Certified 1 10)) ""
+  check "predict the promising plan before pruning the source"
+    (case Select.decideTime (Just 20) Nothing [(11,Nothing,unused),(0,Just 15,Right (price 10 3 1))] of
+       Right (Select.Compared [1] d) -> Select.selected d == Just 0
+       _ -> False) ""
+  check "without upper bounds try the smallest lower bound first"
+    (case Select.decideTime (Just 20) Nothing [(11,Nothing,unused),(5,Nothing,Right (price 10 3 1))] of
+       Right (Select.Compared [1] d) -> Select.selected d == Just 0
+       _ -> False) ""
+  check "an ineligible faster report cannot eliminate a valid rewrite"
+    (fmap timedWinner (Select.decideTime Nothing Nothing
+      [(0,Nothing,Right (price 10 3 2)),(0,Nothing,Right (price 1 4 1)),(7,Nothing,Right (price 7 2 2))])
+       == Right (Just 2)) ""
   check "missing field is not zero" (case R.decodeReport R.Standard (natV 1) of
     Right r -> fails (Select.decide [(R.Allocation,1)] [[r]])
     _ -> False) ""

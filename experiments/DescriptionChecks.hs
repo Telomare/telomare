@@ -8,9 +8,9 @@ import Numeric.Natural (Natural)
 import qualified Core.Cost as M
 import Core.Cost (CV(..))
 import qualified Core.CostProgram as B
-import qualified Core.Demand as D
-import Core.Eval (run)
+import Core.Eval (preparePredictor, run)
 import Core.Library
+import qualified Core.Report as R
 import Core.Term
 import Core.Value
 
@@ -122,10 +122,13 @@ main :: IO ()
 main = do
   let samples = [(cut,v,depth,description cut depth v)
                 | v <- graphs, cut <- [0,1,3,8,11], depth <- [0,1,4]]
-  forM_ [(B.Prefix,D.Transfer),(B.Intrinsics,D.Recurrent)] $ \(mode,policy) -> do
+  forM_ [M.Reference,M.Digits] $ \mode -> do
     forM_ terms $ \t -> do
-      let code = compile (mode == B.Intrinsics) t
-          simulate = run (compile True (B.translate policy mode t))
+      let code = compile (mode == M.Digits) t
+          translated = B.translate mode t
+          simulate = run (compile True translated)
+          -- Compare the entire internal result before schema projection.
+          prepared = preparePredictor (R.Predictor mode R.Standard translated)
       forM_ samples $ \(cut,v,depth,desc) -> do
         let start = M.St 11 0 0 True cut 0
             (y,st) = runState (M.observe [v] >> M.exec code [] v) start
@@ -137,6 +140,8 @@ main = do
             time = number (fstV (sndV out))
             peak = number (fstV (sndV (sndV out)))
             alloc = number (sndV (sndV (sndV out)))
+        unless (prepared desc == out)
+          (fail (show (mode,t,cut,depth,desc,out,prepared desc)))
         unless (valid cut v desc && valid cut y result &&
                 time >= M.stTime st && peak >= M.stPeak st && alloc >= M.stAllocated st &&
                 retainedBound >= M.stPeak retained)

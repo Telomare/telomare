@@ -832,10 +832,29 @@ III. CHOOSING AN IMPLEMENTATION
      A build without a resource request may choose by Core term size.
      A smaller term carries no promise of cheaper execution.
 
-16.2 One record. Evaluate the predictors on the current state and input.
+16.2 One record. Compare predictors on the current state and input.
      Run only the selected step. The next record may select a different
      equivalent plan. If prediction is incomplete or no plan fits, a
      budgeted interpreter skips the record and keeps the previous state.
+
+     With one plan, upper bounds on every requested field can establish
+     that the report fits without evaluating the predictor. The interpreter
+     tries the formula in 16.5 and a recurrence that keeps |s| and |i|
+     separate. Use the smaller available upper bound for each field of
+     the same plan. Add inherited storage once to fresh space bounds.
+     Allocation excludes inherited storage. Reject without prediction
+     only if a proved lower bound on a report field strictly exceeds its
+     limit. If neither check decides the record or the caller requests a
+     report, evaluate the predictor as usual.
+
+     With multiple plans a proof may skip predictions if it preserves
+     the decision in 16.4. A plan may be eliminated if a lower bound
+     exceeds its corresponding ceiling or its time lower bound exceeds
+     a competitor's time upper bound and that competitor provably meets
+     every ceiling. Without ceilings, first
+     obtain the original report. Only an eligible report may tighten the
+     time to beat. Restore candidate order for ties. A partial comparison
+     does not establish the full Pareto frontier.
 
      Compiler example. On the opening input with state zero, the digits
      reports for the two maps and the fused map are (270,39) and (138,34).

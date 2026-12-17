@@ -401,18 +401,53 @@ calls embed finite defining terms. This also gives termination.
   logical values. Association preserves composition, projecting a constructed
   pair selects the corresponding expression, and discarding an unused
   computation is valid by totality. The cost of the selected step is
-  already data at this point.
+  already data at this point. The interpreter can therefore prepare
+  the generated term directly and obtain the same fields as a saved
+  predictor. The simplifier normalizes composition once at entry.
+  Subterms inherit that form and the composition constructors restore
+  it when rebuilding a chain.
 * [Eval](../src/Core/Eval.hs) accelerates recognized predictor helpers.
   The comparisons to check are the last nonzero position and digit count
-  in §5 and the fuel-bounded traversal in §7. [Report](../src/Core/Report.hs)
+  in §5 and the fuel-bounded traversal in §7. For `initialWidth`, let n
+  be the spine length of the argument. After j successful trips the
+  counter is j and the threshold is 2^j. Another trip occurs exactly
+  when the threshold is at most n and fuel remains. Since digits(n)
+  is at most n, the final counter is digits(n), including at zero.
+  The shortcut preserves the original tree in the first field. It
+  uses the length only for the counter and threshold.
+* The interpreter matches `make`, `firstD`, `splitD`, `sndReport`,
+  `pairReport` and `sequenceReport` by complete compiled definition.
+  It also matches fixed portions of `repeatStep`. Each matched binding
+  extends the environment with a pair. The entry block ends before
+  the fuel test's branch. The next block starts after the body call,
+  and the rebuild block ends before trimming the result. A shorter
+  block can start after the refinement when the refinement itself
+  does not match. The exact compiled instruction sequence determines
+  whether a block applies. Only those instructions are consumed.
+  Branch recognition uses the complete conditional expansion from
+  §6.0, so neither a skipped body nor a skipped rebuild can run.
+* [PredictorHelper](../src/Core/PredictorHelper.hs) translates these
+  definitions to Haskell at build time via [graph lowering](../src/Backend/Arena/Graph.hs).
+  A graph reference denotes the same logical value as its defining
+  expression. Projections of known pairs return their respective children
+  even for compressed numerals. Sharing identical operations preserves
+  their results by purity. Each conditional chooses its zero or nonzero
+  arm on the original input. Induction over the validated definitions
+  therefore reduces the comparison to the same Core value operations
+  and the addition and comparison intrinsics. The generator rejects
+  residual loops and unsupported operations. These helpers require no
+  assumption that the argument is a well-formed description.
+  [Report](../src/Core/Report.hs)
   selects the published fields from the wrapper. These implementation
   details, host arithmetic and the interpreter remain trusted.
 * Run `sh experiments/run-description-checks.sh` from the repository
   root. The harness exposes private definitions in temporary module copies.
   It compares generated descriptions with independently collected identity
   sets for shared and distinct graphs, varying the inheritance cut and
-  available child detail. It also executes with an outer frame retaining
-  the input. The run covered 123,165 cases per model. Run
+  available child detail. It compares the entire prepared result with
+  ordinary Core evaluation before projecting report fields. It also
+  executes with an outer frame retaining the input. The run covered
+  123,165 cases per model. Run
   `cabal test --offline` for the compiler and whole-report checks.
 
 These finite checks can expose a broken implementation premise. They

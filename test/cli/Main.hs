@@ -68,6 +68,60 @@ fatalOpenPipe args = do
     _ -> fail "missing CLI pipe"
 
 
+-- Compare a certificate hit, a miss that still fits, and a rejection.
+-- Separate state and input sizes reduce the all-inputs limit for 256
+-- from 168272 to 45254. The per-record predictor is tighter still.
+timeAdmission :: FilePath -> IO ()
+timeAdmission saved = do
+  let run file = ["run",file,"--backend","interpreter"]
+      count = run saved ++ ["--model","digits"]
+      cap n = ["--max-time",show (n :: Int)]
+      fits = cap 45254
+      hit = "certified time <= 45254, skipped prediction"
+  check (count ++ fits) "256\n" ExitSuccess "256\n" [hit]
+  check (count ++ cap 45253) "256\n" ExitSuccess "256\n" ["time 26934, space 545"]
+  check (count ++ fits ++ ["--budget","26933"]) "256\n" ExitSuccess ""
+    ["time 26934","exceeds the budget"]
+  check (count ++ cap 26933 ++ ["--budget","45254"]) "256\n" ExitSuccess ""
+    ["no checked plan meets all ceilings"]
+  check (count ++ ["--budget","45254","--measure"]) "256\n" ExitSuccess "256\n"
+    [hit,"measured: time 22165"]
+  check (count ++ fits ++ ["--cost"]) "256\n" ExitSuccess "256\n"
+    ["bound:    time 26934, space 545"]
+  check (count ++ fits ++ ["--prediction-timeout-ms","0"]) "256\n" ExitSuccess ""
+    ["prediction incomplete (timeout)"]
+  check (count ++ fits ++ ["--prediction-timeout-ms","5000"]) "256\n" ExitSuccess "256\n" [hit]
+  -- A lower bound must strictly exceed the cap. A one-element list
+  -- with more nodes than 128 still has just one traversal step.
+  let over = "certified time >= 10151, skipped prediction"
+  check (count ++ cap 10150) "128\n[128]\n64\n" ExitSuccess "1\n64\n"
+    [over,"no checked plan meets all ceilings","time 83, space","certified time <= 9898"]
+  check (count ++ cap 10151) "128\n" ExitSuccess "" ["time 12468, space","no plan fits"]
+  check (count ++ cap 10000 ++ ["--cost"]) "128\n" ExitSuccess "" ["time 12468, space","no plan fits"]
+  check (count ++ ["--budget","10000","--measure"]) "128\n" ExitSuccess ""
+    [over,"exceeds the budget"]
+  check (count ++ cap 16000 ++ ["--budget","10000"]) "128\n" ExitSuccess ""
+    ["time 12468, space","exceeds the budget"]
+  check (count ++ cap 10000 ++ ["--budget","9000"]) "128\n" ExitSuccess ""
+    [over,"no checked plan meets all ceilings"]
+  check (count ++ cap 10000 ++ ["--prediction-timeout-ms","0"]) "128\n" ExitSuccess ""
+    ["prediction incomplete (timeout)"]
+  -- A lower proof can work even when the upper analysis is inconclusive.
+  check (run saved ++ cap 5000) "128\n" ExitSuccess "" ["certified time >= 5282"]
+  forM_ ["--max-space","--max-allocation"] $ \field ->
+    check (count ++ fits ++ [field,"0"]) "0\n" ExitSuccess "" ["no checked plan meets all ceilings"]
+  -- The reference model cannot certify this traversal. A different
+  -- model's proof must never stand in for a missing certificate.
+  check (run saved ++ fits) "1\n" ExitSuccess "1\n" ["time 89, space 14"]
+  check (run "examples/surface/Window.surface" ++ cap 19 ++ ["--state","1"])
+    "1\n2\n" ExitSuccess "(1, 1)\n(1, 2)\n" ["certified time <= 19","time 8, space"]
+  -- Both rejection paths leave the previous record as state.
+  let stream = run "examples/surface/DualCount.surface" ++
+               ["--model","digits","--state","1","--max-time","2272"]
+  forM_ [([], "certified time >= 4718"), (["--cost"], "time 5807")] $ \(flags,msg) ->
+    check (stream ++ flags) "0\n1\n64\n2\n0\n0\n" ExitSuccess "(1, 0)\n2\n(1, 2)\n(2, 0)\n1\n"
+      [msg,"no checked plan meets all ceilings"]
+
 proofOptimization :: FilePath -> IO ()
 proofOptimization dir = do
   let demo = "examples/surface/Fusion.surface"
@@ -79,6 +133,31 @@ proofOptimization dir = do
       unchanged name body expected = do
         file <- fixture name body
         check (optimized file) "2\n" ExitSuccess expected ["no applicable law"]
+  -- No predictor, one predictor, both predictors and a certified
+  -- rejection, with the original candidate indices in the trace.
+  let relayRun = optimized "examples/surface/Relay.surface" ++ ["--max-time","14"]
+      pairRun = optimized "examples/surface/Projections.surface"
+  check relayRun "8\n" ExitSuccess "8\n"
+    ["certified time <= 13, skipped prediction, chose rewrite 1"]
+  check (relayRun ++ ["--cost"]) "8\n" ExitSuccess "8\n"
+    ["0 (time 532","1 (time 13","frontier [1], chose rewrite 1"]
+  check (relayRun ++ ["--prediction-timeout-ms","0"]) "8\n" ExitSuccess ""
+    ["prediction incomplete (timeout)"]
+  check (pairRun ++ ["--max-time","150"]) "1\n2\n8\n" ExitSuccess "1\n2\n"
+    ["evaluated predictors [1], chose rewrite 1",
+     "certified time >= 394, skipped prediction","no checked plan meets all ceilings"]
+  check (pairRun ++ ["--max-time","10000","--budget","150"]) "2\n8\n" ExitSuccess "2\n"
+    ["evaluated predictors [1], chose rewrite 1","exceeds the budget"]
+  check (pairRun ++ ["--max-time","10000","--max-space","1000"]) "8\n" ExitSuccess "8\n"
+    ["evaluated predictors [1], chose rewrite 1"]
+  check (pairRun ++ ["--max-time","10000","--max-space","1000","--cost"]) "8\n" ExitSuccess "8\n"
+    ["0 (time 1047","1 (time 548","frontier [1], chose rewrite 1"]
+  check (optimized "examples/surface/Relay.surface" ++ ["--max-space","100","--max-allocation","100"])
+    "8\n" ExitSuccess "8\n" ["certified time <= 13, skipped prediction, chose rewrite 1"]
+  check (pairRun ++ ["--max-space","12"]) "8\n" ExitSuccess ""
+    ["certified exclusions 0 space >= 13, 1 space >= 13, skipped prediction"]
+  check (pairRun ++ ["--max-allocation","124"]) "8\n" ExitSuccess ""
+    ["certified exclusions 0 allocation >= 296, 1 allocation >= 165, skipped prediction"]
   check (optimized demo ++ ["--schema","allocation","--cost","--measure","--budget","1500"])
     "2\n" ExitSuccess "25\n" ["Fusion.fusion","chose rewrite",
     "bound:    time 1499, space 141, allocation 680","measured: time 1326, space 53"]
@@ -121,9 +200,16 @@ proofOptimization dir = do
       constrained = ["build",trade,"--domain",domain,"--model","digits","--proof-opt","-o",dir]
       bounds time = ["--max-time",time,"--max-space","71"]
       artifact = dir </> "Tradeoffs.core"
-  check (optimized trade ++ ["--measure","--max-space","71"]) "[]\n[1,2]\n"
+  check (optimized trade ++ ["--max-time","800"]) "[]\n2\n8\n"
+    ExitSuccess "[0, 1, 0, 1]\n[[1, 1], 1, 0, 1]\n"
+    ["evaluated predictors [1,3], chose rewrite 1","evaluated predictors [1], chose rewrite 1",
+     "certified time >= 1062, skipped prediction"]
+  check (optimized trade ++ ["--measure","--max-space","71","--max-allocation","395"]) "[]\n[1,2]\n8\n"
     ExitSuccess "[0, 1, 0, 1]\n[[2, 3], 1, 0, 1]\n"
-    ["frontier [1,2]","chose rewrite 1","chose rewrite 2","predictor setup:","ns elapsed, 4 plans"]
+    ["frontier [1,2]","chose rewrite 1","chose rewrite 2","predictor setup:","ns elapsed, 4 plans",
+     "1 allocation >= 420","skipped prediction"]
+  check (optimized trade ++ ["--max-space","71","--max-allocation","394"]) "[1,2]\n"
+    ExitSuccess "" ["time 874, space 71, allocation 395","no checked plan meets all ceilings"]
   -- Neither the original nor full fusion fits. One partial rewrite does.
   check (constrained ++ bounds "874" ++ ["--rewrite-limit","1"]) "" (ExitFailure 1) ""
     ["rewrite search limit reached","no single checked plan"]
@@ -176,6 +262,7 @@ proofOptimization dir = do
   unless (counted == ExitSuccess && "kept original" `isInfixOf` info) (fail info)
   check ["run",dir </> "Length.core"] "[]\n3\n[(1,2),0,7]\n" ExitSuccess "0\n3\n3\n" []
   check ["eval",dir </> "Length.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(137, 18, 67)\n" []
+  timeAdmission (dir </> "Length.core")
   let dual = ["build","examples/surface/DualCount.surface","--contracts","--model","digits","-o",dir]
       ceilings = ["--all-inputs","--max-time","230LD","--max-space","H0+200LD","--max-allocation","200LD"]
   check dual "" (ExitFailure 1) "" ["--contracts requires --all-inputs"]

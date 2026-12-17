@@ -3,12 +3,13 @@
 -- boundary order. Plan zero is always the source program.
 module Core.Selection
   ( Ceilings, Decision(..), decide, boundary, forecast, forecastWith
+  , TimeDecision(..), decideTime, decideBounded
   , Domain, parseDomain, certify, certifyWith ) where
 
 import Control.Monad (unless, when)
 import Data.Bifunctor (first)
 import Data.Char (isSpace)
-import Data.List (minimumBy, transpose)
+import Data.List (minimumBy, sortOn, transpose)
 import Data.Ord (comparing)
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
@@ -50,11 +51,79 @@ decide caps rows@(original@(example:_):_) = do
   pure (Decision (map worst rows) (map fst useful) winner)
 decide _ _ = Left "empty report profile"
 
+-- Compared carries the original plan indices of the reported rows.
+-- Its frontier is local to those rows, not the full Pareto frontier.
+data TimeDecision = Certified Int Natural | OverLimit Natural
+                  | Excluded [(Field,Natural)] | Compared [Int] Decision
+  deriving (Eq,Show)
+
+-- | One boundary, a common schema and only time limits. Each lazy
+-- report must be covered by the supplied lower and optional upper bound.
+-- Preserve equal times for space, allocation and source-order tie breaks.
+decideTime :: Maybe Natural -> Maybe Natural
+           -> [(Natural,Maybe Natural,Either String Report)] -> Either String TimeDecision
+decideTime ceiling budget rows =
+  decideBounded [(Time,n) | Just n <- [ceiling]] budget
+    [ ([(Time,lo)],[(Time,t) | Just t <- [hi]],r) | (lo,hi,r) <- rows ]
+
+-- | Each plan supplies lower bounds, upper bounds and a lazy report.
+-- Omitted fields give no evidence. Space here includes inherited storage.
+decideBounded :: Ceilings -> Maybe Natural
+              -> [(Ceilings,Ceilings,Either String Report)] -> Either String TimeDecision
+decideBounded _ _ [] = Left "no source plan"
+decideBounded caps budget rows =
+  let indexed = zip [0..] rows
+      fits hi = all (\(f,n) -> maybe False (<= n) (lookup f hi)) caps
+      violations lo = [(f,l) | (f,n) <- caps, Just l <- [lookup f lo], l > n]
+      feasibleTimes = [u | (_,hi,_) <- rows, fits hi, Just u <- [lookup Time hi]]
+      -- A post-selection budget alone cannot authorize a tradeoff.
+      limit = case (caps,rows) of
+        ([],[_]) -> budget
+        ([],_) -> Nothing
+        _ -> case [n | (Time,n) <- caps] ++ feasibleTimes of
+          [] -> Nothing
+          ts -> Just (minimum ts)
+      possible best (_, (lo,hi,_)) =
+        let timely fields = case (best,lookup Time fields) of
+              (Just t,Just u) -> u <= t
+              (Nothing,_) -> True
+              _ -> False
+        in (fits hi && timely hi) ||
+           (null (violations lo) && maybe True (\t -> maybe True (<= t) (lookup Time lo)) best)
+      -- Without upper bounds try the least mandatory work first.
+      -- Only the completed report can tighten the threshold here.
+      priority (_,(lo,hi,_)) = case lookup Time hi of
+        Just u -> (False,u)
+        Nothing -> (True,maybe 0 id (lookup Time lo))
+      -- Without a ceiling, evaluate the original first. Only a report
+      -- no worse in every field can tighten the incumbent time.
+      visit _ _ acc [] = Right (sortOn fst acc)
+      visit best original acc (row@(i,(_,_,result)):rest)
+        | not (possible best row) = visit best original acc rest
+        | otherwise = do
+            r <- result
+            t <- maybe (Left "missing time field") Right (lookupBound "time" r)
+            let base = case original of Nothing -> r; Just b -> b
+                eligible | null caps = r == base || improves base r
+                         | otherwise = all (\(f,n) -> maybe False (<= n) (lookupBound (fieldName f) r)) caps
+                next = if eligible then Just (maybe t (min t) best) else best
+            visit next (Just base) ((i,r):acc) rest
+  in case filter (possible limit) indexed of
+    [] | all ((== Time) . fst) caps -> Right (OverLimit (minimum [l | (lo,_,_) <- rows, Just l <- [lookup Time lo]]))
+       | otherwise -> Right (Excluded [v | (lo,_,_) <- rows, v <- take 1 (violations lo)])
+    [(i,(_,hi,_))] | fits hi, Just u <- lookup Time hi
+                   , maybe False (u <=) limit, maybe True (u <=) budget ->
+      Right (Certified i u)
+    candidates -> do
+      let order = if null caps then candidates else sortOn priority candidates
+      reports <- visit limit Nothing [] order
+      Compared (map fst reports) <$> decide caps [[r] | (_,r) <- reports]
+
 boundary :: Val -> Val -> Val
 boundary s i = pairV (pairV (natV (nodeCount s)) (natV (nodeCount i))) (pairV s i)
 
 forecast :: Model -> Schema -> Term -> Val -> Either String Report
-forecast model layout = forecastWith . predictor model layout
+forecast model layout = forecastWith . runtimePredictor model layout
 
 forecastWith :: Predictor -> Val -> Either String Report
 forecastWith p =

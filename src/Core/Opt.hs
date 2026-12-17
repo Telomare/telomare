@@ -7,13 +7,15 @@ import Core.Library (matchPrim)
 import Core.Term
 
 simplify :: Term -> Term
-simplify = fixpoint (3 :: Int)
+simplify = fixpoint (3 :: Int) . canon
   where
     fixpoint 0 t = t
     fixpoint n t = let t' = pass t in if t' == t then t else fixpoint (n - 1) t'
 
+-- Subterms are already canonical. Rebuild compositions with (>>>)
+-- or comps so subsequent passes need no further normalization.
 pass :: Term -> Term
-pass t = comps (goChain (subs (chain (canon t))))
+pass t = comps (goChain (subs (chain t)))
   where
     -- the library's defining terms are left exactly as they are, so that
     -- backends can still recognize them (7.1)

@@ -168,7 +168,11 @@ printf '(12, 18)\n(1000, 35)\n' | newlang run examples/gcd.surface \
 
 `--cost` reports the bound before each step. `--measure` reports the
 actual cost under `--model reference` (default) or `--model digits`.
-`--budget N` rejects a step whose time bound exceeds N. Mixing interpreter
+`--budget N` rejects a step whose time bound exceeds N. Bounds on
+[space and allocation](optimization.md#space-and-allocation-limits) and time can
+[skip prediction](optimization.md#skipping-prediction-with-a-time-bound)
+or [rule out competing plans](optimization.md#skipping-predictors-for-competing-plans).
+Mixing interpreter
 options and arena limits is an error. Both backends accept `--state VALUE`.
 Values include `12`, `(a, b)`, `[a, b, c]` and `"text"`.
 

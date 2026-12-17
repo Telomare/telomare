@@ -189,8 +189,9 @@ The compiler also [reuses source proofs](#incremental-proof-checking),
 matches each traversal in its caller and checks the current ceilings.
 A finite-domain build also checks
 state closure and compares plan outputs on every invocation. The
-interpreter evaluates the predictor on each boundary and applies the
-current budget. Damaged entries trigger recomputation.
+interpreter checks the current budget on each boundary and can
+[skip prediction](optimization.md#skipping-prediction-with-a-time-bound)
+when bounds settle all requested limits. Damaged entries trigger recomputation.
 
 For reuse across different callers, see [checked equivalences](optimization.md#reusing-checked-rewrites)
 and [traversal substitution](optimization.md#reusing-a-traversal-in-another-caller).

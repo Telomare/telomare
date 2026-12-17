@@ -1,9 +1,9 @@
 -- | Static report metadata (14.1). The versioned schema names identify
 -- closed layouts, so every published layout has time and space exactly once.
 module Core.Report
-  ( parseModel, Schema(..), schemaName, parseSchema, Field(..), Layout(..), layout
+  ( parseModel, Schema(..), schemaName, parseSchema, Field(..), Usage(..), Layout(..), layout
   , fieldName, Report, decodeReport, lookupBound, fields, improves
-  , Predictor, predictor, reportTerm, predictionModel, schema, predictionTerm
+  , Predictor, predictor, runtimePredictor, reportTerm, predictionModel, schema, predictionTerm
   , printPredictor, parsePredictor
   , PredictedStep, predictStep, cachedPredictor, stepPrediction
   ) where
@@ -38,6 +38,12 @@ parseSchema name = case filter ((== name) . schemaName) [Standard, WithAllocatio
   _ -> Left ("unknown report schema " ++ name)
 
 data Field = Time | Space | Allocation deriving (Eq, Read, Show)
+
+-- Bounds on the step alone. Add the shared inherited reserve to space
+-- exactly once when comparing them with a report or ceiling.
+data Usage = Usage { timeUnits, extraSpace, allocationUnits :: Natural }
+  deriving (Eq,Show)
+
 data Layout = Leaf Field | Branch Layout Layout deriving (Eq, Show)
 
 layout :: Schema -> Layout
@@ -54,6 +60,11 @@ data Predictor = Predictor { predictionModel :: Model, schema :: Schema, predict
 
 predictor :: Model -> Schema -> Term -> Predictor
 predictor m s step = Predictor m s (simplify (reportTerm m s step))
+
+-- The interpreter can prepare the generated report directly. Keep the
+-- simplified form for emitted artifacts and the content store.
+runtimePredictor :: Model -> Schema -> Term -> Predictor
+runtimePredictor m s step = Predictor m s (reportTerm m s step)
 
 -- Keep a step and its derived predictor together for certification.
 -- Parsing a cost file alone cannot establish this association.

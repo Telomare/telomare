@@ -8,7 +8,7 @@ import Control.Monad.State.Strict
 import qualified Data.IntMap.Strict as I
 import qualified Data.IntSet as S
 import qualified Data.Map.Strict as M
-import Core.Library (Code(..), Prim)
+import Core.Library (Code(..), Prim, matchBranch)
 
 type Ref = Int
 data Op = Const | LeftOf !Ref | RightOf !Ref | Cons !Ref !Ref | Apply !Prim !Ref
@@ -85,20 +85,14 @@ lower code = fst (prune (:[]) raw)
         (,) <$> project True y <*> project False y
       emit (Loop n s param body)
     pipeline x [] = pure x
-    -- Match the complete expansion of Core.Term.cond after intrinsic selection.
-    pipeline x (KPair p (KPair (KPair KZero KZero) (KSeq [])):
-                KRepeat (KPair KZero (KPair KZero g)):
-                KRepeat (KPair KZero f):rest)
-      | Just no <- stripSnd g = do
+    pipeline x cs
+      | Just (p,f,no,rest) <- matchBranch cs = do
           c <- build x p
           l <- block (build x f)
           r <- block (build x no)
           y <- emit (Choose c l r)
           pipeline y rest
     pipeline x (c:cs) = build x c >>= flip pipeline cs
-    stripSnd KSnd = Just (KSeq [])
-    stripSnd (KSeq (KSnd:cs)) = Just (KSeq cs)
-    stripSnd _ = Nothing
 
 uses :: Op -> [Ref]
 uses Const = []

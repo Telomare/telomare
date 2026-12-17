@@ -1,7 +1,8 @@
 -- | Universal bounds for traversals. Work on the same Code that the
 -- predictor translates, including its choice of arithmetic intrinsics.
 module Core.Recurrence
-  ( Formula(..), atSize, within, render, bounds, select
+  ( Formula(..), atSize, within, render, bounds, timeBound, timeLowerBound, select
+  , upperUsage, lowerUsage
   , Contract, inferContract, cachedContract, contractBounds, boundsWith
   , Bounds, extractionEstimate, extractionOrder, paretoOrder
   ) where
@@ -17,8 +18,9 @@ import Text.Read (readMaybe)
 import Core.Content
 import Core.Cost (Model(..),modelName)
 import Core.Library (Code(..), Prim(..), compile)
+import Core.LowerBound (timeLowerBound,lowerUsage)
 import Core.Potential (Side(..), Destination(..), Transfer(..), transfer)
-import Core.Report (Field(..))
+import Core.Report (Field(..),Usage(..))
 import qualified Core.Symbolic as S
 import Core.Term (Term)
 import Core.Value (digits)
@@ -42,9 +44,9 @@ render (Formula a b c d) = intercalate "+"
   [ (if n == 1 && suffix /= "" then "" else show n) ++ suffix
   | (n,suffix) <- [(a,""),(b,"D"),(c,"L"),(d,"LD")], n /= 0 ]
 
--- Constant, logical height, outer spine length, descriptor magnitude.
--- They coincide at the boundary and in a loop's local induction, but
--- differ at call sites (especially after another traversal).
+-- Constant and three nonnegative variables. Contracts use logical height,
+-- outer spine length and descriptor magnitude. A whole-step analysis may
+-- instead use state size, input size and initial descriptor magnitude.
 data Line = Line !Natural !Natural !Natural !Natural deriving (Eq,Show,Read)
 
 constant :: Natural -> Line
@@ -192,6 +194,10 @@ arithmetic p x m =
 data Contract = Contract Model Code [Code] Summary
 type Contracts = [(String,Contract)]
 
+-- Keep published contract charges and plan ranking stable. Admission
+-- analyzes the complete step and can refine individual predictor prices.
+data Analysis = Universal Contracts | Admission
+
 -- Lowering supplies fuel from the same argument used to initialize
 -- the payload. Recover the argument only when both copies agree.
 entryArgument :: Code -> Maybe (Code,Code)
@@ -214,7 +220,7 @@ standalone :: Model -> Term -> Either String (Summary -> Contract,Either String 
 standalone model term = case compile (model == Digits) term of
   code@(KSeq (entry:body@(KRepeat{}:_)))
     | Just (KSeq [],_) <- entryArgument entry ->
-        Right (Contract model entry body, summarize [] code
+        Right (Contract model entry body, summarize (Universal []) code
           (Leaf Arbitrary input (Line 0 0 1 0)) (Line 0 0 0 1))
   _ -> Left "expected a standalone unary spine traversal"
 
@@ -266,24 +272,46 @@ applyContract name arg s =
        (Summary (value (shape s)) (sub (result s)) (sub (peak s))
                 (cost (work s)) (cost (allocation s)) [name])
 
-summarize :: Contracts -> Code -> Shape -> Line -> Either String Summary
+-- CostProgram.price examines the first two heads. A known nonzero
+-- head in either position rules out a numeral charge. A zero tail
+-- leaves at most the one-digit numeral 1.
+zeroPrice :: Shape -> Bool
+zeroPrice Empty = True
+zeroPrice (Fork _ Fork{} _) = True
+zeroPrice (Fork _ _ (Fork _ Fork{} _)) = True
+zeroPrice _ = False
+
+-- Construction and KSnd cost at least one, even when the split inside
+-- a conditional could be free.
+cellCharge :: Analysis -> Shape -> Charge
+cellCharge Admission v | zeroPrice v = tick
+cellCharge Admission (Fork _ _ Empty) = tick
+cellCharge _ _ = wide
+
+splitCharge :: Analysis -> Shape -> Charge
+splitCharge Admission x | zeroPrice (second x) = free
+splitCharge env x = cellCharge env (second x)
+
+summarize :: Analysis -> Code -> Shape -> Line -> Either String Summary
 summarize _ KZero _ m = pure (Summary Empty zero m tick free [])
 summarize _ KFst x m = pure (identity (first x) m) {work = tick}
-summarize _ KSnd x m = case first x of
+summarize env KSnd x m = case first x of
   Fork{} -> pure (identity (second x) m) {work = tick}
-  _ -> pure (identity (second x) m) {work = wide, allocation = wide}
+  _ -> let cost = cellCharge env (second x)
+       in pure (identity (second x) m) {work = cost, allocation = cost}
 summarize env (KPair f g) x m = do
   a <- summarize env f x m
   b <- summarize env g x m
   let out = cover (result a) (add unit (result b))
-      cells = case shape a of Fork{} -> tick; _ -> wide
-  pure (Summary (fork (shape a) (shape b)) out (cover out (cover (peak a) (peak b)))
+      value = fork (shape a) (shape b)
+      cells = case shape a of Fork{} -> tick; _ -> cellCharge env value
+  pure (Summary value out (cover out (cover (peak a) (peak b)))
           (work a <+> work b <+> cells) (allocation a <+> allocation b <+> cells)
           (uses a ++ uses b))
 summarize env (KSeq cs) x m = run cs (identity x m)
   where
     run [] acc = Right acc
-    run codes acc | Just (name,arg,s,rest) <- matchCall env codes = do
+    run codes acc | Universal contracts <- env, Just (name,arg,s,rest) <- matchCall contracts codes = do
       a <- summarize env arg (shape acc) (result acc)
       run rest (thenRun acc (applyContract name a s))
     run (entry : KRepeat h : rest) acc
@@ -304,17 +332,19 @@ summarize env (KRepeat h) x m = traversal env Nothing h x m
 
 -- An explicit stop flag allows at most one trip. With nonempty fuel
 -- the first split is free. The body result can still cost B to split.
-once :: Contracts -> Code -> Shape -> Line -> (Summary -> Either String Summary) -> Either String Summary
+once :: Analysis -> Code -> Shape -> Line -> (Summary -> Either String Summary) -> Either String Summary
 once env h x m continue = case first x of
   Empty -> continue skip
   Fork{} -> step
   Leaf{} -> alternative <$> continue skip <*> step
   where
-    skip = Summary (second x) m m (tick <+> wide) wide []
+    skip = let cost = splitCharge env x
+           in Summary (second x) m m (tick <+> cost) cost []
     step = do
       s <- summarize env h (second x) m
-      continue s {shape = second (shape s),work = tick <+> work s <+> wide,
-                  allocation = allocation s <+> wide}
+      let cost = splitCharge env (shape s)
+      continue s {shape = second (shape s),work = tick <+> work s <+> cost,
+                  allocation = allocation s <+> cost}
 
 -- Only constrain the accumulator's outer length. A single element
 -- may itself contain a much longer spine. Keep one entire upper bound
@@ -334,7 +364,7 @@ transferResult proof (Fork _ a b) out =
     Guarded _ (InField side) -> place side
 transferResult _ _ out = out
 
-traversal :: Contracts -> Maybe Transfer -> Code -> Shape -> Line -> Either String Summary
+traversal :: Analysis -> Maybe Transfer -> Code -> Shape -> Line -> Either String Summary
 traversal env proof body x m = do
   let seed = second x
       trips = spine (first x)
@@ -391,14 +421,51 @@ finish s =
 bounds :: Model -> Term -> Either String [(Field,Formula)]
 bounds model term = case S.bounds model term of
   Right fs -> Right [(f,Formula a b 0 0) | (f,S.Affine a b) <- fs]
-  Left reason -> case summarize [] (compile (model == Digits) term) (leaf Arbitrary input) input of
+  Left reason -> case summarize (Universal []) (compile (model == Digits) term) (leaf Arbitrary input) input of
     Left why -> Left (reason ++ ", " ++ why)
     Right s -> Right (finish s)
+
+-- A caller deciding one record knows both node counts. Keep them separate
+-- in loop trip counts, while descriptions still inherit the full width.
+-- Prepare the proof once. Only linear arithmetic and digit counts depend
+-- on the record. Either analysis may succeed without the other.
+timeBound :: Model -> Term -> Maybe (Natural -> Natural -> Natural)
+timeBound model term = (\f s i -> timeUnits (f s i)) <$> upperUsage model term
+
+-- Space is additional to the inherited reserve. The recurrence charges
+-- cumulative allocation, which also covers peak fresh storage.
+upperUsage :: Model -> Term -> Maybe (Natural -> Natural -> Usage)
+upperUsage model term =
+  let stateSize = Line 0 1 0 0
+      inputSize = Line 0 0 1 0
+      magnitude = Line 0 0 0 1
+      fieldsOf k = fork (leaf k stateSize) (leaf k inputSize)
+      boundary = fork (fieldsOf Numeral) (fieldsOf Arbitrary)
+      precise = summarize Admission (compile (model == Digits) term) boundary magnitude
+      general = do
+        fs <- either (const Nothing) Just (bounds model term)
+        t <- lookup Time fs
+        s <- lookup Space fs
+        a <- lookup Allocation fs
+        pure $ \ns ni -> let at = atSize (size ns ni) in Usage (at t) (at s) (at a)
+      size s i = 2*(s+i)+3
+      price r s i =
+        let at (Line a b c d) = a + b*s + c*i + d*size s i
+            width = digits (at (peak r))
+            cost (Charge fixed wide) = at fixed + at wide * width
+            cells = cost (allocation r)
+        in Usage (cost (work r)) cells cells
+      tighter (Usage t s a) (Usage u p b) = Usage (min t u) (min s p) (min a b)
+  in case precise of
+    Left _ -> general
+    Right r -> case general of
+      Nothing -> Just (price r)
+      Just f -> Just (\s i -> tighter (f s i) (price r s i))
 
 analyze :: Model -> Contracts -> Term -> Either String Summary
 analyze model contracts =
   let env = [(name,c) | (name,c@(Contract m _ _ _)) <- contracts, m == model]
-  in \term -> summarize env (compile (model == Digits) term) (leaf Arbitrary input) input
+  in \term -> summarize (Universal env) (compile (model == Digits) term) (leaf Arbitrary input) input
 
 -- Try composition before expanding the whole cost program. A contract
 -- can lose caller-specific facts, so retain the ordinary proof fallback.

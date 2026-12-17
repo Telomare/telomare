@@ -45,6 +45,12 @@ The predictor reserves the compressed size of the entire boundary for the
 step (§8.9). It counts shared subtrees once per occurrence, so it covers
 any sharing graph. It keeps the logical size for fuel and arithmetic widths.
 
+Without `--store`, the interpreter prepares the generated cost program
+directly. Builds and [stored predictors](store.md) use its simplified
+form. Both produce the same report fields. The difference affects
+[setup time](../experiments/PlanSelection.md#how-much-time-goes-into-preparation)
+and leaves the step's modeled costs unchanged.
+
 ## Proof-directed optimization
 
 Try [Fusion.surface](../examples/surface/Fusion.surface). It increments
@@ -74,8 +80,8 @@ source attempts (including failures and duplicates) and the total number
 of alternatives, including [stored equivalents](#reusing-checked-rewrites).
 The default is seven. A limited search can miss a feasible plan.
 
-* **`run --backend interpreter --proof-opt`** evaluates each cost program
-  on the current state and input. By default a rewrite must improve at
+* **`run --backend interpreter --proof-opt`** compares plans on the current
+  state and input. By default a rewrite must improve at
   least one bound without raising any, including allocation when published.
   Only the chosen step executes.
 * **`build --proof-opt`** without a certification flag chooses the smallest core term.
@@ -104,7 +110,7 @@ and uses the chosen model's units. An omitted resource is unconstrained.
 these checks apply to the original alone. The checked arena has its
 own `--max-space` option in bytes.
 
-The [selector](../src/Core/Selection.hs) reports the Pareto frontier. It
+With `--cost`, the [selector](../src/Core/Selection.hs) reports the full Pareto frontier. It
 excludes a plan if another improves at least one bound and raises none
 over the compared boundaries. Among eligible plans it minimizes worst
 reported time, then space, then allocation when published. An exact tie
@@ -137,6 +143,147 @@ requests a per-record timeout covering prediction and selection after
 setup. On interruption the host reports incomplete prediction, skips
 execution and retains state. The timeout is best effort. Zero declines
 immediately.
+
+### Skipping prediction with a time bound
+
+When the interpreter has a single plan and a time limit, it tries
+to prove upper and lower bounds once at startup. This works with either
+`--max-time` or `--budget`, for surface programs and saved Core steps.
+
+```sh
+printf '256\n' | newlang run examples/surface/Length.surface \
+  --backend interpreter --model digits --max-time 45254 --measure
+```
+
+For state zero and input 256 the boundary has logical size `L = 515`
+and digit count `D = 10`. The [all-inputs formula](#certifying-all-inputs)
+`142+24D+126L+20LD` gives 168,272. A second
+[recurrence analysis](../proofs/symbolic-bounds.md#time-bounds-for-one-record)
+keeps the state and input sizes separate. Only the input contributes
+to the number of elements counted. The state can still affect the
+width of intermediate values. This analysis gives **45,254**. Both
+bounds cover the predictor's report, so the host takes the smaller
+available bound using the size annotations it already has.
+
+| Time limit | How the interpreter decides |
+| ---: | --- |
+| 45,254 | The tighter bound fits exactly. The interpreter skips prediction and runs the step. |
+| 26,934 | The formula is too large. The predictor reports 26,934 and the step runs. |
+| 26,933 | The predictor reports 26,934. The interpreter skips the step and keeps the state. |
+| 10,000 | The step must spend at least 22,055 units. The interpreter skips both prediction and the step. |
+
+The [lower bound](../proofs/symbolic-bounds.md#mandatory-traversal-work)
+counts work that a recognized traversal must do. A record can be rejected
+early only if that bound **exceeds** the limit. For example, try
+
+```sh
+printf '128\n[128]\n64\n' | newlang run examples/surface/Length.surface \
+  --backend interpreter --model digits --max-time 10000 --measure
+```
+
+The numeral 128 requires 128 iterations and the lower bound is 10,151.
+The list `[128]` has only one element. Full prediction admits it at 83.
+The final input 64 fits by its upper bound of 9,898. The outputs are
+`1` and `64`.
+
+With both limits set, early admission requires passing both. Early
+rejection checks `--max-time` first. If only the lower `--budget` is
+known to fail, full prediction determines which diagnostic to give.
+The interpreter uses full prediction whenever the proof is inconclusive
+or the caller requests `--cost`.
+
+With `--measure`, look for `certified time <= 45254, skipped prediction`.
+The setup timing includes the proof attempt. The first fallback can include
+one-time predictor preparation in its selection timing. With a positive
+prediction timeout, the host prepares the predictor up front and times
+the bound checks and any prediction together. Zero still declines immediately.
+The [benchmark](../experiments/TimeAdmission.md) compares decisions,
+outputs and timings against the same streams with `--cost`.
+
+### Skipping predictors for competing plans
+
+With `--proof-opt` and explicit ceilings, the interpreter can sometimes
+choose a rewrite without evaluating any cost program. Try removing an
+identity traversal with the [relay](../examples/surface/Relay.surface).
+
+```sh
+printf '8\n' | newlang run examples/surface/Relay.surface \
+  --backend interpreter --proof-opt --model digits --max-time 14 --measure
+```
+
+The rewritten step fits at 13. The original traversal must spend more,
+so the interpreter prints `certified time <= 13, skipped prediction, chose rewrite 1`.
+Add `--cost` to see both reports and the full frontier.
+
+When the bounds overlap, the interpreter tries plans with smaller time
+upper bounds first. It then tries plans without upper bounds in order of
+increasing mandatory time. Each reported time that fits can rule out other plans.
+For example, run the [projection step](../examples/surface/Projections.surface).
+
+```sh
+printf '1\n2\n8\n' | newlang run examples/surface/Projections.surface \
+  --backend interpreter --proof-opt --model digits --max-time 150 --measure
+```
+
+| Input | Predictors evaluated | Decision |
+| --- | --- | --- |
+| 1 | Plan 1 only | Choose plan 1 at 85 |
+| 2 | Plan 1 only | Choose plan 1 because plan 0 cannot beat it |
+| 8 | Neither | Both plans need at least 394 units, so reject the record |
+
+The trace retains the original plan numbers. It lists the predictors
+evaluated when only some ran. A skipped plan might still belong to the
+Pareto frontier. Equal times require comparison of the other fields.
+
+Without any explicit ceilings, the original predictor runs first. Only a plan that
+also preserves the original space and any published allocation bound can
+set a faster time to beat. A post-selection `--budget` leaves this rule
+unchanged. See the [plan selection measurements](../experiments/PlanSelection.md).
+
+### Space and allocation limits
+
+With `--max-space`, the interpreter counts the storage already occupied by
+the state, input and annotations once per record. It adds this reserve
+to each plan's bounds on fresh storage. The `--max-allocation` check
+counts only storage allocated by the step. Both checks work with one
+plan or several.
+
+```sh
+printf '8\n' | newlang run examples/surface/Projections.surface \
+  --backend interpreter --proof-opt --model digits --max-space 12
+```
+
+The reserve is 9 units. Each plan builds an eight-element accumulator
+that needs at least 4 fresh units even with numeral compression. The
+trace shows `certified exclusions 0 space >= 13, 1 space >= 13`. Neither
+predictor runs. With `--max-allocation 124` alone, mandatory pair
+construction and numeral tails exclude both plans at 296 and 165 units respectively.
+
+A faster plan can eliminate slower plans only after it fits **every**
+ceiling. Try the [tradeoff example](../examples/surface/Tradeoffs.surface).
+
+```sh
+printf '[1,2]\n' | newlang run examples/surface/Tradeoffs.surface \
+  --backend interpreter --proof-opt --model digits --max-space 71 --max-allocation 395
+```
+
+Plan 1 takes 705 time units but needs 75 space units. Plan 2 takes 874
+and fits both limits exactly. Reducing the allocation ceiling to 394
+rejects the record. This case needs all four reports. Keeping the limits
+at 71 and 395 and varying the input shows how much the proofs establish.
+
+| Input | Predictors evaluated | Why |
+| --- | --- | --- |
+| `[]` | 1 and 3 | The maps over the literal list alone make plans 0 and 2 too slow to beat plan 1. |
+| `[1,2]` | All four | Plan 1 is too large and the other bounds overlap. |
+| `2` | 1 only | Plan 1 fits at 599 time units. Every other plan needs at least 611. |
+| `8` | None | Every plan must allocate at least 420 units. |
+
+The [traversal proof](../proofs/symbolic-bounds.md#mandatory-traversal-work)
+follows both the literal list and the input through the compiled maps.
+Although `2` and `[1,2]` each have two elements, their elements take
+different amounts of work to decode. The lower bound leaves that work
+to the predictor when it cannot prove which branch runs.
 
 ### Certifying a build
 

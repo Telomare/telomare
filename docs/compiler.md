@@ -126,6 +126,24 @@ The host also recognizes the complete `spineInfo` definition and walks ordinary 
 until it reaches the terminal numeral. It then computes the remaining
 length and work directly. Long ordinary lists still require a traversal.
 
+The interpreter also recognizes the fixed Core helpers that construct
+and project storage descriptions and combine the reports from a pair or
+sequence. At build time, [Core.PredictorHelper](../src/Core/PredictorHelper.hs)
+uses the arena backend's graph lowering to remove redundant projections
+and recover conditional branches. Template Haskell then generates
+functions over Core values from those graphs. The helper definitions
+in [Core.CostProgram](../src/Core/CostProgram.hs) supply both the portable
+program and these functions. No arena session or runtime compilation is
+required. See [per-record timings](../experiments/PlanSelection.md#what-changed-per-record).
+
+For a repeat, the interpreter recognizes fixed groups of bindings that
+account for the fuel test, the body result and the next loop state. It
+matches each group independently, so an unfamiliar storage refinement
+can still use the common accounting that follows. The program-specific
+body runs only when the fuel test succeeds. The interpreter also
+recognizes complete conditional expansions and computes digit thresholds
+directly from the right-spine length. See [repeat accounting timings](../experiments/PlanSelection.md#accelerating-repeat-accounting).
+
 `newlang eval` uses this path for saved predictors with valid metadata.
 In Haskell, apply `preparePredictor` to the result of `parsePredictor` or
 `predictor` and reuse the resulting function across input boundaries.
