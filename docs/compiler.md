@@ -67,17 +67,21 @@ prover runs each body symbolically, forking on tests of unknown values,
 unfolding calls with known constructors or fully concrete inputs within
 the proof budget, and checking arithmetic by [integer elimination](../proofs/linear-arithmetic.md).
 Each branch remembers abstract primitive results so repeated tests can
-use earlier facts. When proving `step`, the compiler works backwards
-from obligations to determine which values only need a spine length.
-It can also bound a choice between two numeral literals by their interval.
-If the proof fails or exhausts its statement budget, it retries with
-the original bindings and exact branch splits. Neither optimization
-changes the emitted program. See the [completeness checks](../experiments/Completeness.md)
+use earlier facts. When proving `step` or checking a recursive function
+on its own, the compiler works backwards from obligations to determine
+which values need their whole tree, only a spine length or no computation.
+The `step` proof can also bound a choice between two numeral literals by
+their interval. Recursive function checks keep exact branches and can
+skip calls whose results and caller facts are unnecessary. If the smaller
+proof fails, exhausts its statement budget or misses a linear measure
+bound, the prover retries with the original bindings and exact splits.
+These optimizations leave the emitted program intact.
+See the [completeness checks](../experiments/Completeness.md)
 for examples and remaining gaps. Projection can generate many constraints
 and large coefficients can require many cases. When a
 function with no contract of its own (say `map`) has obligations that depend
 on its caller, it is verified at each call against the facts known there,
-with hypotheses that recursive calls break dropped (rule 6, 9.8). After
+with hypotheses that recursive calls break dropped (rule 6, §9.5). After
 proving, obligations are erased. The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run
 `cabal exec --offline -- runghc -package=newlang -iexperiments experiments/ObligationChecks.hs` to test

@@ -481,5 +481,6 @@ Two equivalent decoder variants exceeded the old structural descent
 search limit. Both pass with [backward propagation of parameter
 choices](../proofs/termination-and-fuel.md). A reader that reconstructs
 one layer at a time still loses the evidence that recursive calls use
-children of the input. This issue is distinct from the
-[open proof-search performance issue](../experiments/fixed-points/proof-search.md).
+children of the input. The separate [proof-search issue with inline
+`para`](../experiments/fixed-points/proof-search.md) was resolved by
+restricting symbolic execution to computations needed by the proof.

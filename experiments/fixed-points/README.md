@@ -106,7 +106,7 @@ with an unfolding budget of 16, inspecting the original child repeatedly
 made [the prover](../../src/Surface/Prove.hs) revisit suspended recursive
 calls. The lambda version used all 16 unfolds during verification of the
 recursive function. The worker version triggered no such retries there.
-See the [open proof-search issue and reproducer](proof-search.md).
+Both now pass with [instance proof slicing](proof-search.md).
 
 ## What guarantees termination?
 

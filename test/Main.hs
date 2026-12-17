@@ -5,6 +5,7 @@ import System.Timeout (timeout)
 import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString.Char8 as Bytes
 import qualified Data.IntMap as IM
+import qualified Data.IntSet as IS
 import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort)
 import qualified Data.Map as M
 import System.Directory (listDirectory)
@@ -38,6 +39,8 @@ import qualified Surface.Traversal as Traversal
 import Surface.Interp
 import qualified Surface.IR as IR
 import Surface.Parser (parseModule, parseTyped)
+import Surface.Prelude (kernelSource)
+import Surface.Prove (prove)
 import Surface.Resolve (fvDef)
 import Surface.Syntax (modDefs)
 
@@ -977,6 +980,84 @@ main = do
     case compileStep ("assert (\\xs -> length xs == 1) [if a > 0 then " ++ arms ++ "]") of
       Left msg -> check "nested obligation" ("must satisfy its annotation" `isInfixOf` msg) msg
       Right _ -> check "nested obligation" False "dropped a failing check in a list head"
+
+  section "recursive instance proof demand and retry"
+  let compileInstance src = do
+        m <- parseTyped "Recursive.surface" (unlines src)
+        (loaded,_) <- fromSources (M.singleton "Recursive" m) "Recursive"
+        compileLoaded loaded
+      checkResult c i result = do
+        let x = pairV (pairV zeroV (N (nodeCount i))) (pairV zeroV i)
+            expected = pairV zeroV (N result)
+        check "recursive proof preserved execution"
+          (interp (cIR c) x == Right expected && evalWith True (cStep c) x == expected) (show i)
+      -- Four independent matches on the last constructor used to exhaust
+      -- the proof budget. Only the first contributes to the assertion.
+      counter first = compileInstance
+        [ "data Flag = A | B | C | D | E | Hit", "value Hit = 1", "value _ = 0"
+        , "count (a:b:c:d:xs) = " ++ first ++ " + value b + value c + value d + count xs"
+        , "count _ = 0"
+        , "step (_, (s,i)) = (s,count (map (\\x -> if isPair x then Hit else A) (rawList i)))" ]
+  plainCount <- either fail pure (counter "value a")
+  checkedCount <- either fail pure (counter "assert (\\n -> n <= 1) (value a)")
+  check "local assertion preserves Core" (cStep plainCount == cStep checkedCount) ""
+  checkResult checkedCount (listV (map N [1,0,1,1,1])) 3
+
+  -- The second pass must check unsafe even though outer discards its result.
+  case compileInstance
+    [ "step (_, (s,i)) ="
+    , "  let unsafe [] = 0"
+    , "      unsafe (x:xs) = assert (\\n -> n < 4) x + unsafe xs"
+    , "      outer [] = 0"
+    , "      outer (x:xs) = let v = unsafe x in outer xs"
+    , "  in (s,outer [map (readNat 0) (rawList i)])" ] of
+    Left msg -> check "unused caller-dependent call" (isInfixOf "must satisfy its annotation" msg) msg
+    Right _ -> check "unused caller-dependent call" False "dropped a required call"
+
+  pre <- either fail pure (parseModule "<prelude>" kernelSource)
+  let proveFunction defs = either fail pure $ do
+        m <- parseModule "Coverage.surface" (unlines (defs ++ ["step (_, (s,i)) = (s, f i)"]))
+        (ir,_) <- elaborate pre (M.singleton "Coverage" m) "Coverage"
+        pure (prove ir)
+  -- The full Nat coverage check splits the unknown difference and
+  -- discovers that its zero spine length forces it to be the empty tree.
+  -- A declared precondition requires f to pass standalone verification.
+  (retryErrors,_) <- proveFunction
+    [ "f xs requires 1", "f [] = 0"
+    , "f (x:xs) = if x == xs then ((x - xs) :: Nat) else f xs" ]
+  check "recover facts from an exhaustive match" (null retryErrors) (show retryErrors)
+
+  -- Both leaves return 1, but one hides a failing annotation.
+  (nested,_) <- proveFunction
+    [ "f xs requires 1", "f [] = 0"
+    , "f (x:xs) = (f xs :: (\\r -> if x then (1 :: (\\v -> 0)) else 1))" ]
+  check "positive leaves with nested obligations"
+    (isInfixOf "must satisfy its annotation" (show nested)) (show nested)
+
+  -- Both calls decrease separately. Together they can exceed the caller's
+  -- measure even when the verifier has no demand for either return value.
+  forM_ [("f (n - 1)",1), ("f (n - 1) + f (n - 1)",0)] $ \(calls,expected) -> do
+    (errors,linear) <- proveFunction ["f n decreasing n", "f n = if n < 2 then 0 else " ++ calls]
+    check "preserve recursive measure sums" (null errors && IS.size linear == expected)
+      (show (calls,errors,linear))
+
+  -- Inspecting the original child used to wake recursive calls while
+  -- computing a result the verifier never inspected.
+  inlinePara <- either fail pure $ compileInstance
+    [ "data Bin r = Leaf Nat | Node r r"
+    , "implementation binOps :: Functor Bin where"
+    , "  fmap = mapBin"
+    , "mapBin h (Leaf n) = Leaf n"
+    , "mapBin h (Node x y) = Node (h x) (h y)"
+    , "project (PackFix x) = x"
+    , "para ops alg t = alg (fmap ops (\\child -> (child, para ops alg child)) (project t))"
+    , "tip (PackFix (Leaf n)) = n"
+    , "tip _ = 0"
+    , "score (Leaf n) = n"
+    , "score (Node (l,x) (_,y)) = tip l + x + y"
+    , "sample n = PackFix (Node (PackFix (Leaf n)) (PackFix (Leaf 2)))"
+    , "step (_, (s,i)) = (s,para binOps score (sample (readNat 0 i)))" ]
+  checkResult inlinePara (N 9) 20
 
   section "numeric pattern matching"
   -- Use Core identity instead of a machine-dependent compilation timeout.

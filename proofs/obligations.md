@@ -65,9 +65,9 @@ establish the obligations under those facts.
 
 Verification reuses the first pass when no instances need caller facts.
 The second pass would have the same verification context. Retain every
-failure as well as the finished lemmas. For the main block alone the
-prover discards the result and can skip a final sequence of pure bindings
-without calls or checks, checking both arms for nested proof statements.
+failure as well as the finished lemmas. Both main and standalone
+instance verification discard their final results. Inline evaluation,
+induction and state invariant checking still need the original results.
 The full program still supplies termination dependencies and runtime code.
 
 ### Demand and interval reasoning in step
@@ -106,11 +106,44 @@ goal for all of them suffices. This applies only during main verification.
 Function verification and predicate replay retain their existing rules.
 
 If this attempt fails or runs out of statements, discard its entire
-state and repeat with the previous unsliced proof prefix and exact
+state and repeat with the original proof prefix and exact
 branching. Both attempts start with the same completed instance proofs,
 empty world and fresh budgets. No trial lemma can justify the retry.
-This preserves the old proof search on a failed attempt, at the cost
-of potentially running two main proofs.
+The prefix drops only a final sequence of pure bindings without calls
+or checks, inspecting both arms of each conditional.
+
+### Demand in recursive instances
+
+For standalone verification the result has no demand. A postcondition
+that examines it supplies its own demand through an explicit obligation.
+Apply the same backwards rules with exact branching and two additional
+ways to discharge work.
+
+* A block returning a positive literal satisfies a nonzero goal. A
+  conditional that returns such a result in both arms also satisfies
+  it, by induction on its decision tree. Require every preceding
+  binding and each arm to be free of calls and proof statements. This
+  permits skipping some exhaustive match checks and assumptions without
+  losing any nested obligations or measure checks.
+* An unused call result can be discarded when the current pass has
+  no verification duty at that call. The first pass verifies each
+  specialized body separately. If any uncontracted body fails, the
+  second pass retains every call to such a body with its whole arguments
+  and the control flow reaching it. Otherwise the independent proof
+  suffices. The caller's explicit preconditions and decreases are
+  separate statements that remain subject to verification. This argument
+  depends on checking the original graph for termination, including
+  calls with discarded results.
+
+Thus the remaining checks occur on the same concrete paths under the
+same observations. In particular, keeping each decrease statement,
+both measures and the conditions controlling it preserves the sum of
+child measures along each path. Dropping a computation can still remove
+a useful symbolic case split. If the reduced proof fails, exhausts its
+budget or misses the linear sum bound, retry the original body from
+the same incoming lemma cache with a fresh world and budgets. Select
+one complete result. If only the reduced attempt succeeds, it supplies
+its own linearity evidence. A failed retry supplies none.
 
 ## Rule 4 and recursive dependencies
 
