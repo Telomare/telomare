@@ -1,0 +1,7 @@
+-- Arguments are evaluated right to left. A check intervenes before the match.
+data View = Stop | More Raw
+view RawZero = Stop
+view (RawPair _ t) = More t
+use _ Stop = 0
+use _ (More t) = 1 + spine t
+step (_, (s,i)) = (s, use (assert (\x -> x == x) (spine i)) (view i))

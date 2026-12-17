@@ -1,0 +1,8 @@
+data View = Stop | More Raw
+view RawZero = Stop
+view (RawPair _ t) = More t
+use Stop = 0
+use (More t) = 1 + spine t
+step (_, (s,i)) =
+  let v = view i
+  in (s,(use v,use v))

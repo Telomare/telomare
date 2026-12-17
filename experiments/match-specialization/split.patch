@@ -1,0 +1,212 @@
+--- a/src/Surface/Elab.hs
++++ b/src/Surface/Elab.hs
+@@ -22,4 +22,5 @@
+ import Core.Value
+ import Surface.IR
++import Surface.Lower (checkTermination)
+ import qualified Surface.ProofCache as Proof
+ import Surface.Resolve
+@@ -31,4 +32,5 @@
+ data V
+   = VAtom Atom (Maybe Origin)
++  | VJoin Name Int V V  -- emitted conditional, number of leaves and arm results
+   | VPair V V (Maybe Name) (Maybe Origin)
+     -- ^ a pair whose parts are known; perhaps already built in a variable
+@@ -67,4 +69,6 @@
+   , esNext :: !Int
+   , esBlock :: [Stmt]                    -- ^ current block, reversed
++  , esSplitting :: Bool
++  , esEnabled :: Bool
+   , esInsts :: IM.IntMap Inst
+   , esKeys :: M.Map Shape Int
+@@ -130,4 +134,5 @@
+ toAtom v = case v of
+   VAtom a _ -> pure a
++  VJoin n _ _ _ -> pure (AVar n)
+   VPair _ _ (Just n) _ -> pure (AVar n)
+   VPair a b Nothing _ -> do
+@@ -151,4 +156,5 @@
+ bindVal :: V -> M V
+ bindVal v = case v of
++  VJoin{} -> pure (plain v)
+   VPair a b Nothing o | not (containsFun v) -> do
+     at <- toAtom v
+@@ -167,4 +173,9 @@
+ inBlock :: M V -> M ([Stmt], Either () Atom)
+ inBlock m = do
++  (stmts,r,_) <- arm m
++  pure (stmts,r)
++
++arm :: M V -> M ([Stmt], Either () Atom, V)
++arm m = do
+   saved <- gets esBlock
+   modify (\s -> s { esBlock = [] })
+@@ -173,11 +184,26 @@
+   stmts <- gets (reverse . esBlock)
+   modify (\s -> s { esBlock = saved })
+-  pure (stmts, r)
++  pure (stmts, r, v)
++
++-- Only direct consumption may move a binding. Lose that permission at
++-- stores, captures and data fields. Ordinary atom uses are unchanged.
++plain :: V -> V
++plain (VJoin n _ _ _) = VAtom (AVar n) Nothing
++plain v = v
++
++maxLeaves :: Int
++maxLeaves = 16
++
++width :: V -> Int
++width (VJoin _ w _ _) = w
++width VPair{} = 1
++width (VAtom (ANat _) _) = 1
++width _ = maxLeaves + 1
+
+ -- | Branch on a runtime value: first computation if it is nonzero.
+ branchIf :: Atom -> M V -> M V -> M V
+ branchIf c mt me = do
+-  (st, vt) <- inBlock mt
+-  (se, ve) <- inBlock me
++  (st, vt, t) <- arm mt
++  (se, ve, e) <- arm me
+   case (vt, ve) of
+     (Right at, Right ae)
+@@ -185,5 +211,9 @@
+       | otherwise -> do
+           a <- emitLet (RIf c (Block st at) (Block se ae))
+-          pure (VAtom a Nothing)
++          enabled <- gets (\s -> esEnabled s && not (esSplitting s) && (eager || isJust (esCur s)))
++          let w = width t + width e
++          pure $ case a of
++            AVar n | enabled && w <= maxLeaves -> VJoin n w t e
++            _ -> VAtom a Nothing
+     _ -> lift (Left FunBranch)
+
+@@ -209,5 +239,5 @@
+ conValue tag bare args
+   | bare = natV' tag
+-  | otherwise = VPair (natV' tag) (foldr (\a b -> VPair a b Nothing Nothing) (natV' 0) args) Nothing Nothing
++  | otherwise = VPair (natV' tag) (foldr (\a b -> VPair (plain a) b Nothing Nothing) (natV' 0) args) Nothing Nothing
+
+ arity :: Code -> Int
+@@ -243,5 +273,5 @@
+     av <- eval env a []
+     bv <- eval env b []
+-    apply (VPair av bv Nothing Nothing) args
++    apply (VPair (plain av) (plain bv) Nothing Nothing) args
+   EAnn p x pr -> do
+     v <- eval env x [] >>= bindVal
+@@ -250,5 +280,6 @@
+   EIf p c t el -> do
+     cv <- eval env c []
+-    case cv of
++    case plain cv of
++      VJoin{} -> err "unexpected join"
+       VFun _ _ -> errAt p "the condition is a function"
+       VUnset _ -> errAt p "cyclic definition"
+@@ -262,5 +293,6 @@
+         if null args then tryFun normal suspended else normal
+   ECase p s alts -> do
+-    sv <- eval env s [] >>= bindVal
++    v <- eval env s []
++    sv <- case v of VJoin{} -> pure v; _ -> bindVal v
+     let rows = [ Row [pt] env (\env' as -> eval env' b as) | (pt, b) <- alts ]
+         failK = do
+@@ -279,5 +311,5 @@
+     let allArgs = have ++ args
+         n = arity code
+-    in if length allArgs < n then pure (VFun code allArgs)
++    in if length allArgs < n then pure (VFun code (map plain allArgs))
+        else let (now, later) = splitAt n allArgs in reduce code now later
+   _ -> err "a value that is not a function is applied to an argument"
+@@ -407,4 +439,12 @@
+         VAtom (ANat n) _ -> pairCase c (natV' 0) (natV' (n - 1))
+         VPair a b _ _ -> pairCase c a b
++        v@VJoin{} -> do
++          busy <- gets esSplitting
++          let resume x = matchRows p (setAt c x vs) rows failK args
++          if busy then resume (plain v) else do
++            modify (\s -> s { esSplitting = True })
++            result <- splitMatch resume v
++            modify (\s -> s { esSplitting = False })
++            pure result
+         VAtom a org -> do
+           let whole = case a of
+@@ -437,4 +477,17 @@
+         PCon {} -> Nothing)
+
++-- A final conditional can be opened without moving any intervening
++-- checks. Reuse each arm's statements once, then continue its match.
++splitMatch :: (V -> M V) -> V -> M V
++splitMatch resume v@(VJoin n _ t e) = do
++  ss <- gets esBlock
++  case ss of
++    SLet x (RIf c (Block ts _) (Block es _)) : rest | n == x -> do
++      modify (\s -> s { esBlock = rest })
++      let extend stmts value = mapM_ emit stmts >> splitMatch resume value
++      branchIf c (extend ts t) (extend es e)
++    _ -> resume (plain v)
++splitMatch resume v = resume v
++
+ bindPat :: Env -> (Pat, V) -> M Env
+ bindPat env (pt, v) = case pt of
+@@ -703,5 +756,5 @@
+     _ -> err "internal: rebuild"
+   saved <- get
+-  put saved { esBlock = [], esOverride = IM.union (rbOver rb) (esOverride saved)
++  put saved { esBlock = [], esSplitting = False, esOverride = IM.union (rbOver rb) (esOverride saved)
+             , esCur = Nothing, esPos = defPos d }
+   -- the measure on its own, for fuel at calls from outside (11.3)
+@@ -728,5 +781,5 @@
+                (defName d == "same" && posFile (defPos d) == "<prelude>")
+                (isJust (defSig d) || isJust (defHeader d >>= hdRequires) || isJust (defHeader d >>= hdEnsures))
+-  modify (\s -> s { esBlock = esBlock saved, esOverride = esOverride saved
++  modify (\s -> s { esBlock = esBlock saved, esSplitting = esSplitting saved, esOverride = esOverride saved
+                   , esCur = esCur saved, esPos = esPos saved
+                   , esInsts = IM.insert iid inst (esInsts s) })
+@@ -793,5 +846,5 @@
+            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
+                reuse = do
+-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/2/"
++                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/match-study/"
+                          (proof,isJust test,graph) compute
+                  pure (restore ir,resWarnings resolved)
+@@ -812,4 +865,8 @@
+   fst <$> elaborateEntry (Just name) False Nothing prelude mods owner
+
++-- The driver switches this on for the eager comparison.
++eager :: Bool
++eager = False
++
+ elaborateEntry :: Maybe String -> Bool -> Maybe String -> Module -> M.Map String Module -> String
+                -> Either String (Program,[String])
+@@ -821,5 +878,5 @@
+         p : _ -> p
+         [] -> noPos
+-      st0 = ES proof 0 [] IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
++      st0 enabled = ES proof 0 [] False enabled IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
+                mods M.empty M.empty
+       run = do
+@@ -845,8 +902,16 @@
+         r <- apply stepV [boundary]
+         toAtom r
+-  case runStateT run st0 of
+-    Left (Err e) -> Left e
+-    Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
+-    Right (a, st) ->
+-      Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i") stepPos
+-            , resWarnings res )
++      attempt enabled = case runStateT run (st0 enabled) of
++        Left (Err e) -> Left e
++        Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
++        Right (a, st) ->
++          Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i") stepPos
++                , resWarnings res )
++      -- This preflight only selects IR. The normal verifier still checks
++      -- every obligation, measure and recursive group in the selected IR.
++      bounded = checkTermination IS.empty . fst
++  original <- attempt eager
++  case bounded original of
++    Left _ | not eager, Right candidate <- attempt True, Right () <- bounded candidate ->
++      pure candidate
++    _ -> pure original

@@ -1,0 +1,10 @@
+-- A nullary binding keeps the joined result, even on a single use.
+data View = Stop | More Raw
+view RawZero = Stop
+view (RawPair _ t) = More t
+size t =
+  let v = view t
+  in case v of
+    Stop -> 0
+    More u -> 1 + size u
+step (_, (s,i)) = (s, size i)

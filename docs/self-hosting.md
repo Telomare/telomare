@@ -145,6 +145,15 @@ A visitor can then choose a different environment for each child at no
 extra Core cost over direct recursion. Share interned names across the
 module when building the dependency graph. For a single pass on serialized
 input, walking the encoding directly was cheaper than decoding a typed tree.
+For a typed view over that input, [pass the visitor into the reader](../experiments/child-origins/README.md)
+and decode local definitions and case alternatives when visiting each
+element. This preserves the child paths needed for structural descent.
+The compiler can also [specialize an immediate match](../experiments/match-specialization/README.md)
+inside the reader's branches. It retries only for recursive groups that
+lack a bound. This gave the same measured visitor costs on the samples.
+The resulting lists still need to be children of the input for this
+structural argument to work.
+
 The compiler now [propagates structural descent choices through incoming
 calls](../proofs/termination-and-fuel.md), so both decoder variants that
 exceeded the previous search limit compile.

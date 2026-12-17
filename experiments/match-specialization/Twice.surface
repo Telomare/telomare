@@ -1,0 +1,14 @@
+data View = Stop | More Raw
+direct _ r = More r
+choose l r = if isPair l then More l else More r
+
+score t = case (if isPair t then More t else Stop) of
+  Stop -> 1
+  More x -> 2
+
+walk f RawZero = 0
+walk f (RawPair l r) = case f l r of
+  Stop -> 0
+  More child -> score child + walk f child
+
+step (_, (s,i)) = (s, (walk direct i, walk choose i))

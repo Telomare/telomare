@@ -1,0 +1,8 @@
+-- Both checks depend on the original producer's branch condition.
+data View = Stop | More Raw
+view RawZero = Stop
+view (RawPair _ t) = More t
+step (_, (s,i)) =
+  case view i of
+    Stop -> (s, assert (\_ -> not (isPair i)) 0)
+    More t -> (s, assert (\_ -> isPair i) (1 + spine t))
