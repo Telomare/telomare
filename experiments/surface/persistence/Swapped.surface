@@ -1,7 +1,0 @@
-save Idle = Unchanged
-save (Write x _) = Assigned x
-save (Change new old) = Replaced new old
-
-restore Unchanged = keep
-restore (Assigned x) = set x
-restore (Replaced new old) = replace old new

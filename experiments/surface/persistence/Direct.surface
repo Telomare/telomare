@@ -1,7 +1,0 @@
-save Keep = Unchanged
-save (Set x) = Assigned x
-save (Replace old new) = Replaced old new
-
-restore Unchanged = keep
-restore (Assigned x) = set x
-restore (Replaced old new) = replace old new

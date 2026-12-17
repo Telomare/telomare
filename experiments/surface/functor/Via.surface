@@ -1,6 +1,0 @@
-import Edits
-import Views
-import Transform
-
-onView = transform (structure View)
-fmap f x = rebuild (onView f (project x))

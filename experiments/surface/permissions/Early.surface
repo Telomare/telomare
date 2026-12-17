@@ -1,8 +1,0 @@
-export (Box, box, route, compareBoth)
-import Equality
-data Box a = Store a
-box = Store
-test = equal (structure Box)
-
-route p x y z = if test p x z then (if test p x y then True else test p z y) else (if test p x y then False else test p z y)
-compareBoth p x y z w = if test p x y then test p z w else False

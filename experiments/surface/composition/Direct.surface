@@ -1,9 +1,0 @@
-import Operations
-
-step (_, (s,i)) =
-  let x = readNat 0 i
-      xs = [Just x,Nothing,Just 3]
-      ys = nestedPure listOps maybeOps 1
-      mapped = nestedMap listOps maybeOps succ xs
-      added = nestedLift listOps maybeOps (+) xs ys
-  in (s,(catMaybes mapped,catMaybes added))

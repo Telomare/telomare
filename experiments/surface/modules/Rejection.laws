@@ -1,1 +1,0 @@
-law p e x . miss p e x = equalEdit (opposite p) e (set x)

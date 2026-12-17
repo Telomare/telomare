@@ -1,1 +1,0 @@
-law p a b c d . equalEdit p (replace a b) (replace c d) = p b d && p a c

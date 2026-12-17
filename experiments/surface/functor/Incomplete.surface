@@ -1,6 +1,0 @@
-partial = derive unit both choice named
-
-unit x = x
-both f g (x,y) = (f x, g y)
-choice f _ (L x) = L (f x)
-named _ f = f

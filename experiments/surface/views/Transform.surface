@@ -1,7 +1,0 @@
-transform = derive unit both choice named
-
-unit x = x
-both f g (x,y) = (f x, g y)
-choice f _ (L x) = L (f x)
-choice _ g (R y) = R (g y)
-named _ f = f

@@ -1,7 +1,0 @@
-every = derive unit both choice named
-
-unit _ = True
-both f _ (x,_) = f x
-choice f _ (L x) = f x
-choice _ g (R y) = g y
-named _ f = f

@@ -1,5 +1,0 @@
--- A client cannot use the private enumeration for an order-dependent fold.
-import Unordered
-import Functional
-
-wrong xs = toList elements xs

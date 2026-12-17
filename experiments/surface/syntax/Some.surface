@@ -1,7 +1,0 @@
-some = derive unit both choice named
-
-unit _ = False
-both f g (x,y) = f x || g y
-choice f _ (L x) = f x
-choice _ g (R x) = g x
-named _ f = f

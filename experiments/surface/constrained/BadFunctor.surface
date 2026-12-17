@@ -1,7 +1,0 @@
--- A natural-specific result order cannot cover every element type.
-import Sets
-import Functional
-import Orders
-
-implementation invalid :: Functor Set where
-  fmap = mapSetBy natLe

@@ -1,2 +1,0 @@
--- A callback argument has one instantiation within a definition.
-wrong lift xs = (lift pred xs,lift even xs)

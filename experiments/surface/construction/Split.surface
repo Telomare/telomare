@@ -1,5 +1,0 @@
--- The prelude selects the operations before entering the fold.
-summary = productMonoid (productMonoid addition multiplication) addition
-
-sample x = ((x,x),1)
-step (_, (s,i)) = (s, mapFold summary sample (map spine (rawList i)))

@@ -1,5 +1,0 @@
-law p a b c . both p (box a) (box b) (box c) = p a b && p a c
-law p a b c . eitherTest p (box a) (box b) (box c) = p a b || p c b
-law p a b c . route p (box a) (box b) (box c) = if p a b then p a c else p c b
-law p a b c . mixed p (box a) (box b) (box c) = p a b || p c b && p c b
-law p a b c . again p (box a) (box b) (box c) = if p a b then (if p a b then True else p c c) else False

@@ -1,5 +1,0 @@
-export (Bundle, single, pair)
-data Bundle a = Both a a
-
-single x = Both x x
-pair x y = Both x y

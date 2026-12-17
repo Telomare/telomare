@@ -1,8 +1,0 @@
-law p x y . equalEdit p (set x) (replace x y) = False
-law p x y . equalEdit p (replace x x) (replace y y) = equalEdit p (set x) (set y)
-law x y . recognised (replace x y) x = True
-law e x . sameForm (set x) keep && sameForm e (set x) = False
-
-law e x . recognised e x = True
-law e . sameForm e e = True
-law e f . sameForm e f = sameForm f e

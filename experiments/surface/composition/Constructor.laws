@@ -1,7 +1,0 @@
--- Study notation. The first two are the point-free Functor equations.
-law identity = fmap id === id
-law composition p q = compose (fmap q) (fmap p) === fmap (compose q p)
-
--- Extra hypotheses, absent from the installed Applicative interface.
-law naturality h x = fmap h (pure x) === pure (h x)
-law homomorphism h x y = liftA2 h (pure x) (pure y) === pure (h x y)

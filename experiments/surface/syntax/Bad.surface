@@ -1,6 +1,0 @@
-import Edits
-import Equality
-
-equalEdit = equal (structure Edit)
-positive x = x > 0
-broken = equalEdit positive

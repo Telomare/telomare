@@ -1,2 +1,0 @@
-keepFirst a b = a
-through p f g x y = keepFirst (p (f x) (g y)) (f x)

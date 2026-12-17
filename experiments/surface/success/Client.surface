@@ -1,4 +1,0 @@
-import Edits
-import Policy
-
-trial x = equalEdit factor (replace x 12) (replace 1 x)

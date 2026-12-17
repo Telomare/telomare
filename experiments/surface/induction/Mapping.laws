@@ -1,2 +1,0 @@
-law x . transform identity x = x
-law f g x . transform g (transform f x) = transform (compose g f) x
