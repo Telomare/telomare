@@ -80,37 +80,30 @@ law unit m n p = combine (productMonoid m n) (empty (productMonoid m n)) p === p
 ```
 
 Changing the order of the arguments to just one occurrence invalidates
-that reasoning. [Pair](experiments/surface/construction/Pair.surface)
-also proves an equation directly about the two local helper functions.
-The checker can reduce local definitions and split their results even
-before they are packaged. [Client](experiments/surface/construction/Client.surface)
-uses the exported function twice. There is no implicit selection or
-runtime dictionary. The usual specialization and storage rules apply.
+that reasoning. The [CLI tests](test/cli/Typed.hs) exercise both cases.
+`UseBuilder` proves an identity using an imported builder, while
+`ReorderedBuilder` tries to combine the operation of one product with
+the unit of the reversed product and fails.
 
-## Building a record with ordinary libraries
+## Building a record
 
-[Statistics](experiments/surface/construction/Statistics.surface) defines
-a record with a separate operation for each field. Its `start` and
-`merge` helpers interpret the structural description using `derive`.
+The same argument works for a visible, nonrecursive type with one
+constructor. The checker opens its payload and supplies a fresh input
+for each field.
 
 ```haskell
-data Statistics a b c = Statistics a b c
+data Two a b = Two a b
 
-statisticsMonoid :: Monoid a -> Monoid b -> Monoid c -> Monoid (Statistics a b c)
-statisticsMonoid m n o = implementation
-  empty = start m n o
-  combine = merge m n o
-
-sample x = Statistics x x x
-summarize = mapFold (statisticsMonoid addition multiplication largest) sample
+make :: Monoid a -> Monoid b -> Monoid (Two a b)
+make m n = implementation
+  empty = Two (empty m) (empty n)
+  combine (Two x y) (Two u v) = Two (combine m x u) (combine n y v)
 ```
 
-The result on `[2,3,4]` is `Statistics 9 24 4`. The compiler opens a
-visible, nonrecursive single-constructor description into its payload
-and supplies a fresh input for each field. Closed implementations can
-use the same representation with numeric and Boolean proofs. An imported
-opaque type stays opaque. The library defines the field operations and
-their order. The compiler needs no special derivation for monoids.
+An imported opaque type stays opaque. A provider can export
+`structure Two` to let clients use `layer` and `roll` to inspect and
+rebuild the payload. See the `UsePayload` and `OpenPayload` tests for
+the effect of that choice.
 
 ## Limits
 
@@ -129,37 +122,29 @@ predicate obligations in open constructions. Closed implementations
 retain their existing checks.
 
 [Constructor interfaces](surface-language.md#interfaces-over-type-constructors)
-have separate mapping proofs. [Nested](experiments/surface/construction/Nested.surface)
-shows composition of maps and a closed wrapper. The
-[composition library](lib/Composition.surface) now generalizes this
-to `data Compose f g a = Compose (f (g a))`.
+have separate mapping proofs. The [composition library](lib/Composition.surface)
+builds a functor for `data Compose f g a = Compose (f (g a))` from the
+two input functors.
 
 ## Specialization and cost
 
-The [driver](experiments/surface/CheckConstruction.hs) measures one
-step from state zero on `[2,3,4]` in the Reference model.
+The [prelude](lib/Prelude.surface) defines the product operation as
+`combine = zipPairWith (combine m) (combine n)`. This selects just the
+binary operations. Likewise, `foldMapWith` forms its callback from
+`combine m` and the mapping function, keeping `empty m` outside the loop.
+Two implementations can satisfy the same laws and have different costs.
 
-| Version | `foldr` parameters | Core nodes | Time | Peak space |
-| --- | ---: | ---: | ---: | ---: |
-| [Local pair helpers](experiments/surface/construction/Client.surface) | 6 | 641 | 1882 | 39 |
-| [Prelude product](experiments/surface/construction/Split.surface) | 2 | 567 | 1757 | 33 |
-| [Direct arithmetic](experiments/surface/construction/Direct.surface) | 2 | 567 | 1757 | 33 |
+To inspect the specialized fold, add this step to the opening example
+and save the program as `Summary.surface`.
 
-The local helper captures both input implementations. In the prelude,
-`combine = zipPairWith (combine m) (combine n)` selects just the binary
-operations. Likewise `foldMapWith` forms its callback from `combine m`
-and the mapping function, keeping `empty m` outside the loop. For this
-program the prelude and direct versions have structurally identical core
-terms **and** cost predictors. The driver checks both equalities. The
-laws alone give no general guarantee about costs.
-
-Run from the repository root with GHC available.
-
-```sh
-runghc -Wno-x-partial -isrc experiments/surface/CheckConstruction.hs
+```haskell
+step (_, (s,i)) = (s, summarize (map (readNat 0) (rawList i)))
 ```
 
-The driver checks accepted and rejected constructions with the compiler.
-Separately it compares the three product folds and the statistics fold
-against independent calculations on all 341 lists of length zero through
-four over `[0,1,2,3]`. It also tests eight nested maps.
+```sh
+newlang ir Summary.surface
+printf '[2,3,4]\n' | newlang run Summary.surface --backend interpreter --cost --measure
+```
+
+The output is `((9, 24), 3)`. The interpreter reports the bound and
+measured cost of the whole step, including decoding the input.

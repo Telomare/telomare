@@ -1,10 +1,9 @@
--- Run with cabal exec --offline -- runghc experiments/ObligationChecks.hs
+-- Run with cabal exec --offline -- runghc -iexperiments experiments/ObligationChecks.hs
 module Main (main) where
 
 import Control.Monad (forM, forM_, unless)
-import qualified Data.Map as M
 import Core.Value
-import Surface.Compile
+import ProverProbe (probe)
 import Surface.Interp
 import Surface.Parser
 import Surface.Prelude
@@ -35,10 +34,10 @@ main = do
                    | s <- vals, i <- vals]
   counts <- forM sources $ \src -> do
     m <- either (fail . (++ src)) pure (parseModule "<check>" src)
-    case compileLoaded (Loaded pre (M.singleton "Check" m) "Check") of
+    case probe pre "Check" m of
       Left _ -> pure (0 :: Int)
-      Right c -> do
-        forM_ boundaries $ \x -> case interp (cIR c) x of
+      Right (ir,_) -> do
+        forM_ boundaries $ \x -> case interp ir x of
           Left e -> fail (src ++ "\n" ++ showVal x ++ "\n" ++ e)
           Right _ -> pure ()
         pure 1

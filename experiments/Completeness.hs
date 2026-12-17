@@ -1,11 +1,10 @@
--- cabal exec --offline -- runghc experiments/Completeness.hs
+-- cabal exec --offline -- runghc -iexperiments experiments/Completeness.hs
 module Main (main) where
 
 import Control.Monad (forM, forM_, when)
 import Data.List (isInfixOf)
-import qualified Data.Map as M
 import Core.Value
-import Surface.Compile
+import ProverProbe (probe)
 import Surface.Interp
 import Surface.Parser
 import Surface.Prelude
@@ -46,18 +45,18 @@ main = do
   pre <- either fail pure (parseModule "<prelude>" (kernelSource ++ "not x = x == 0\n"))
   let compile src = do
         m <- either fail pure (parseModule "<probe>" src)
-        pure (compileLoaded (Loaded pre (M.singleton "Probe" m) "Probe"))
+        pure (probe pre "Probe" m)
       check valid src = do
         compiled <- compile src
         case compiled of
           Left e | "cannot prove" `isInfixOf` e -> pure False
                  | otherwise -> fail (src ++ "\n" ++ e)
-          Right c -> do
+          Right (ir,_) -> do
             when (not valid) (fail ("accepted false obligation\n" ++ src))
             let vals = map natV [0..4] ++ [pairV (natV 2) (natV 1)]
             forM_ vals $ \s -> forM_ vals $ \i -> do
               let x = pairV (pairV (natV (nodeCount s)) (natV (nodeCount i))) (pairV s i)
-              either fail (const (pure ())) (interp (cIR c) x)
+              either fail (const (pure ())) (interp ir x)
             pure True
   forM_ cases $ \(name,valid,src) -> do
     ok <- check valid src
@@ -77,9 +76,9 @@ main = do
     ok <- check valid src
     when (valid && not ok) (fail ("missed induction\n" ++ src))
     when ok $ do
-      annotated <- compile src >>= either fail pure
-      bare <- compile plain >>= either fail pure
-      when (cStep annotated /= cStep bare) (fail ("changed step\n" ++ src))
+      (_,annotated) <- compile src >>= either fail pure
+      (_,bare) <- compile plain >>= either fail pure
+      when (annotated /= bare) (fail ("changed step\n" ++ src))
   putStrLn ("Affine induction checks passed: " ++ show (length affine))
   -- Refine either operand in both directions after testing the result.
   let refinements =

@@ -507,7 +507,6 @@ publish a stable boundary. The symbolic proof can reject a valid program
 when it lacks a necessary fact. Independent callback answers can lose
 correlations between repeated calls.
 
-The [design studies](surface-design.md) also explore exported equations
-for private data, traversal permissions and persistence. These remain
-separate experiments. The [CLI tests](test/cli/Typed.hs)
-exercise the implemented language on both backends.
+The [specification](spec.txt) explains which observations an interface
+allows. The [CLI tests](test/cli/Typed.hs) exercise the implemented
+language on both backends.

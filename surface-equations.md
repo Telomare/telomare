@@ -8,9 +8,6 @@ The [compiler](src/Surface/Typed/Calculus.hs) checks unconditional
 client equalities using the [proof checker](src/Surface/Typed/Proof.hs)
 in [spec section 9.16](spec.txt). Try the [monoid](examples/surface/Monoids.surface)
 and [nested mapping](examples/surface/Lawful.surface) examples.
-The [study](experiments/surface/CheckEquations.hs) uses that same checker
-to explore provider obligations and test forged proofs. The `.laws` files
-are study inputs.
 
 ## Two monoids, one assumption
 
@@ -72,9 +69,9 @@ source lambdas as rewrite rules.
 
 ## How composition falls out
 
-The [earlier study](surface-composition.md) supplied function versions
-of the functor laws. Here the driver reads the original pointwise
-equations directly from [Prelude](lib/Prelude.surface).
+The [composition argument](surface-composition.md) uses equations
+between functions. The [prelude](lib/Prelude.surface) states the
+original laws pointwise.
 
 ```haskell
 law identity xs = fmap id xs === xs
@@ -99,13 +96,12 @@ F (G q) (F (G p) xs) = F (G (compose q p)) xs
 Identity takes the opposite order. To apply outer identity to
 `F (G id) xs`, first justify `G id = id` by checking inner identity at a
 fresh argument. Both orders work without a special rule for nested maps.
-The driver also derives the two function equations as client goals,
-including `compose (fmap m q) (fmap m p) === fmap m (compose q p)`.
+The [Lawful example](examples/surface/Lawful.surface) checks both
+pointwise and function forms of these equations.
 
 ## First fix the claim, then expand the methods
 
-The [negative control](experiments/surface/equations/Narrow.surface)
-is a valid ordinary function.
+This is a valid ordinary function.
 
 ```haskell
 unchanged :: Functor f -> (a -> b) -> f a -> f a
@@ -113,50 +109,11 @@ unchanged m h xs = xs
 ```
 
 Suppose we try it as `fmap`. If we substitute its body first, both sides
-of composition become `xs`. The expansion-first experiment succeeds
-without any laws. It has lost the requirement that the result have type
-`f c` for independent `a`, `b` and `c`.
-
-The new driver first infers the law using the declared methods on an
-opaque carrier. It fixes the remaining types as independent rigid
-parameters, replaces the carrier with the proposed representation, and
-checks both expanded sides against those same binders and result type.
-`unchanged` now fails. The production compiler independently rejects
-this definition at the method signature. The issue is with the earlier
-experimental proof shortcut.
-
-## Results
-
-The same replay rules check all three opposite monoid laws. Opposite
-left identity uses original right identity and vice versa. The function
-equation `combine m (empty m) === id` uses one fresh argument and one
-application of `m.left`.
-
-For nested maps the two-level direct first-order comparison fails on
-both original pointwise laws. Replay succeeds at every tested depth.
-Removing the needed law from **any** one layer prevents search and
-invalidates the existing certificate.
-
-| Layers | Law uses per mapping proof | Fresh arguments | Largest composition side, syntax nodes | With explicit type trees |
-| ---: | ---: | ---: | ---: | ---: |
-| 2 | 2 | 1 | 13 | 143 |
-| 3 | 3 | 2 | 17 | 241 |
-| 6 | 6 | 5 | 29 | 679 |
-| 12 | 12 | 11 | 53 | 2,203 |
-
-The last column counts nodes in the [previous encoding](experiments/surface/StudyTerms.hs)
-which copied types into rewrite terms. It exceeds the old 512-node
-limit at six layers. The new checker counts expression nodes separately
-and consults types when matching. These are representation sizes, not
-timings. Replay limits each side to 512 syntax nodes and 8,192 nodes
-across the attached types. The compiler gives search 512 goals and
-replay accepts at most 512 proof nodes.
-
-The driver also checks naturality of `pure` and the `liftA2` homomorphism
-through the same layers when explicitly supplied as hypotheses. Both
-need zero fresh arguments for these definitions. Neither is inherited
-from today's `Applicative`. The [counterexample](experiments/surface/composition/Counterexample.surface)
-still applies.
+of composition become `xs`. That calculation loses the requirement
+that the result have type `f c` for independent `a`, `b` and `c`.
+The compiler first checks the method against the advertised signature.
+`unchanged` fails because it returns `f a` even when the callback
+changes the element type.
 
 ## Compiler boundary
 
@@ -184,24 +141,20 @@ carrier, product and mapping checkers can still establish equations
 independently. Providers, structural induction, predicates, guards and
 inequalities keep their existing checks.
 
-The most useful next test is a second search strategy producing the
-same four forms of certificate. For example, try both directions of
-size-preserving equations with a visited set. This tests how much
-freedom proof search can have while keeping replay small.
+The [proof checker](src/Surface/Typed/Proof.hs) limits each side to
+512 syntax nodes and 8,192 nodes across the attached types. The
+compiler gives search 512 goals and replay accepts at most 512 proof
+nodes.
 
-## Reproduce
-
-From the repository root, run both studies.
+## Check the examples
 
 ```sh
-runghc -Wno-x-partial -isrc -iexperiments/surface experiments/surface/CheckEquations.hs
-runghc -Wno-x-partial -isrc -iexperiments/surface experiments/surface/CheckComposition.hs
+newlang check examples/surface/Monoids.surface
+newlang check examples/surface/Lawful.surface
+cabal test cli-test
 ```
 
-The [client examples](experiments/surface/equations/Examples.laws)
-include the deliberately invalid claims. At each depth the driver checks
-the function equations in the compiler and changes the innermost
-implementation to ensure fusion then fails. It also checks rejection
-of a forged proof, a proof with missing evidence, a cross-carrier
-substitution, a captured argument and a guarded claim. Zero search fuel
-cannot produce a certificate.
+The [typed CLI tests](test/cli/Typed.hs) accept `twoUnits`, `twoSteps`
+and the partially applied identity `combine m (empty m) === id`.
+They also reject a unit from the wrong monoid, a builder with reversed
+arguments and a composition that mixes two mapping implementations.

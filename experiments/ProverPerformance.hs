@@ -29,7 +29,7 @@ source :: String -> IO Program
 source s = do
   pre <- either fail pure (parseModule "<prelude>" kernelSource)
   m <- either fail pure (parseModule "<performance probe>" s)
-  load (Loaded pre (M.singleton "Perf" m) "Perf")
+  either fail (pure . fst) (elaborate pre (M.singleton "Perf" m) "Perf")
 
 branches :: Int -> Bool -> String
 branches n checked =

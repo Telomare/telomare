@@ -68,7 +68,6 @@ data Scope = Scope
 -- Read the checked source declarations before structural erasure. An
 -- imported abstract domain does not grant access to its constructor tags.
 buildScope :: Loaded -> Either String (Scope, Bool)
-buildScope Loaded{} = Left "bindgen requires checked source declarations"
 buildScope CheckedSources{ldSources = sources, ldMain = name} = do
   src <- maybe (Left ("unknown main module " ++ name)) Right (M.lookup name sources)
   let m = typedBody src

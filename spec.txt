@@ -11,8 +11,7 @@ by the compiler in src/Core/CostProgram.hs.
 SURFACE LANGUAGE DESIGN PRINCIPLES
 
 These guide the typed surface language implemented for .surface sources.
-See surface-language.md for the grammar and checked interfaces, and
-surface-design.md and surface-calculus.md for rationale and experiments.
+See surface-language.md for the grammar and checked interfaces.
 Sections 9-13 describe checking and specialization. Library definitions
 and checked laws are in lib/Prelude.surface.
 
@@ -32,6 +31,28 @@ and checked laws are in lib/Prelude.surface.
     representation while preserving the behavior its interface promises.
  9. Erasure. Remove purely static abstractions during compilation.
 10. Totality. Preserve termination and sound resource prediction.
+
+Rationale for the interface boundary
+
+    Check a generic definition using only the operations and laws in its
+    signature. A particular caller might supply naturals, but a definition
+    over an abstract field cannot assume a numeral encoding. Inference can
+    discover a helper's requirements. A published contract must cover all
+    the inputs it promises, even if current callers use a smaller set.
+
+    Bind choices where the caller has the information to make them. For
+    example, equalEdit = equal (structure Edit) fixes the data description
+    while leaving the field comparison open. Two clients can choose exact
+    equality and equality by parity for the same type. An author can export
+    equalEdit without exposing the private constructors or their layout.
+
+    Keep distinct promises separate. An equation about a callback's result
+    alone cannot justify calling it outside its domain, or establish how
+    often or in what order it runs. Likewise, a writer and reader that round
+    trip their own values may disagree with an earlier format. A claim of
+    compatibility across versions needs evidence for each promised pairing
+    of writers and readers. These examples explain the limits of ordinary
+    value equations. They add no tracing or persistence rules.
 
 
 1. COST PROGRAM REQUIREMENT
@@ -1001,6 +1022,15 @@ and checked laws are in lib/Prelude.surface.
      The host may interrupt prediction and decline to run the step. An
      interruption alone establishes neither that the report would exceed
      a budget nor that the step would exceed it.
+
+     A finite set of boundaries can establish a per-step guarantee for
+     streams of arbitrary length. Include state zero and check every
+     admitted input at every listed state. If each successor is listed,
+     induction on the stream length keeps every step inside the checked
+     domain. When comparing equivalent plans, check the output and next
+     state together. Both ceilings must hold for the same plan at each
+     boundary. Taking the time bound from one plan and the space bound
+     from another could certify a budget that neither meets.
 
 15.6 Finite machines. If a step's bound exceeds what the machine has, what
      happens is the host's policy. The spec only requires that a step whose

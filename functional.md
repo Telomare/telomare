@@ -105,10 +105,10 @@ Run `printf '2\n' | newlang run examples/surface/Composed.surface` to
 see `([3, 4], 7)`. The [example](examples/surface/Composed.surface)
 also proves identity and composition using the imported builder.
 
-The compiler checks the inherited mapping laws. The additional laws
-about `pure` and `liftA2` in the [composition study](surface-composition.md)
-remain experimental. The study also shows why sequencing two lists is
-insufficient to construct a lawful composed monad.
+The compiler checks the inherited mapping laws. The
+[composition guide](surface-composition.md) shows which equations about
+`pure` and `liftA2` would need more evidence and why sequencing two lists
+is insufficient to construct a lawful composed monad.
 
 ## Laws and evidence
 

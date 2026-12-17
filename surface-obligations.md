@@ -78,7 +78,7 @@ only a callback can ask for that callback directly.
 
 ## Mapping over a pair of functors
 
-The [generic client](experiments/surface/obligations/Client.surface) needs
+The [nested map in Lawful.surface](examples/surface/Lawful.surface) needs
 no representation of either constructor.
 
 ```haskell
@@ -115,7 +115,7 @@ the order of applications such as `q (p x)`. Repeated applications
 to the same symbolic argument agree. An attempted inspection of an opaque
 field stops the proof.
 
-For the [binary tree](experiments/surface/obligations/Trees.surface),
+For the `Trees` example in the [CLI tests](test/cli/Typed.hs),
 the leaf case reduces to a single field. In `Fork l r` the two children
 are distinct arbitrary trees. The checker may apply the two induction
 hypotheses on `l` and on `r` independently. For example, two successive
@@ -125,11 +125,11 @@ checks that the implementation terminates.
 
 The same procedure checks `List`, `Maybe` and `Either e` in the prelude
 and `Identity` in [FunctionalInstances](lib/FunctionalInstances.surface).
-It checks the inherited method even if the implementation is unused. A
-[tree that exchanges branches](experiments/surface/obligations/BadTrees.surface)
-and a [traversal whose map loses every value](experiments/surface/obligations/BadInherited.surface)
-both fail the identity obligation. A provider can also rely on previously
-checked implementations when a field contains another collection.
+It checks the inherited method even if the implementation is unused. The
+`Mirror` test exchanges the branches of a tree and `InheritedMap`
+discards every element of a list. Both fail the identity obligation.
+A provider can also rely on previously checked implementations when
+a field contains another collection.
 
 ```haskell
 data Rows a = Rows (List (Maybe a))
@@ -145,8 +145,8 @@ empty path yields an empty path when identity is declared. Composition
 allows adjacent lifts by the same method and witness to combine their
 paths recursively. The witness is the identity of the
 parameter, so lifting `p` with `m` need not agree with lifting it with
-`n`, even at the same constructor type. The driver tests that invalid
-inference explicitly.
+`n`, even at the same constructor type. The `Interchange` test checks
+that the compiler rejects that inference.
 
 These rules suffice for this example. A different normal form is a
 proof failure, which need not mean that a concrete counterexample exists.
@@ -160,9 +160,10 @@ least order x y = if le order x y then x else y
 law symmetric order x y = least order x y === least order y x
 ```
 
-The client proves associativity, commutativity and idempotence, the
-three [semilattice](lib/Algebra.surface) equations. An arbitrary Boolean
-callback would provide no basis for the first two conclusions.
+The `symmetric` law expresses commutativity. Together with associativity
+and idempotence it gives the three [semilattice](lib/Algebra.surface)
+equations. An arbitrary Boolean callback would provide no basis for
+commutativity or associativity.
 
 For `ascending` and the [alternative orders](lib/OrderInstances.surface) the
 [interface checker](src/Surface/Typed/Interface.hs) generates ordinary
@@ -191,16 +192,10 @@ chooses which order is conventional.
 
 ## Running the regression checks
 
-From the repository root with GHC available, run
-
-```sh
-runghc -Wno-x-partial -isrc experiments/surface/CheckObligations.hs
-```
-
-The [driver](experiments/surface/CheckObligations.hs) uses the normal
-compiler for all proofs. It evaluates the
-[linked application](experiments/surface/obligations/Run.surface) on
-eight inputs with each natural order. It expects eight rejections.
+Run `cabal test cli-test` from the repository root. The
+[typed CLI suite](test/cli/Typed.hs) runs [Lawful.surface](examples/surface/Lawful.surface)
+on four inputs with both natural orders. It also checks the diagnostics
+for invalid implementations and client claims.
 
 | Rejected case | Missing justification |
 | --- | --- |
@@ -211,7 +206,7 @@ eight inputs with each natural order. It expects eight rejections.
 | Ordering by parity | Antisymmetry |
 | Cyclic comparison | Transitivity |
 | Interchanging two functor parameters | Identity of the implementation |
-| Returning the left operand unconditionally | Commutativity |
+| Proving symmetric selection with a partial order | Totality |
 
 ## Current limits
 

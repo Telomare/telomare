@@ -208,7 +208,7 @@ Run `cabal test --offline` for the surface regressions. The cases
 reproduce false acceptances found in the audit. `bad_proof_cycle` and
 `bad_branch_fact` check proof-only recursion and branch isolation.
 
-Run `cabal exec --offline -- runghc experiments/ObligationChecks.hs`.
+Run `cabal exec --offline -- runghc -iexperiments experiments/ObligationChecks.hs`.
 The generator combines eight guards, ten expressions and eight goals,
 plus 24 map cases. It runs accepted programs with obligations intact on
 all pairs of trees through three nodes and numerals 4, 7 and 8. In this

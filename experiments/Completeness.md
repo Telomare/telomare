@@ -17,7 +17,7 @@ call to a function requiring p i s now succeeds as well.
 
 From the root, build the library with `cabal build --offline lib:newlang`
 and run `sh experiments/run-completeness.sh`. The script uses a temporary
-copy of the compiler driver and prover to compare the
+copy of the prover and the [shared probe](ProverProbe.hs) to compare the
 [original solver](LegacyLinear.hs), the [bounded prototype](completeness.patch)
 and the [production solver](../src/Surface/Linear.hs). The three runs
 share the same fact preservation, evaluation and induction code.

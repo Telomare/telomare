@@ -5,18 +5,17 @@ builders](surface-language.md#interfaces-over-type-constructors).
 The [composition library](lib/Composition.surface) puts those features
 to use. Its functor proofs go through the existing mapping checker.
 
-A separate [experiment](experiments/surface/CheckComposition.hs) finds
-that the carrier equation solver can prove the same laws, plus equations
-involving several methods, when partial applications carry their types.
-The [programs](experiments/surface/composition) with a `.surface` suffix
-run today. The `.laws` file supplies experimental hypotheses only.
+The [composed traversal](examples/surface/Composed.surface) shows how to
+combine two implementations. The choice of interface matters. A pair of
+functors gives a functor directly, while a pair of monads leaves a
+choice about how to exchange the layers.
 
 ## Start with the failure that matters
 
 Try to compose two copies of the list monad. After applying a continuation
 to each element of the inner collection, we have `g (f (g b))`. We need
 to move `f` outside `g` before flattening the two adjacent `g` layers.
-The following definition [type-checks](experiments/surface/composition/Interchange.surface).
+We can pass that exchange as an explicit argument.
 
 ```haskell
 bindNested :: Monad f -> Monad g -> (g (f (g b)) -> f (g (g b))) -> f (g a) -> (a -> f (g b)) -> f (g b)
@@ -54,7 +53,8 @@ callback's type as sufficient evidence of a lawful composition.
 
 ## The smallest useful positive case
 
-Here is the [checked declaration](experiments/surface/composition/Compose.surface).
+The [composition library](lib/Composition.surface) defines the wrapper
+and its functor together.
 
 ```haskell
 data Compose f g a = Compose (f (g a))
@@ -64,18 +64,18 @@ composeFunctor outer inner = implementation
   fmap h (Compose xs) = Compose (fmap outer (fmap inner h) xs)
 ```
 
-The driver checks the declaration directly. The compiler infers two
-unary constructor parameters and one ordinary type parameter. It
+The compiler infers two unary constructor parameters and one
+ordinary type parameter. It
 checks the method with abstract input implementations, then verifies
 both mapping laws before clients can use the result. Reversing the two
 layers fails the method signature.
 
-[Operations](experiments/surface/composition/Operations.surface) also
-checks the underlying operation independently at its payload type.
+The [Lawful example](examples/surface/Lawful.surface) uses the same
+operation directly on the payload.
 
 ```haskell
-nestedMap :: Functor f -> Functor g -> (a -> b) -> f (g a) -> f (g b)
-nestedMap outer inner h = fmap outer (fmap inner h)
+nested :: Functor f -> Functor g -> (a -> b) -> f (g a) -> f (g b)
+nested outer inner h = fmap outer (fmap inner h)
 ```
 
 For a product the compiler can start with two independent fields.
@@ -88,10 +88,11 @@ equations using the public laws of an imported builder. The identity
 of the resulting implementation includes the ordered identities of
 its inputs, even when two input constructors coincide.
 
-## One small equational experiment
+## Why the mapping proofs compose
 
-Write `F` for `fmap outer` and `G` for `fmap inner`. Equality of total
-functions in this experiment means pointwise equality of their results.
+Write `F` for `fmap outer` and `G` for `fmap inner`. The
+[equational calculus](surface-equations.md) checks equality of total
+functions by applying them to a fresh argument.
 Each of the prelude's two universally quantified mapping laws therefore
 has a function form. Applying the function form to an arbitrary value
 recovers the original law. In the other direction we use extensionality.
@@ -116,57 +117,20 @@ an application. The callback itself is that subterm. This use of
 extensionality is for reasoning about results only. It grants no
 executable comparison of functions and no equality of costs.
 
-The [driver](experiments/surface/CheckComposition.hs) uses the actual
-resolved operation bodies and method signatures. It reads the
-[function equations](experiments/surface/composition/Constructor.laws)
-as explicit hypotheses. It does **not** automatically derive their
-point-free forms from arbitrary quantified laws.
-
-1. Expand the candidate method, leaving every input operation opaque.
-   Key a selector by its declaring method and its bound witness.
-   Preserve that witness through checked parent projections.
-2. Give each method occurrence fresh type variables and check each
-   application by unifying the function type with `argument -> result`.
-   Resolve both sides together. Keep the two constructor parameters rigid.
-3. Represent a term as its type paired with a variable, a constant or
-   an application of two similarly typed terms. Only rule variables are
-   matchable. Goal variables and witness names remain rigid. The schema
-   `fmap id === pure` fails type checking before search.
-4. Send those trees to the existing bounded
-   [carrier equation solver](src/Surface/Typed/Equation.hs). It can
-   instantiate an equation inside a context and search from both sides.
-   It has no rule for `Compose`, `Functor`, `pure` or `liftA2`.
-
-For this fragment the solver only needs first-order matching of typed
-trees. In particular, `compose` remains a constant, so the solver
-doesn't have to guess a function from its behavior on an input.
-
-| Goal | Evidence used by the study |
-| --- | --- |
-| Mapping identity | Identity from each layer |
-| Mapping composition | Composition from each layer |
-| `fmap h (pure x) === pure (h x)` | This equation from each layer |
-| `liftA2 h (pure x) (pure y) === pure (h x y)` | This equation from each layer |
-| Opposite monoid | The original associativity and unit equations |
-
-All four constructor equations also pass for three layers. Removing a
-needed mapping law from either layer, or supplying it from a different
-witness at the same type, blocks the corresponding proof. The last row
-uses the ordinary monoid declarations directly and reverses the two
-arguments of `combine`.
-
 ## What does Applicative promise?
 
-Today's `Applicative` inherits the mapping laws and provides signatures
-for `pure` and `liftA2`. The last two constructor equations in the table
-are **additional assumptions**. Each one suffices on its own at both
-layers to prove its composite version. The solver cannot prove either
-from the other three equations in this experiment. Failure of bounded
-search alone says nothing about logical independence.
+`Applicative` inherits the mapping laws and provides signatures for
+`pure` and `liftA2`. To justify either of the following equations for
+a composition by applying it at each layer, the caller would need
+evidence for that equation from both layers.
 
-For the `liftA2` equation we have a concrete
-[counterexample](experiments/surface/composition/Counterexample.surface)
-accepted by the compiler.
+```haskell
+fmap m h (pure m x) === pure m (h x)
+liftA2 m h (pure m x) (pure m y) === pure m (h x y)
+```
+
+Neither equation is part of the [interface](lib/Prelude.surface).
+For the second, the compiler accepts this counterexample.
 
 ```haskell
 implementation discard :: Applicative Maybe where
@@ -176,39 +140,18 @@ implementation discard :: Applicative Maybe where
 ```
 
 `liftA2 discard (+) (pure discard 2) (pure discard 1)` gives `Nothing`.
-`pure discard (2 + 1)` gives `Just 3`. The proposed extra obligation
-would change which implementations qualify. The proof experiment never
-adds that assumption to the installed interface. These two sample laws
-also leave other applicative obligations unexplored.
+`pure discard (2 + 1)` gives `Just 3`. Requiring the second equation
+would therefore change which implementations qualify.
 
-## Follow-up
-
-1. The [equational calculus study](surface-equations.md) now derives
-   function equalities from the pointwise laws. It compares the two
-   type representations and tests why a proof must fix the advertised
-   types before expansion. This is still a separate experiment.
-2. Defer general monad composition until the language can state and
-   check the exchange laws. An explicit function like `bindNested`
-   remains useful without claiming it constructs a lawful monad.
-
-## Reproduce
-
-Run from the repository root.
+## Run the composed traversal
 
 ```sh
-runghc -Wno-x-partial -isrc -iexperiments/surface experiments/surface/CheckComposition.hs
+newlang check lib/Composition.surface
+newlang check examples/surface/Composed.surface
+printf '0\n2\n' | newlang run examples/surface/Composed.surface
 ```
 
-The driver checks the declaration, the independent payload method,
-the proof cases and their negative controls. It also
-executes the [nested list/option client](experiments/surface/composition/Client.surface)
-and both counterexamples on inputs zero through seven. The interchange
-example uses a fixed input internally. The standard surface study runner
-discovers this driver automatically.
-
-For the [packaged client](experiments/surface/composition/Client.surface)
-and the [direct operations](experiments/surface/composition/Direct.surface)
-the generated core terms were identical at 2,159 nodes, as were their
-standard Reference predictors. The driver compares the core term, model
-and schema that determine the predictor. This is a check on this example.
-The mapping equations alone say nothing about execution cost.
+The client combines `List` and `Maybe`. The two results are
+`([1, 4], 5)` and `([3, 4], 7)`. The [CLI tests](test/cli/Typed.hs)
+also reject a map that loses a layer and a product map that swaps
+fields of the same type.

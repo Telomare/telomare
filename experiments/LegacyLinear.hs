@@ -1,6 +1,6 @@
 -- Historical solver used only by run-completeness.sh.
 module Surface.Linear
-  ( Lin, lconst, lvar, ladd, lsub, lscale, lvars, isConst, unsat, cone ) where
+  ( Lin, lconst, lvar, ladd, lsub, lscale, lvars, isConst, polynomialZero, unsat, cone ) where
 
 import qualified Data.IntSet as IS
 import qualified Data.Map as M
@@ -73,3 +73,7 @@ cone cs vs0 = pick vs0 cs []
                                               then (h, l : m) else (l : h, m)) ([], []) pending
       in if null hit then acc
          else pick (IS.unions (vs : map lvars hit)) miss (hit ++ acc)
+
+-- This solver predates polynomial identities. Decline that proof shortcut.
+polynomialZero :: [((Lin,Lin),Int)] -> Lin -> Bool
+polynomialZero _ _ = False

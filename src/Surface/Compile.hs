@@ -27,12 +27,7 @@ import qualified Surface.ProofCache as Proof
 import Surface.Syntax
 import Surface.Typed (Interface, checkTestsUsing, checkWithRewritesUsing)
 
-data Loaded = Loaded
-  { ldPrelude :: Module
-  , ldModules :: M.Map String Module
-  , ldMain :: String
-  }
-  | CheckedSources
+data Loaded = CheckedSources
   { ldPrelude :: Module
   , ldModules :: M.Map String Module
   , ldMain :: String

@@ -33,9 +33,8 @@ for name in baseline demand product join production; do
   fi
   cat "$d/results.csv"
   if [ "$name" != baseline ]; then
-    cp src/Surface/Compile.hs "$d/Surface/"
     for probe in Completeness ObligationChecks; do
-      cabal exec --offline -- runghc -Wno-x-partial -i"$d" "experiments/$probe.hs"
+      cabal exec --offline -- runghc -Wno-x-partial -i"$d" -iexperiments "experiments/$probe.hs"
     done
   fi
 done

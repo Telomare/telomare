@@ -5,7 +5,8 @@ transparent language whose programs are step functions over binary trees, and
 whose compiler emits two artifacts for every program — the program, and a
 *cost program* that bounds the program's time and space on a given input.
 
-The pipeline has the three stages of `rough_design.txt`:
+The compiler lowers a surface program to Core and derives a cost program
+for the resulting step.
 
     source (.surface)  ->  core term (.core)  ->  run on a backend
                        core cost term (.cost.core)
@@ -14,7 +15,8 @@ The compiler is written in Haskell and built with nix.
 
 The [typed surface language](surface-language.md) supports parametric data,
 generic library operations, abstract modules and checked recursion. See
-the [runnable programs](examples/surface) and [design studies](surface-design.md).
+the [runnable programs](examples/surface) and the design principles in
+[the specification](spec.txt).
 Every program gets the [prelude](prelude.md) implicitly. Its [source](lib/Prelude.surface)
 includes checked laws alongside the functions they describe. Without any
 imports, `foldWith listOps addition [2,3,4]` gives 9 and substituting
@@ -335,8 +337,8 @@ Only plan 2 meets both ceilings on the whole domain. Starting at state
 and satisfies the per-step ceilings. The emitted program accepts other
 inputs too, where only its ordinary predictor applies. Lowering the time
 ceiling to 873 leaves no qualifying plan. The build fails before writing
-either artifact. See the [fusion study](surface-fusion.md) for the
-reasoning behind the finite-domain check.
+either artifact. The argument works for streams of any length because
+each step leaves the next state in the checked set (spec §15.5).
 
 ### Reusing checked rewrites
 
@@ -1342,7 +1344,7 @@ on its caller, it is verified at each call against the facts known there,
 with hypotheses that recursive calls break dropped (rule 6, 9.8). After
 proving, obligations are erased. The [obligation soundness argument](proofs/obligations.md)
 explains the six rules and their assumptions. Run
-`cabal exec --offline -- runghc experiments/ObligationChecks.hs` to test
+`cabal exec --offline -- runghc -iexperiments experiments/ObligationChecks.hs` to test
 generated obligations against the direct interpreter.
 
 Rule 6 can also use an arithmetic annotation as the induction hypothesis.
