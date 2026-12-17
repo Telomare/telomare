@@ -1,0 +1,22 @@
+-- input: 0
+-- output: 1
+-- input: 7
+-- output: 4
+-- input: [1, 2, 3, 4, 5]
+-- output: 2
+-- Six members, five parameters each. Only the fourth or fifth parameter
+-- descends, so the old search missed the solution in its first 4096 tries.
+f a b c d RawZero = a
+f a b c d (RawPair _ t) = g b c d t a
+g a b c RawZero d = a
+g a b c (RawPair _ t) d = h b c d a t
+h a b c d RawZero = a
+h a b c d (RawPair _ t) = j b c d t a
+j a b c RawZero d = a
+j a b c (RawPair _ t) d = k b c d a t
+k a b c d RawZero = a
+k a b c d (RawPair _ t) = m b c d t a
+m a b c RawZero d = a
+m a b c (RawPair _ t) d = f b c d a t
+
+step (_, (s, i)) = (s, f 1 2 3 4 i)

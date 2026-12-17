@@ -1,0 +1,10 @@
+-- input: 0
+-- output: 1
+-- input: 3
+-- output: 4
+-- The first argument descends twice on the same tail. The second
+-- argument gives disjoint subtrees and should get linear fuel.
+walk (RawPair _ t) (RawPair l r) = walk t l + walk t r
+walk _ _ = 1
+
+step (_, (s, i)) = (s, walk i i)

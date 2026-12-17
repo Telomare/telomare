@@ -21,6 +21,21 @@ internal measure edge. Thus measures and calls to other components can
 be evaluated using induction in dependency order. Adding measure edges
 cannot merge body components without placing a measure edge on a cycle.
 
+For structural descent, pick a member of the component and try each of
+its parameters in turn. At a call from f to g, suppose g's selected
+parameter is j. Argument j must have a recorded origin (i, p) with a
+nonempty projection path p. This forces f's selected parameter to be i.
+Follow incoming calls, rejecting a missing or empty origin or conflicting
+choices for a member. Process every incoming call when first assigning a
+member, including self calls and repeated calls from the same caller.
+
+Every member can reach the initial member, so this propagation assigns
+the entire component. A successful assignment witnesses strict descent on
+every edge. Conversely, starting with the initial parameter of any valid
+assignment forces exactly that assignment. Thus the number of attempts
+is bounded by the initial member's arity. Completeness here is relative
+to the recorded origins and the rule of one fixed parameter per member.
+
 Inside a component assign each invocation a natural rank. Use the size
 of the selected logical subtree for structural recursion, or its spine
 length for paths consisting solely of right edges. A successful nested
@@ -178,7 +193,11 @@ with a zero-rank sibling. `bad_circular_measure.surface` checks the order of
 descent and postcondition use. `bad_fuel_cycle.surface` checks indirect
 dependence of a measure on its own group.
 
+`ok_mutual_positions.surface` exercises a six-member group whose valid
+assignment fell beyond the previous 4,096 combination limit.
+`bad_mutual_positions.surface` checks conflicting origins across calls.
+`ok_fuel_positions.surface` checks that disjoint descent takes priority
+over an overlapping alternative.
+
 Tests compare observable results and do not trace every stop flag.
-The structural search currently tries up to 4096 parameter assignments.
-That limit can miss a valid structural proof. It cannot make a failing
-assignment pass. Exponential fuel can also be impractical to construct.
+Exponential fuel can still be impractical to construct.

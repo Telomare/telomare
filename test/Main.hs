@@ -1032,7 +1032,7 @@ main = do
         check file (length inputs == length outputs && not (null inputs)) "bad test directives"
         check (file ++ ": core text round trip")
               (parseTerm (printTerm "step" (cStep c)) == Right (canon (cStep c))) ""
-        when (file == "ok_weighted_paths.surface" || file == "ok_dup.surface") $
+        when (file `elem` ["ok_weighted_paths.surface", "ok_dup.surface", "ok_fuel_positions.surface"]) $
           check (file ++ ": structural fuel")
             (any ("exponential" `isInfixOf`) (cWarnings c) == (file == "ok_dup.surface"))
             (show (cWarnings c))

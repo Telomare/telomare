@@ -139,24 +139,34 @@ classify linear insts ms =
                \recursive call (spec 11.2). State a measure with a `decreasing` clause \
                \(11.3), or pass an explicit fuel argument (11.6b).")
   where
-    first = insts IM.! head ms
+    root = head ms
+    first = insts IM.! root
     grp = IS.fromList ms
     hasMeasure i = maybe False (const True) (instMeasure (insts IM.! i))
-    calls = [ (f, g, orgs) | f <- ms, (g, orgs) <- groupCalls grp (instBody (insts IM.! f)) ]
-    candidates = take 4096 (mapM (\f -> [ (f, k) | k <- [0 .. length (instParams (insts IM.! f)) - 1] ]) ms)
-    structural = sortBest (mapMaybe try candidates)
+    -- On a call f -> g, choosing g's decreasing parameter forces f's:
+    -- its argument must have a unique origin strictly inside that parameter.
+    -- Every member can reach root, so following incoming calls from root
+    -- determines the whole assignment, or finds a conflict. Trying root's
+    -- parameters in order preserves the order of valid assignments.
+    incoming = IM.fromListWith (++)
+      [ (g, [(f, orgs)]) | f <- ms, (g, orgs) <- groupCalls grp (instBody (insts IM.! f)) ]
+    arity g = length (instParams (insts IM.! g))
+    structural = sortBest (mapMaybe try [0 .. arity root - 1])
     sortBest ks = [ k | k@(KStruct _ True True) <- ks ] ++ [ k | k@(KStruct _ False True) <- ks ]
                ++ [ k | k@(KStruct _ _ False) <- ks ]
-    try assignment =
-      let pos = IM.fromList assignment
-          path (f, g, orgs) = case drop (pos IM.! g) orgs of
-            Just (k, p) : _ | k == pos IM.! f, not (null p) -> Just p
+    try k = follow IM.empty True [(root,k)]
+    follow pos spine [] = do
+      guard (IM.size pos == IS.size grp)
+      pure (KStruct pos spine (all (disjoint pos) ms))
+    follow pos spine ((g,k):todo) = case IM.lookup g pos of
+      Just j -> guard (j == k) >> follow pos spine todo
+      Nothing -> do
+        guard (k >= 0 && k < arity g)
+        callers <- forM (IM.findWithDefault [] g incoming) $ \(f,orgs) ->
+          case drop k orgs of
+            Just (j,p) : _ | not (null p) -> Just ((f,j), and p)
             _ -> Nothing
-          paths = map path calls
-      in if all (maybe False (const True)) paths
-           then Just (KStruct pos (all and (mapMaybe id paths))
-                              (all (disjoint pos) ms))
-           else Nothing
+        follow (IM.insert g k pos) (spine && all snd callers) (map fst callers ++ todo)
     -- Count positions, including zero leaves. An ancestor in one branch
     -- and a descendant in another are compatible, never simultaneous.
     disjoint pos f = G.maxWeight (usage pos (instBody (insts IM.! f))) <= 1
