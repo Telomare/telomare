@@ -1,0 +1,19 @@
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+
+-- This functor acts on payloads, independently of the child map.
+mapTree f (Leaf x) = Leaf (f x)
+mapTree f (Node l r) = Node (mapTree f l) (mapTree f r)
+implementation treeMap :: Functor Tree where
+  fmap = mapTree
+
+-- Generated from Tree
+data TreeF a child0 = LeafF a | NodeF child0 child0
+
+projectTree :: Tree a -> TreeF a (Tree a)
+projectTree x = roll (structure TreeF) (layer (structure Tree) x)
+
+embedTree :: TreeF a (Tree a) -> Tree a
+embedTree x = roll (structure Tree) (layer (structure TreeF) x)
+
+implementation treeFOps :: Functor (TreeF a) where
+  fmap h = deriveMap (structure TreeF) id h

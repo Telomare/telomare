@@ -1,0 +1,10 @@
+import Trees
+import Folds
+add :: Layer (Tree Nat) Nat -> Nat
+add (Tree.Layer.Leaf n) = n
+add (Tree.Layer.Node x y) = x + y
+tree [] = PackFix (Tree.Layer.Leaf 0)
+tree (x:xs) = PackFix (Tree.Layer.Node (PackFix (Tree.Layer.Leaf (readNat 0 x))) (tree xs))
+total :: Fix (Layer (Tree Nat)) -> Nat
+total = fold Tree.Layer.functor project add
+step (_, (s,i)) = (s,total (tree (rawList i)))

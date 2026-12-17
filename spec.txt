@@ -225,6 +225,18 @@ explicit promises independently of current callers.
      layout private. Without an export list local declarations are public
      by default, except for the named handlers of derive.
 
+     A generated layer (9.3e) belongs to its type declaration. Only
+     the owner may derive it. Qualified paths such as Tree.Layer.Node
+     are references to members. A source binding cannot introduce or
+     shadow a member. The ordinary export rules apply independently to
+     each generated member, including structure Tree.Layer.
+
+     Publish Tree together with Tree.Layer to expose their association.
+     Reject an exported operation, structure, reader or builder that
+     would expose a private layer. Publishing Tree alone leaves its
+     layer private. Publishing Tree.recursive grants access to its map
+     through layerOps even if Tree.Layer.functor remains private.
+
 13.5 An import selects the named sibling .surface file, falling back to
      a bundled module if absent. Resolve each file in its own scope.
      Reject import cycles and ambiguous imported names. The same checks
@@ -299,6 +311,57 @@ explicit promises independently of current callers.
        change a saved value. Cross-version compatibility requires each
        promised reader to agree with each promised writer.
 
+    d. Fix f is the finite fixed point of a unary data constructor f
+       (9.12). It has one primitive constructor and matching pattern.
+
+           PackFix :: f (Fix f) -> Fix f
+
+       Matching PackFix x exposes one layer x of type f (Fix f).
+       Unification keeps the two types distinct. A saturated PackFix
+       and its pattern erase to their payload before field scheduling.
+       As a function, PackFix has the identity representation. The layer
+       determines all storage. There is no additional wire convention.
+
+       Formation requires neither a map nor a finite inhabitant.
+       Recursive calls on these values still have to satisfy item 11.
+
+    e. Import the bundled Recursion module to request a named layer.
+
+           data Tree a = Leaf a | Node (Tree a) (Tree a)
+           derive Layer Tree
+
+       Resolve the declaration group first. Require at least one direct
+       self field with the original parameters in order. Reject a return
+       through another declaration, a nested or changed self reference,
+       a duplicate request or a request for an imported type.
+
+       Copy the parameters and kinds to Tree.Layer and append a fresh
+       ordinary parameter r. Replace each direct self field with r.
+       Preserve all other fields, labels, arities and order. Thus the
+       new constructors are Tree.Layer.Leaf and Tree.Layer.Node, with
+       payloads a and (r,r). Keep Tree and its constructors unchanged.
+
+           Tree.project       :: Tree a -> Tree.Layer a (Tree a)
+           Tree.embed         :: Tree.Layer a (Tree a) -> Tree a
+           Tree.Layer.functor :: Functor (Tree.Layer a)
+           Tree.recursive     :: Recursive (Tree a)
+           Tree.corecursive   :: Corecursive (Tree a)
+           Tree.iso           :: LayerIso (Tree a)
+
+       The conversions expose or close one node using layer and roll
+       with the two descriptions. Check that their layouts coincide.
+       Generate the map by applying the argument to child positions
+       and identity to other fields. Check the implementation and prove
+       the ordinary Functor laws, even for an unused declaration.
+       Prove both round trips for Tree.iso and check that each
+       generated conversion independently preserves the erased value.
+       Obtain Tree.recursive and Tree.corecursive as parent views.
+
+       Layer (Tree a) denotes Tree.Layer a when the association is
+       visible. Layer (Fix f) denotes f. Keep Layer t abstract until
+       t is known. Reject a concrete carrier with no visible layer.
+       The named type and the fixed point remain distinct.
+
 9.4 Every required obligation must be discharged statically. A failed
     proof, including exhausted proof search, rejects the claim. The
     compiler cannot insert a runtime assertion in its place.
@@ -320,6 +383,13 @@ explicit promises independently of current callers.
     Explicit type variables are universal. An abstract parameter grants
     only the observations supplied by its interface. A restriction to
     data persists across instantiation.
+
+    Layer takes an ordinary data type to a unary data constructor.
+    Never infer a carrier from its layer. Different carriers can share
+    a layer. Defer unresolved layer equalities within a binding group.
+    Retry after ordinary unification, interface selection and signature
+    checking. Isolate nested groups. Before generalizing, reject any
+    unsolved equality or quantified variable appearing only under Layer.
 
 9.7 A normalizer chooses a canonical representative. On Raw trees,
     assert (fixedBy n) x checks structural equality of n x and x.
@@ -352,6 +422,11 @@ explicit promises independently of current callers.
     The choice is a static argument. Once made, it can be shared by
     ordinary lexical binding. See lib/Prelude.surface.
 
+    Fix and PackFix belong to the primitive environment. Import Recursion
+    for embed, project and the folds cata and para. Each fold takes
+    a reader and an algebra. The variants cataWith and paraWith take
+    an explicit Functor and a one-layer projection in place of a reader.
+
 9.10 Interfaces and implementations. An interface is a named collection
      of method signatures and laws. A carrier is the type on which the
      operations act. An implementation supplies the operations and must
@@ -380,6 +455,28 @@ explicit promises independently of current callers.
      ones. Prove each law from the actual methods without assuming the
      pending laws. No comparison function chosen by a user defines the
      equality used in proofs.
+
+     A layer interface admits the following method types, including
+     inherited methods. Recursion groups them into two open interfaces.
+
+         interface Recursive t where
+           observe :: t -> Layer t t
+           layerOps :: Functor (Layer t)
+
+         interface Corecursive t where
+           build :: Layer t t -> t
+
+         interface LayerIso t extends Recursive t, Corecursive t where
+           law treeRoundTrip x = build (observe x) === x
+           law layerRoundTrip y = observe (build y) === y
+
+     Check every method at the declared type. Require the checked
+     prelude Functor for layer evidence. Admit unconditional round trips
+     between methods of the two opposite types. Match by method type
+     and equation shape in either orientation. In the first equation
+     x has type t. In the second y has type Layer t t. Each equation
+     is independent. Inheriting both parents gives no inverse equation
+     by itself. A round trip supplies no descent fact or layout guarantee.
 
 9.11 Inheritance. A child may extend several interfaces of the same kind
      on the same parameter. It may add methods, laws or both. For example,
@@ -428,6 +525,16 @@ explicit promises independently of current callers.
      Constructors used as parameters are static. The field f (g a)
      contains data and takes one structural operation.
 
+     Fix takes a constructor parameter. For data Bin a r = Leaf a |
+     Node r r, Fix (Bin Nat) is a data type. Reject Fix Nat and Fix Fix.
+     Stored parameters of partially applied constructors obey the
+     ordinary data restrictions, including inside Fix.
+
+     A constructor implementation may leave earlier constructor
+     parameters polymorphic. For example, Tree.Layer f can keep an
+     f Nat payload unchanged while mapping over its last argument.
+     The method must work uniformly for every admitted f.
+
 9.13 Mapping laws. A method with the signature in 9.12 may carry either
      or both of the following laws. Here is the prelude declaration.
 
@@ -453,6 +560,9 @@ explicit promises independently of current callers.
      The proof may compare callbacks on a fresh arbitrary argument. Two
      implementations of the same type can act differently. In particular,
      the composition law above does not cover maps using different ones.
+     Projecting layerOps from a reader preserves the verified mapping
+     laws. Identify the selection by the method and its source reader,
+     including the reader's ordered implementation arguments.
 
 9.14 Predicate interfaces. Instead of carrier operations, every method in
      the interface and its parents can take one or more carrier arguments
@@ -488,8 +598,18 @@ explicit promises independently of current callers.
 
      A builder has a signature and one top-level definition with distinct
      named parameters. Its body is the implementation block. Arguments
-     and result are all implementations over carriers or all over unary
-     constructors. The result interface determines the required methods
+     and result normally all range over carriers or all over unary
+     constructors. A layer interface builder may also take the Functor
+     required by its layer method. For example, Recursion defines
+
+         fixed :: Functor f -> LayerIso (Fix f)
+         fixed ops = implementation
+           observe = project
+           layerOps = ops
+           build = PackFix
+
+     The independent fixWriter supplies Corecursive (Fix f) without
+     requiring a map. The result interface determines the required methods
      and laws. Check one definition of each method and verify every law
      at fresh arbitrary inputs. Only the parameters supply assumptions.
 
@@ -511,6 +631,13 @@ explicit promises independently of current callers.
      identity. A builder result is identified by its builder and ordered
      implementation arguments. Clients can use the public laws without
      seeing the private definitions.
+
+         law paired p x = build (p :: LayerIso t) (observe p x) === x
+
+     The two parent views here come from p. Two separate parameters
+     of type LayerIso t do not justify the same equation across them.
+     Nor do an independent Recursive t and Corecursive t. The compiler
+     introduces no optimization rule for either round trip.
 
          law twoSteps m n x = combine m (empty m) (combine n x (empty n)) === x
          law callback m = combine m (empty m) === id
@@ -678,6 +805,16 @@ explicit promises independently of current callers.
      only for numerals. Search limits, restricted unfolding and limited
      induction mean the compiler can miss derivations. The acceptance
      floor and the soundness of successful proofs are separate questions.
+
+     For layer laws, check the resolved methods at the provider, including
+     unused and inherited obligations. Start with an arbitrary opaque
+     input. A builder can use its arguments' proved laws. If the original
+     and derived descriptions are visible, try each root constructor
+     with distinct unknown fields. If a pattern inspects a child, split
+     the immediate recursive fields by constructor as well. Leave payloads
+     and deeper subtrees arbitrary. Every alternative must succeed.
+     Allow 64 cases per split and 4,096 symbolic evaluation ticks per
+     case. Unsupported operations or exhausted limits fail the proof.
 
 12.3 A programmer can supply a stronger contract or make a test explicit.
      Inside the true branch of if p x then ... else ..., p x is a fact.

@@ -37,4 +37,5 @@ bundledSources = $(listE
        src <- runIO (readFile file)
        tupE [stringE name, stringE src]
   | name <- ["Semigroup","Monoid","Commutative","Algebra","AlgebraInstances",
-             "Functional","FunctionalInstances","FunctionalLaws","Composition","Order","OrderInstances","Terminal"] ])
+             "Functional","FunctionalInstances","FunctionalLaws","Composition","Recursion",
+             "Order","OrderInstances","Terminal"] ])

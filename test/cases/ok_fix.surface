@@ -1,0 +1,24 @@
+-- input: 5
+-- output: (12, 12)
+-- input: (1, 2)
+-- output: (2, 2)
+import Recursion
+
+data Bin a r = Leaf a | Node r r
+
+total :: Fix (Bin Nat) -> Nat
+total (PackFix (Leaf n)) = n
+total (PackFix (Node l r)) = total l + total r
+
+-- Observe child order independently in the two round trips.
+score (Leaf n) = n
+score (Node l r) = 2 * total l + total r
+inspect (PackFix x) = score x
+
+-- Exercise the constructor as a function as well as a pattern.
+tip pack n = pack (Leaf n)
+step (_, (s,i)) =
+  let node = Node (tip PackFix (readNat 0 i)) (PackFix (Leaf 2))
+      -- Construction needs no Functor implementation for Bin.
+      tree = build fixWriter node
+  in (s, (inspect (embed (project tree)), score (project (embed node))))

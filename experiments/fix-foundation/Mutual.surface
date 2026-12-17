@@ -1,0 +1,13 @@
+data Expr = Lit Nat | Let Def Expr
+data Def = One Expr | Group Def Def
+
+total :: Expr -> Nat
+total (Lit n) = n
+total (Let ds body) = defs ds + total body
+
+defs :: Def -> Nat
+defs (One x) = total x
+defs (Group x y) = defs x + defs y
+
+sample n = Let (Group (One (Lit n)) (One (Let (One (Lit 1)) (Lit 2)))) (Lit 3)
+step (_, (s,i)) = (s, total (sample (readNat 0 i)))

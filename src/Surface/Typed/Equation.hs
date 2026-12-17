@@ -4,7 +4,8 @@
 module Surface.Typed.Equation
   ( Algebra(..), Rule(..), Term(..), declareAll, checkEquation, methodType, methodTypeAt, arity, selector, renderRule
   , lineage, methods, rules, entails, Mapping(..), MapLaw(..), mapLaws, renderMapLaw
-  , booleanTerm, predicates, arguments, result, relationsOf, spine, provable, small
+  , LayerLaw(..), layerLaws, renderLayerLaw
+  , booleanTerm, predicates, layerInterface, arguments, result, relationsOf, spine, provable, small
   ) where
 
 import Data.Binary (Binary)
@@ -25,6 +26,9 @@ data Term = V String | Op String [Term] deriving (Eq,Ord,Show,Generic,Binary)
 data Rule = Rule String [String] [Relation Term] (Relation Term) deriving (Generic,Binary)
 data Mapping = Identity | Composition deriving (Eq,Ord,Show,Generic,Binary)
 data MapLaw = MapLaw String String Mapping deriving (Generic,Binary)
+-- Label, inner method, outer method. The inner method determines
+-- whether the arbitrary input is a carrier or one layer of it.
+data LayerLaw = LayerLaw String String String deriving (Generic,Binary)
 data Algebra = Algebra
   { identity :: String
   , provider :: String
@@ -33,6 +37,7 @@ data Algebra = Algebra
   , ownMethods :: [(Pos,String,Type)]
   , ownRules :: [Rule]
   , ownMapLaws :: [MapLaw]
+  , ownLayerLaws :: [LayerLaw]
   } deriving (Generic,Binary)
 
 -- Linearize by declaration identity, not by spelling or structural
@@ -46,11 +51,42 @@ entails alg k = any ((== k) . identity) (lineage alg)
 methods :: Algebra -> [(Pos,String,Type)]
 methods = concatMap ownMethods . lineage
 
+-- Layer methods have heterogeneous input and output types. They
+-- cannot participate in the homogeneous carrier equation calculus.
+layerMethod :: Type -> Bool
+layerMethod t = t `elem` [reader, writer, T "@family.Prelude.Functor" [associated (Slot 0)]]
+
+reader, writer :: Type
+reader = Slot 0 ~> application (associated (Slot 0)) (Slot 0)
+writer = application (associated (Slot 0)) (Slot 0) ~> Slot 0
+
+layerInterface :: Algebra -> Bool
+layerInterface alg = all (\(_,_,t) -> layerMethod t) (methods alg)
+
 rules :: Algebra -> [Rule]
 rules = concatMap ownRules . lineage
 
 mapLaws :: Algebra -> [MapLaw]
 mapLaws = concatMap ownMapLaws . lineage
+
+layerLaws :: Algebra -> [LayerLaw]
+layerLaws = concatMap ownLayerLaws . lineage
+
+renderLayerLaw :: LayerLaw -> String
+renderLayerLaw (LayerLaw l inner outer) =
+  "law " ++ l ++ " x = " ++ outer ++ " (" ++ inner ++ " x) === x"
+
+layerLaw :: [(Pos,String,Type)] -> Equation -> Infer LayerLaw
+layerLaw ms (Equation p l xs guards goal) = at p ("in law " ++ l) $ do
+  let types = [(m,t) | (_,m,t) <- ms]
+      recognize (EApp (EVar _ outer) (EApp (EVar _ inner) (EVar _ x))) (EVar _ y)
+        | xs == [x], x == y, x `notElem` map fst types
+        , Just a <- lookup inner types, Just b <- lookup outer types
+        , (a,b) `elem` [(reader,writer),(writer,reader)] = [LayerLaw l inner outer]
+      recognize _ _ = []
+  case goal of
+    Equal a b | null guards, r:_ <- recognize a b ++ recognize b a -> pure r
+    _ -> reject "expected an unconditional round trip between the carrier and its layer"
 
 result :: Type -> Type
 result (T "->" [_,r]) = result r
@@ -169,28 +205,33 @@ declare owner domains available (InterfaceDecl p n a parents sigs laws) = at p (
   unless (unique parents) (reject "duplicate parent interface")
   unless (unique names) (reject "duplicate method in interface or its parents")
   unless (unique ([l | Rule l _ _ _ <- inheritedRules] ++
+                  [l | alg <- inherited, LayerLaw l _ _ <- ownLayerLaws alg] ++
                   [l | alg <- inherited, MapLaw l _ _ <- ownMapLaws alg] ++ [l | Equation _ l _ _ _ <- laws]))
     (reject "duplicate interface law")
   ms <- forM sigs $ \(q,m,ts) -> at q ("in method " ++ m) $ do
     let predicate = case reverse ts of
           EVar _ "Bool":args -> not (null args) && all carrier args
           _ -> False
-    unless (family || all carrier ts || predicate)
-      (reject ("expected only the carrier " ++ a ++ " in method signature, or a Boolean result"))
     sig <- D.signature domains (EApp (EVar q n) (EVar q a) : ts)
     case sig of
       T "->" [_,t] -> do
+        unless (family || all carrier ts || predicate || layerMethod t)
+          (reject ("expected only the carrier " ++ a ++ " in method signature, or a Boolean result"))
         unless (mentions (Slot 0) t) (reject ("method must mention " ++ a))
-        value (result t)
+        unless (layerMethod t) (value (result t))
         pure (q,m,t)
       _ -> reject "missing method signature"
   let allMethods = inheritedMethods ++ ms
+      access = [layerMethod t | (_,_,t) <- allMethods]
       observations = [result t == bool | (_,_,t) <- allMethods]
       observational = and observations
+  when (or access && (family || not (and access)))
+    (reject "layer interfaces require only layer methods")
   when (not family && or observations && not observational)
     (reject "cannot mix Boolean observations and carrier operations in one interface")
   maps <- if family then mapM (mapping allMethods) laws else pure []
-  rs <- forM [e | e <- laws, not family] $ \(Equation q l xs guards goal) -> at q ("in law " ++ l) $ do
+  trips <- if or access then mapM (layerLaw allMethods) laws else pure []
+  rs <- forM [e | e <- laws, not family, not (or access)] $ \(Equation q l xs guards goal) -> at q ("in law " ++ l) $ do
     unless (unique xs && all (`notElem` names) xs) (reject "duplicate variable or method shadowed")
     let term e = case spine e of
           (EVar _ x,[]) | x `elem` xs -> pure (V x)
@@ -214,7 +255,7 @@ declare owner domains available (InterfaceDecl p n a parents sigs laws) = at p (
   let extends = case parents of
         [] -> ""
         _ -> " extends " ++ intercalate ", " [parent ++ " " ++ a | parent <- parents]
-  pure (Algebra key owner ("interface " ++ n ++ " " ++ a ++ extends) inherited ms rs maps)
+  pure (Algebra key owner ("interface " ++ n ++ " " ++ a ++ extends) inherited ms rs maps trips)
 
 -- Match one side, keeping repeated occurrences of a variable consistent.
 -- No variables from the goal are ever instantiated.

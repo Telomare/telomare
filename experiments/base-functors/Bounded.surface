@@ -1,0 +1,11 @@
+import Chains
+import Schemes
+
+split [] = EndF
+split (x:xs) = LinkF (readNat 0 x) xs
+add EndF = 0
+add (LinkF n x) = n + x
+build :: List Raw -> Chain
+build xs = anaBounded chainFOps embedChain End split xs xs
+total = cataWith chainFOps projectChain add
+step (_, (s,i)) = (s,total (build (rawList i)))

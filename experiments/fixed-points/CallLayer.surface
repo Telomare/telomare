@@ -1,0 +1,6 @@
+data ExprF r = Lit Nat | Call (List r)
+implementation exprOps :: Functor ExprF where
+  fmap = mapExpr
+
+mapExpr h (Lit n) = Lit n
+mapExpr h (Call xs) = Call (fmap listOps h xs)

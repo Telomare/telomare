@@ -97,6 +97,41 @@ typedTests dir = do
     "composeTraversable : Traversable f -> Traversable g -> Traversable (Compose f g)",
     "productFunctor : Functor f -> Functor g -> Functor (Product f g)"]
   program (example "Composed") "0\n2\n" "([1, 4], 5)\n([3, 4], 7)\n"
+  api "lib/Recursion.surface" ["embed : f (Fix f) -> Fix f", "project : Fix f -> f (Fix f)",
+    "observe : Recursive a -> a -> Layer a a", "build : Corecursive a -> Layer a a -> a",
+    "layerOps : Recursive a -> Functor (Layer a)", "fixed : Functor f -> LayerIso (Fix f)",
+    "interface LayerIso t extends Recursive t, Corecursive t",
+    "law treeRoundTrip x = build (observe x) === x","law layerRoundTrip x = observe (build x) === x",
+    "fixWriter : Corecursive (Fix f)", "cata : Recursive a -> (Layer a b -> b) -> a -> b",
+    "para : Recursive a -> (Layer a (a, b) -> b) -> a -> b",
+    "cataWith : Functor f -> (a -> f a) -> (f b -> b) -> a -> b",
+    "paraWith : Functor f -> (a -> f a) -> (f (a, b) -> b) -> a -> b"]
+  api (example "Expressions") ["total : Fix ExprNode -> Nat"]
+  program (example "Expressions") "0\n[2,3,4]\n[(1,2),5]\n" "0\n9\n5\n"
+  fixture "OriginalChild" ["import Recursion",
+    "data Bin r = Leaf Nat | Node r r",
+    "mapBin _ (Leaf n) = Leaf n", "mapBin h (Node x y) = Node (h x) (h y)",
+    "implementation binOps :: Functor Bin where", "  fmap = mapBin",
+    "tip (PackFix (Leaf n)) = n", "tip _ = 0",
+    "score (Leaf n) = n", "score (Node (l,x) (_,y)) = tip l + x + y",
+    "sample n = embed (Node (embed (Leaf n)) (embed (Leaf 2)))",
+    "step (_, (s,i)) = (s, para (fixed binOps) score (sample (readNat 0 i)))"]
+  program (scratch "OriginalChild") "0\n4\n" "2\n10\n"
+  reject "FixKind" ["bad :: Fix Nat -> Nat", "bad _ = 0"] "expected a unary data constructor"
+  reject "FixIndex" ["bad :: Fix Fix -> Nat", "bad _ = 0"] "expected a unary data constructor"
+  reject "FixFunction" ["data Tag a r = Tag a", "bad :: Fix (Tag (Nat -> Nat)) -> Nat",
+    "bad _ = 0"] "cannot store Nat -> Nat"
+  reject "FixStatic" ["data Tag a r = Tag a", "step (_, (s,i)) = (s, PackFix (Tag listOps))"]
+    "cannot store Collection List"
+  reject "FixRaw" ["import Recursion", "step (_, (s,i)) = (s, project i)"] "cannot unify Raw with Fix"
+  reject "FixImplicit" ["data Box r = Box r", "bad :: Fix Box -> Box (Fix Box)", "bad x = x"]
+    "cannot unify Fix Box with Box (Fix Box)"
+  reject "FixMismatch" ["data Box r = Box r", "data Other r = Other r",
+    "bad :: Fix Box -> Fix Other", "bad x = x"] "cannot unify Box with Other"
+  reject "FixPartial" ["depth :: Fix Maybe -> Nat", "depth (PackFix Nothing) = 0"]
+    "non-exhaustive patterns"
+  reject "FixLoop" ["data Id r = Id r", "depth :: Fix Id -> Nat",
+    "depth (PackFix (Id x)) = 1 + depth x"] "no argument gets structurally smaller"
   let composition body = "import Composition":body
   accept "Layers" (composition
     ["implementation ready :: Functor (Compose List Maybe) where",
@@ -551,3 +586,168 @@ typedTests dir = do
                    "bad = descend (structure Tree) visit","visit keep call (R (child,_)) x = child"] "escapes"
   reject "Cycle" ["import Cycle"] "cyclic import"
   reject "Incomplete" ["only :: Bool -> Nat","only True = 1"] "non-exhaustive"
+
+  api (example "LayeredTree") ["type Tree.Layer a child0",
+    "Tree.iso : LayerIso (Tree a)",
+    "Tree.recursive : Recursive (Tree a)", "Tree.corecursive : Corecursive (Tree a)",
+    "Tree.Layer.Leaf : a -> Tree.Layer a b","Tree.Layer.Node : a -> a -> Tree.Layer b a",
+    "Tree.project : Tree a -> Tree.Layer a (Tree a)",
+    "Tree.embed : Tree.Layer a (Tree a) -> Tree a","Tree.Layer.functor : Functor (Tree.Layer a)"]
+  program (example "TreeFolds") "[2,3,4]\n[5,1]\n" "(9, 9)\n(6, 6)\n"
+  program "test/cases/ok_layer.surface" "3\n0\n" "(5, 12)\n(5, 9)\n"
+  let carrier = ["import Recursion","data Tree a = Leaf a | Node (Tree a) (Tree a)","derive Layer Tree"]
+      readOnly = "export (Tree, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node, Tree.recursive, sample)"
+  accept "ReadTree" (carrier ++ [readOnly,"sample n = Node (Leaf n) (Leaf 1)"])
+  accept "UseTree" ["import ReadTree","import Recursion",
+    "law mapIdentity xs = fmap (layerOps Tree.recursive) id xs === xs",
+    "add :: Layer (Tree Nat) Nat -> Nat","add (Tree.Layer.Leaf x) = x",
+    "add (Tree.Layer.Node l r) = l + r","total = cata Tree.recursive add",
+    "step (_, (s,i)) = (s,total (sample (readNat 0 i)))"]
+  program (scratch "UseTree") "2\n5\n" "3\n6\n"
+  program "test/cases/ok_recursive.surface" "4\n7\n" "(6, 42)\n(9, 42)\n"
+  reject "HiddenWriter" ["import ReadTree","bad = Tree.corecursive"] "private name Tree.corecursive"
+  reject "HiddenPair" ["import ReadTree","bad = Tree.iso"] "private name Tree.iso"
+  reject "HiddenMap" ["import ReadTree","bad = Tree.Layer.functor"] "private name Tree.Layer.functor"
+  reject "WrongDirection" ["import ReadTree","import Recursion","bad x = build Tree.recursive x"]
+    "does not supply Corecursive"
+  reject "NoBuilder" ["import ReadTree","bad = Tree.embed"] "private name Tree.embed"
+  reject "NoLayerShape" ["import ReadTree","bad = structure Tree.Layer"] "no visible structure"
+  reject "NoTreeShape" ["import ReadTree","bad = structure Tree"] "no visible structure"
+  accept "OpaqueTree" (carrier ++ ["export (Tree, sample)", "sample n = Tree.embed (Tree.Layer.Leaf n)"])
+  reject "NoAssociation" ["import Recursion","import OpaqueTree",
+    "bad :: Layer (Tree Nat) Nat -> Nat","bad _ = 0"] "no visible derived layer"
+  reject "LeakingLayer" (carrier ++ ["export (Tree, Tree.project)"]) "private domain"
+  reject "LeakingMap" (carrier ++ ["export (Tree, Tree.Layer.functor)"]) "private domain"
+  reject "LeakingReader" (carrier ++ ["export (Tree, Tree.recursive)"]) "private domain"
+  reject "LeakingWriter" (carrier ++ ["export (Tree, Tree.corecursive)"]) "private domain"
+  reject "LeakingPair" (carrier ++ ["export (Tree, Tree.iso)"]) "private domain"
+  reject "OrphanLayer" (carrier ++ ["export (Tree.Layer)"]) "export Tree with Tree.Layer"
+  reject "ForeignLayer" ["import Recursion","import ReadTree","derive Layer Tree"] "local data declaration"
+  reject "DuplicateLayer" (carrier ++ ["derive Layer Tree"]) "duplicate derive Layer Tree"
+  reject "AddMember" ["import ReadTree","Tree.embed x = x"] "cannot bind a qualified name"
+  reject "SpoofLayer" ["data Tree.Layer r = Spoof r"] "cannot bind a qualified name"
+  reject "SpoofConstructor" (carrier ++ ["data Forged = Tree.Layer.Leaf"]) "cannot bind a qualified name"
+  reject "NoChildren" ["import Recursion","data Box a = Box a","derive Layer Box"] "direct recursive field"
+  reject "NestedLayer" ["import Recursion","data T = End | Next (List T)","derive Layer T"] "in Next, field"
+  reject "Irregular" ["import Recursion","data T a = End | Next (T Nat)","derive Layer T"] "in Next, field"
+  let cycleGroup = ["import Recursion","data Other = Other (List T)","data T = End | Next T Other"]
+  accept "OrdinaryCycle" cycleGroup
+  reject "MutualLayer" (cycleGroup ++ ["derive Layer T"]) "recursive declaration cycle"
+  accept "LayerKinds" ["import Recursion","data Uses f = Wrap (Tree.Layer f Bool)",
+    "derive Layer Tree","data Tree f = Tip (f Nat) | Fork (Tree f) Nat (Tree f)",
+    "data TreeF child0 = LeafF child0 | NodeF (TreeF child0)","derive Layer TreeF",
+    "mapOne = fmap Tree.Layer.functor","wrap :: Uses List","wrap = Wrap (Tree.Layer.Tip [2])",
+    "unwrap :: Layer (Fix f) a -> f a","unwrap x = x"]
+  api (scratch "LayerKinds") ["type TreeF.Layer child0 child1","wrap : Uses List",
+    "mapOne : (a -> b) -> Tree.Layer f a -> Tree.Layer f b"]
+  accept "Dotted.name" (carrier ++ ["sample = Tree.project (Leaf 1)"])
+  let foldLayer = carrier ++
+        ["fold :: Functor (Layer t) -> (t -> Layer t t) -> (Layer t a -> a) -> t -> a",
+         "fold ops out alg = cataWith ops out alg"]
+      algebra = ["add (Tree.Layer.Leaf n) = n","add (Tree.Layer.Node l r) = l + r"]
+  accept "DeferredLayer" (foldLayer ++ algebra ++
+    ["again :: t -> Layer (Fix (Layer t)) a -> Layer t a","again _ x = x",
+     "total t = fold Tree.Layer.functor (let out x = Tree.project x in out) add t",
+     "pick :: Functor (Layer t) -> t -> t","pick _ t = t",
+     "chosen :: Tree Nat -> Tree Nat","chosen = pick Tree.Layer.functor",
+     "step (_, (s,i)) = (s,total (chosen (Leaf (readNat 0 i))))"])
+  program (scratch "DeferredLayer") "3\n" "3\n"
+  reject "AmbiguousLayer" (foldLayer ++ ["bad = fold Tree.Layer.functor"]) "cannot determine carrier"
+  reject "AmbiguousCarrier" ["import Recursion","keep :: (t -> Nat) -> Layer t a -> Layer t a",
+    "keep _ x = x","bad = keep (const 0)"] "ambiguous carrier"
+  reject "IndependentLayers" ["import Recursion","bad :: t -> u -> Layer t a -> Layer u a",
+    "bad _ _ x = x"] "cannot determine carrier"
+  reject "NoLayerReader" ["import Recursion","bad :: Recursive Nat -> Nat","bad _ = 1"]
+    "no visible derived layer"
+  reject "WrongMap" (carrier ++ ["implementation wrong :: Recursive (Tree a) where",
+    "  observe = Tree.project","  layerOps = listOps"]) "cannot unify List with Tree.Layer"
+  reject "WrongBuilderMap" ["import Recursion","bad :: Functor g -> Recursive (Fix f)",
+    "bad ops = implementation","  observe = project","  layerOps = ops"] "Functor for the result's layer"
+  reject "StoredMap" (carrier ++ ["data Box = Box (Functor (Layer (Tree Nat)))"]) "cannot store Functor"
+  reject "SpecialReader" (carrier ++ ["implementation wrong :: Recursive (Tree a) where",
+    "  observe _ = Tree.Layer.Leaf 0","  layerOps = Tree.Layer.functor"]) "abstract"
+  reject "ReaderLoop" (carrier ++ algebra ++ ["implementation again :: Recursive (Tree Nat) where",
+    "  observe t = Tree.Layer.Node t t","  layerOps = Tree.Layer.functor",
+    "total :: Tree Nat -> Nat","total = cata again add"]) "cannot bound the recursion"
+  accept "LayerEvidence" (carrier ++
+    ["interface Both t extends Recursive t, Corecursive t",
+     "implementation access :: Both (Tree a) where",
+     "  observe = Tree.project","  layerOps = Tree.Layer.functor","  build = Tree.embed",
+     "law unit r x = fmap (layerOps r) id x === x",
+     "law fixedUnit f x = fmap (layerOps (fixed f)) id x === x",
+     "law comp r p q x = fmap (layerOps r) q (fmap (layerOps r) p x) === fmap (layerOps r) (compose q p) x",
+     "readLeaf (Leaf n) = n","readLeaf _ = 0",
+     "step (_, (s,i)) = (s, readLeaf (build access (observe access (Leaf (readNat 0 i)))))"])
+  program (scratch "LayerEvidence") "7\n" "7\n"
+  reject "MixedReaders" (carrier ++
+    ["law mixed r s p q x = fmap (layerOps (s :: Recursive (Tree Nat))) q",
+     "  (fmap (layerOps (r :: Recursive (Tree Nat))) p x) === fmap (layerOps r) (compose q p) x"])
+    "cannot prove mapping equation"
+  reject "NoInverse" ["import Recursion","law inverse r w x = build w (observe r x) === x"] "cannot prove"
+  accept "WriteTree" (carrier ++ ["export (Tree, Tree.Layer, Tree.Layer.Leaf, Tree.corecursive, readLeaf)",
+    "readLeaf (Leaf n) = n","readLeaf _ = 0"])
+  accept "UseWriter" ["import WriteTree","import Recursion",
+    "step (_, (s,i)) = (s,readLeaf (build Tree.corecursive (Tree.Layer.Leaf (readNat 0 i))))"]
+  program (scratch "UseWriter") "7\n" "7\n"
+  reject "HiddenReader" ["import WriteTree","bad = Tree.recursive"] "private name Tree.recursive"
+  reject "WriterAsPair" ["import WriteTree","import Recursion",
+    "bad = (Tree.corecursive :: LayerIso (Tree Nat))"] "does not supply LayerIso"
+  copyFile "test/cases/ok_layer_iso.surface" (scratch "Mirrored")
+  program (scratch "Mirrored") "7\n2\n" "(7, 1)\n(2, 1)\n"
+  forM_ ["arena","interpreter"] $ \backend -> do
+    let stream = ["stream","test/cases/ok_layer_state.surface","--backend",backend]
+    whole <- success stream "2\n3\n(4, 5)\n0\n"
+    resumed <- success (stream ++ ["--state","[3,2]"]) "(4, 5)\n0\n"
+    unless (lines whole == ["0","(2, 0)","[3, 2]","[(4, 5), 3, 2]"] &&
+            lines resumed == drop 2 (lines whole)) (fail ("layer state round trip on " ++ backend))
+  let pairs = ["import Recursion","import Mirrored"]
+  accept "PairLaws" (pairs ++
+    ["law named x = build Tree.iso (observe Tree.iso x) === x",
+     "law custom y = observe mirror (build mirror y) === y",
+     "law generic f x = build (fixed f) (observe (fixed f) x) === x",
+     "law fixedLayer x = observe (fixed Tree.Layer.functor) (build (fixed Tree.Layer.functor) x) === x"])
+  reject "MixedPairs" (pairs ++ ["law mixed x = build Tree.iso (observe mirror x) === x"])
+    "cannot prove layer equation"
+  reject "SeparateParents" (pairs ++ ["law mixed x = build Tree.corecursive (observe Tree.recursive x) === x"])
+    "cannot prove layer equation"
+  reject "DifferentMaps" ["import Recursion","law mixed f g x = build (fixed f) (observe (fixed g) x) === x"]
+    "cannot prove layer equation"
+  let relay = ["import Recursion","choose :: LayerIso t -> LayerIso t -> LayerIso t",
+               "choose p q = implementation","  observe = observe p","  layerOps = layerOps p"]
+  accept "Relay" (relay ++ ["  build = build p",
+    "law same p q x = build (choose p q) (observe (choose p q) x) === x"])
+  reject "MixedArguments" (relay ++ ["  build = build p",
+    "law mixed p q x = build (choose p q) (observe (choose q p) x) === x"]) "cannot prove layer equation"
+  reject "MixedProvider" (relay ++ ["  build = build q"]) "cannot prove law choose.treeRoundTrip"
+  accept "CustomFix" ["import Recursion","implementation local :: LayerIso (Fix List) where",
+    "  observe = project","  build = embed","  layerOps = listOps"]
+  reject "UnusedChild" (carrier ++ ["interface Child t extends LayerIso t",
+    "implementation wrong :: Child (Tree Nat) where","  observe = Tree.project",
+    "  build _ = Leaf 42","  layerOps = Tree.Layer.functor"]) "cannot prove law wrong.treeRoundTrip"
+  reject "OneSided" ["import Recursion","data Stack = End | Next Stack","derive Layer Stack",
+    "discard Stack.Layer.End = End","discard (Stack.Layer.Next x) = x",
+    "implementation half :: LayerIso Stack where","  observe x = Stack.Layer.Next x",
+    "  build = discard","  layerOps = Stack.Layer.functor"] "cannot prove law half.layerRoundTrip"
+  let alternate = ["import Recursion","interface Alternate t where",
+        "  get :: t -> Layer t t","  put :: Layer t t -> t","  law trip z = z === put (get z)"]
+  accept "Alternate" (alternate ++ ["law aligned p x = put p (get p x) === x"])
+  reject "Converse" (alternate ++ ["law other p x = get p (put p x) === x"]) "cannot prove layer equation"
+  reject "InvalidRoundTrip" (init alternate ++ ["  law invalid x = get (get x) === x"])
+    "expected an unconditional round trip"
+  -- The second split would need 1 + 2^6 cases. Never accept a prefix.
+  reject "LayerCaseLimit" ["import Recursion","data Wide = End | Fork Wide Wide Wide Wide Wide Wide",
+    "derive Layer Wide","out (Fork End a b c d e) = Wide.Layer.Fork End a b c d e",
+    "out t = Wide.project t","implementation deep :: LayerIso Wide where",
+    "  observe = out","  build = Wide.embed","  layerOps = Wide.Layer.functor"] "layer case limit"
+  accept "Flipped" ["import Recursion","data Bit = End | Join Bit Bit","derive Layer Bit",
+    "out End = Bit.Layer.Join End End","out (Join End End) = Bit.Layer.End",
+    "out (Join l r) = Bit.Layer.Join l r","into Bit.Layer.End = Join End End",
+    "into (Bit.Layer.Join End End) = End","into (Bit.Layer.Join l r) = Join l r",
+    "implementation flipped :: LayerIso Bit where","  observe = out","  build = into",
+    "  layerOps = Bit.Layer.functor"]
+  reject "InverseLoop" ["import Recursion","import Flipped","count Bit.Layer.End = 1",
+    "count (Bit.Layer.Join l r) = 1 + l + r","step (_, (s,i)) = (s,cata flipped count End)"]
+    "cannot bound the recursion"
+  reject "MissingRecursion" (drop 1 carrier) "requires import Recursion"
+  fixture "Recursion" ["data Layer a b = Local b"]
+  reject "SiblingRecursion" carrier "requires import Recursion"

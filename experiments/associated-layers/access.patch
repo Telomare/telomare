@@ -1,0 +1,35 @@
+--- a/src/Surface/Typed/Equation.hs
++++ b/src/Surface/Typed/Equation.hs
+@@ -164,6 +164,11 @@
+       unique xs = length xs == length (nub xs)
+       carrier (EVar _ v) = v == a
+       carrier _ = False
++      layerOf (EApp (EApp (EVar _ "Layer") t) x) = carrier t && carrier x
++      layerOf _ = False
++      access [x,y] = null laws && null parents &&
++        ((carrier x && layerOf y) || (layerOf x && carrier y))
++      access _ = False
+   when (null names) (reject "expected at least one method")
+   unless (all ((== family) . isFamily . identity) direct) (reject "parent has a different parameter kind")
+   unless (unique parents) (reject "duplicate parent interface")
+@@ -175,7 +180,7 @@
+     let predicate = case reverse ts of
+           EVar _ "Bool":args -> not (null args) && all carrier args
+           _ -> False
+-    unless (family || all carrier ts || predicate)
++    unless (family || all carrier ts || predicate || access ts)
+       (reject ("expected only the carrier " ++ a ++ " in method signature, or a Boolean result"))
+     sig <- D.signature domains (EApp (EVar q n) (EVar q a) : ts)
+     case sig of
+--- a/src/Surface/Typed/Interface.hs
++++ b/src/Surface/Typed/Interface.hs
+@@ -77,6 +77,9 @@
+       T _ [x] | openBody -> do
+         unless family (value x)
+         pure x
++      T _ [x] | not family, null (rules alg),
++                all (\(_,_,r) -> mentions (associated (Slot 0)) r) (methods alg) ->
++        value x >> pure x
+       T _ [x@(T "@constructor" _)] | family, not (any snd (slotKinds x)) -> pure x
+       _ | family -> reject "an implementation needs a named data constructor with ordinary parameters"
+         | otherwise -> do x <- parseType (domains env) [] carrier

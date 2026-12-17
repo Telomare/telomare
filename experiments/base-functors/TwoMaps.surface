@@ -1,0 +1,12 @@
+import Schemes
+import Trees
+
+add (LeafF n) = n
+add (NodeF l r) = l + r
+total = cataWith treeFOps projectTree add
+
+-- The outer map changes each payload. The one-layer map replaces
+-- each child with its sum and never touches a leaf payload.
+step (_, (s,i)) =
+  let t = embedTree (NodeF (Leaf (readNat 0 i)) (Leaf 1))
+  in (s, total (fmap treeMap succ t))

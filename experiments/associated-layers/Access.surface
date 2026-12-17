@@ -1,0 +1,10 @@
+import Folds
+
+interface Recursive t where
+  observe :: t -> Layer t t
+
+interface Corecursive t where
+  build :: Layer t t -> t
+
+cata :: Recursive t -> Functor (Layer t) -> (Layer t a -> a) -> t -> a
+cata reader ops = fold ops (observe reader)

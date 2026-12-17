@@ -1,0 +1,15 @@
+import Bundle
+import Reader
+
+fixed :: Functor f -> Recursive (Fix f)
+fixed ops = implementation
+  observe (PackFix x) = x
+  layerOps = ops
+
+add (Tree.Layer.Leaf n) = n
+add (Tree.Layer.Node x y) = x + y
+make [] = PackFix (Tree.Layer.Leaf 0)
+make (x:xs) = PackFix (Tree.Layer.Node (PackFix (Tree.Layer.Leaf (readNat 0 x))) (make xs))
+total :: Fix (Layer (Tree Nat)) -> Nat
+total = cata (fixed (layerOps Tree.recursive)) add
+step (_, (s,i)) = (s,total (make (rawList i)))

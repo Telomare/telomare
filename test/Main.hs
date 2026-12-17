@@ -35,6 +35,8 @@ import qualified Surface.EGraph as EG
 import qualified Surface.Traversal as Traversal
 import Surface.Interp
 import Surface.Parser (parseTyped)
+import Surface.Resolve (fvDef)
+import Surface.Syntax (modDefs)
 
 -- A tiny deterministic generator (no dependencies).
 newtype Gen = Gen Integer
@@ -972,6 +974,44 @@ main = do
     case compileStep ("assert (\\xs -> length xs == 1) [if a > 0 then " ++ arms ++ "]") of
       Left msg -> check "nested obligation" ("must satisfy its annotation" `isInfixOf` msg) msg
       Right _ -> check "nested obligation" False "dropped a failing check in a list head"
+
+  section "fixed point representation"
+  -- A signature checks the constructor against an expected result.
+  -- The inferred helper exercises ordinary application independently.
+  let treeStep decl tip join leaf fork = do
+        m <- parseTyped "Tree.surface" (unlines
+          [decl, tip, join, leaf, fork,
+           "step (_, (s,i)) = (s, total (join (tip (readNat 0 i)) (tip 1)))"])
+        (loaded,_) <- fromSources (M.singleton "Tree" m) "Tree"
+        let defs = modDefs (ldModules loaded M.! "Tree")
+        when (any (elem "@packFix" . fvDef) defs) (Left "saturated PackFix survived type checking")
+        cStep <$> compileLoaded loaded
+      direct = treeStep "data Tree = Leaf Nat | Node Tree Tree"
+        "tip n = Leaf n" "join x y = Node x y"
+        "total (Leaf n) = n" "total (Node l r) = total l + total r"
+      fixed = treeStep "data Bin r = Leaf Nat | Node r r"
+        "tip :: Nat -> Fix Bin\ntip n = PackFix (Leaf n)" "join x y = PackFix (Node x y)"
+        "total (PackFix (Leaf n)) = n" "total (PackFix (Node l r)) = total l + total r"
+  case (direct,fixed) of
+    (Right a,Right b) -> check "PackFix erasure" (a == b) "fixed point changed Core"
+    (Left e,_) -> check "direct tree" False e
+    (_,Left e) -> check "fixed tree" False e
+
+  section "derived tree layers"
+  (folds,_) <- loadTyped "examples/surface/TreeFolds.surface" >>= either fail pure
+  let foldStep f xs = do
+        client <- parseTyped "Client.surface" (unlines
+          ["import Recursion", "import LayeredTree", "import TreeFolds",
+           "step (_, (s,i)) = (s, " ++ f ++ " (" ++ xs ++ " (rawList i)))"])
+        (loaded,_) <- fromSources (M.insert "Client" client (ldSources folds)) "Client"
+        cStep <$> compileLoaded loaded
+  namedStep <- either fail pure (foldStep "total" "tree")
+  fixedStep <- either fail pure (foldStep "explicit" "fixedTree")
+  check "one algebra on two carriers" (namedStep == fixedStep) "derived layer changed Core"
+  plainStep <- either fail pure (foldStep "cataWith Tree.Layer.functor Tree.project add" "tree")
+  check "static reader" (namedStep == plainStep) "reader changed Core"
+  pairedStep <- either fail pure (foldStep "cata Tree.iso add" "tree")
+  check "static pair" (namedStep == pairedStep) "parent projection changed Core"
 
   section "surface programs (test/cases, examples)"
   -- capitalized files are modules that the cases import

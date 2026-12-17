@@ -1,0 +1,9 @@
+import Fixed
+import CallLayer
+
+leaf x = embed (Lit (readNat 0 x))
+tree xs = embed (Call (map leaf xs))
+total t = case project t of
+  Lit n -> n
+  Call xs -> sum (map total xs)
+step (_, (s,i)) = (s,total (tree (rawList i)))

@@ -1,0 +1,14 @@
+import Trees
+
+tree [] = Leaf 0
+tree (x:xs) = Node (Leaf (readNat 0 x)) (tree xs)
+encode (Leaf n) = rawNat n
+encode (Node l r) = RawPair (encode l) (encode r)
+encodeF (LeafF n) = rawNat n
+encodeF (NodeF l r) = RawPair (encode l) (encode r)
+step (_, (s,i)) =
+  let t = tree (rawList i)
+      layerValue = NodeF (Leaf 5) t
+      l = encode (embedTree (projectTree t))
+      r = encodeF (projectTree (embedTree layerValue))
+  in (s, RawPair l r)

@@ -1,0 +1,24 @@
+-- input: 4
+-- output: (6, 42)
+-- input: 7
+-- output: (9, 42)
+import Recursion
+
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+derive Layer Tree
+
+-- A builder can normalize its input. No inverse law is assumed.
+implementation constantTree :: Corecursive (Tree Nat) where
+  build _ = Leaf 42
+
+rebuild :: Recursive t -> Corecursive t -> t -> t
+rebuild reader writer t = build writer (observe reader t)
+
+add (Tree.Layer.Leaf n) = n
+add (Tree.Layer.Node l r) = l + r
+
+step (_, (s,i)) =
+  let t = build Tree.corecursive (Tree.Layer.Node (Leaf (readNat 0 i)) (Leaf 2))
+      total = cata Tree.recursive add
+  in (s, (total (rebuild Tree.recursive Tree.corecursive t),
+          total (rebuild Tree.recursive constantTree t)))

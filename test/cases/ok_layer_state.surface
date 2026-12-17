@@ -1,0 +1,24 @@
+-- input: 1
+-- output: 0
+-- input: 0
+-- output: (1, 0)
+-- input: 0
+-- output: [0, 1]
+import Recursion
+
+-- Every raw state has a unique tree. Use the same codec with both carriers.
+data Bit = End | Join Bit Bit
+derive Layer Bit
+
+decode put RawZero = put Bit.Layer.End
+decode put (RawPair x y) = put (Bit.Layer.Join (decode put x) (decode put y))
+
+encode Bit.Layer.End = RawZero
+encode (Bit.Layer.Join x y) = RawPair x y
+
+-- Read the previous state as a named tree and save the next as a fixed point.
+step (_, (s,i)) =
+  let previous = cata Bit.iso encode (decode (build Bit.iso) s)
+      ops = fixed Bit.Layer.functor
+      next = cata ops encode (decode (build ops) (RawPair i previous))
+  in (next, previous)

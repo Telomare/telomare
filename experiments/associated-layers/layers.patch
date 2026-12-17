@@ -1,0 +1,272 @@
+--- a/src/Surface/Lexer.hs
++++ b/src/Surface/Lexer.hs
+@@ -45,8 +45,9 @@
+                   | otherwise = TVar w
+             in (Token (pos l c) t :) <$> raw l (c + length w) r'
+         | isUpper ch ->
+-            let (w, r') = span isIdC s
+-            in (Token (pos l c) (TCon w) :) <$> raw l (c + length w) r'
++            let (w, leaf, r') = path s
++                kind = if isUpper (head leaf) then TCon else TVar
++            in (Token (pos l c) (kind w) :) <$> raw l (c + length w) r'
+         | ch == '"' -> str l (c + 1) r (pos l c) []
+         | ch == '\\' -> (Token (pos l c) (TOp "\\") :) <$> raw l (c + 1) r
+         | ch `elem` "()[],;{}`" -> (Token (pos l c) (TSym ch) :) <$> raw l (c + 1) r
+@@ -54,6 +55,10 @@
+             let (w, r') = span isSymC s
+             in (Token (pos l c) (TOp w) :) <$> raw l (c + length w) r'
+         | otherwise -> Left (show (pos l c) ++ ": unexpected character " ++ show ch)
++    path s = case span isIdC s of
++      (w,'.':rest@(x:_)) | isAlpha x ->
++        let (suffix,leaf,more) = path rest in (w ++ "." ++ suffix,leaf,more)
++      (w,rest) -> (w,w,rest)
+     isIdC x = isAlphaNum x || x == '_' || x == '\''
+     isSymC x = x `elem` "+-*/%<>=&|:!.#$^~?@"
+     comment start l c s = case s of
+--- a/src/Surface/Typed.hs
++++ b/src/Surface/Typed.hs
+@@ -5,10 +5,10 @@
+
+ import Control.Monad (foldM, forM, forM_, unless, when)
+ import Control.Monad.Except (MonadError, catchError, liftEither, throwError)
+-import Control.Monad.State.Strict (StateT, get, put)
++import Control.Monad.State.Strict (StateT, get, put, modify)
+ import Control.Monad.Trans.Class (lift)
+ import Data.Char (isUpper)
+-import Data.List (nub, isPrefixOf)
++import Data.List (nub, isPrefixOf, isSuffixOf)
+ import Data.Maybe (isJust)
+ import qualified Data.Map.Strict as M
+ import qualified Data.Set as S
+@@ -191,11 +191,29 @@
+       typeEnv = M.union localTypes (domains outer)
+       theories = M.union (M.fromList [(EQ.identity alg,alg) | alg <- algs]) (algebras outer)
+   distinct "domain" (map fst keys)
++  -- Rebuild the table from the current module's visible domains. The
++  -- carrier and the private or published layer must have the same owner.
++  let pairs = [(k,l) | (n,(k,ks)) <- M.toList typeEnv,
++                       Just (l,ls) <- [M.lookup (n ++ ".Layer") typeEnv],
++                       l == k ++ ".Layer", ls == ks ++ [D.Ordinary]]
++  forM_ (M.toList dataKeys) $ \(n,(k,_)) ->
++    when (".Layer" `isSuffixOf` n && k `notElem` map snd pairs)
++      (throwError ("layer must belong to a local carrier: " ++ n))
++  modify (\s -> s {layers = M.fromList pairs})
+   forM_ (map fst keys) $ \n ->
+     when (M.member n (domains outer)) (throwError ("domain " ++ n ++ " is already in scope"))
+   distinct "law" ([n | Equation _ n _ _ _ <- equations parsed] ++
+                   [drop 5 (defName d) | d <- modDefs m, "@law." `isPrefixOf` defName d])
+   descriptions' <- infer $ sequence [D.describe typeEnv owner vs d | ((_,vs),d) <- zip params (modData m)]
++  forM_ descriptions' $ \d -> case lookup (D.identity d) pairs of
++    Nothing -> pure ()
++    Just key -> do
++      let child = Slot (length (D.parameters d))
++          convert t = if t == D.nameOf d then child else t
++          base = drop (length owner + 1) key
++          expected = [(base ++ "." ++ c,map convert ts) | (c,ts) <- D.alternatives d]
++      unless (D.recursive d && any (\e -> D.identity e == key && D.alternatives e == expected) descriptions')
++        (throwError ("invalid layer for " ++ D.identity d))
+   let internal = M.fromList [(D.identity d,d) | d <- descriptions']
+       base = outer {domains = typeEnv, algebras = theories,
+                     descriptions = M.union internal (descriptions outer)}
+--- a/src/Surface/Typed/Types.hs
++++ b/src/Surface/Typed/Types.hs
+@@ -11,7 +11,8 @@
+ import Data.Bifunctor (first)
+ import qualified Data.IntMap.Strict as IM
+ import qualified Data.IntSet as IS
+-import Data.List (intercalate, isPrefixOf, nub)
++import qualified Data.Map.Strict as M
++import Data.List (intercalate, isPrefixOf, isSuffixOf, nub)
+ import Surface.Syntax (Pos)
+
+ -- Slot is bound by a data description or an operation family. Rigid is
+@@ -25,11 +26,12 @@
+ -- requirement on an inferred parameter, regardless of source order.
+ data View = View Pos String Type Type deriving (Generic,Binary)
+ data Store = Store { counter :: !Int, solutions :: IM.IntMap Type, values :: IS.IntSet
+-                   , pendingViews :: [View] } deriving (Generic,Binary)
++                   , pendingViews :: [View], layers :: M.Map String String
++                   , waiting :: [(Type,Type)] } deriving (Generic,Binary)
+ type Infer = StateT Store (Either String)
+
+ run :: Monad m => StateT Store m a -> m a
+-run m = evalStateT m (Store 0 IM.empty IS.empty [])
++run m = evalStateT m (Store 0 IM.empty IS.empty [] M.empty [])
+
+ infer :: MonadError String m => Infer a -> StateT Store m a
+ infer = mapStateT liftEither
+@@ -66,6 +68,15 @@
+       y <- resolve x
+       modify (\s -> s {solutions = IM.insert i y (solutions s)})
+       pure y
++resolve (T "@layer" [t]) = do
++  carrier <- resolve t
++  known <- gets layers
++  case carrier of
++    T "Fix" [T "@index" [f]] -> pure f
++    T k args | Just key <- M.lookup k known -> pure (unary key args)
++    T "@app" _ -> pure (associated carrier)
++    T _ _ -> reject ("no visible layer for " ++ display carrier)
++    _ -> pure (associated carrier)
+ resolve (T "@app" [f,x]) = application <$> resolve f <*> resolve x
+ resolve (T n ts) = T n <$> mapM resolve ts
+ resolve t = pure t
+@@ -78,6 +89,9 @@
+ unary :: String -> [Type] -> Type
+ unary n xs = T "@constructor" [T n xs]
+
++associated :: Type -> Type
++associated t = T "@layer" [t]
++
+ application :: Type -> Type -> Type
+ application (T "@constructor" [T n xs]) x = T n (xs ++ [x])
+ application f x = T "@app" [f,x]
+@@ -126,6 +140,7 @@
+   x <- resolve t
+   case x of
+     Var i -> modify (\s -> s {values = IS.insert i (values s)})
++    T "@app" [T "@layer" [carrier],a] -> value carrier >> value a
+     T "@app" [_,a] -> value a
+     T n ts | n == "->" || take 1 n == "@" -> reject ("cannot store " ++ display x ++ " as data")
+            | otherwise -> mapM_ component ts
+@@ -138,6 +153,7 @@
+ wellFormed t@(T n ts)
+   | n == "->" = mapM_ wellFormed ts
+   | n == "@app" = value t
++  | n == "@layer" = mapM_ value ts
+   | n == "@constructor" || isFamily n = mapM_ wellFormed ts
+   | "@interface." `isPrefixOf` n = mapM_ value ts
+   | take 1 n == "@" = pure ()
+@@ -152,11 +168,16 @@
+     _ | x == y -> pure ()
+     (Var i,t) -> bind i t
+     (t,Var i) -> bind i t
++    -- Both t and Fix (Layer t) can have the very same layer.
++    -- Never decompose Layer t ~ Layer u into t ~ u.
++    (T "@layer" _,_) -> defer x y
++    (_,T "@layer" _) -> defer x y
+     (T f xs,T g ys) | f == g && length xs == length ys -> zipWithM_ unify xs ys
+     (T "@app" [f,t],T n ts) | applied n ts -> split f t n ts
+     (T n ts,T "@app" [f,t]) | applied n ts -> split f t n ts
+     _ -> reject ("cannot unify " ++ display x ++ " with " ++ display y)
+   where
++    defer x y = modify (\s -> s {waiting = (x,y):waiting s})
+     applied n ts = n `notElem` ["->",","] && take 1 n /= "@" && not (null ts)
+     split f t n ts = case last ts of
+       T "@index" _ -> reject "expected a trailing ordinary type argument"
+@@ -167,6 +188,19 @@
+       if dataOnly then value t else wellFormed t
+       modify (\s -> s {solutions = IM.insert i t (solutions s)})
+
++-- Resolve outstanding equalities after seeing all arguments. No
++-- residual constraints are exported by this experiment.
++solveLayers :: Infer ()
++solveLayers = do
++  todo <- gets waiting
++  modify (\s -> s {waiting = []})
++  mapM_ (uncurry unify) (reverse todo)
++  rest <- gets waiting
++  case rest of
++    [] -> pure ()
++    _ | length rest < length todo -> solveLayers
++    (a,b):_ -> reject ("cannot determine carrier for " ++ display (pair a b))
++
+ mono :: Type -> Scheme
+ mono = Forall [] IS.empty
+
+@@ -208,6 +242,7 @@
+     vars (Var i) = [i]
+     vars (T _ ts) = concatMap vars ts
+     vars _ = []
++    constructors (T "@app" [T "@layer" [t],a]) = constructors t ++ constructors a
+     constructors (T "@app" [f,a]) = vars f ++ constructors a
+     constructors (T n [Var i]) | isFamily n || n == "@index" = [i]
+     constructors (T _ ts) = concatMap constructors ts
+@@ -229,7 +264,9 @@
+     render _ (T "@derive" [k]) = "derive (" ++ render 0 k ++ ")"
+     render _ (T "@shape" [T n _]) = "structure " ++ short n
+     render p (T "@constructor" [a]) = render p a
++    render p (T "@layer" [a]) = wrap (p > 1) ("Layer " ++ render 2 a)
+     render p (T "@index" [a]) = render p a
+     render p (T "@app" [f,a]) = wrap (p > 1) (render 1 f ++ " " ++ render 2 a)
+     render p (T n ts) = wrap (p > 1 && not (null ts)) (unwords (short n : map (render 2) ts))
+-    short = reverse . takeWhile (/= '.') . reverse
++    short n | ".Layer" `isSuffixOf` n = drop 1 (dropWhile (/='.') n)
++            | otherwise = reverse (takeWhile (/= '.') (reverse n))
+--- a/src/Surface/Typed/Data.hs
++++ b/src/Surface/Typed/Data.hs
+@@ -81,6 +81,8 @@
+       (~>) <$> go [] x <*> go [] y
+     go args (EApp f x) = go (x:args) f
+     go [] (EPair a b) = pair <$> go [] a <*> go [] b
++    go [t,x] (EVar _ "Layer") | M.notMember "Layer" env =
++      application <$> (associated <$> go [] t) <*> go [] x
+     go args (EVar p n) = at p ("in domain " ++ n) $ case lookup n vars of
+       Just t | null args -> pure t
+       Just t | [x] <- args -> application t <$> go [] x
+@@ -99,6 +101,8 @@
+ parseConstructor env vars = go []
+   where
+     go args (EApp f x) = go (x:args) f
++    go [t] (EVar _ "Layer") | M.notMember "Layer" env =
++      associated <$> parseType env vars t
+     go args (EVar p n)
+       | null args, Just t <- lookup n vars = pure t
+       | Just (key,ks) <- M.lookup n env, take 1 key /= "@",
+--- a/src/Surface/Typed/Check.hs
++++ b/src/Surface/Typed/Check.hs
+@@ -3,7 +3,7 @@
+
+ import Control.Monad (forM, forM_, foldM, unless, when, zipWithM)
+ import Control.Monad.Except (MonadError, liftEither, catchError)
+-import Control.Monad.State.Strict (StateT(..), gets, runState)
++import Control.Monad.State.Strict (StateT(..), gets, modify, runState)
+ import Data.ByteString (ByteString)
+ import qualified Data.Graph as G
+ import qualified Data.IntMap.Strict as IM
+@@ -256,6 +256,7 @@
+   scoped $ do
+     sk <- mapM (const rigid) (indices declared)
+     unify ty (slots (sk !!) declared)
++    solveLayers
+     noEscape sk outer []
+   advertised <- open declared
+   unify ty advertised
+@@ -376,6 +377,8 @@
+         _ -> infer check
+       pure (extend env [(n,Entry (name n) sig Nothing) | (n,sig) <- bindings],done ++ bodies)
+     inferGroup scc name promises env ds = do
++      pending <- gets waiting
++      modify (\s -> s {waiting = []})
+       outer <- variables env
+       entries <- forM ds $ \d -> do
+         let n = defName d
+@@ -397,6 +400,8 @@
+             (t,body) <- checkDef (M.lookup n promises) recursiveGroup scope outer v d
+             pure (n,t,body {defName = name n})
+       (checked,views) <- withViews env outer (mapM check ds)
++      solveLayers
++      modify (\s -> s {waiting = pending})
+       inherited <- variables env
+       bindings <- forM checked $ \(n,t,_) -> do
+         sig <- generalize inherited t
+@@ -457,7 +462,7 @@
+       scope = env {terms = inputs, descriptions = desc}
+       input = (group,expected,context,inputs)
+       compute = do
+-        (result,next) <- liftEither (runStateT (check expected scope group) (Store 0 IM.empty IS.empty []))
++        (result,next) <- liftEither (runStateT (check expected scope group) (Store 0 IM.empty IS.empty [] (layers s) []))
+         pure (result,counter next)
+       -- Only the closed schemes and generated definitions escape. Private
+       -- unification solutions cannot be reached by subsequent groups.
+--- a/src/Surface/Typed/Environment.hs
++++ b/src/Surface/Typed/Environment.hs
+@@ -70,7 +70,7 @@
+   let cs = alternatives d
+       ns = map (length . snd) cs
+       shape = ("structure " ++ short, binding (shapeName d) (T "@shape" [T (identity d) []]))
+-      short = reverse (takeWhile (/='.') (reverse (identity d)))
++      short = drop 1 (dropWhile (/='.') (identity d))
+   cons <- forM (zip [0..] cs) $ \(i,(n,args)) -> do
+     sig <- closed (foldr (~>) (nameOf d) args)
+     pure (n,Entry (constructorName d n) sig

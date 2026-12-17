@@ -476,6 +476,33 @@ proofStore dir = do
     (["prelude [miss]","infer Incremental.nextIndex [miss]","specialize step [miss]"] ++ misses)
   check verify "" ExitSuccess "ok\n"
     (["prelude [cached]","infer Incremental.nextIndex [cached]","specialize step [cached]"] ++ hits)
+  let expressions = ["stream","examples/surface/Expressions.surface","--backend","interpreter"] ++ store
+  forM_ ["[miss]","[cached]"] $ \status ->
+    check expressions "[2,3,4]\n" ExitSuccess "9\n"
+      [stage ++ " " ++ status | stage <- ["infer Recursion.project","infer Recursion.embed",
+                                         "specialize @Expressions.total","proof step"]]
+  let trees = dir </> "LayeredTree.surface"
+      client = dir </> "TreeFolds.surface"
+      runTrees = ["stream",client,"--backend","interpreter"] ++ store
+  copyFile "examples/surface/LayeredTree.surface" trees
+  copyFile "examples/surface/TreeFolds.surface" client
+  forM_ ["[miss]","[cached]"] $ \status ->
+    check runTrees "[1,2,3]\n" ExitSuccess "(6, 6)\n"
+      [stage ++ " " ++ status | stage <- ["infer LayeredTree.Tree.project",
+          "infer LayeredTree.@impl.Tree.Layer.functor.fmap","infer TreeFolds.total","proof step"]]
+  appendFile trees "\nexport (Tree, Leaf, Node, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node, Tree.Layer.functor)\n"
+  check runTrees "0\n" (ExitFailure 1) "" ["private name Tree.recursive"]
+  -- A helper can change the proof without changing the methods' types.
+  let mirror = dir </> "Mirror.surface"
+      checkMirror = ["check",mirror] ++ store
+  pairSource <- readFile' "test/cases/ok_layer_iso.surface"
+  writeFile mirror pairSource
+  check checkMirror "" ExitSuccess "ok\n" ["infer Mirror.into [miss]"]
+  check checkMirror "" ExitSuccess "ok\n" ["infer Mirror.into [cached]"]
+  writeFile mirror (unlines [if line == "into (Tree.Layer.Node l r) = Node r l"
+                             then "into (Tree.Layer.Node l r) = Node l r" else line
+                            | line <- lines pairSource])
+  check checkMirror "" (ExitFailure 1) "" ["cannot prove law mirror.treeRoundTrip"]
   -- Locations and spellings belong to the invocation, even across modules.
   writeFile file ("-- new positions\n" ++ original)
   check verify "" ExitSuccess "ok\n" (["infer Incremental.step [cached]","specialize step [cached]"] ++ hits)

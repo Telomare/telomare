@@ -1,0 +1,6 @@
+import Views
+import Loops
+
+count Bit.Layer.End = 1
+count (Bit.Layer.Join l r) = 1 + l + r
+step (_, (s,i)) = (s, cata flipped count End)

@@ -1,0 +1,7 @@
+data Expr = Lit Nat | Call (List Expr)
+
+total :: Expr -> Nat
+total (Lit n) = n
+total (Call xs) = sum (map total xs)
+
+step (_, (s,i)) = (s,total (Call (map (\x -> Lit (readNat 0 x)) (rawList i))))

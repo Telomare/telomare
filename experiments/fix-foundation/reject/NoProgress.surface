@@ -1,0 +1,5 @@
+data Identity r = Identity r
+height :: Fix Identity -> Nat
+height t = descendFix visit t Unit
+visit _ call (Identity x) p = 1 + call x p
+step (_, (s,i)) = (s,i)

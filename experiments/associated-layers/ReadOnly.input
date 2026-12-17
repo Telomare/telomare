@@ -1,0 +1,7 @@
+export (Tree, sample, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node, Tree.Layer.functor, reader)
+import Access
+
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+sample n = Node (Leaf n) (Leaf 1)
+implementation reader :: Recursive (Tree a) where
+  observe = Tree.project

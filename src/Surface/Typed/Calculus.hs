@@ -3,10 +3,11 @@
 module Surface.Typed.Calculus (proves) where
 
 import Control.Monad (foldM, unless, when)
-import Control.Monad.State.Strict (StateT, get, put, runStateT, lift)
+import Control.Monad.State.Strict (StateT, get, put, modify, runStateT, lift)
 import qualified Data.IntSet as IS
-import Data.List (isPrefixOf)
+import Data.List (isPrefixOf, nubBy)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Surface.Parser (Relation(..))
 import Surface.Syntax
 import qualified Surface.Typed.Equation as Q
@@ -72,9 +73,14 @@ laws defs ev@(Evidence w alg carrier) = sequence $
       -- As in the scalar checker, prefer the smaller side as the result.
       if nodes a < nodes b then rule label b a else rule label a b
     | Q.Rule label _ [] (Equal l r) <- Q.rules alg] ++
-  [mapping label m kind | Q.MapLaw label m kind <- Q.mapLaws alg]
+  [mapping label m kind | Q.MapLaw label m kind <- Q.mapLaws alg] ++
+  [do x <- At <$> fresh <*> pure (Param "x")
+      y <- call inner [x]
+      z <- call outer [y]
+      rule label z x
+    | Q.LayerLaw label inner outer <- Q.layerLaws alg]
   where
-    rule label a b = Rule (show (w,label)) <$> equate id a b
+    rule label a b = Rule (show (w,carrier,label)) <$> equate id a b
     call m args = case [(s,t) | (s,n,t) <- methods alg, n == m] of
       [(s,t)] -> method ev s t >>= \f -> foldM apply f args
       _ -> reject "unknown law method"
@@ -108,7 +114,6 @@ builder name signature args = do
   t <- instantiate (Forall (IS.toList (free signature)) IS.empty signature)
   (ws,out) <- foldM consume ([],t) args
   result <- resolve out
-  unless (IS.null (free result)) (reject "ambiguous implementation")
   let w = Witness name (reverse ws)
   unless (null (drop 512 (parts w))) (reject "witness expansion limit")
   pure (w,result)
@@ -120,17 +125,24 @@ builder name signature args = do
 
 -- Nothing leaves the entire obligation (including its diagnostic) to
 -- the other checkers. Just False means a well-formed goal lacked a proof.
-proves :: M.Map String Q.Algebra -> Defs -> M.Map String Type -> Def -> Type -> Maybe Bool
-proves theories defs signatures d signature
+proves :: S.Set String -> M.Map String Q.Algebra -> Defs -> M.Map String Type -> Def -> Type -> Maybe Bool
+proves layers theories defs signatures d signature
   | [Clause _ _ (EApp (EApp (EVar _ "@sides") l) r)] <- defClauses d =
       either (const Nothing) Just $ run $ do
+        modify (\s -> s {visibleLayers = layers})
         let inputs = [(n,parameter n t) | (n,t) <- Q.arguments d (fixInput signature)]
         (goal,(_,ws)) <- flip runStateT (512,[]) $ do
           a <- expand inputs l >>= term
           b <- expand inputs r >>= term
           lift (equate freeze a b)
         when (null ws) (reject "expected an interface selector")
-        rules <- concat <$> mapM (laws defs) ws
+        -- A named pair such as Tree.iso can still be polymorphic at
+        -- selection. Its argument fixes the carrier. Close that carrier
+        -- with the same rigid variables as the goal before making rules.
+        let close (Evidence w a t) = Evidence w a . freeze <$> resolve t
+            same (Evidence w _ t) (Evidence v _ u) = w == v && t == u
+        used <- nubBy same <$> mapM close ws
+        rules <- concat <$> mapM (laws defs) used
         pure (maybe False (replay rules goal) (search 512 rules goal))
   | otherwise = Nothing
   where
@@ -167,11 +179,11 @@ proves theories defs signatures d signature
       | f `elem` ["@Prelude.id","@Prelude.compose"] = do
           op <- lift (combinator defs f)
           applyArgs (Term op) args
-      | Dictionary ev@(Evidence w alg _):rest <- args
+      | Dictionary ev@(Evidence _ alg _):rest <- args
       , Just t <- lookup f [(s,sig) | (s,_,sig) <- methods alg] = do
           when (Q.predicates alg) (lift (reject "predicate proof"))
           (fuel,ws) <- get
-          unless (any (\(Evidence v _ _) -> w == v) ws) (put (fuel,ev:ws))
+          put (fuel,ev:ws)
           op <- lift (method ev f t)
           applyArgs (Term op) rest
       | Just sig <- M.lookup f signatures

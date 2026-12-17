@@ -1,0 +1,10 @@
+import Trees
+import Schemes
+
+tree [] = Leaf 0
+tree (x:xs) = Node (Leaf (readNat 0 x)) (tree xs)
+add (LeafF n) = n
+add (NodeF l r) = l + r
+total :: Tree Nat -> Nat
+total = cataWith treeFOps projectTree add
+step (_, (s,i)) = (s,total (tree (rawList i)))

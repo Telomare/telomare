@@ -70,10 +70,11 @@ declaration d = do
   let cs = alternatives d
       ns = map (length . snd) cs
       shape = ("structure " ++ short, binding (shapeName d) (T "@shape" [T (identity d) []]))
-      short = reverse (takeWhile (/='.') (reverse (identity d)))
+      short = domainName (identity d)
+      member n = if '.' `elem` short then short ++ "." ++ n else n
   cons <- forM (zip [0..] cs) $ \(i,(n,args)) -> do
     sig <- closed (foldr (~>) (nameOf d) args)
-    pure (n,Entry (constructorName d n) sig
+    pure (member n,Entry (constructorName d n) sig
               (Just (Constructor i ns Variant)))
   pure (shape:cons)
 
@@ -84,6 +85,7 @@ standard :: Infer Env
 standard = do
   let a = Slot 0
       b = Slot 1
+      fixed = T "Fix" [index Unary a]
       arithmetic = [(op,nat ~> nat ~> nat) | op <- ["+","-","*"]] ++
                    [(op,nat ~> positive ~> nat) | op <- ["/","%","mod","div"]]
       orders = [(op,nat ~> nat ~> bool) | op <- ["==","/=","<","<=",">",">="]]
@@ -107,7 +109,7 @@ standard = do
         , ("L",a ~> plus a b,0,[1,1],Variant)
         , ("R",b ~> plus a b,1,[1,1],Variant) ]
       types = [(n,(n,[])) | n <- ["Nat","Positive","Bool","Raw","Unit","Text","Char"]] ++
-              [("List",("List",[Ordinary])),("NonEmpty",("NonEmpty",[Ordinary])),
+              [("Fix",("Fix",[Unary])),("List",("List",[Ordinary])),("NonEmpty",("NonEmpty",[Ordinary])),
                ("Sum",("+",[Ordinary,Ordinary]))]
   fs <- forM (arithmetic ++ orders ++ functions) $ \(n,t) -> do
     s <- closed t
@@ -127,7 +129,11 @@ standard = do
   cs <- forM ctors $ \(n,t,i,ns,pat) -> do
     s <- closed t
     pure (n,Entry n s (Just (Constructor i ns pat)))
-  pure (Env False (M.fromList (fs ++ cs)) (M.fromList types) M.empty M.empty)
+  -- A single field and a single alternative give the pattern exactly
+  -- the representation of its layer. Only the constructor can introduce Fix.
+  pack <- closed (application a fixed ~> fixed)
+  let intro = ("PackFix",Entry "@packFix" pack (Just (Constructor 0 [1] Variant)))
+  pure (Env False (M.fromList (intro : fs ++ cs)) (M.fromList types) M.empty M.empty)
 
 -- These small definitions are erased/specialized by the normal elaborator.
 -- Only type-checked source can refer to the internal descent and derive

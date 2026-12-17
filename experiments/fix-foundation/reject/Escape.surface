@@ -1,0 +1,4 @@
+data Bin r = Leaf Nat | Node r r
+visit _ _ (Leaf n) _ = Nothing
+visit _ _ (Node x _) _ = Just x
+step (_, (s,i)) = (s,descendFix visit (PackFix (Leaf 0)) Unit)

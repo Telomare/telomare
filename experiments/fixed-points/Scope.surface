@@ -1,0 +1,9 @@
+import Fixed
+data Term r = Name Nat | Scope Nat r | Both r r
+uses env t = case project t of
+  Name n -> if elem n env then 0 else 1
+  Scope n body -> uses (n:env) body
+  Both x y -> uses env x + uses env y
+
+sample n = embed (Scope n (embed (Both (embed (Name n)) (embed (Name 7)))))
+step (_, (s,i)) = (s, uses [] (sample (readNat 0 i)))

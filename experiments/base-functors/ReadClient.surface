@@ -1,0 +1,7 @@
+import ReadOnly
+import Schemes
+
+add (LeafF n) = n
+add (NodeF x y) = x + y
+total = cataWith treeFOps projectTree add
+step (_, (s,i)) = (s,total (sample (readNat 0 i)))

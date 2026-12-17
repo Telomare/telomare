@@ -1,0 +1,7 @@
+data ExprF r = Lit Nat | Call (List r)
+visit _ _ (Lit n) _ = n
+visit _ recur (Call xs) p = sum (map (\x -> recur x p) xs)
+total :: Fix ExprF -> Nat
+total t = descendFix visit t Unit
+lit x = PackFix (Lit (readNat 0 x))
+step (_, (s,i)) = (s, total (PackFix (Call (map lit (rawList i)))))

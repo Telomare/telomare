@@ -1,0 +1,20 @@
+--- a/src/Surface/Typed.hs
++++ b/src/Surface/Typed.hs
+@@ -29,6 +29,7 @@
+ import qualified Surface.Typed.Product as Product
+ import Surface.Typed.Types
+ import Surface.Typed.Verify
++import qualified LayerLaws
+
+ type Interface = [String]
+
+@@ -347,6 +348,9 @@
+       prove known (key,(p,n,ty)) = at p ("in implementation " ++ n) $ case EQ.result ty of
+         T k [carrier] | Just alg <- M.lookup k theories -> do
+           let inputs = EQ.arguments (bodies M.! key) ty
++          when (EQ.entails alg "@interface.Views.LayerIso") $
++            lift (LayerLaws.verify local shapes owner n (length inputs) carrier
++              (EQ.entails alg "@interface.Views.Canonical"))
+           if isFamily k
+             then lift (Mapping.checkProvider theories mappingDefs known shapes owner n inputs alg carrier)
+             else unless (null inputs) $

@@ -1,0 +1,11 @@
+-- Expected rejection. The only recursive call would receive the same tree.
+import Fixed
+
+data Id r = Id r
+implementation idOps :: Functor Id where
+  fmap f (Id x) = Id (f x)
+
+next (Id n) = n + 1
+depth :: Fix Id -> Nat
+depth = cata idOps next
+step (_, (s,i)) = (s,i)

@@ -33,7 +33,12 @@ constructorUses env = uses Ordinary []
 -- forward references. Each slot can change from Ordinary to Unary once.
 -- Once stable, parse all fields at these kinds and reject mixed uses.
 dataDomains :: Domains -> String -> [([String],DataDecl)] -> Domains
-dataDomains outer owner ds = settle M.empty
+dataDomains = dataDomainsWithLayers []
+
+-- Make the generated domains visible during kind inference, including
+-- in declarations preceding the carrier or the derivation request.
+dataDomainsWithLayers :: [String] -> Domains -> String -> [([String],DataDecl)] -> Domains
+dataDomainsWithLayers requests outer owner ds = settle M.empty
   where
     settle current =
       let env = M.union current outer
@@ -41,7 +46,10 @@ dataDomains outer owner ds = settle M.empty
             let used = concat [constructorUses env e | (_,es) <- cs,e <- es]
                 kind v = if v `elem` used then Unary else Ordinary
             in (n,(owner ++ "." ++ n,map kind vs))
-          next = M.fromList (map entry ds)
+          named = M.fromList (map entry ds)
+          next = M.union named (M.fromList
+            [(n ++ ".Layer",(layerKey k,ks ++ [Ordinary]))
+            | n <- requests, Just (k,ks) <- [M.lookup n named]])
       in if current == next then next else settle next
 
 data Description = Description
@@ -74,6 +82,10 @@ fields :: Description -> [Type]
 fields d = nub ([Slot i | i <- [0..length (parameters d)-1], Slot i `elem` seen] ++ seen)
   where seen = [x | (_,xs) <- alternatives d, x <- xs, x /= nameOf d]
 
+-- Only the bundled Recursion module publishes this type operation.
+hasLayer :: Domains -> Bool
+hasLayer env = fmap fst (M.lookup "Layer" env) == Just "@layer"
+
 parseType :: Domains -> [(String,Type)] -> Expr -> Infer Type
 parseType env vars = go []
   where
@@ -81,6 +93,9 @@ parseType env vars = go []
       (~>) <$> go [] x <*> go [] y
     go args (EApp f x) = go (x:args) f
     go [] (EPair a b) = pair <$> go [] a <*> go [] b
+    go [t,x] (EVar p "Layer") | hasLayer env = at p "in Layer" $ do
+      f <- go [] t >>= layerOf
+      application f <$> go [] x
     go args (EVar p n) = at p ("in domain " ++ n) $ case lookup n vars of
       Just t | null args -> pure t
       Just t | [x] <- args -> application t <$> go [] x
@@ -99,6 +114,8 @@ parseConstructor :: Domains -> [(String,Type)] -> Expr -> Infer Type
 parseConstructor env vars = go []
   where
     go args (EApp f x) = go (x:args) f
+    go [t] (EVar p "Layer") | hasLayer env =
+      at p "in Layer" (parseType env vars t >>= layerOf)
     go args (EVar p n)
       | null args, Just t <- lookup n vars = pure t
       | Just (key,ks) <- M.lookup n env, take 1 key /= "@",
@@ -151,9 +168,10 @@ describe env owner params (DataDecl p n cs) = at p ("in data " ++ n) $ do
   let d = Description p (owner ++ "." ++ n) kinds branches
       nested (T f ts) = f == identity d || any nested ts
       nested _ = False
-  forM_ (concatMap snd branches) $ \field ->
+  forM_ branches $ \(c,ts) -> forM_ ts $ \field ->
     when (nested field && field /= nameOf d) $
-      reject "recursive fields must refer directly to the declaration with the same parameters"
+      reject ("recursive fields must refer directly to the declaration with the same parameters" ++
+              " (in " ++ c ++ ", field " ++ display field ++ ")")
   pure d
 
 -- An ordinary polymorphic library is instantiated separately at each

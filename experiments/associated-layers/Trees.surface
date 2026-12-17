@@ -1,0 +1,16 @@
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+
+-- Existing names remain ordinary, unrelated declarations.
+data TreeF a = LeafF a | NodeF a a
+
+-- Generated from Tree
+data Tree.Layer a child0 = Tree.Layer.Leaf a | Tree.Layer.Node child0 child0
+
+Tree.project :: Tree a -> Layer (Tree a) (Tree a)
+Tree.project x = roll (structure Tree.Layer) (layer (structure Tree) x)
+
+Tree.embed :: Layer (Tree a) (Tree a) -> Tree a
+Tree.embed x = roll (structure Tree) (layer (structure Tree.Layer) x)
+
+implementation Tree.Layer.functor :: Functor (Tree.Layer a) where
+  fmap h = deriveMap (structure Tree.Layer) id h

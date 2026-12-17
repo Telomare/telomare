@@ -1,0 +1,6 @@
+import Access
+
+implementation fixReader :: Recursive (Fix f) where
+  observe (PackFix x) = x
+implementation fixWriter :: Corecursive (Fix f) where
+  build = PackFix

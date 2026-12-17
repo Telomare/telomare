@@ -1,0 +1,13 @@
+import Views
+
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+
+mirrorOut (Leaf n) = Tree.Layer.Leaf n
+mirrorOut (Node l r) = Tree.Layer.Node r l
+mirrorIn (Tree.Layer.Leaf n) = Leaf n
+mirrorIn (Tree.Layer.Node l r) = Node r l
+
+implementation mirror :: LayerIso (Tree a) where
+  observe = mirrorOut
+  build = mirrorIn
+  layerOps = Tree.Layer.functor

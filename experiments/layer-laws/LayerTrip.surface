@@ -1,0 +1,8 @@
+import Trees
+import Views
+
+step (_, (s,i)) =
+  let x = Tree.Layer.Node (Leaf (readNat 0 i)) (Leaf 1)
+  in (s,case layerTrip mirror x of
+        Tree.Layer.Node (Leaf l) (Leaf r) -> l + r
+        _ -> 0)

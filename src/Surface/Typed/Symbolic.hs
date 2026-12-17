@@ -1,7 +1,8 @@
 -- | Bounded evaluation of checked, resolved definitions for equational
 -- proofs. Each proof fragment supplies its own opaque data and operations.
 module Surface.Typed.Symbolic
-  ( Tree(..), Symbol(..), Witness(..), Defs, Environment, Proof, bad, tick, tree, apply, call, evaluate ) where
+  ( Tree(..), Symbol(..), Witness(..), Defs, Environment, Proof, bad, tick, tree, apply, call, evaluate
+  , opaquePattern ) where
 
 import Control.Monad (foldM, unless, when, zipWithM)
 import Control.Monad.State.Strict (StateT, get, put, lift)
@@ -46,10 +47,15 @@ numeral :: Integral n => n -> Tree a
 numeral 0 = Z
 numeral n = Pair Z (numeral (n-1))
 
+-- A provider with a visible description can retry this failure after
+-- an exhaustive constructor split. Other evaluation failures stand.
+opaquePattern :: String
+opaquePattern = "pattern inspects an opaque argument"
+
 match :: Pat -> Symbol a -> Proof (Maybe (Environment a))
 match PWild _ = pure (Just [])
 match (PVar _ n) v = pure (Just [(n,v)])
-match _ (Data Unknown{}) = bad "pattern inspects an opaque argument"
+match _ (Data Unknown{}) = bad opaquePattern
 match (PNat 0) (Data Z) = pure (Just [])
 match (PNat _) (Data Z) = pure Nothing
 match (PNat 0) (Data Pair{}) = pure Nothing

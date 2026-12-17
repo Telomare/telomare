@@ -1,0 +1,17 @@
+import Views
+
+data Bit = End | Join Bit Bit
+
+-- Swap End and Join End End. All other trees stay unchanged.
+out End = Bit.Layer.Join End End
+out (Join End End) = Bit.Layer.End
+out (Join l r) = Bit.Layer.Join l r
+
+into Bit.Layer.End = Join End End
+into (Bit.Layer.Join End End) = End
+into (Bit.Layer.Join l r) = Join l r
+
+implementation flipped :: LayerIso Bit where
+  observe = out
+  build = into
+  layerOps = Bit.Layer.functor

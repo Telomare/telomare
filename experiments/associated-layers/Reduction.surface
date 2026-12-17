@@ -1,0 +1,16 @@
+import Trees
+import Folds
+
+-- These should hold at abstract types, before any specialization.
+reduce :: Layer (Fix f) a -> f a
+reduce x = x
+again :: t -> Layer (Fix (Layer t)) a -> Layer t a
+again _ x = x
+sameLayer :: Layer (Tree a) b -> Tree.Layer a b
+sameLayer x = x
+
+add (Tree.Layer.Leaf n) = n
+add (Tree.Layer.Node x y) = x + y
+fromInput n = Leaf n
+step (_, (s,i)) =
+  (s,fold Tree.Layer.functor Tree.project add (fromInput (readNat 0 i)))

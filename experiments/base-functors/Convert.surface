@@ -1,0 +1,14 @@
+import Trees
+import Fixed
+import Schemes
+
+tree [] = Leaf 0
+tree (x:xs) = Node (Leaf (readNat 0 x)) (tree xs)
+add (LeafF n) = n
+add (NodeF l r) = l + r
+
+convert :: Tree a -> Fix (TreeF a)
+convert = anaWith treeFOps embed projectTree
+total :: Fix (TreeF Nat) -> Nat
+total = cataWith treeFOps project add
+step (_, (s,i)) = (s,total (convert (tree (rawList i))))

@@ -1,0 +1,26 @@
+-- input: 3
+-- output: (5, 12)
+-- input: 0
+-- output: (5, 9)
+import Recursion
+
+-- Declare the request first. Both the payload and the child results
+-- have type Nat at the call site. Only the children should change.
+derive Layer Term
+data Term = Stop | Fork Nat Term Term | Atom Nat
+
+id _ = 99
+deriveMap _ = 99
+
+readOne Stop = 0
+readOne (Atom n) = n
+readOne (Fork _ _ _) = 0
+
+inspect (Term.Layer.Fork label l r) = (label, l + 2 * r)
+inspect _ = (0, 0)
+
+step (_, (s,i)) =
+  let node = Term.Layer.Fork 5 (Atom (readNat 0 i)) (Atom 3)
+      t = Term.embed node
+      answers = fmap Term.Layer.functor readOne (Term.project t)
+  in (s, inspect (fmap Term.Layer.functor succ answers))

@@ -1,0 +1,8 @@
+export (Tree, tip, fork, total)
+data Bin a r = Leaf a | Fork r r
+data Tree a = Tree (Fix (Bin a))
+tip x = Tree (PackFix (Leaf x))
+fork (Tree l) (Tree r) = Tree (PackFix (Fork l r))
+total :: Tree Nat -> Nat
+total (Tree (PackFix (Leaf n))) = n
+total (Tree (PackFix (Fork l r))) = total (Tree l) + total (Tree r)

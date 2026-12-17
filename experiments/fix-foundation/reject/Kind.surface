@@ -1,0 +1,3 @@
+bad :: Fix Nat -> Nat
+bad _ = 0
+step (_, (s,i)) = (s,i)

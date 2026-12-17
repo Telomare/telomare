@@ -1,0 +1,17 @@
+import Fixed
+
+data Binding r = Bind Nat r
+data ExprF r = Ref Nat | Let (List (Binding r)) r
+implementation bindingOps :: Functor Binding where
+  fmap h (Bind name x) = Bind name (h x)
+
+mapExpr _ (Ref n) = Ref n
+mapExpr h (Let defs body) = Let (fmap listOps (fmap bindingOps h) defs) (h body)
+implementation exprOps :: Functor ExprF where
+  fmap = mapExpr
+
+count (Ref _) = 1
+count (Let defs x) = 1 + sum (map value defs) + x
+value (Bind _ x) = x
+sample n = embed (Let [Bind n (embed (Ref 2)), Bind 3 (embed (Ref n))] (embed (Ref n)))
+step (_, (s,i)) = (s, cata exprOps count (sample (readNat 0 i)))

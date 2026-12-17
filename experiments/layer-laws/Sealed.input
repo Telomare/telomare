@@ -1,0 +1,6 @@
+export (Tree, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node, Tree.recursive, tree)
+import Views
+
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+tree [] = Leaf 0
+tree (x:xs) = Node (Leaf (readNat 0 x)) (tree xs)

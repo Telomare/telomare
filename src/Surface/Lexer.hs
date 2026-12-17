@@ -45,8 +45,8 @@ lexSource file src = layout <$> raw 1 1 src
                   | otherwise = TVar w
             in (Token (pos l c) t :) <$> raw l (c + length w) r'
         | isUpper ch ->
-            let (w, r') = span isIdC s
-            in (Token (pos l c) (TCon w) :) <$> raw l (c + length w) r'
+            let (w, kind, r') = path s
+            in (Token (pos l c) (kind w) :) <$> raw l (c + length w) r'
         | ch == '"' -> str l (c + 1) r (pos l c) []
         | ch == '\\' -> (Token (pos l c) (TOp "\\") :) <$> raw l (c + 1) r
         | ch `elem` "()[],;{}`" -> (Token (pos l c) (TSym ch) :) <$> raw l (c + 1) r
@@ -54,6 +54,14 @@ lexSource file src = layout <$> raw 1 1 src
             let (w, r') = span isSymC s
             in (Token (pos l c) (TOp w) :) <$> raw l (c + length w) r'
         | otherwise -> Left (show (pos l c) ++ ": unexpected character " ++ show ch)
+    -- Only a capitalized component can have members. The final
+    -- component determines whether a reference can be a constructor.
+    path s = case span isIdC s of
+      (w,'.':rest@(x:_)) | isUpper x ->
+        let (suffix,kind,more) = path rest in (w ++ "." ++ suffix,kind,more)
+      (w,'.':rest@(x:_)) | isLower x ->
+        let (leaf,more) = span isIdC rest in (w ++ "." ++ leaf,TVar,more)
+      (w,rest) -> (w,TCon,rest)
     isIdC x = isAlphaNum x || x == '_' || x == '\''
     isSymC x = x `elem` "+-*/%<>=&|:!.#$^~?@"
     comment start l c s = case s of

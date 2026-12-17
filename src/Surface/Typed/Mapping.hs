@@ -139,26 +139,32 @@ checkProvider theories defs proven descriptions owner impl params alg carrier =
 
 -- Pass symbolic fields through the real, checked selectors and views.
 -- A parent projection retains the key of the original parameter.
-bundle :: Witness -> Algebra -> Value
-bundle w alg = Bundle w (Fn (\select -> call select (map field (methods alg))))
+bundle :: M.Map String Algebra -> Witness -> Algebra -> Value
+bundle theories w alg = Bundle w (Fn (\select -> call select (map field (methods alg))))
   where
+    -- Project the verified map from this specific reader. Equal layer
+    -- types alone give no reason to identify two readers' methods.
+    field (_,m,T k [T "@layer" _])
+      | isFamily k, Just functor <- M.lookup k theories =
+          bundle theories (Witness ("@layer." ++ m) [w]) functor
     field (_,m,_) = case [r | MapLaw _ n r <- mapLaws alg,n == m] of
       [] -> Fn (\_ -> bad ("no mapping laws for " ++ m))
       laws -> abstractMap (Key w m laws)
 
 parameter :: M.Map String Algebra -> (String,Type) -> (String,Value)
 parameter theories (x,t) = (x,case t of
-  T k [_] | Just alg <- M.lookup k theories -> bundle (Witness x []) alg
+  T k [_] | Just alg <- M.lookup k theories -> bundle theories (Witness x []) alg
   T "->" _ -> arrow [Atom x]
   _ -> Data (Unknown (Input x,[])))
 
 -- Only previously checked bundles may supply facts about opaque fields.
 evidence :: M.Map String Algebra -> [(String,Type)] -> Env
 evidence theories xs =
-  [(x,build x alg [] t) | (x,t) <- xs, T k [_] <- [result t], isFamily k,
-                          Just alg <- [M.lookup k theories], accepts t]
+  [(x,build x alg [] t) | (x,t) <- xs, T k [_] <- [result t],
+                          Just alg <- [M.lookup k theories], isFamily k || layerInterface alg, accepts t]
   where
-    accepts (T "->" [T k [_],r]) = isFamily k && accepts r
+    accepts (T "->" [T k [_],r]) =
+      (isFamily k || maybe False layerInterface (M.lookup k theories)) && accepts r
     accepts (T "->" _) = False
     accepts _ = True
     build x alg args (T "->" [_,r]) = Fn $ \v -> case v of
@@ -167,13 +173,13 @@ evidence theories xs =
         when (length (take 513 (nodes w)) > 512) (bad "witness expansion limit")
         pure (build x alg (w:args) r)
       _ -> bad "expected a checked constructor implementation"
-    build x alg args _ = bundle (Witness x (reverse args)) alg
+    build x alg args _ = bundle theories (Witness x (reverse args)) alg
     nodes (Witness _ args) = () : concatMap nodes args
 
 checkClient :: M.Map String Algebra -> Defs -> Env -> Def -> Type -> Infer ()
 checkClient theories defs proven d ty = at (defPos d) ("in law " ++ label) $ do
   let params = arguments d ty
-      witness (T k [_]) = M.member k theories && not (isFamily k)
+      witness (T k [_]) = maybe False (not . layerInterface) (M.lookup k theories) && not (isFamily k)
       witness _ = False
   when (any (witness . snd) params) (reject "cannot mix carrier and constructor proofs")
   case defClauses d of

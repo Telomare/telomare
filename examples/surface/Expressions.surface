@@ -1,0 +1,18 @@
+-- A call can have any number of children.
+import Recursion
+
+data ExprNode r = Lit Nat | Call (List r)
+
+mapNode _ (Lit n) = Lit n
+mapNode h (Call xs) = Call (fmap listOps h xs)
+implementation exprOps :: Functor ExprNode where
+  fmap = mapNode
+
+add (Lit n) = n
+add (Call ns) = sum ns
+
+total :: Fix ExprNode -> Nat
+total = cata (fixed exprOps) add
+
+literal x = embed (Lit (readNat 0 x))
+step (_, (s,i)) = (s, total (embed (Call (map literal (rawList i)))))

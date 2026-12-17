@@ -154,6 +154,10 @@ to get both results in one fold.
 * Use [one traversal](examples/surface/Traverse.surface) for validation
   and enumeration, then [compose traversals](examples/surface/Composed.surface)
   with the [composition library](lib/Composition.surface).
+* Fold an [expression tree](examples/surface/Expressions.surface) with
+  a list of children using [fixed points](surface-language.md#fixed-points-and-folds).
+* [Derive a layer](surface-language.md#deriving-a-layer-for-a-named-tree)
+  to [share one algebra](examples/surface/TreeFolds.surface) across two tree types.
 * See how [the same algorithm](examples/surface/Lawful.surface) works
   with two orders on naturals and which [laws it requires](surface-language.md#law-constrained-abstraction).
 
@@ -165,7 +169,7 @@ to get both results in one fold.
 | Compare implementations | [Proof-directed optimization](docs/optimization.md) · [Bounds for all inputs](docs/optimization.md#certifying-all-inputs) |
 | Test a module or reuse compiler work | [Tests, content IDs and the local store](docs/store.md) |
 | Embed a program | [Running and hosting](docs/execution.md) · [Haskell and C bindings](docs/execution.md#host-bindings-haskell-and-c) |
-| Work on the compiler | [Architecture, tests and current limits](docs/compiler.md) · [Bend proofs](proofs/bend/README.md) |
+| Work on the compiler | [Architecture, tests and current limits](docs/compiler.md) · [Self-hosting plan](docs/self-hosting.md) · [Recursive data proposal](docs/recursive-data.md) · [Bend proofs](proofs/bend/README.md) |
 
 The [specification](spec.txt) follows a pair of list traversals through
 proof and plan selection, then defines the seven forms of Core and their costs.

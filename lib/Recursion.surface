@@ -1,0 +1,44 @@
+export (embed, project, Recursive, Corecursive, LayerIso, fixed, fixWriter, cata, para, cataWith, paraWith)
+
+interface Recursive t where
+  observe :: t -> Layer t t
+  layerOps :: Functor (Layer t)
+
+interface Corecursive t where
+  build :: Layer t t -> t
+
+interface LayerIso t extends Recursive t, Corecursive t where
+  law treeRoundTrip x = build (observe x) === x
+  law layerRoundTrip y = observe (build y) === y
+
+-- Open or close exactly one layer. Neither operation needs a map.
+embed :: f (Fix f) -> Fix f
+embed = PackFix
+
+project :: Fix f -> f (Fix f)
+project (PackFix x) = x
+
+-- Every verified map supplies both directions. Construction alone needs no map.
+fixed :: Functor f -> LayerIso (Fix f)
+fixed ops = implementation
+  observe = project
+  layerOps = ops
+  build = PackFix
+
+implementation fixWriter :: Corecursive (Fix f) where
+  build = PackFix
+
+cata :: Recursive t -> (Layer t a -> a) -> t -> a
+cata reader = cataWith (layerOps reader) (observe reader)
+
+para :: Recursive t -> (Layer t (t,a) -> a) -> t -> a
+para reader = paraWith (layerOps reader) (observe reader)
+
+-- The projection chooses the carrier. The map visits the children.
+cataWith :: Functor f -> (t -> f t) -> (f a -> a) -> t -> a
+cataWith ops out alg t = alg (fmap ops (cataWith ops out alg) (out t))
+
+-- Keep each original child alongside its answer.
+paraWith :: Functor f -> (t -> f t) -> (f (t,a) -> a) -> t -> a
+paraWith ops out alg t = snd (annotate ops out alg t)
+annotate ops out alg t = (t, alg (fmap ops (annotate ops out alg) (out t)))

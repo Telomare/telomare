@@ -86,6 +86,8 @@ library internal
                       Surface.Typed.Product
                       Surface.Typed.Symbolic
                       Surface.Typed.Interface
+                      Surface.Typed.Layer
+                      Surface.Typed.LayerLaws
                       Surface.Typed.Conditions
                       Surface.Typed.Verify
                       Surface.Syntax

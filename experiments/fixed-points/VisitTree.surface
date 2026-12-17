@@ -1,0 +1,9 @@
+import Fixed
+import BinaryLayer
+
+leaf x = embed (Leaf (readNat 0 x))
+tree [] = embed (Leaf 0)
+tree (x:xs) = embed (Node (leaf x) (tree xs))
+combineLayer _ (Leaf n) = n
+combineLayer recur (Node l r) = recur l + recur r
+step (_, (s,i)) = (s,walk combineLayer (tree (rawList i)))

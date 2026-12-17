@@ -5,7 +5,7 @@ module Surface.Typed (checkModules, checkWithRewrites, checkTests, typedPrelude,
 
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.Except (MonadError, catchError, liftEither, throwError)
-import Control.Monad.State.Strict (StateT, get, put)
+import Control.Monad.State.Strict (StateT, get, put, modify)
 import Control.Monad.Trans.Class (lift)
 import Data.Char (isUpper)
 import Data.List (nub, isPrefixOf)
@@ -24,6 +24,8 @@ import qualified Surface.Typed.Data as D
 import Surface.Typed.Environment
 import qualified Surface.Typed.Equation as EQ
 import qualified Surface.Typed.Interface as I
+import qualified Surface.Typed.Layer as Layer
+import qualified Surface.Typed.LayerLaws as LayerLaws
 import qualified Surface.Typed.Mapping as Mapping
 import qualified Surface.Typed.Optimize as Opt
 import qualified Surface.Typed.Product as Product
@@ -64,7 +66,8 @@ kernel = do
   let alias i (name,old) = Def name (Pos "<static>" i 1)
         [Clause noPos [] (EVar noPos old)] Nothing Nothing
       aliases = zipWith alias [1..] [("@char","Char"),("@identity","id"),("@interpretStructure","interpretStructure"),
-                 ("@descendLayer","descendLayer"),("@positive","isPositive"),("@nonempty","hasHead")]
+                 ("@descendLayer","descendLayer"),("@positive","isPositive"),("@nonempty","hasHead"),
+                 ("@packFix","id")]
   pure m {modDefs = aliases ++ modDefs m}
 
 distinct :: MonadError String m => String -> [String] -> m ()
@@ -130,7 +133,7 @@ inferModules checker source mainName = run $ do
     else do
       -- The bundled prelude is a single closed, verified provider.
       -- Its version covers the primitive environment and proof rules too.
-      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/2/"
+      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/5/"
         (kernelSource,extraPrelude,preludeSource) (liftEither library)
       put state
       pure (env,runtime,rules)
@@ -147,9 +150,11 @@ inferModules checker source mainName = run $ do
               -- Two descendants can re-export the same ancestor.
               distinct "imported domain" (map fst (nub (concatMap (M.toList . domains) imported)))
               distinct "imported binding" (map fst (nub [(k,symbol v) | e <- imported,(k,v) <- M.toList (terms e)]))
-              let env = foldr union base imported
+              let primitives = if bundled m && name == "Recursion" then Layer.publish base else id
+                  env = primitives (foldr union base imported)
               result <- checkModule checker name (name == mainName) env (prelude : map erasedModule (M.elems loaded)) m
-              pure (M.insert name result loaded)
+              let api = primitives (exportsEnv result)
+              pure (M.insert name (result {exportsEnv = api}) loaded)
   done <- visit S.empty M.empty mainName
   pure (prelude,preRules,done)
 
@@ -181,32 +186,48 @@ checkModule checker owner main outer dependencies' parsed = do
                                     Just a <- [M.lookup k (algebras outer)]]
   distinct "domain" ifaceNames
   let m = typedBody parsed
-      params = parameters parsed
-      dataKeys = D.dataDomains (domains outer) owner (zip (map snd params) (modData m))
-  distinct "domain" (map fst params)
-  algs <- infer (EQ.declareAll owner (M.union dataKeys (domains outer)) imported (interfaces parsed))
+      original = parameters parsed
+      requests = layerRequests parsed
+      dataKeys = D.dataDomainsWithLayers (map snd requests) (domains outer) owner
+                   (zip (map snd original) (modData m))
+  distinct "domain" (map fst original)
+  distinct "derive Layer" (map snd requests)
+  unless (null requests || D.hasLayer (domains outer))
+    (throwError "derive Layer requires import Recursion from the bundled library")
+  let dataScope = M.union dataKeys (domains outer)
+      associations = S.fromList [k | (n,(k,_)) <- M.toList dataScope,
+        Just (l,_) <- [M.lookup (n ++ ".Layer") dataScope], l == layerKey k]
+  modify (\s -> s {visibleLayers = associations, layerInterfaces = S.empty})
+  algs <- infer (EQ.declareAll owner dataScope imported (interfaces parsed))
   let keys = M.toList dataKeys ++ [(n,(k,[if isFamily k then D.Unary else D.Ordinary])) |
                                   (n,alg) <- zip ifaceNames algs,let k = EQ.identity alg]
       localTypes = M.fromList keys
       typeEnv = M.union localTypes (domains outer)
       theories = M.union (M.fromList [(EQ.identity alg,alg) | alg <- algs]) (algebras outer)
+      readersAndWriters = M.keysSet (M.filter EQ.layerInterface theories)
+  modify (\s -> s {layerInterfaces = readersAndWriters})
   distinct "domain" (map fst keys)
   forM_ (map fst keys) $ \n ->
     when (M.member n (domains outer)) (throwError ("domain " ++ n ++ " is already in scope"))
   distinct "law" ([n | Equation _ n _ _ _ <- equations parsed] ++
                   [drop 5 (defName d) | d <- modDefs m, "@law." `isPrefixOf` defName d])
-  descriptions' <- infer $ sequence [D.describe typeEnv owner vs d | ((_,vs),d) <- zip params (modData m)]
-  let internal = M.fromList [(D.identity d,d) | d <- descriptions']
+  declared <- infer $ sequence [D.describe typeEnv owner vs d | ((_,vs),d) <- zip original (modData m)]
+  derived <- infer (Layer.derive original declared requests)
+  let params = original ++ map Layer.parameters derived
+      descriptions' = declared ++ map Layer.description derived
+      providers' = implementations parsed ++ concatMap Layer.implementations derived
+      internal = M.fromList [(D.identity d,d) | d <- descriptions']
       base = outer {domains = typeEnv, algebras = theories,
                     descriptions = M.union internal (descriptions outer)}
   methods <- infer (concat <$> mapM I.projections algs)
-  impls <- infer (mapM (I.implementation owner base) (implementations parsed))
+  impls <- infer (mapM (I.implementation owner base) providers')
   extra <- infer I.proofBindings
-  let ds = modDefs m ++ concat [bodies | (_,_,bodies,_) <- impls] ++ I.equationsOf (equations parsed)
+  let ds = modDefs m ++ concatMap Layer.conversions derived ++
+           concat [bodies | (_,_,bodies,_) <- impls] ++ I.equationsOf (equations parsed)
       promises = M.fromList (concat [sigs | (_,_,_,sigs) <- impls])
       names = map defName ds
       methodNames = map (fst . fst) methods
-      staticNames = methodNames ++ [n | Implementation _ n _ _ _ _ <- implementations parsed]
+      staticNames = methodNames ++ [n | Implementation _ n _ _ _ _ <- providers']
       isEquation d = ("@" ++ owner ++ ".@equation.") `isPrefixOf` defName d
   when ("step" `elem` staticNames) (throwError "reserved binding step")
   infer $ forM_ (wireAliases parsed) $ \(p,n,e) -> at p ("in wire " ++ n) $ do
@@ -217,7 +238,7 @@ checkModule checker owner main outer dependencies' parsed = do
   let constructors = map fst entries
   forM_ (names ++ methodNames ++ constructors) $ \n ->
     when (n `elem` ["assert","structure","derive","descend","roll","layer","Nat","True","False","L","R",
-                     "Nil","Cons","Unit","RawPair","RawZero"])
+                     "Nil","Cons","Unit","RawPair","RawZero","PackFix"])
       (throwError ("reserved binding " ++ n))
   let bindings = entries ++ map fst methods ++ [e | (e,_,_,_) <- impls] ++ extra
       initial = extend base bindings
@@ -256,6 +277,9 @@ checkModule checker owner main outer dependencies' parsed = do
       visible = [d | (n,d) <- zip (map fst params) descriptions',
                          S.member ("structure " ++ n) wanted]
   distinct "export" (map snd requested)
+  forM_ requests $ \(_,n) ->
+    when (M.member (n ++ ".Layer") publicTypes && M.notMember n publicTypes)
+      (throwError ("export " ++ n ++ " with " ++ n ++ ".Layer"))
   forM_ (M.toList inherited) $ \(n,original) ->
     unless ((symbol <$> M.lookup n public) == Just original)
       (throwError ("conflicting inherited method " ++ n))
@@ -264,6 +288,8 @@ checkModule checker owner main outer dependencies' parsed = do
             any (\(k,e) -> isJust (constructor e) && "constructor " ++ k == n) entries)
       (throwError (show p ++ ": unknown export " ++ n))
   let safe (T "@shape" [T k _]) = k `elem` map D.identity visible
+      safe (T k [carrier@(T n _)]) | S.member k readersAndWriters =
+        k `notElem` private && layerKey n `notElem` private && safe carrier
       safe (T n args) = n `notElem` private && all safe args
       safe _ = True
   forM_ (M.toList public) $ \(n,entry) -> do
@@ -276,7 +302,8 @@ checkModule checker owner main outer dependencies' parsed = do
       interface = Env False public publicTypes layerInfo exportedAlgs
       api = ["type " ++ unwords (n:vs) | (n,vs) <- params,M.member n publicTypes] ++
             concat [EQ.heading alg :
-                     map ("  " ++) (map EQ.renderRule (EQ.rules alg) ++ map EQ.renderMapLaw (EQ.mapLaws alg))
+                     map ("  " ++) (map EQ.renderRule (EQ.rules alg) ++ map EQ.renderMapLaw (EQ.mapLaws alg) ++
+                                   map EQ.renderLayerLaw (EQ.layerLaws alg))
                    | alg <- publishedInterfaces] ++
             [if take 10 n == "structure " then n else n ++ " : " ++ display ty |
               (n,e) <- M.toList public,let Forall _ _ ty = scheme e]
@@ -302,11 +329,15 @@ checkModule checker owner main outer dependencies' parsed = do
       abstract = M.union bodies (M.restrictKeys linked allowed)
       -- An imported wrapper can have the same erased code as the
       -- identity. Only a published structure licenses opening its payload.
-      structural = S.fromList (["@identity","id","@interpretStructure","interpretStructure",
+      structural = S.fromList (["@identity","@packFix","id","@interpretStructure","interpretStructure",
                                 "@Prelude.const","@Prelude.zipPairWith"] ++
                               [defName d | desc <- M.elems shapes,d <- D.generated desc])
       local = M.unions [abstract,M.fromList [(defName d,d) | d <- modDefs erased],
                         M.restrictKeys linked structural]
+      -- The bundled library publishes the two Fix conversions as part
+      -- of the primitive's specification. Check their actual definitions.
+      layerDefs = M.union local (M.restrictKeys linked (S.fromList
+        [name | D.hasLayer typeEnv, name <- ["@Recursion.embed","@Recursion.project"]]))
       -- Mapping providers also use the prelude's structural library.
       -- Imported builders are available by their public evidence only.
       mappingDefs = M.union local (M.fromList [(defName d,d) | pre <- take 1 dependencies',
@@ -324,11 +355,13 @@ checkModule checker owner main outer dependencies' parsed = do
       available = Mapping.evidence theories [(symbol e,t) | e <- M.elems (terms outer),
                                              Just t <- [M.lookup (symbol e) signatures]]
       implementationsByName = M.fromList
-        [(symbol e,(p,n,entryType e)) | Implementation p n _ _ _ _ <- implementations parsed,
+        [(symbol e,(p,n,entryType e)) | Implementation p n _ _ _ _ <- providers',
                                          let e = own M.! n]
       prove known (key,(p,n,ty)) = at p ("in implementation " ++ n) $ case EQ.result ty of
         T k [carrier] | Just alg <- M.lookup k theories -> do
           let inputs = EQ.arguments (bodies M.! key) ty
+          lift (LayerLaws.checkProvider theories layerDefs shapes owner n inputs alg carrier
+                  (n `elem` [name ++ ".iso" | (_,name) <- requests]))
           if isFamily k
             then lift (Mapping.checkProvider theories mappingDefs known shapes owner n inputs alg carrier)
             else unless (null inputs) $
@@ -341,20 +374,24 @@ checkModule checker owner main outer dependencies' parsed = do
     let entry = own M.! ("@equation." ++ n)
         Forall _ _ ty = scheme entry
         equation = bodies M.! symbol entry
-        family (_,T k [_]) = isFamily k
+        family (_,T k [_]) = isFamily k || maybe False EQ.layerInterface (M.lookup k theories)
         family _ = False
-        mapping = any family (EQ.arguments equation ty) || any ((`S.member` fvDef equation) . fst) proven
+        refs = fvDef equation
+        mapping = any family (EQ.arguments equation ty) || any ((`S.member` refs) . fst) proven
+        layerUse = or [S.member (EQ.selector a m) refs | a <- M.elems theories, EQ.layerInterface a,
+                                                       (_,m,t) <- EQ.ownMethods a, EQ.arity t == 1]
         specialized
           | Product.byResult theories signatures equation ty = pure ()
           | mapping = Mapping.checkClient theories abstract proven equation ty
           | Product.applicable theories shapes equation ty = Product.checkClient theories local shapes equation ty
           | otherwise = EQ.checkEquation theories bodies equation ty
-    case Calculus.proves theories abstract signatures equation ty of
+    case Calculus.proves associations theories abstract signatures equation ty of
       Just True -> pure (Opt.client signatures (owner ++ "." ++ n) equation ty)
       Nothing -> [] <$ specialized
       Just False -> catchError ([] <$ specialized) $ \_ -> at (defPos equation) ("in law " ++ n) $
-        reject (if mapping then "cannot prove mapping equation from the interface laws"
-                           else "cannot prove equation from the interface laws")
+        reject (if layerUse then "cannot prove layer equation from the interface laws"
+                else if mapping then "cannot prove mapping equation from the interface laws"
+                else "cannot prove equation from the interface laws")
   matches <- liftEither (mapM (matching hiddenNames) partial)
   pure (CheckedModule interface erased (api ++ matches) candidates (M.map symbol (terms checked))
         (concatMap Opt.methods algs ++ concat rules))

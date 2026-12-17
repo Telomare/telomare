@@ -1,0 +1,22 @@
+export (hylo, cataWith, paraWith, anaWith, anaBounded)
+
+-- Both the carrier and the seed are independent of the layer.
+hylo :: Functor f -> (f b -> b) -> (a -> f a) -> a -> b
+hylo ops alg out t = alg (fmap ops (hylo ops alg out) (out t))
+
+cataWith :: Functor f -> (t -> f t) -> (f a -> a) -> t -> a
+cataWith ops out alg = hylo ops alg out
+
+anaWith :: Functor f -> (f t -> t) -> (a -> f a) -> a -> t
+anaWith = hylo
+
+-- Retain the original subtree beside its answer in the worker.
+paraWith :: Functor f -> (t -> f t) -> (f (t,a) -> a) -> t -> a
+paraWith ops out alg t = snd (annotate ops out alg t)
+annotate ops out alg t = (t, alg (fmap ops (annotate ops out alg) (out t)))
+
+-- Explicit truncation. Return the caller's chosen subtree at depth zero.
+anaBounded :: Functor f -> (f t -> t) -> t -> (a -> f a) -> List x -> a -> t
+anaBounded _ _ done _ [] _ = done
+anaBounded ops into done coalg (_:fuel) x =
+  into (fmap ops (anaBounded ops into done coalg fuel) (coalg x))

@@ -1,0 +1,9 @@
+import Access
+import Trees
+implementation bad :: Corecursive (Tree Nat) where
+  build _ = Leaf 42
+implementation good :: Recursive (Tree Nat) where
+  observe = Tree.project
+step (_, (s,i)) = case build bad (observe good (Leaf (readNat 0 i))) of
+  Leaf n -> (s,n)
+  Node _ _ -> (s,0)

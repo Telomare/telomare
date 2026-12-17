@@ -1,0 +1,28 @@
+-- The two wrappers erase to the same tree. Only the operations below are public.
+export (Fix, embed, project, cata, para, walk, walkWith)
+
+data Fix f = In (Layer f)
+data Layer f = Wrap (f (Fix f))
+
+embed :: f (Fix f) -> Fix f
+embed x = In (Wrap x)
+
+project :: Fix f -> f (Fix f)
+project (In (Wrap x)) = x
+
+-- Replace each child with its recursive answer.
+cata :: Functor f -> (f a -> a) -> Fix f -> a
+cata ops alg t = alg (fmap ops (cata ops alg) (project t))
+
+-- Give the algebra both the original subtree and its answer.
+para :: Functor f -> (f (Fix f, a) -> a) -> Fix f -> a
+para ops alg t = snd (annotate ops alg t)
+annotate ops alg t = (t, alg (fmap ops (annotate ops alg) (project t)))
+
+-- These visitors choose which children to visit. Each specialization
+-- must still pass the compiler's ordinary termination checks.
+walk :: ((Fix f -> a) -> f (Fix f) -> a) -> Fix f -> a
+walk visit t = visit (walk visit) (project t)
+
+walkWith :: ((p -> Fix f -> a) -> p -> f (Fix f) -> a) -> p -> Fix f -> a
+walkWith visit env t = visit (walkWith visit) env (project t)

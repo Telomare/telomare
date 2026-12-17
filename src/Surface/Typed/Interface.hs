@@ -12,7 +12,7 @@ import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
 import Surface.Parser
 import Surface.Syntax
-import Surface.Typed.Data (parseType, signature, slotKinds)
+import Surface.Typed.Data (parseType, signature)
 import qualified Surface.Typed.Data as D
 import Surface.Typed.Equation
 import Surface.Typed.Environment
@@ -68,17 +68,24 @@ implementation owner env (Implementation p name params iface carrier bodies) =
     when (length namesOf /= length (nub namesOf)) (reject "duplicate implementation argument")
     sig <- signature (domains env) (map snd params ++ [result])
     let (inputs,out) = split (length params) sig
+    layer <- case out of
+      T _ [x] | layerInterface alg -> Just <$> layerOf x
+      _ -> pure Nothing
     let family = isFamily (identity alg)
+        layerMaps = [k | (_,_,T k [a]) <- methods alg, isFamily k, a == associated (Slot 0)]
+        witness (T k [f]) | isFamily k, Just f == layer = k `elem` layerMaps
         witness (T k [_]) = M.member k (algebras env) && isFamily k == family
         witness _ = False
-    unless (all witness inputs) $
-      reject (if family then "expected constructor interface arguments" else "expected ordinary interface arguments")
+    unless (all witness inputs) $ reject $
+      if family then "expected constructor interface arguments"
+      else if null layerMaps then "expected ordinary interface arguments"
+      else "expected a Functor for the result's layer or an ordinary interface argument"
     t <- case out of
-      T _ [x] | openBody -> do
+      T _ [x] | openBody || layerInterface alg -> do
         unless family (value x)
         pure x
-      T _ [x@(T "@constructor" _)] | family, not (any snd (slotKinds x)) -> pure x
-      _ | family -> reject "an implementation needs a named data constructor with ordinary parameters"
+      T _ [x@(T "@constructor" _)] | family -> pure x
+      _ | family -> reject "an implementation needs a named data constructor"
         | otherwise -> do x <- parseType (domains env) [] carrier
                           value x
                           pure x
@@ -124,7 +131,7 @@ implementation owner env (Implementation p name params iface carrier bodies) =
                 | domain == bool = EIf q x y (EIf q y (EVar q "False") (EVar q "True"))
                 | fuel > 0, Just (d,u) <- D.productLayer (descriptions env) domain,
                   D.identity d `notElem` seen =
-                    let short = reverse (takeWhile (/='.') (reverse (D.identity d)))
+                    let short = domainName (D.identity d)
                         view = EApp (var "layer") (EApp (var "structure") (var short))
                     in compareFields (D.identity d:seen) (fuel-1) u (EApp view x) (EApp view y)
                 | fuel > 0, T "," [a,b] <- domain =

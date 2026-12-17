@@ -1,0 +1,8 @@
+import Fixed
+data Term r = Name Nat | Scope Nat r | Both r r
+visit _ env (Name n) = if elem n env then 0 else 1
+visit recur env (Scope n body) = recur (n:env) body
+visit recur env (Both x y) = recur env x + recur env y
+
+sample n = embed (Scope n (embed (Both (embed (Name n)) (embed (Name 7)))))
+step (_, (s,i)) = (s, walkWith visit [] (sample (readNat 0 i)))

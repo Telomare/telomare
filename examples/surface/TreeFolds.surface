@@ -1,0 +1,24 @@
+import Recursion
+import LayeredTree
+
+-- The same algebra works on two different recursive types.
+add :: Layer (Tree Nat) Nat -> Nat
+add (Tree.Layer.Leaf n) = n
+add (Tree.Layer.Node l r) = l + r
+
+total :: Tree Nat -> Nat
+total = cata Tree.recursive add
+
+explicit :: Fix (Layer (Tree Nat)) -> Nat
+explicit = cata (fixed Tree.Layer.functor) add
+
+tree [] = Leaf 0
+tree (x:xs) = Node (Leaf (readNat 0 x)) (tree xs)
+
+fixedTree [] = PackFix (Tree.Layer.Leaf 0)
+fixedTree (x:xs) =
+  PackFix (Tree.Layer.Node (PackFix (Tree.Layer.Leaf (readNat 0 x))) (fixedTree xs))
+
+step (_, (s,i)) =
+  let xs = rawList i
+  in (s, (total (tree xs), explicit (fixedTree xs)))

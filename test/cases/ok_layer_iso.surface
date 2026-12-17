@@ -1,0 +1,32 @@
+-- input: 7
+-- output: (7, 1)
+-- input: 2
+-- output: (2, 1)
+import Recursion
+
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+derive Layer Tree
+
+out (Leaf n) = Tree.Layer.Leaf n
+out (Node l r) = Tree.Layer.Node r l
+into (Tree.Layer.Leaf n) = Leaf n
+into (Tree.Layer.Node l r) = Node r l
+
+implementation mirror :: LayerIso (Tree a) where
+  observe = out
+  build = into
+  layerOps = Tree.Layer.functor
+
+rebuild :: Recursive t -> Corecursive t -> t -> t
+rebuild r w x = build w (observe r x)
+
+law throughParents p x = rebuild (p :: LayerIso t) p x === x
+law onLayer p y = observe p (build (p :: LayerIso t) y) === y
+
+firstLeaf (Node (Leaf n) _) = n
+firstLeaf _ = 0
+
+step (_, (s,i)) =
+  let tree = Node (Leaf (readNat 0 i)) (Leaf 1)
+  in (s,(firstLeaf (rebuild mirror mirror tree),
+         firstLeaf (rebuild mirror Tree.iso tree)))

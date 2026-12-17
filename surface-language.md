@@ -379,7 +379,7 @@ for examples and limits.
 An import first looks for a sibling `Name.surface` file. If absent, the
 compiler can load the bundled `Semigroup`, `Monoid`, `Commutative`,
 `Algebra`, `AlgebraInstances`, `Functional`, `FunctionalInstances`,
-`FunctionalLaws`, `Composition`, `Order` and `OrderInstances` modules. Every file has its own
+`FunctionalLaws`, `Composition`, `Recursion`, `Order` and `OrderInstances` modules. Every file has its own
 scope. Cyclic imports and ambiguous imported names are errors. Without
 an export list, local declarations, constructors, descriptions and
 definitions are public, except for the named handlers of `derive`.
@@ -482,6 +482,146 @@ argument. The first two operations consume a fresh child type. The
 checker rejects calls on the partner tree, a rebuilt parent or a child
 already converted back by `original`. `layer` opens one visible layer
 and `roll` rebuilds it. Both erase to identity in this representation.
+
+### Fixed points and folds
+
+Use `Fix` when you want to write the shape of one node separately.
+For example, a call can have any number of child expressions.
+
+```haskell
+import Recursion
+
+data ExprNode r = Lit Nat | Call (List r)
+
+total :: Fix ExprNode -> Nat
+total (PackFix (Lit n)) = n
+total (PackFix (Call xs)) = sum (map total xs)
+
+sample = embed (Call [embed (Lit 2), embed (Lit 3)])
+```
+
+`total sample` gives 5. The built-in constructor `PackFix` takes one
+layer of type `ExprNode (Fix ExprNode)` and returns a `Fix ExprNode`.
+The pattern opens exactly one layer. The two types are distinct and
+share a representation. You can also fix a partially applied constructor
+such as `Fix (Either Nat)`. Its last ordinary argument is the child type.
+
+[Recursion](lib/Recursion.surface) defines `embed = PackFix` and
+`project (PackFix x) = x`. These operations work without a map.
+With a verified `Functor` implementation for the layer, you can write
+`total = cata (fixed exprOps) add`. The fold replaces each child
+with its answer before calling `add`. Use `para` to receive each
+original child paired with its answer. Each specialization must still
+pass the usual termination check.
+
+Run the [complete fold example](examples/surface/Expressions.surface)
+with `printf '[2,3,4]\n' | newlang stream examples/surface/Expressions.surface`
+to get 9.
+
+### Deriving a layer for a named tree
+
+With the bundled `Recursion` module, you can give a recursive declaration
+a one-node view. Keep using `Leaf` and `Node` to construct ordinary trees.
+
+```haskell
+import Recursion
+
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+derive Layer Tree
+
+add :: Layer (Tree Nat) Nat -> Nat
+add (Tree.Layer.Leaf n) = n
+add (Tree.Layer.Node l r) = l + r
+
+total :: Tree Nat -> Nat
+total = cata Tree.recursive add
+```
+
+`Tree.project` opens the root. For example, `Tree.project (Node (Leaf 2)
+(Leaf 3))` yields `Tree.Layer.Node (Leaf 2) (Leaf 3)`. The verified map
+`Tree.Layer.functor` lets the fold replace those two children with 2 and 3
+before calling `add`. `Tree.embed` closes one layer back into a tree.
+
+`Layer (Tree a)` is another way to write `Tree.Layer a`. Its final
+argument specifies what goes in each child position. A leaf always
+keeps its payload. `Layer (Fix f)` reduces to `f`.
+
+The [tree module](examples/surface/LayeredTree.surface) defines this
+view. Its [client](examples/surface/TreeFolds.surface) uses the same
+algebra on a named tree and an explicit fixed point. Run both folds
+with `printf '[2,3,4]\n' | newlang stream examples/surface/TreeFolds.surface`
+to get `(9, 9)`.
+
+Only the declaring module can request a layer. The type must have a
+direct recursive field and cannot participate in a mutual recursion
+cycle. The directive accepts the type name alone. It can precede the
+declaration. Export the carrier and the layer together to make the
+association public. For a read-only view, the owner could use
+
+```haskell
+export (Tree, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node,
+        Tree.recursive, sample)
+```
+
+Here `sample` is an owner-defined function supplying a tree. Clients
+can inspect and fold it. The original constructors, `Tree.embed`,
+`Tree.corecursive` and `structure Tree` remain private.
+
+### Writing a generic fold
+
+A reader of type `Recursive t` supplies both `observe`, which opens
+one node, and `layerOps`, which supplies a verified map for that node.
+The library defines `cata` in terms of the explicit fold `cataWith`.
+
+```haskell
+cata :: Recursive t -> (Layer t a -> a) -> t -> a
+cata reader = cataWith (layerOps reader) (observe reader)
+```
+
+The reader determines the carrier `t`. For example, `Tree.recursive`
+chooses `Tree a` and `fixed Tree.Layer.functor` chooses `Fix (Tree.Layer a)`.
+Both have the same layer. The checker can wait for a later argument
+or a signature to determine the carrier. It rejects a binding if the
+layer alone would have to determine that choice.
+
+A builder of type `Corecursive t` supplies `build`. Use `Tree.corecursive`
+for the derived tree or `fixWriter` for any `Fix f`. Building a value
+requires no map. You can implement either direction yourself.
+
+```haskell
+rebuild :: Recursive t -> Corecursive t -> t -> t
+rebuild reader writer t = build writer (observe reader t)
+```
+
+The result can differ from `t`. For example, a [custom builder](test/cases/ok_recursive.surface)
+can discard its input and return `Leaf 42`. Only the map's identity
+and composition laws come with the reader.
+
+### Proving that a layer round-trips
+
+Use `LayerIso t` when you need a reader and a builder that undo each
+other. The compiler checks both equations, one on trees and one on layers.
+
+```haskell
+law onTree p x = build (p :: LayerIso t) (observe p x) === x
+law onLayer p y = observe p (build (p :: LayerIso t) y) === y
+```
+
+The annotation tells the checker which laws `p` supplies. Both operations
+must come from the same pair. You can pass `Tree.iso` or `fixed exprOps`
+wherever either parent interface is expected. A module can also publish
+only `Tree.recursive` or only `Tree.corecursive` and keep `Tree.iso` private.
+
+The [mirror example](test/cases/ok_layer_iso.surface) swaps the children
+of a node in both directions. On `Node (Leaf 7) (Leaf 1)` the two swaps
+restore the original tree. Using the mirror to read and `Tree.iso` to
+build leaves the children swapped. The checker rejects a law claiming
+that this combination always restores the tree.
+
+The proof uses arbitrary payloads and subtrees. It can split on the
+root and its immediate recursive children when their structure is
+visible. A valid pair that requires deeper inspection may fail this
+check. Folds still need a separate termination proof.
 
 ## Boundary and limits
 

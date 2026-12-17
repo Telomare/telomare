@@ -165,9 +165,10 @@ expression env expr = case expr of
     e' <- argument env p want e
     pure (want,e')
 
--- Saturated list and raw constructors have exactly the pair layout.
--- Emit a pair directly to preserve the evaluation order of its fields.
+-- Erase saturated constructors before scheduling their fields. An
+-- unapplied PackFix still denotes the kernel's identity function.
 apply :: Expr -> Expr -> Expr
+apply (EVar _ "@packFix") x = x
 apply (EApp (EVar _ n) x) y | n == "Cons" || n == "RawPair" = EPair x y
 apply f x = EApp f x
 
@@ -251,6 +252,7 @@ promise outer ty declared = do
   scoped $ do
     sk <- mapM (const rigid) (indices declared)
     unify ty (slots (sk !!) declared)
+    solveLayers
     noEscape sk outer []
   advertised <- open declared
   unify ty advertised
@@ -391,10 +393,11 @@ definitionsUsing checker owner promises initial defs = foldM group (initial,[]) 
                   _ -> (True,recEnv)
             (t,body) <- checkDef (M.lookup n promises) recursiveGroup scope outer v d
             pure (n,t,body {defName = name n})
-      (checked,views) <- withViews env outer (mapM check ds)
+      (checked,views) <- withLayers (defPos (head ds)) (intercalate ", " (map defName ds))
+                           (withViews env outer (mapM check ds))
       inherited <- variables env
-      bindings <- forM checked $ \(n,t,_) -> do
-        sig <- generalize inherited t
+      bindings <- forM checked $ \(n,t,d) -> do
+        sig <- at (defPos d) ("in definition " ++ n) (generalize inherited t)
         pure (n,sig)
       pure (bindings,views ++ [d | (_,_,d) <- checked])
     isMain = maybe False snd owner
@@ -452,12 +455,13 @@ cachedGroup checker context (owner,main) promises env ds check raw = StateT $ \s
       scope = env {terms = inputs, descriptions = desc}
       input = (group,expected,context,inputs)
       compute = do
-        (result,next) <- liftEither (runStateT (check expected scope group) (Store 0 IM.empty IS.empty []))
+        let isolated = emptyStore {visibleLayers = visibleLayers s, layerInterfaces = layerInterfaces s}
+        (result,next) <- liftEither (runStateT (check expected scope group) isolated)
         pure (result,counter next)
       -- Only the closed schemes and generated definitions escape. Private
       -- unification solutions cannot be reached by subsequent groups.
       replay = do
-        ((bindings,bodies),size) <- Proof.memo checker label "infer/2/" input compute
+        ((bindings,bodies),size) <- Proof.memo checker label "infer/5/" input compute
         let symbols = M.fromList ([(key n,"@" ++ owner ++ "." ++ n) | n <- names,global n] ++
                                   [(k,symbol e) | (k,e) <- imports])
             name n | Just suffix <- stripPrefix "@@view." n, Just i <- readMaybe suffix =

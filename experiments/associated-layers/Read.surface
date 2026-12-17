@@ -1,0 +1,6 @@
+import ReadOnly
+import Access
+add :: Layer (Tree Nat) Nat -> Nat
+add (Tree.Layer.Leaf n) = n
+add (Tree.Layer.Node x y) = x + y
+step (_, (s,i)) = (s,cata reader Tree.Layer.functor add (sample (readNat 0 i)))

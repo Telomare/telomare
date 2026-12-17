@@ -55,8 +55,12 @@ loadSources path = go M.empty [(takeBaseName path,path)]
             Nothing -> pure (Left ("cannot find " ++ file))
             Just (origin,src) -> case parseTyped origin src of
               Left err -> pure (Left err)
-              Right m -> go (M.insert name m mods)
-                (rest ++ [(i,takeDirectory path </> i <.> "surface") | (_,i) <- modImports (typedBody m)])
+              Right m -> do
+                -- Direct checks of the shipped library need its primitives too.
+                -- A sibling never opts in by choosing the same name.
+                let shipped = M.null mods && lookup name bundledSources == Just src
+                go (M.insert name (m {bundled = not ok || shipped}) mods)
+                  (rest ++ [(i,takeDirectory path </> i <.> "surface") | (_,i) <- modImports (typedBody m)])
 
 loadTyped :: FilePath -> IO (Either String (Loaded,Interface))
 loadTyped path = do

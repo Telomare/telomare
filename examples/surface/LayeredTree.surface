@@ -1,0 +1,4 @@
+import Recursion
+
+data Tree a = Leaf a | Node (Tree a) (Tree a)
+derive Layer Tree

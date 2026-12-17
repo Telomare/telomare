@@ -1,0 +1,5 @@
+data A r = A Nat | Next r
+data B r = B Nat | More r
+wrong :: Fix A -> Fix B
+wrong x = x
+step (_, (s,i)) = (s,i)
