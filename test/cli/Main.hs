@@ -122,6 +122,71 @@ timeAdmission saved = do
     check (stream ++ flags) "0\n1\n64\n2\n0\n0\n" ExitSuccess "(1, 0)\n2\n(1, 2)\n(2, 0)\n1\n"
       [msg,"no checked plan meets all ceilings"]
 
+streamContracts :: FilePath -> IO ()
+streamContracts dir = do
+  let build file = ["build",file,"--model","digits","-o",dir]
+      window = build "examples/surface/Window.surface"
+      nodes s i = ["--max-state-nodes",s,"--max-input-nodes",i]
+      limits = nodes "1024" "1024"
+      reject args reason = check args "" (ExitFailure 1) "" [reason]
+      accept args messages = do
+        (status,_,trace) <- readProcessWithExitCode "newlang" args ""
+        unless (status == ExitSuccess && all (\msg -> isInfixOf msg trace) messages) (fail (show (args,trace)))
+  forM_ ["--max-state-nodes","--max-input-nodes"] $ \flag ->
+    reject (window ++ [flag,"1"]) "requires both"
+  forM_ [["--domain","missing"],["--all-inputs"]] $ \other ->
+    reject (window ++ limits ++ other) "mutually exclusive"
+  reject (window ++ nodes "-1" "3") "nonnegative"
+  reject (window ++ nodes "1" "2") "successor bound 2 exceeds state limit 1"
+  let history = dir </> "History.surface"
+  writeFile history "step (_, (s,i)) = ((i,s),0)\n"
+  reject (build history ++ limits) "successor bound 2049 exceeds state limit 1024"
+  forM_ [("time","55"),("space","2124"),("allocation","51")] $ \(field,n) ->
+    reject (window ++ limits ++ ["--max-" ++ field,n]) (field ++ " bound ")
+  forM_ ["Window.core","Window.cost.core"] $ \file -> do
+    exists <- doesFileExist (dir </> file)
+    when exists (fail ("failed stream certification wrote " ++ file))
+  accept (window ++ limits ++ ["--max-time","56","--max-space","2125","--max-allocation","52"])
+    ["inductive stream (digits/allocation)","successor nodes <= 1024, time <= 56, space <= 2125, allocation <= 52"]
+  let saved = dir </> "Window.core"
+  check ["run",saved,"--state","2"] "3\n4\n" ExitSuccess "(2, 3)\n(3, 4)\n" []
+  check ["eval",dir </> "Window.cost.core","((2,3),(2,3))"] "" ExitSuccess "(8, 13, 2)\n" []
+  accept (window ++ nodes "0" "0") ["successor nodes <= 0"]
+  accept (build "examples/surface/Relay.surface" ++ limits ++ ["--proof-opt","--max-time","29"])
+    ["plan 0: inconclusive","plan 1: successor nodes <= 1024, time <= 29","chose rewrite 1"]
+  let invariant name = ["--state-invariant",name]
+      counter = build "examples/surface/WrappingCounter.surface"
+      wrap = counter ++ nodes "15" "5" ++ invariant "valid"
+      fixture = dir </> "State.surface"
+      putSource = writeFile fixture . unlines
+      verify name = build fixture ++ invariant name
+  reject (counter ++ invariant "valid") "requires both"
+  reject (counter ++ nodes "15" "5") "successor bound 16"
+  reject (counter ++ nodes "14" "5" ++ invariant "valid") "cannot prove successor nodes <= 14"
+  reject (wrap ++ ["--max-time","188"]) "time bound 189"
+  accept (wrap ++ ["--max-time","189","--max-space","170","--max-allocation","140"])
+    ["proved state invariant valid","successor nodes <= 15, time <= 189, space <= 170, allocation <= 140"]
+  check ["run",dir </> "WrappingCounter.core","--state","14"] "1\n2\n3\n" ExitSuccess "15\n0\n1\n" []
+  putSource ["bad s = Nat s && s > 0","valid s = Nat s && s < 16",
+             "wrong :: Raw -> Nat","wrong s = 1","partial s requires Nat s","partial s = True",
+             "step (_, (s,_)) = (rawAdd s (rawNat 1), s)"]
+  forM_ [("missing","unknown state invariant"),("bad","at state zero"),("valid","on every successor"),
+         ("wrong","must have type Raw -> Bool"),("partial","precondition")] $ \(name,msg) ->
+    reject (verify name ++ nodes "16" "5") msg
+  -- A short right spine does not bound the size of the left child.
+  putSource ["short s = rawLt s (rawNat 2)","step (_, (s,i)) = (RawPair i RawZero, s)"]
+  reject (verify "short" ++ nodes "1" "3") "cannot prove successor nodes <= 1"
+  accept (verify "short" ++ nodes "4" "3") ["proved state invariant short"]
+  putSource ["valid s = case s of","  RawZero -> True","  RawPair a b -> Nat a && Nat b && a + b < 16",
+             "step (_, (s,_)) = (RawPair (rawSnd s) (rawFst s), s)"]
+  accept (verify "valid" ++ nodes "16" "32") ["proved state invariant valid"]
+  let stored = verify "good" ++ nodes "16" "32" ++ ["--proof-opt","--store",dir </> "store"]
+      relay = "step (_, (s,i)) = (s, fmap listOps id (rawList i))"
+  putSource ["good s = Nat s",relay]
+  accept stored ["proved state invariant good","chose rewrite 1"]
+  putSource ["good s = Nat s && s > 0",relay]
+  reject stored "at state zero"
+
 proofOptimization :: FilePath -> IO ()
 proofOptimization dir = do
   let demo = "examples/surface/Fusion.surface"
@@ -767,6 +832,7 @@ equivalenceGraph dir = do
 
 main :: IO ()
 main = withScratch $ \dir -> do
+  withScratch streamContracts
   contentStore dir
   proofStore dir
   analysisStore dir

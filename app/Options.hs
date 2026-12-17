@@ -21,6 +21,7 @@ data Policy = Policy
   }
 
 data BuildScope = Smallest | FiniteDomain FilePath | AllInputs Bool [(Field,Formula)]
+                | InductiveStream Natural Natural (Maybe String)
 
 data Run
   = Interpreter Policy Bool Bool (Maybe Integer) Val (Maybe Int)
@@ -119,17 +120,28 @@ formula s = go (0 :: Int) (Formula 0 0 0 0) s
 
 buildOptions :: [String] -> Either String (FilePath,Maybe FilePath,Policy,BuildScope)
 buildOptions args = do
-  (file,opts) <- options ["--proof-opt","--all-inputs","--contracts"] ("-o":"--domain":policyParams) args
+  (file,opts) <- options ["--proof-opt","--all-inputs","--contracts"]
+    (["-o","--domain","--max-state-nodes","--max-input-nodes","--state-invariant"] ++ policyParams) args
   let contracts = lookup "--contracts" opts /= Nothing
+      nodeLimits = (lookup "--max-state-nodes" opts,lookup "--max-input-nodes" opts)
+      invariant = lookup "--state-invariant" opts
+  if invariant /= Nothing && nodeLimits == (Nothing,Nothing)
+    then Left "--state-invariant requires both --max-state-nodes and --max-input-nodes" else pure ()
   if contracts && lookup "--all-inputs" opts == Nothing
     then Left "--contracts requires --all-inputs" else pure ()
   p <- policy opts
   scope <- case (lookup "--domain" opts,lookup "--all-inputs" opts) of
+    (Nothing,Nothing) -> case nodeLimits of
+      (Just _,Just _) -> InductiveStream <$> allowance opts "--max-state-nodes" <*> allowance opts "--max-input-nodes"
+                                        <*> pure invariant
+      (Nothing,Nothing)
+        | null (resourceCaps p) -> pure Smallest
+        | otherwise -> Left "build ceilings require --domain FILE, --all-inputs or both --max-state-nodes and --max-input-nodes"
+      _ -> Left "stream certification requires both --max-state-nodes and --max-input-nodes"
+    _ | nodeLimits /= (Nothing,Nothing) -> Left "stream node limits are mutually exclusive with --domain and --all-inputs"
     (Just _,Just _) -> Left "--domain and --all-inputs are mutually exclusive"
     (Just path,_) -> pure (FiniteDomain path)
     (_,Just _) -> AllInputs contracts <$> mapM (\(f,k) -> (f,) <$> universalLimit f (fromMaybe "" (lookup k opts))) (ceilings opts)
-    _ | null (resourceCaps p) -> pure Smallest
-      | otherwise -> Left "build ceilings require --domain FILE or --all-inputs"
   pure (file,lookup "-o" opts,p,scope)
 
 bindgenOptions :: [String] -> Either String (FilePath, BindLang, Maybe FilePath, Maybe String)

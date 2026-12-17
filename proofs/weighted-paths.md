@@ -45,6 +45,72 @@ For example, swap has maximum weight one and gain one. Pair Id Id has
 weight two and gain one. Iter swap therefore has a linear certificate
 whereas Iter (Pair Id Id) does not.
 
+## Inductive stream contracts
+
+Fix limits S and I on the logical node counts of state and input.
+[`successorBound`](../src/Core/Growth.hs) requests weight one under the
+left child of the result and zero everywhere else. This counts exactly
+the successor, including when the result is a compressed numeral.
+At a pair it adds the requested root weight and the two child bounds.
+At a conditional it takes the maximum of the two arm bounds. Evaluating
+these bounds separately lets a choice between saving the state and
+saving the input cost at most `max(S,I)` nodes.
+
+For a remaining term use the pull rule above. If the resulting input
+mask is m and the gain is g, split m at the three enclosing pairs of
+`((|s|,|i|),(s,i))`. Let k be the sum of the three root weights and
+let a, b, c, d be the maximum weights within the four fields in order.
+Both s and the numeral |s| have at most S logical nodes. The analogous
+claim holds for i and I. Hence the requested count is at most
+
+    g + k + (a+c)·S + (b+d)·I.
+
+[`certifyStream`](../src/Core/Selection.hs) requires the final successor
+bound to be at most S. State zero satisfies this invariant. Every step
+on an input within I preserves it, so induction on the number of records
+covers any finite prefix of the stream.
+
+The [whole-step resource estimates](symbolic-bounds.md#time-bounds-for-one-record)
+cover the same domain. Each formula uses nonnegative coefficients,
+addition, multiplication and digit counts on naturals. All are monotone
+in both sizes, as is the pointwise minimum of two valid estimates.
+Evaluating at S and I therefore bounds the report for every smaller
+boundary. The compressed storage of a data tree is at most its logical
+node count because `digits(n) <= n`. Charging both size numerals at
+their digit counts and one unit per enclosing pair gives an inherited
+reserve of `S + I + digits(S) + digits(I) + 3`. Add it once to fresh
+space. This calculation includes the work and storage of producing
+the output even when the successor proof ignored that field.
+
+### A predicate on saved states
+
+With a named predicate Q, [the verifier](../src/Surface/Prove.hs) proves
+closure of the conjunction `Q(s) && |s| <= S`. Both the predicate and step
+pass the ordinary totality checks independently. Symbolic execution uses
+their erased programs. The predicate receives only the raw state. A
+separate run establishes Q(0).
+
+For preservation, start with arbitrary trees s and i and natural size
+variables bounded by S and I. Assume Q(s). Evaluate the step and apply Q
+to its first projection. Each split keeps the guard facts for its path.
+In particular, a successful prelude `Nat` test identifies a numeral, so
+its length is also its node count. Folded calls are local to their program
+because predicate and step can assign the same instance number to
+different functions.
+
+After the splits, count each known pair as one plus the two child counts.
+Give each unknown subtree a separate size variable at least as large as
+its spine length. Reuse the variable at every occurrence of that subtree,
+adding it twice if both children contain it. Equate the two boundary
+counts to their host size variables. These constraints include every
+concrete execution on the path. On each feasible path, prove Q of the
+successor and prove that its count is at most S. Exhausting the symbolic
+execution budget fails certification.
+
+Induction then proceeds as above. Equivalent plans return the same tree,
+so the proof transfers to each checked rewrite. Resource analysis still
+prices each plan separately over the entire size range.
+
 ## Compiler use and checks
 
 [Surface.Lower](../src/Surface/Lower.hs) uses the mask operations directly

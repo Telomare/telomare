@@ -151,6 +151,36 @@ main = do
   check "projected multiplicity" (fmap (\b -> G.nodeBound b (pairV (N 7) (N 23)))
     (G.analyze (Pair Fst Fst)) == Just 15) ""
 
+  section "inductive stream contracts"
+  let state = Snd >>> Fst
+      input = Snd >>> Snd
+      window = Pair input (Pair state input)
+      choose = cond input (Pair state Zero) window
+      sized = Pair (Pair (Fst >>> Snd) input) state
+      history = Pair (Pair input state) Zero
+      trees 0 = [zeroV]
+      trees n = [pairV l r | k <- [0..n-1], l <- trees k, r <- trees (n-1-k)]
+      small n = concatMap trees [0..n :: Int]
+  check "successor counts logical occurrences, sizes and enclosing pairs"
+    (G.successorBound 7 3 sized == Just 7 && G.successorBound 7 3 Id == Just 11
+     && G.successorBound 7 3 history == Just 11 && G.successorBound 7 3 choose == Just 7
+     && G.successorBound 7 3 (Pair state (Iter duplicate)) == Just 7
+     && G.successorBound 7 3 (Pair (Iter duplicate) state) == Nothing) ""
+  forM_ [Reference,Digits] $ \model -> do
+    let certify = Select.certifyStream model R.WithAllocation 7 3 []
+    check "reject an unclosed stream" (case certify history of Left _ -> True; _ -> False) ""
+    forM_ [window,choose,sized,Pair state (Pair state state),Pair Zero Id] $ \term -> do
+      (next,limits) <- either fail pure (certify term)
+      let predict = Select.forecast model R.WithAllocation term
+      check "inductive closure" (next <= 7) (show term)
+      forM_ (small 4 ++ [N 7,pairV (N 3) (N 3)]) $ \s -> forM_ (small 3) $ \i -> do
+        let x = Select.boundary s i
+        actual <- either fail pure (predict x)
+        check "stream bounds cover smaller trees and all three costs"
+          (nodeCount (fstV (eval term x)) <= next &&
+           all (\(f,v) -> maybe False (<= v) (R.lookupBound (R.fieldName f) actual)) limits)
+          (show (model,term,x,actual,limits))
+
   section "unary repeat and derived control flow"
   section "counted iteration and fixed points"
   let guarded = Iter (cond Fst Id (Pair Zero Snd))

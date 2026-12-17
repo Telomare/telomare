@@ -9,7 +9,8 @@ promise. Choose the scope of that promise before setting a budget.
 | Goal | Command | Selection |
 | --- | --- | --- |
 | [Compare one record](#resource-ceilings) | `run --backend interpreter --proof-opt` | Choose again for each state and input |
-| [Certify a stream](#certifying-a-build) | `build --proof-opt --domain FILE` | Choose one plan for all listed states and inputs |
+| [Enumerate a domain](#certifying-a-build) | `build --proof-opt --domain FILE` | Choose one plan for all listed states and inputs |
+| [Certify a stream](#inductive-stream-contracts) | `build --max-state-nodes S --max-input-nodes I` | Prove state closure and fixed per-step bounds |
 | [Cover arbitrary trees](#certifying-all-inputs) | `build --proof-opt --all-inputs` | Prove a symbolic bound for one plan |
 | Minimize Core size | `build --proof-opt` | Choose the fewest Core nodes |
 
@@ -90,6 +91,9 @@ The default is seven. A limited search can miss a feasible plan.
 * **`build --proof-opt --domain FILE`** chooses one step using the
   published predictors over a [finite domain](#certifying-a-build).
   By default it preserves every bound at every declared boundary.
+* **`build --proof-opt --max-state-nodes S --max-input-nodes I`** chooses
+  a step that [preserves the state limit](#inductive-stream-contracts)
+  for every input within its limit.
 * **`build --proof-opt --all-inputs`** looks for a [symbolic bound](#certifying-all-inputs)
   that covers every state and input tree.
 
@@ -306,6 +310,100 @@ inputs too, where only its ordinary predictor applies. Lowering the time
 ceiling to 873 leaves no qualifying plan. The build fails before writing
 either artifact. The argument works for streams of any length because
 each step leaves the next state in the checked set (spec §16.3).
+
+## Inductive stream contracts
+
+[Window](../examples/surface/Window.surface) keeps the current input as
+its next state and returns the previous and current inputs together.
+
+```haskell
+step (_, (s,i)) = (i, (s,i))
+```
+
+Start with state zero and allow inputs of up to 1,024 logical pair nodes.
+The next state always fits in 1,024 nodes, so the same argument applies
+again after every step. The compiler can prove this for all tree shapes
+without listing them in a domain file.
+
+```sh
+newlang build examples/surface/Window.surface --model digits \
+  --max-state-nodes 1024 --max-input-nodes 1024 \
+  --max-time 56 --max-space 2125 --max-allocation 52 -o /tmp/window
+```
+
+The compiler checks the state limit on the first result field and prices
+the entire step. For this example, the inherited storage allowance is
+`3 + 1024 + 1024 + 11 + 11 = 2073` units. That covers the enclosing pairs,
+both data trees and the binary digits of their sizes. The step needs at
+most 52 additional units, giving a peak bound of 2,125. The work bound
+is 56 units per step for any length of stream.
+
+Both node limits are required and may be zero. Omit the resource ceilings
+to see what the compiler can prove. With `--proof-opt`, it ranks certified
+plans by time, then total space, then allocation if published. Earlier
+plans win ties. A build fails if no plan proves closure and all requested
+ceilings. For example, changing the result to `((i,s),0)` would allow a
+2,049-node successor. A conservative estimate can also fail on a program
+that would fit.
+
+**The host checks the assumptions.** Count logical pairs as in
+[§8](../spec.txt), including repeated occurrences of shared subtrees.
+Check any resumed state against the state limit and every input against
+the input limit. The build prints the certificate to stderr and writes
+the usual step and predictor. Neither artifact enforces these limits.
+The bounds cover model costs per step. Host I/O, retained outputs and
+prediction have separate costs.
+
+Use this scope on its own. `--domain` enumerates values, `--all-inputs`
+allows unbounded sizes, and `--contracts` applies to traversal summaries
+in an all-inputs build.
+
+Haskell hosts can call
+[`Core.Selection.certifyStream`](../src/Core/Selection.hs) on a single
+Core step. Pass the model, schema, state limit, input limit, requested
+ceilings and term in that order. Success returns the successor node
+bound and a bound for each field of the schema. See the
+[induction argument](../proofs/weighted-paths.md#inductive-stream-contracts).
+
+### State predicates
+
+[WrappingCounter](../examples/surface/WrappingCounter.surface) counts
+each event and wraps from 15 to zero. A size estimate alone allows a
+16-node successor because the increment adds one node. The guard rules
+out that increment at 15 when the saved state is a numeral.
+
+```haskell
+valid :: Raw -> Bool
+valid s = Nat s && s < 16
+
+step (_, (s,_)) =
+  let next = if rawLt s (rawNat 15) then rawAdd s (rawNat 1) else rawNat 0
+  in (next, next)
+```
+
+```sh
+newlang build examples/surface/WrappingCounter.surface --model digits \
+  --max-state-nodes 15 --max-input-nodes 5 --state-invariant valid \
+  --max-time 189 --max-space 170 --max-allocation 140 -o /tmp/ticks
+printf '1\n2\n3\n' | newlang run /tmp/ticks/WrappingCounter.core --state 14
+# 15
+# 0
+# 1
+```
+
+Use a definition of type `Raw -> Bool` in the main module. The compiler
+checks that the predicate is total, holds at zero, and holds again after
+every step from a state satisfying both the predicate and the node limit.
+It also proves that the successor fits the state limit. Try lowering that
+limit to 14. The step from 14 to 15 prevents certification.
+
+The predicate is used only for the proof. The step must still be defined
+on arbitrary raw trees. A host resuming from an external seed must verify
+the predicate as well as the node count. A host continuing directly from
+a certified step already has both guarantees. The cost estimates use the
+node limits, so a stronger predicate can establish closure even when it
+leaves the cost estimates unchanged. Symbolic execution can be inconclusive,
+particularly for recursive predicates on unknown trees.
 
 ## Certifying all inputs
 
@@ -659,10 +757,10 @@ order. Tied and dominated implementations remain available as backups.
 Inconclusive estimates keep their size order, ahead of known ceiling misses.
 
 With `--proof-opt --store DIR`, this ranking applies to builds with
-`--all-inputs --contracts`, finite-domain builds and interpreter runs.
-For the latter two, extraction uses symbolic estimates without numeric
-ceilings. The actual domain or input supplies the concrete bounds for
-the final decision. Ordinary smallest-term builds keep size ordering.
+`--all-inputs --contracts`, finite-domain builds, inductive stream builds
+and interpreter runs. For the latter three, extraction uses symbolic
+estimates without numeric ceilings. The final decision uses the declared
+domain, node limits or current input. Ordinary smallest-term builds keep size ordering.
 Extraction is a bounded search and can miss a better plan. The original
 remains available, and the compiler still checks the retained plans under
 the requested policy.

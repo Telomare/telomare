@@ -1,10 +1,10 @@
--- | Choose one implementation for a single boundary or a whole finite
--- domain. All reports in a comparison use the same model, schema and
+-- | Choose one implementation for a single boundary or a stream.
+-- All reports in a comparison use the same model, schema and
 -- boundary order. Plan zero is always the source program.
 module Core.Selection
   ( Ceilings, Decision(..), decide, boundary, forecast, forecastWith
   , TimeDecision(..), decideTime, decideBounded
-  , Domain, parseDomain, certify, certifyWith ) where
+  , Domain, parseDomain, certify, certifyWith, certifyStream, boundedResources ) where
 
 import Control.Monad (unless, when)
 import Data.Bifunctor (first)
@@ -15,6 +15,8 @@ import qualified Data.Set as S
 import Numeric.Natural (Natural)
 import Core.Cost (Model)
 import Core.Eval (evalWith, preparePredictor)
+import Core.Growth (successorBound)
+import Core.Recurrence (upperUsage)
 import Core.Report
 import Core.Term (Term)
 import Core.Value
@@ -129,6 +131,34 @@ forecastWith :: Predictor -> Val -> Either String Report
 forecastWith p =
   let predict = preparePredictor p
   in predict `seq` (decodeReport (schema p) . predict)
+
+-- | Prove closure and fixed per-step ceilings for one implementation.
+-- Zero is always a valid seed. A host resuming a stream must check its
+-- seed against the state cap, and each input against the input cap.
+certifyStream :: Model -> Schema -> Natural -> Natural -> Ceilings -> Term
+              -> Either String (Natural,Ceilings)
+certifyStream model schema s i caps term = do
+  next <- maybe (Left "no successor size bound") Right (successorBound s i term)
+  when (next > s) (Left ("successor bound " ++ show next ++ " exceeds state limit " ++ show s))
+  (next,) <$> boundedResources model schema s i caps term
+
+-- | Price all boundaries within the two node limits. State closure
+-- needs a separate proof before using these bounds for a stream.
+boundedResources :: Model -> Schema -> Natural -> Natural -> Ceilings -> Term -> Either String Ceilings
+boundedResources model schema s i caps term = do
+  price <- maybe (Left "no resource bound") Right (upperUsage model term)
+  -- Both upperUsage estimates are monotone in the two sizes, as is
+  -- their fieldwise minimum. Compression never increases the size of
+  -- the data trees. The exact size annotations cost only their digits.
+  let Usage t fresh alloc = price s i
+      inherited = 3 + digits s + digits i + s + i
+      limits = [(Time,t),(Space,inherited + fresh)] ++ [(Allocation,alloc) | schema == WithAllocation]
+  mapM_ (check limits) caps
+  pure limits
+  where
+    check limits (field,cap) = case lookup field limits of
+      Nothing -> Left "ceiling missing from schema"
+      Just n -> when (n > cap) (Left (fieldName field ++ " bound " ++ show n ++ " exceeds limit " ++ show cap))
 
 -- One host value per line. Taking the full Cartesian product avoids
 -- silently assuming that independent samples describe a closed stream.

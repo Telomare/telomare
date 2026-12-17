@@ -1,7 +1,7 @@
 -- | Module checking and erasure for .surface sources. Each provider is
 -- checked once. Its clients receive only the published interface.
 module Surface.Typed (checkModules, checkWithRewrites, checkTests, typedPrelude, Interface
-                     , checkWithRewritesUsing, checkTestsUsing) where
+                     , checkWithRewritesUsing, checkTestsUsing, checkForCompilation) where
 
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.Except (MonadError, catchError, liftEither, throwError)
@@ -86,8 +86,21 @@ checkWithRewrites source mainName = snd <$> checkWithRewritesUsing Proof.verify 
 checkWithRewritesUsing :: MonadError String m => Proof.Checker m -> M.Map String TypedModule -> String ->
   m (Module,((M.Map String Module,Interface),[(TypedModule,[String])]))
 checkWithRewritesUsing checker source mainName = do
-  (prelude,checked,plans,_) <- checkAll checker source mainName
+  (prelude,checked,plans,_) <- checkForCompilation checker source mainName
   pure (prelude,(checked,plans))
+
+-- Retain the typed lookup for the original source, including private
+-- definitions. Only a stream build requests a predicate after erasure.
+checkForCompilation :: MonadError String m => Proof.Checker m -> M.Map String TypedModule -> String ->
+  m (Module,(M.Map String Module,Interface),[(TypedModule,[String])],String -> Either String String)
+checkForCompilation checker source owner = do
+  (prelude,checked,plans,entry) <- checkAll checker source owner
+  let types = [(defName d,t) | (_,d,t,_,_) <- obligations entry]
+      predicate name = case M.lookup name (symbols entry) of
+        Nothing -> Left ("unknown state invariant " ++ name)
+        Just key | lookup key types == Just (raw ~> bool) -> pure key
+                 | otherwise -> Left ("state invariant " ++ name ++ " must have type Raw -> Bool")
+  pure (prelude,checked,plans,predicate)
 
 -- Discover tests in the requested module, including private definitions.
 -- Use checked types before erasure so that a truthy numeral cannot pass.

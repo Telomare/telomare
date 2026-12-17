@@ -38,6 +38,9 @@ usage = unlines
   , "  newlang types FILE.surface       print the public interface"
   , "  newlang build FILE [-o DIR] [--schema S] [--model M] [--proof-opt]   compile to FILE.core and FILE.cost.core"
   , "      --domain FILE      certify one plan for all declared states and inputs"
+  , "      --max-state-nodes S --max-input-nodes I"
+  , "                         prove state closure and fixed per-step bounds for a stream"
+  , "      --state-invariant NAME   also prove a Raw -> Bool predicate on saved states"
   , "      --all-inputs       prove ceilings a+bD+cL+dLD (prefix space with H0+)"
   , "                         L = annotated boundary size, D = digits(L)"
   , "      --contracts        infer, reuse and show traversal contracts with --all-inputs"
@@ -45,8 +48,8 @@ usage = unlines
   , "      --store DIR        reuse predictors, contracts and checked rewrites in a trusted store"
   , "      --proof-opt        search checked mapping rewrites (.surface)"
   , "      --rewrite-limit N  cap source attempts and total alternatives (default 7)"
-  , "      --max-time N       model time ceiling (build requires --domain or --all-inputs)"
-  , "      --max-space N      model space ceiling (build requires --domain or --all-inputs)"
+  , "      --max-time N       model time ceiling (build requires a certification scope)"
+  , "      --max-space N      model space ceiling (build requires a certification scope)"
   , "      --max-allocation N allocation ceiling, implies --schema allocation"
   , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm] [--name N]  compile to x86-64 native code"
   , "  newlang bindgen FILE.surface --lang haskell|c [-o DIR] [--name N]  generate host bindings"
@@ -103,6 +106,7 @@ main = do
       let extraction = case domain of
             AllInputs True limits -> ByCost (costModel policy) limits
             FiniteDomain _ -> ByCost (costModel policy) []
+            InductiveStream{} -> ByCost (costModel policy) []
             _ -> BySize
       plan <- loadChoices policy extraction file >>= buildStep policy domain
       let (step,p) = stepPrediction plan
@@ -188,7 +192,7 @@ main = do
           plans <- case search of
             Nothing | sourceFile file -> (:| []) . cStep <$> loadSurfaceWith (analysisStore policy) file
                     | otherwise -> (:| []) <$> loadStep file
-            Just _ -> fmap planStep <$> loadChoices policy (ByCost (costModel policy) []) file
+            Just _ -> fmap planStep . snd <$> loadChoices policy (ByCost (costModel policy) []) file
           interpreterHost policy plans costs measured budget seed timeout
     ["--help"] -> putStr usage
     ["arena-cost",file,state,input] -> do
@@ -247,16 +251,18 @@ loadSurfaceWith store file = do
 traceChoice :: String -> IO ()
 traceChoice = hPutStrLn stderr . ("proof-opt: " ++)
 
-loadChoices :: Policy -> Extraction -> FilePath -> IO (NonEmpty StepPlan)
+loadChoices :: Policy -> Extraction -> FilePath -> IO (Compiled,NonEmpty StepPlan)
 loadChoices policy extraction file = case rewriteSearch policy of
-  Nothing -> (:| []) . stepPlan <$> loadSurfaceWith (analysisStore policy) file
+  Nothing -> do
+    original <- loadSurfaceWith (analysisStore policy) file
+    pure (original,stepPlan original :| [])
   Just limit -> do
     (original,others,notes) <- searchPlansWith extraction (analysisStore policy) limit file >>= orDie
     mapM_ (hPutStrLn stderr) (cWarnings original)
     forM_ (zip [1::Int ..] others) $ \(n,(_,changes)) ->
       mapM_ (traceChoice . (("plan " ++ show n ++ " ") ++)) changes
     mapM_ traceChoice notes
-    pure (stepPlan original :| map fst others)
+    pure (original,stepPlan original :| map fst others)
 
 sourceFile :: FilePath -> Bool
 sourceFile file = ".surface" `isSuffixOf` file

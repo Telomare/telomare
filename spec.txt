@@ -827,6 +827,7 @@ III. CHOOSING AN IMPLEMENTATION
         Scope            Evidence                         Choice
         One record       Reports at the actual boundary   One plan this time
         Finite domain    Reports at every listed pair     One plan throughout
+        Bounded stream   State invariant (16.7)           One plan throughout
         All inputs       Symbolic upper bounds            One plan throughout
 
      A build without a resource request may choose by Core term size.
@@ -935,6 +936,35 @@ III. CHOOSING AN IMPLEMENTATION
      the right spine. The standalone magnitude parameter must bound the
      argument description and be at least three. Its space allowance is
      additional to inherited storage. See proofs/symbolic-bounds.md.
+
+16.7 Inductive stream contracts. Fix natural limits S and I on logical
+     state and input node counts. An optional total predicate Q on raw
+     states defaults to true. Establish Q(0). For one plan P and its
+     predictor C, establish for every exact boundary b with Q(s),
+     |s| <= S and |i| <= I
+
+         Q(fst(P(b))) and |fst(P(b))| <= S
+         C(b)[r] <= B[r] for every field r of the chosen schema.
+
+     B is a fixed vector of per-step bounds. Each requested ceiling must
+     cover its field in B. Zero satisfies the state invariant. By induction
+     so does every successor on a stream of inputs within I, and each
+     transition satisfies B. A saved seed must satisfy Q and the size limit.
+     The host enforces the assumptions. Outside them the ordinary step
+     and its predictor remain total.
+
+     Compiler. Without Q, bound the first projection by weighted input
+     paths. With --state-invariant NAME, check a Raw -> Bool definition
+     from the main module on arbitrary raw states. Prove the base case
+     and preservation by symbolic execution of the predicate and step.
+     Section 8.5 still applies. No function may rely on Q for totality.
+     Equivalent plans preserve the complete result, so they share the
+     closure proof. Bound each plan's full step independently using
+     monotone estimates at S and I (16.2), adding
+     3 + S + I + digits(S) + digits(I) once to additional space for the
+     inherited reserve. Among certified plans minimize B in time, space
+     and then allocation order when present. Keep the earlier plan on
+     ties. Inconclusive analysis cannot certify a plan.
 
 
 17. Content identity and reuse

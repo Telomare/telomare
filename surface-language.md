@@ -491,6 +491,12 @@ to use a raw variable as a numeral in the successful branch, or use
 `readNat fallback x`. Every raw input is admissible. The result is a
 pair of new state and output. See [Main](examples/surface/Main.surface).
 
+To prove a property of states across a stream, define a total function
+of type `Raw -> Bool` in the main module. A [stream build with
+`--state-invariant`](docs/optimization.md#state-predicates) checks the
+predicate at zero and proves that each admissible step preserves it.
+The ordinary checks on `step` still cover every raw state and input.
+
 For generated bindings declare `data Input` and `data Output`, or give
 a wire alias such as `wire Output = List Action`. These names describe
 the host protocol. Write the conversions at `step`, as in

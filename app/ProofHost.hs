@@ -22,6 +22,7 @@ import qualified Core.Recurrence as Recurrence
 import Core.Term
 import Core.Value
 import Options (Policy(..), BuildScope(..))
+import Surface.Compile (Compiled,checkStateInvariant)
 import Surface.Plans (StepPlan(..))
 
 traceChoice :: String -> IO ()
@@ -54,15 +55,15 @@ predict policy t = do
       traceCache ("predictor " ++ modelName model ++ "/" ++ schemaName schema) hit
       pure p
 
-buildStep :: Policy -> BuildScope -> NonEmpty StepPlan -> IO PredictedStep
-buildStep policy Smallest (original :| []) = predict policy (planStep original)
-buildStep policy Smallest compiled = do
+buildStep :: Policy -> BuildScope -> (Compiled,NonEmpty StepPlan) -> IO PredictedStep
+buildStep policy Smallest (_,original :| []) = predict policy (planStep original)
+buildStep policy Smallest (_,compiled) = do
   let plans = fmap planStep compiled
   let sizes = map termSize (toList plans)
       (n,_) = minimumBy (comparing snd) (zip [0..] sizes)
   traceChoice ("core nodes " ++ intercalate " -> " (map show sizes) ++ ", " ++ choice n)
   predict policy (toList plans !! n)
-buildStep policy (FiniteDomain file) compiled = do
+buildStep policy (FiniteDomain file) (_,compiled) = do
   domain <- readFile file >>= either die pure . parseDomain
   plans <- mapM (predict policy . planStep) (toList compiled)
   (count,d) <- either die pure (certifyWith (resourceCaps policy) domain plans)
@@ -71,7 +72,31 @@ buildStep policy (FiniteDomain file) compiled = do
   case selected d of
     Nothing -> die "no single checked plan meets all ceilings on this domain"
     Just i -> pure (plans !! i)
-buildStep policy (AllInputs reuse limits) compiled = do
+buildStep policy (InductiveStream s i invariant) (original,compiled) = do
+  -- A checked rewrite preserves the entire result, including the saved
+  -- state. Its resource bounds still belong to its own implementation.
+  forM_ invariant $ \name -> do
+    either die pure (checkStateInvariant name s i original)
+    traceChoice ("proved state invariant " ++ name ++ " at zero and after every admissible step")
+  let model = costModel policy
+      schema = reportSchema policy
+      check = case invariant of
+        Nothing -> certifyStream model schema s i (resourceCaps policy)
+        Just _ -> fmap (s,) . boundedResources model schema s i (resourceCaps policy)
+      reports = [(n,t,check t) | (n,t) <- zip [0::Int ..] (map planStep (toList compiled))]
+      summary (next,bs) = intercalate ", " (("successor nodes <= " ++ show next) :
+        [fieldName f ++ " <= " ++ show v | (f,v) <- bs])
+  traceChoice ("inductive stream (" ++ modelName model ++ "/" ++ schemaName schema ++
+               "), state nodes <= " ++ show s ++ ", input nodes <= " ++ show i)
+  forM_ reports $ \(n,_,r) ->
+    traceChoice ("plan " ++ show n ++ ": " ++ either ("inconclusive: " ++) summary r)
+  case [(map snd bs,n,t) | (n,t,Right (_,bs)) <- reports] of
+    [] -> die "could not certify any checked plan for this stream"
+    eligible -> do
+      let (_,n,t) = minimumBy (comparing (\(bs,_,_) -> bs)) eligible
+      traceChoice (choice n)
+      predict policy t
+buildStep policy (AllInputs reuse limits) (_,compiled) = do
   let model = costModel policy
       plans = map planStep (toList compiled)
       functions = nubBy (\a b -> snd a == snd b) (concatMap planFunctions compiled)

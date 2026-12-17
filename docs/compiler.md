@@ -181,7 +181,7 @@ modules check the source and lower it to [Core](../src/Core). The
 | `Core.Cost` | 6, 7 | the reference machine (exact time and space), and the `digits` model |
 | `Core.CostProgram` | 14, B | the reference and intrinsic cost translations |
 | `Core.Report` | 14.1 | model metadata, report layouts and named bounds |
-| `Core.Selection` | 16.1–16.4 | compare reports, check ceilings and certify finite caller domains |
+| `Core.Selection` | 16.1–16.4, 16.7 | compare reports, check ceilings and certify finite domains and inductive stream contracts |
 | `Core.Symbolic`, `Core.Recurrence` | 16.5–16.6 | prove bounds for all inputs and reuse traversal contracts |
 | `Core.Content`, `Surface.ProofCache` | 17 | identify Core terms and reuse checked artifacts |
 | `Core.Demand` | B.6, B.7 | loop descriptions and storage shared across fields |

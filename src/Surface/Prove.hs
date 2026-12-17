@@ -13,7 +13,7 @@
 --                  assumed by the statements that follow the call
 --   5. Arithmetic  exact linear feasibility over the naturals
 --   6. Induction   on demand, for a predicate of a recursive call's result
-module Surface.Prove (Failure (..), prove, totalLength) where
+module Surface.Prove (Failure (..), prove, totalLength, proveInvariant) where
 
 import Control.Monad
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -22,6 +22,7 @@ import qualified Data.IntSet as IS
 import Data.List (nub)
 import qualified Data.Map as M
 import qualified Data.Set as S
+import Numeric.Natural (Natural)
 
 import Core.Library (Prim (..))
 import Surface.IR
@@ -221,9 +222,7 @@ testNZ cx v = do
     SP _ _ -> pure True
     SNum l -> decide (lsub l (lconst 1))
     SAt a -> fork
-      [ do x <- freshAtom; y <- freshAtom
-           bindAtom cx a (SP (SAt x) (SAt y))
-           pure True
+      [ assumeNZ cx v' >> pure True
       , bindAtom cx a zeroS >> pure False ]
 
 -- | Learn that a value is nonzero.
@@ -829,6 +828,61 @@ slice n (Block ss r) = (Block kept result, inputs)
 
 emptyW :: W
 emptyW = W IM.empty [] [] [] [] [] Nothing
+
+-- | Both programs have already passed the ordinary, unconditional checks.
+-- Execute only erased code. No stream assumption can discharge a source
+-- obligation or affect the code that gets priced.
+proveInvariant :: Natural -> Natural -> Program -> Program -> Either String ()
+proveInvariant stateCap inputCap predicate step = do
+  base <- outcomes (valid zeroS >>= holds)
+  unless (and base) (Left "cannot prove the invariant at state zero")
+  paths <- outcomes transition
+  unless (all fst paths) (Left "cannot prove the invariant on every successor")
+  unless (all snd paths) (Left ("cannot prove successor nodes <= " ++ show stateCap))
+  where
+    outcomes action =
+      let start = G 0 S.empty 400000 2000 False IS.empty M.empty
+          (cases,g) = unPM action emptyW start
+      in if gBudget g <= 0 then Left "proof budget exhausted checking the state invariant"
+         else if null cases then Left "no feasible cases for the state invariant"
+         else Right (map fst cases)
+    context prog = Cx (progInsts prog) IM.empty (IM.map scrutinized (progInsts prog))
+                      IS.empty False Nothing False IM.empty
+    pc = context predicate
+    sc = context step
+    run cx prog ns ni s i = do
+      -- Instance numbers are local to one specialization. Forget folded
+      -- calls when crossing between programs, retaining arithmetic facts.
+      modW (\w -> w { wStuck = [] })
+      let (a,b,c,d) = progInputs prog
+      execBlock cx Inline (-1) (M.fromList [(a,ns),(b,ni),(c,s),(d,i)]) (progMain prog)
+    valid s = run pc predicate zeroS zeroS s zeroS
+    limit = lconst . toInteger
+    transition = do
+      ns <- lvar <$> freshAtom
+      ni <- lvar <$> freshAtom
+      s <- SAt <$> freshAtom
+      i <- SAt <$> freshAtom
+      assertGE (lsub (limit stateCap) ns)
+      assertGE (lsub (limit inputCap) ni)
+      valid s >>= assumeNZ pc
+      result <- run sc step (SNum ns) (SNum ni) s i
+      next <- proj sc False result
+      post <- valid next
+      -- Count after all pattern splits, so an unknown subtree reused
+      -- in the result has the same size as in the original boundary.
+      resolve s >>= nodes >>= assertEQ ns
+      resolve i >>= nodes >>= assertEQ ni
+      size <- resolve next >>= nodes
+      (,) <$> holds post <*> entails (lsub (limit stateCap) size)
+    nodes (SNum l) = pure l
+    nodes (SP x y) = ladd (lconst 1) <$> (ladd <$> nodes x <*> nodes y)
+    nodes (SAt a) = do
+      -- Fresh atoms have nonnegative IDs and denote spine lengths.
+      -- Use disjoint negative IDs for their logical node counts.
+      let size = lvar (-1-a)
+      assertGE (lsub size (lvar a))
+      pure size
 
 -- | Run a computation in a world of its own.
 isolated :: PM a -> PM [a]

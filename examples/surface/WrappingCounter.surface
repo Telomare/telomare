@@ -1,0 +1,7 @@
+-- Each input ticks a counter that wraps from 15 to 0.
+valid :: Raw -> Bool
+valid s = Nat s && s < 16
+
+step (_, (s,_)) =
+  let next = if rawLt s (rawNat 15) then rawAdd s (rawNat 1) else rawNat 0
+  in (next, next)

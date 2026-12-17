@@ -111,7 +111,23 @@ printf '2\n' | newlang run examples/surface/Fusion.surface \
 The proof establishes that the answers agree. The interpreter uses the
 cost bounds to choose a plan. Here both bounds improve. When time and
 space pull in different directions, you can [set resource ceilings](docs/optimization.md#resource-ceilings)
-or [certify a single plan for a whole stream](docs/optimization.md#certifying-a-build).
+or [certify a single plan for a whole stream](docs/optimization.md#inductive-stream-contracts).
+
+For example, [Window](examples/surface/Window.surface) saves the latest
+input and returns the last two. If each input has at most 1,024 logical
+nodes, the saved state stays within that limit for any number of steps.
+This build proves that invariant and checks fixed per-step ceilings.
+
+```sh
+newlang build examples/surface/Window.surface --model digits \
+  --max-state-nodes 1024 --max-input-nodes 1024 \
+  --max-time 56 --max-space 2125 -o /tmp/window
+```
+
+The host must check the input limit and the size of any resumed state.
+For a counter that wraps at a fixed value, a [state predicate](docs/optimization.md#state-predicates)
+lets the compiler prove when the increment is safe. A resumed state must
+also satisfy that predicate.
 
 ## Explore
 

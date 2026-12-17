@@ -2,7 +2,7 @@
 module Surface.Compile
   ( Loaded (..), loadProgram, loadTyped, fromSources, checkFile, compileTests
   , Compiled (..), compileFile, compileLoaded, compileAlternatives, compilePlans
-  , checkFileWith, compileFileWith, compileTestsWith, compilePlansWith
+  , checkFileWith, compileFileWith, compileTestsWith, compilePlansWith, checkStateInvariant
   ) where
 
 import Control.Monad.Except (MonadError, catchError, liftEither)
@@ -10,6 +10,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.List (nubBy)
 import Data.Function (on)
 import qualified Data.Map as M
+import Numeric.Natural (Natural)
 import System.Directory (doesFileExist)
 import System.FilePath (takeBaseName, takeDirectory, takeExtension, (</>), (<.>))
 
@@ -24,14 +25,16 @@ import qualified Surface.Recursion as P
 import Surface.Parser
 import Surface.Prelude (bundledSources)
 import qualified Surface.ProofCache as Proof
+import Surface.Prove (proveInvariant)
 import Surface.Syntax
-import Surface.Typed (Interface, checkTestsUsing, checkWithRewritesUsing)
+import Surface.Typed (Interface, checkTestsUsing, checkForCompilation)
 
 data Loaded = CheckedSources
   { ldPrelude :: Module
   , ldModules :: M.Map String Module
   , ldMain :: String
   , ldSources :: M.Map String TypedModule
+  , ldStatePredicate :: String -> Either String String
   }
 
 -- | A source file and all of its imports use the same language.
@@ -68,8 +71,8 @@ fromSources sources mainName = do
 prepare :: MonadError String m => Proof.Checker m -> M.Map String TypedModule -> String
         -> m (Loaded,Interface,[(TypedModule,[String])])
 prepare checker sources mainName = do
-  (prelude,((modules,api),proposals)) <- checkWithRewritesUsing checker sources mainName
-  pure (CheckedSources prelude modules mainName sources,api,proposals)
+  (prelude,(modules,api),proposals,predicate) <- checkForCompilation checker sources mainName
+  pure (CheckedSources prelude modules mainName sources predicate,api,proposals)
 
 loadProgram :: FilePath -> IO (Either String Loaded)
 loadProgram path = fmap (fmap fst) (loadTyped path)
@@ -97,6 +100,7 @@ data Compiled = Compiled
   , cRecursion :: Maybe P.Link -- ^ Optional metadata tied to this step.
   , cFunctions :: [(String,Term)] -- ^ Standalone unary traversals for contract inference.
   , cBody :: T.Body -- ^ Lowered main expression before local binding elimination.
+  , cStatePredicate :: String -> Either String Program -- ^ Checked on arbitrary raw states.
   }
 
 compileLoaded :: Loaded -> Either String Compiled
@@ -105,7 +109,12 @@ compileLoaded = compileUsing Proof.verify "step"
 compileUsing :: MonadError String m => Proof.Checker m -> String -> Loaded -> m Compiled
 compileUsing checker label l = do
   ir <- specialize checker (Proof.Entry label) Nothing (ldPrelude l) (ldModules l) (ldMain l)
-  compileIR checker label ir
+  let predicate name = do
+        key <- ldStatePredicate l name
+        prog <- elaboratePredicate key (ldPrelude l) (ldModules l) (ldMain l)
+        _ <- Proof.checkProgram Proof.verify (Proof.Entry name) prog
+        pure (eraseProgram prog)
+  compileIR checker label predicate ir
 
 compileTests :: FilePath -> IO (Either String [(String,Term)])
 compileTests path = fmap (fmap fst) (compileTestsWith Nothing path)
@@ -118,20 +127,28 @@ compileTestsWith store path = Proof.runChecks $ do
   (prelude,(modules,tests)) <- checkTestsUsing checker sources owner
   let oneTest (name,key) = do
         ir <- specialize checker (Proof.Entry name) (Just key) prelude modules owner
-        c <- compileIR checker name ir
+        c <- compileIR checker name (const (Left "a closed test has no stream state")) ir
         pure (name,cStep c)
   mapM oneTest tests
 
-compileIR :: MonadError String m => Proof.Checker m -> String -> (Program,[String]) -> m Compiled
-compileIR checker name (prog,warns) = do
+compileIR :: MonadError String m => Proof.Checker m -> String -> (String -> Either String Program)
+          -> (Program,[String]) -> m Compiled
+compileIR checker name predicate (prog,warns) = do
   linear <- Proof.checkProgram checker (Proof.Entry name) prog
   let erased = eraseProgram prog
   (step, warns', plan, functions, body) <- liftEither (lowerWithBody linear erased)
   pure (Compiled step (predictor Reference Standard step) (warns ++ warns') prog erased
-                 (P.Link step <$> plan) functions body)
+                 (P.Link step <$> plan) functions body predicate)
 
 compileFile :: FilePath -> IO (Either String Compiled)
 compileFile path = fmap (fmap fst) (compileFileWith Nothing path)
+
+-- Check the predicate independently on arbitrary raw states. The
+-- induction itself is specific to this step and these two limits.
+checkStateInvariant :: String -> Natural -> Natural -> Compiled -> Either String ()
+checkStateInvariant name s i original = do
+  predicate <- cStatePredicate original name
+  proveInvariant s i predicate (cErased original)
 
 surfaceSources :: FilePath -> IO (Either String (M.Map String TypedModule))
 surfaceSources path | takeExtension path /= ".surface" = pure (Left "expected a .surface source file")
