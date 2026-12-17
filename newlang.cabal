@@ -4,6 +4,9 @@ version:            0.1.0.0
 synopsis:           Compiler for a total, cost-aware language with a point-free core
 build-type:         Simple
 extra-source-files: lib/*.surface
+                    self-host/*.surface
+                    self-host/GenerateClasses.hs
+                    self-host/README.md
                     runtime/c/*.h
                     runtime/c/*.c
                     test/cases/*.surface
@@ -162,6 +165,13 @@ test-suite newlang-test
     other-modules:    Literal
     main-is:          Main.hs
     build-depends:    newlang:internal, bytestring, directory
+
+test-suite lexer-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   self-host
+    main-is:          Check.hs
+    build-depends:    newlang:internal
 
 test-suite linear-test
     import:           shared

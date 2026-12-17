@@ -1,0 +1,139 @@
+--- a/src/Surface/Prove.hs
++++ b/src/Surface/Prove.hs
+@@ -83,7 +83,7 @@
+   { cxInsts :: IM.IntMap Inst
+   , cxGroup :: IM.IntMap Int          -- ^ recursive group of each instance
+   , cxScrut :: IM.IntMap [Int]        -- ^ parameters each instance matches on
+-  , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.8)
++  , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.5)
+   , cxSite :: Bool                    -- ^ running code that is being verified
+   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
+   , cxIntervals :: Bool               -- ^ literal alternatives in the first step proof
+@@ -563,7 +563,7 @@
+
+ -- | A call that stays folded (rule 4). Inside an induction, a recursive
+ -- call must re-establish the hypothesis and may then use the conclusion.
+--- Elsewhere, a callee whose obligations depend on its caller (9.8) is
++-- Elsewhere, a callee whose obligations depend on its caller (9.5) is
+ -- checked against the facts at this call.
+ folded :: Cx -> Int -> [SV] -> Int -> PM ()
+ folded cx i args r = case cxLemma cx of
+@@ -763,18 +763,31 @@
+       unify cx (SAt (stRes s)) v
+       wake cx
+
+--- Only the main result is discarded by the prover. Skip its trailing
+--- pure computations, preserving every call and nested proof statement.
++-- Skip the main block's trailing pure computations, preserving every
++-- call and nested proof statement.
+ proofPrefix :: Block -> Block
+ proofPrefix (Block ss _) = Block (reverse (dropWhile plain (reverse ss))) (ANat 0)
+-  where
+-    plain (SLet _ RCall{}) = False
+-    plain (SLet _ (RIf _ (Block a _) (Block b _))) = all plain a && all plain b
+-    plain (SLet _ _) = True
+-    plain _ = False
+
+--- Backwards demand for step verification only. Spine preserves the
+--- right-spine length, which also determines zero. Take the maximum
++plain :: Stmt -> Bool
++plain (SLet _ RCall{}) = False
++plain (SLet _ (RIf _ (Block a _) (Block b _))) = all plain a && all plain b
++plain (SLet _ _) = True
++plain _ = False
++
++-- Recognize a call-free, check-free decision tree whose leaves are
++-- positive literals. Exhaustive coverage tests often have this form.
++alwaysPositive :: Block -> Bool
++alwaysPositive (Block ss (ANat n)) = n > 0 && all plain ss
++alwaysPositive (Block ss (AVar x)) = case reverse ss of
++  SLet y (RIf _ a b) : rest -> x == y && all plain rest && alwaysPositive a && alwaysPositive b
++  _ -> False
++
++-- Standalone instance checks must retain calls to the given set of
++-- caller-dependent instances. Main keeps all calls and assumptions.
++data Target = MainProof | InstanceProof IS.IntSet
++
++-- Backwards demand for a verification whose result is discarded. Spine
++-- preserves right-spine length, which also determines zero. Take the maximum
+ -- across all uses of a binding, including both branches.
+ data Need = Unused | Spine | Whole deriving (Eq, Ord)
+ type Needs = M.Map Name Need
+@@ -784,14 +797,16 @@
+ want _ (ANat _) = M.empty
+ want n (AVar x) = M.singleton x n
+
+-slice :: Need -> Block -> (Block,Needs)
+-slice n (Block ss r) = (Block kept result, inputs)
++slice :: Target -> Need -> Block -> (Block,Needs)
++slice target n (Block ss r) = (Block kept result, inputs)
+   where
+     result = if n == Unused then ANat 0 else r
+     (kept,inputs) = foldr step ([],want n r) ss
+     step s (rest,live) =
+       let keep t uses = (t:rest, M.unionWith max uses live)
+-          check wrap b = let (b',uses) = slice Whole b in keep (wrap b') uses
++          check wrap b
++            | InstanceProof _ <- target, alwaysPositive b = (rest,live)
++            | otherwise = let (b',uses) = slice target Whole b in keep (wrap b') uses
+       in case s of
+         SFail _ -> keep s M.empty
+         SDecr _ _ _ a b -> keep s (M.union (want Whole a) (want Whole b))
+@@ -804,11 +819,14 @@
+               putRhs t uses = (SLet x t:rest, M.unionsWith max (earlier:uses))
+               skip = (rest,earlier)
+           in case rhs of
+-            -- Calls can require caller facts even if their result is dead.
++            -- A call can require caller facts even if its result is dead.
++            -- Explicit preconditions and descent are separate statements.
++            RCall i _ _ _
++              | need == Unused, InstanceProof bad <- target, IS.notMember i bad -> skip
+             RCall _ args _ fb -> putRhs rhs (map (want Whole) (args ++ maybe [] pure fb))
+             RIf c yes no ->
+-              let (a@(Block as _),u) = slice need yes
+-                  (b@(Block bs _),v) = slice need no
++              let (a@(Block as _),u) = slice target need yes
++                  (b@(Block bs _),v) = slice target need no
+               in if need == Unused && null as && null bs then skip
+                  else putRhs (RIf c a b) [want Spine c,u,v]
+             _ | need == Unused -> skip
+@@ -912,17 +930,27 @@
+             ("the prover gave up on " ++ instName inst ++ " (too many cases)")) (gFails g)
+         | otherwise = gFails g
+       verify cx g (i, inst) =
+-        let start = do
++        let start block = do
+               atoms <- mapM (const freshAtom) (instParams inst)
+               let env = M.fromList (zip (instParams inst) (map SAt atoms))
+-              _ <- execBlock cx Verify i env (instBody inst)
++              _ <- execBlock cx Verify i env block
+               w <- getW
+               case wCallerM w of
+                 Nothing -> pure ()
+                 Just m -> do
+                   ok <- entails (lsub m (foldr ladd (lconst 0) (wMeasures w)))
+                   unless ok $ modG (\g' -> g' { gNonLinear = True })
+-            (_, g') = unPM start emptyW (fresh g)
++            runBody block = snd (unPM (start block) emptyW (fresh g))
++            body = instBody inst
++            -- Slicing may lose facts from a match. Retry from the same
++            -- incoming lemma cache and fresh budgets. A failed retry for
++            -- a tighter measure bound cannot invalidate a safe proof.
++            reduced = runBody (fst (slice (InstanceProof (cxBad cx)) Unused body))
++            full = runBody body
++            succeeds result = S.null (gaveUp inst result)
++            g' | not (succeeds reduced) = full
++               | gNonLinear reduced && succeeds full = full
++               | otherwise = reduced
+         in (g', gaveUp inst g')
+       -- first, every instance on its own
+       pass1 (g, acc) (i, inst) =
+@@ -956,7 +984,7 @@
+       -- provisional lemmas, diagnostics or budget consumption.
+       run intervals block = snd (unPM (mainRun intervals block) emptyW (fresh g2))
+       original = proofPrefix (progMain prog)
+-      trial = run True (fst (slice Unused (progMain prog)))
++      trial = run True (fst (slice MainProof Unused (progMain prog)))
+       g3 | S.null (gFails trial) && gBudget trial > 0 = trial
+          | otherwise = run False original
+       mainFails

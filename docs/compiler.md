@@ -57,7 +57,8 @@ in their original order. The rest of a row can still fail.
 This works only for columns whose refutable patterns are all checked
 numeric literals. Core equality compares right-spine lengths, so it would
 accept the raw tree `(1,1)` as the numeral `2`. Raw patterns and constructor
-encodings still use structural tests.
+encodings still use structural tests. See the
+[lexer measurements](../self-host/README.md#numeric-patterns).
 
 ### Proof obligations
 

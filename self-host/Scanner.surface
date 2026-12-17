@@ -1,0 +1,122 @@
+import Classes
+import Tokens
+
+keyword w = elemBy sameText w
+  ["let","in","if","then","else","case","of","data","import",
+   "requires","ensures","decreasing","where"]
+
+-- A run stores five times its length plus the class. The classes are
+-- other (0), upper (1), lower (2), other alphanumeric (3) and space (4).
+-- Only ASCII digits can start a number.
+findClass n (r:rs) =
+  let width = r / 5
+  in if n < width then r % 5 else findClass (n - width) rs
+findClass _ [] = 0
+
+findBucket _ [] = 0
+findBucket n ((width,part):more) =
+  if n < width then findClass n part else findBucket (n - width) more
+
+findGroup _ [] = 0
+findGroup n ((width,part):more) =
+  if n < width then findBucket n part else findGroup (n - width) more
+
+classify c =
+  if c >= 128 then findGroup (c - 128) buckets
+  else if 65 <= c && c <= 90 then 1
+  else if 97 <= c && c <= 122 then 2
+  else if isDigit c then 3
+  else if isSpace c then 4
+  else 0
+
+data Point = Point Nat Nat
+
+point c = Point c (classify c)
+
+code (Point c _) = c
+identifier (Point c k) = (k > 0 && k < 4) || c == 95 || c == 39
+operator x = elem (code x) "+-*/%<>=&|:!.#$^~?@"
+
+-- Each successful step consumes at least one character.
+data Next = Next Pos (List Point) (Maybe Tok) | Failed Problem
+
+emit l col word rest tok = Next (Pos l (col + length word)) rest (Just tok)
+
+-- Only a capitalized component can have members. A lower-case member
+-- ends qualification, and is never a keyword.
+member (Point _ k:_) = k == 1 || k == 2
+member [] = False
+startsUpper (Point _ k:_) = k == 1
+startsUpper [] = False
+
+path l col canQualify acc (x:xs) =
+  if canQualify && code x == 46 && member xs then
+    path l col (startsUpper xs) (46:acc) xs
+  else if identifier x then path l col canQualify (code x:acc) xs
+  else finishPath l col canQualify acc (x:xs)
+path l col canQualify acc [] = finishPath l col canQualify acc []
+
+finishPath l col canQualify acc rest =
+  let word = reverse acc
+  in emit l col word rest (if canQualify then Con word else Var word)
+
+comment l col (Point 45 _:Point 125 _:xs) = Next (Pos l (col + 2)) xs Nothing
+comment l _ (Point 10 _:xs) = comment (l + 1) 1 xs
+comment l col (_:xs) = comment l (col + 1) xs
+comment _ _ [] = Failed MissingCommentEnd
+
+escape 110 = 10
+escape 116 = 9
+escape 114 = 13
+escape c = c
+
+quoted l col acc (Point 34 _:xs) = Next (Pos l (col + 1)) xs (Just (Str (reverse acc)))
+quoted l _ acc (Point 92 _:Point 10 _:xs) = quoted (l + 1) 1 (10:acc) xs
+quoted l col acc (Point 92 _:Point x _:xs) = quoted l (col + 2) (escape x:acc) xs
+quoted _ _ _ (Point 10 _:_) = Failed MissingQuote
+quoted l col acc (Point x _:xs) = quoted l (col + 1) (x:acc) xs
+quoted _ _ _ [] = Failed MissingQuote
+
+-- A run of dashes starts a comment only if it is the entire operator.
+lineComment xs = startsDash xs && all (\x -> code x == 45) (takeWhile operator xs)
+startsDash (Point x _:_) = x == 45
+startsDash [] = False
+
+advance l col (Point c k) xs =
+  if c == 123 && startsDash xs then comment l (col + 2) (drop 1 xs)
+  else if c == 10 then Next (Pos (l + 1) 1) xs Nothing
+  else if c == 34 then quoted l (col + 1) [] xs
+  else if k == 4 then Next (Pos l (col + 1)) xs Nothing
+  else if c == 45 && lineComment xs then
+    case break (\x -> code x == 10) xs of
+      (body,rest) -> Next (Pos l (col + 1 + length body)) rest Nothing
+  else if isDigit c then
+    case span (compose isDigit code) (Point c k:xs) of
+      (digits,rest) ->
+        let n = foldl (\a x -> 10 * a + (code x - 48)) 0 digits
+        in emit l col digits rest (Number n)
+  else if k == 2 || c == 95 then
+    case span identifier (Point c k:xs) of
+      (word,rest) ->
+        let w = map code word
+        in emit l col word rest (if keyword w then Keyword w else Var w)
+  else if k == 1 then path l col True [c] xs
+  else if c == 92 then emit l col [c] xs (Op [c])
+  else if elem c "()[],;{}`" then emit l col [c] xs (Symbol c)
+  else if operator (Point c k) then
+    case span operator (Point c k:xs) of
+      (op,rest) -> emit l col op rest (Op (map code op))
+  else Failed (Unexpected c)
+
+-- Structural bound for scanning suffixes returned by span and friends.
+scan _ p acc [] = Right (reverse (Token p End:acc))
+scan [] p _ _ = Left (Diagnostic p OutOfWork)
+scan (_:fuel) (Pos l col) acc (c:cs) =
+  let start = Pos l col
+  in case advance l col c cs of
+    Failed problem -> Left (Diagnostic start problem)
+    Next p rest tok ->
+      let out = case tok of
+            Nothing -> acc
+            Just t -> Token start t:acc
+      in scan fuel p out rest

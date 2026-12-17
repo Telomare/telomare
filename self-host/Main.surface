@@ -1,0 +1,44 @@
+import Tokens
+import Lexer
+import Scanner
+
+-- Keep the test protocol independent of the representation of data declarations.
+encode (Var w) = (0,w)
+encode (Con w) = (1,w)
+encode (Number n) = (2,[n])
+encode (Str w) = (3,w)
+encode (Op w) = (4,w)
+encode (Keyword w) = (5,w)
+encode (Symbol c) = (6,[c])
+encode Open = (7,[])
+encode Close = (8,[])
+encode End = (9,[])
+
+located (Token (Pos l col) t) = (l,col,encode t)
+
+failure l col (Unexpected c) = (2,[(l,col,0,[c])])
+failure l col MissingCommentEnd = (2,[(l,col,1,[])])
+failure l col MissingQuote = (2,[(l,col,2,[])])
+failure l col OutOfWork = (4,[(l,col,0,[])])
+
+run points = case lexPoints points of
+  Left (Diagnostic (Pos l col) problem) -> failure l col problem
+  Right tokens -> (0,map located tokens)
+
+-- The input size counts every pair, even in shared subtrees. The request
+-- and version contribute two. Each list cell adds one plus the length of
+-- its numeral. Any nonzero head on a numeral spine adds extra pairs.
+decode size n acc [] = if size == n then Just (reverse acc) else Nothing
+decode size n acc (x:xs) =
+  let c = spine x
+  in if isChar c then decode size (n + 1 + c) (point c:acc) xs else Nothing
+
+-- Validate the entire request before reporting any source diagnostic.
+request size (RawPair version text) =
+  if spine version == 1 then case decode size 2 [] (rawList text) of
+    Just points -> run points
+    Nothing -> (1,[])
+  else (1,[])
+request _ RawZero = (1,[])
+
+step ((_,size), (_,input)) = (0,request size input)

@@ -49,6 +49,11 @@ installation.
 
 ## Start with one complete path
 
+The [single-file lexer](../self-host/README.md) now covers the input and
+tokenization part of this path. Run `cabal test lexer-test` to compare
+its compiled Core with the seed. The next step is to parse the swap
+directly from the located tokens.
+
 1. **Make a reference harness.** Pass a versioned request as one raw input
    to a stateless `step`. Include an entry name, named source texts,
    library origins, options and work limits. Start with one file.
@@ -236,11 +241,14 @@ newlang stream "$out/Scan.core" --instructions 20000000 < "$out/records"
 At revision `2725911`, the default arena accepted the counter and refused
 the other two records with `InstructionLimit`. With 20 million instructions
 per record it returned counts of 107, 5,159 and 15,928. This measures only
-decoding and counting. Set explicit limits for compiler experiments and
-record each refusal. Repeat with the lexer, parser and whole compiler
-before choosing between larger sessions and incremental input. Include
-non-ASCII identifiers and whitespace since the current lexer uses Haskell
-character classes and the prelude's `isSpace` covers ASCII whitespace.
+decoding and counting. The [single-file lexer](../self-host/README.md)
+uses the host's exact pair count to validate all numeral spines together
+and indexes the seed's Unicode classes. It handles counter and tic-tac-toe
+within the default limit and Prelude at seven million instructions. The
+[bundle experiment](../experiments/lexer-design/README.md#extending-validation-to-a-bundle)
+checks how each additional field contributes to the count. Keep explicit
+limits and record refusals when adding the parser and whole compiler
+before choosing between larger sessions and incremental input.
 
 ## Regression policy
 

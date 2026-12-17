@@ -1,0 +1,22 @@
+-- A request is (1, [(name,source)]). Return its checked names and sources.
+textSize n acc [] = Just (n,reverse acc)
+textSize n acc (x:xs) =
+  let c = spine x
+  in if isChar c then textSize (n + 1 + c) (c:acc) xs else Nothing
+
+files size n acc [] = if n == size then Just (reverse acc) else Nothing
+files size n acc (RawPair a b:rest) =
+  case textSize (n + 2) [] (rawList a) of
+    Nothing -> Nothing
+    Just (m,name) -> case textSize m [] (rawList b) of
+      Nothing -> Nothing
+      Just (k,src) -> files size k ((name,src):acc) rest
+files _ _ _ (RawZero:_) = Nothing
+
+request size (RawPair v xs) =
+  if spine v == 1 then files size 2 [] (rawList xs) else Nothing
+request _ RawZero = Nothing
+
+step ((_,size), (_,input)) = case request size input of
+  Nothing -> (0,(1,[]))
+  Just xs -> (0,(0,xs))

@@ -1,0 +1,91 @@
+import Tokens
+
+data Context = Bracket | Implicit Bool Nat
+-- Intro consumes 'implementation' without an offside check. Begin opens
+-- at the next token's position, unless that token is End.
+data Pending = Normal | Intro | Begin Bool
+data Cursor = Cursor (List Context) (List Token)
+
+-- Output is accumulated backwards. A bracket suspends the offside rule.
+dedent p col (Implicit b n:cs) out =
+  if col < n then dedent p col cs (Token p Close:out)
+  else Cursor (Implicit b n:cs) out
+dedent _ _ cs out = Cursor cs out
+
+aligned col (Implicit _ n:_) = col == n
+aligned _ _ = False
+
+isBracket Bracket = True
+isBracket _ = False
+isLet (Implicit b _) = b
+isLet _ = False
+
+-- An 'in' stops after the nearest let. A comma keeps its opening bracket.
+closeTo p stopAtLet popBracket (Implicit b _:cs) out =
+  let more = Token p Close:out
+  in if stopAtLet && b then Cursor cs more
+     else closeTo p stopAtLet popBracket cs more
+closeTo _ _ popBracket (Bracket:cs) out =
+  Cursor (if popBracket then cs else Bracket:cs) out
+closeTo _ _ _ [] out = Cursor [] out
+
+finish p (Implicit _ _:cs) out = finish p cs (Token p Close:out)
+finish p (Bracket:cs) out = finish p cs out
+finish p [] out = reverse (Token p End:out)
+
+-- Only the top-level expression form '= implementation' opens a block.
+implementationBody [Implicit b outer] (Token (Pos l _) (Var name):Token (Pos m col) t:_) =
+  not b && sameText name "implementation" && m > l && col > outer && not (atEnd t)
+implementationBody _ _ = False
+
+atEnd End = True
+atEnd _ = False
+
+nextBlock (Keyword w) _ _ =
+  if sameText w "let" then Begin True
+  else if sameText w "of" || sameText w "where" then Begin False
+  else Normal
+nextBlock (Op w) cs rest =
+  if sameText w "=" && implementationBody cs rest then Intro else Normal
+nextBlock _ _ _ = Normal
+
+before p (Symbol c) cs out =
+  if c == 40 || c == 91 then Cursor (Bracket:cs) out
+  else if c == 41 || c == 93 then closeTo p False True cs out
+  else if c == 44 && any isBracket cs then closeTo p False False cs out
+  else Cursor cs out
+before p (Keyword w) cs out =
+  if sameText w "in" && any isLet cs then closeTo p True False cs out
+  else Cursor cs out
+before _ _ cs out = Cursor cs out
+
+isIn (Keyword w) = sameText w "in"
+isIn _ = False
+
+startLine p col t cs out = case dedent p col cs out of
+  Cursor rest acc ->
+    if aligned col rest && not (isIn t) then Cursor rest (Token p (Symbol 59):acc)
+    else Cursor rest acc
+
+prepare (Begin b) _ p col _ cs out = Cursor (Implicit b col:cs) (Token p Open:out)
+prepare Normal newLine p col t cs out =
+  if newLine then startLine p col t cs out else Cursor cs out
+prepare Intro _ _ _ _ cs out = Cursor cs out
+
+pendingAfter Intro _ _ _ = Begin False
+pendingAfter _ t cs rest = nextBlock t cs rest
+
+walk pending prev cs out (Token (Pos l col) t:rest) =
+  let p = Pos l col
+  in if atEnd t then finish p cs out
+     else case prepare pending (l > prev) p col t cs out of
+       Cursor stack acc -> case before p t stack acc of
+         Cursor more emitted ->
+           walk (pendingAfter pending t stack rest) l more (Token p t:emitted) rest
+walk _ _ _ out [] = reverse out
+
+-- The outer block exists even in an empty file.
+layout (Token (Pos l col) t:ts) =
+  let p = Pos l col
+  in walk Normal l [Implicit False col] [Token p Open] (Token p t:ts)
+layout [] = []

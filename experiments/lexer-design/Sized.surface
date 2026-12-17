@@ -1,0 +1,12 @@
+import Wire
+
+-- The pair and version 1 contribute two nodes. Each list cell contributes
+-- one plus its character's spine length. Nonzero heads add extra nodes.
+request size (RawPair version text) =
+  let source = map spine (rawList text)
+      expected = foldl (\n c -> n + 1 + c) 2 source
+  in if spine version == 1 && size == expected && isText source
+     then run source else (1,[])
+request _ RawZero = (1,[])
+
+step ((_,size), (_,input)) = (0,request size input)

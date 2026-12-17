@@ -1,0 +1,11 @@
+import Tokens
+import Scanner
+import Layout
+
+lexSource :: List Nat -> Either Diagnostic (List Token)
+lexSource source = lexPoints (map point source)
+
+lexPoints :: List Point -> Either Diagnostic (List Token)
+lexPoints points = case scan points (Pos 1 1) [] points of
+  Left diagnostic -> Left diagnostic
+  Right tokens -> Right (layout tokens)
