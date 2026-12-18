@@ -1,9 +1,9 @@
 -- expect-error: cannot bound the recursion of loop
 -- The empty field is a child of visit's argument. Capturing its value
 -- in loop gives no evidence that loop's own argument gets smaller.
-visit (RawPair _ (RawPair _ xs)) = visit xs
-visit (RawPair x rest) =
-  let loop y = loop rest
+visit (PackFix (_:_:xs)) = visit (PackFix xs)
+visit (PackFix (x:rest)) =
+  let loop y = loop (PackFix rest)
   in loop x
-visit RawZero = 0
+visit (PackFix []) = 0
 step (_, (s,i)) = (s,visit i)

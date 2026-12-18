@@ -1,6 +1,6 @@
 -- Remember the last item. Report the previous state and the item
 -- before the last one, filling missing items with the previous state.
-step (_, (s,i)) = (case lastPair (rawList i) (s,s) of
+step (_, (s,i)) = (case lastPair (forest i) (s,s) of
   (a,b) -> remember b a) s
 
 remember next previous saved = (next,(saved,previous))

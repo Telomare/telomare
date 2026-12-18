@@ -1051,7 +1051,7 @@ main = do
       flags arms = "[" ++ intercalate ","
         ["if (a + " ++ show j ++ ") * b > 2 then " ++ arms | j <- [1..32 :: Int]] ++ "]"
   -- Nonliteral arms need slicing. Inspecting every flag needs intervals.
-  verifyErasure "spine-only proof" (flags "rawNat a else rawNat b") "\\xs -> spine (listRaw xs) == 32"
+  verifyErasure "spine-only proof" (flags "natTree a else natTree b") "\\xs -> spine (PackFix xs) == 32"
   verifyErasure "element intervals" (flags "1 else 0") "all (\\h -> h < 2)"
   verifyErasure "guard correlation" "if a > 0 then 1 else 0"
     "\\v -> if a > 0 then v == 1 else v == 0"
@@ -1076,7 +1076,7 @@ main = do
         [ "data Flag = A | B | C | D | E | Hit", "value Hit = 1", "value _ = 0"
         , "count (a:b:c:d:xs) = " ++ first ++ " + value b + value c + value d + count xs"
         , "count _ = 0"
-        , "step (_, (s,i)) = (s,count (map (\\x -> if isPair x then Hit else A) (rawList i)))" ]
+        , "step (_, (s,i)) = (s,count (map (\\x -> if isPair x then Hit else A) (forest i)))" ]
   plainCount <- either fail pure (counter "value a")
   checkedCount <- either fail pure (counter "assert (\\n -> n <= 1) (value a)")
   check "local assertion preserves Core" (cStep plainCount == cStep checkedCount) ""
@@ -1128,7 +1128,7 @@ main = do
     , "      unsafe (x:xs) = assert (\\n -> n < 4) x + unsafe xs"
     , "      outer [] = 0"
     , "      outer (x:xs) = let v = unsafe x in outer xs"
-    , "  in (s,outer [map (readNat 0) (rawList i)])" ] of
+    , "  in (s,outer [map (readNat 0) (forest i)])" ] of
     Left msg -> check "unused caller-dependent call" (isInfixOf "must satisfy its annotation" msg) msg
     Right _ -> check "unused caller-dependent call" False "dropped a required call"
 
@@ -1144,7 +1144,7 @@ main = do
         [ "      outer xs requires True" | contract ] ++
         [ "      outer [] = 0"
         , "      outer (x:xs) = bounded x + outer xs"
-        , "      ns = map (readNat 0) (rawList i)"
+        , "      ns = map (readNat 0) (forest i)"
         , "  in (s,if all (\\x -> x < " ++ bound ++ ") ns then outer " ++ lists ++ " else 0)" ]
   rejected "discarded assertion in step" $ compileInstance
     [ "step (_, (s,i)) = let dead = assert (\\n -> n < 4) (spine i) in (s,0)" ]
@@ -1152,7 +1152,7 @@ main = do
     [ "step (_, (s,i)) ="
     , "  let bounded [] = 0"
     , "      bounded (x:xs) = assert (\\n -> n < 4) x + bounded xs"
-    , "      dead = bounded (map spine (rawList i))"
+    , "      dead = bounded (map spine (forest i))"
     , "  in (s,0)" ]
   guarded <- either fail pure (nestedLists False "4" "[ns,ns]")
   checkResult guarded (listV [N 1,N 3]) 8
@@ -1167,7 +1167,7 @@ main = do
         , "      odd (x:xs) = assert (\\n -> n < 4) x + even xs"
         , "      even [] = 0"
         , "      even (_:xs) = odd xs"
-        , "      ns = map (readNat 0) (rawList i)"
+        , "      ns = map (readNat 0) (forest i)"
         , "  in (s," ++ expr ++ ")" ]
   concrete <- either fail pure (alternating "even [9,3,8,2]")
   checkResult concrete zeroV 5
@@ -1243,7 +1243,7 @@ main = do
   section "bounded unfolding of recursive callbacks"
   let walkWith helpers body = compileInstance (helpers ++
         [ "walk [] n = n + 1", "walk (y:ys) n = " ++ body
-        , "step (_, (s,i)) = (s,walk (rawList i) 0)" ])
+        , "step (_, (s,i)) = (s,walk (forest i) 0)" ])
       walk = walkWith []
       foldOn xs = "foldl (\\r _ -> walk ys r) n " ++ xs
       units k = "[" ++ intercalate "," (replicate k "()") ++ "]"
@@ -1318,6 +1318,28 @@ main = do
     check "structural numeral on raw trees"
       (interp rawMatch x == Right (pairV zeroV (N result))) (show input)
 
+  section "typed entry points"
+  counter <- compileFile "examples/surface/CheckedCounter.surface" >>= either fail pure
+  manual <- either fail pure $ do
+    m <- parseTyped "Manual.surface"
+      "step (_, (s,i)) = let n = readNat 0 s + readNat 0 i in (n,n)"
+    (loaded,_) <- fromSources (M.singleton "Manual" m) "Manual"
+    compileLoaded loaded
+  check "numeric adapter erasure" (cStep counter == cStep manual) "adapter changed Core"
+  stats <- compileFile "examples/surface/Stats.surface" >>= either fail pure
+  let saved count total = listV [N count, N total]
+      malformed = pairV (N 1) zeroV
+      resume state input next output = do
+        let arg = pairV (pairV (N (nodeCount state)) (N (nodeCount input))) (pairV state input)
+            expected = pairV next (N output)
+        check "typed resume" (evalWith True (cStep stats) arg == expected &&
+                              interp (cIR stats) arg == Right expected) (showVal arg)
+  resume zeroV (N 3) (saved 1 3) 1
+  resume (saved 1 3) (N 4) (saved 2 7) 2
+  resume (saved 2 7) malformed (saved 2 7) 2
+  forM_ [listV [N 9,malformed],listV [malformed,N 9],N 3,N 1] $ \state ->
+    resume state (N 4) (saved 1 4) 1
+
   section "fixed point representation"
   -- A signature checks the constructor against an expected result.
   -- The inferred helper exercises ordinary application independently.
@@ -1345,7 +1367,7 @@ main = do
   let foldStep f xs = do
         client <- parseTyped "Client.surface" (unlines
           ["import Recursion", "import LayeredTree", "import TreeFolds",
-           "step (_, (s,i)) = (s, " ++ f ++ " (" ++ xs ++ " (rawList i)))"])
+           "step (_, (s,i)) = (s, " ++ f ++ " (" ++ xs ++ " (forest i)))"])
         (loaded,_) <- fromSources (M.insert "Client" client (ldSources folds)) "Client"
         cStep <$> compileLoaded loaded
   namedStep <- either fail pure (foldStep "total" "tree")

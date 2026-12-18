@@ -59,6 +59,13 @@ parseLoaded name src = do
 
 schemaTests :: IO ()
 schemaTests = do
+  echo <- parseLoaded "Echo" $ unlines
+    [ "wire Input = Fix List", "wire Output = List (Fix List)"
+    , "step (_, (s,i)) = (s, [i])" ]
+  trees <- either fail pure (extractSchema echo)
+  unless (scInput trees == TAny && scOutput trees == TList TAny && null (scDefs trees)) $
+    fail ("unexpected tree schema: " ++ show trees)
+
   -- Tic-Tac-Toe schema excludes internal state types (Cell, Board, Game).
   loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)

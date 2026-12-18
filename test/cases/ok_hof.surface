@@ -6,10 +6,10 @@
 twice f = compose f f
 
 step (_, (s, input)) =
-  let i = map spine (rawList input)
-  in if all Nat (rawList input)
+  let i = map spine (forest input)
+  in if all isNumeral (forest input)
     then let total = sum (map (twice (\x -> x + x)) (filter (\x -> x < 3) i))
                      + foldr (+) 0 i + 4 * length (filter (\x -> x > 4) i)
-             large = map rawNat (filter (\x -> x > 2) i)
-         in (s, RawPair (rawNat total) (RawPair (listRaw large) (rawNat (length i))))
-    else (s, RawZero)
+             large = map natTree (filter (\x -> x > 2) i)
+         in (s, treeCons (natTree total) (treeCons (PackFix large) (natTree (length i))))
+    else (s, emptyTree)

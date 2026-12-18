@@ -6,9 +6,9 @@
 -- output: 5
 -- Both members need the match specialized. The same pass must find
 -- the decreasing argument across the two different parameter orders.
-data View = Done | More Raw
-view RawZero = Done
-view (RawPair _ r) = More r
+data View = Done | More (Fix List)
+view (PackFix []) = Done
+view (PackFix (_:r)) = More (PackFix r)
 
 left n t = case view t of
   Done -> n

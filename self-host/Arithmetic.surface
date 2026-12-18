@@ -33,7 +33,7 @@ repeatStep body end =
 swap = pair secondTerm firstTerm
 add end = thenDo swap (repeatStep (pair one successor) end)
 
--- lt = swap >>> monus >>> bool. Like rawAdd, this observes right spines.
+-- lt = swap >>> monus >>> bool. Like extendTree, this observes right spines.
 boolTerm = ifZero identity (thenDo secondTerm zero) one
 monusBool = thenDo swap (repeatStep (pair one secondTerm) (thenDo secondTerm boolTerm))
 less = thenDo swap monusBool
@@ -55,7 +55,7 @@ build (op:ops) stack table = case execute op stack of
 addition :: Table -> Maybe (Nat,Table)
 addition = build (add secondTerm []) []
 
--- Projecting from rawList (rawAdd a b) extends the library chain.
+-- Projecting from forest (extendTree a b) extends the library chain.
 additionThen suffix = build (add (thenDo secondTerm (ref suffix)) []) []
 
 lessThan :: Table -> Maybe (Nat,Table)

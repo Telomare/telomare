@@ -7,4 +7,4 @@ odds (x : xs) = x : evens xs
 evens [] = []
 evens (_ : xs) = odds xs
 
-step (_, (s, i)) = (s, (odds (rawList i), evens (rawList i)))
+step (_, (s, i)) = (s, (odds (forest i), evens (forest i)))

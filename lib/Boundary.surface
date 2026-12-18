@@ -1,0 +1,10 @@
+export (machine, numbers)
+
+-- The caller chooses the policy for initial and malformed states and inputs.
+machine :: (Fix List -> s) -> (s -> Fix List) -> (Fix List -> i) -> (o -> Fix List) -> (s -> i -> (s,o)) -> ((Nat,Nat),(Fix List,Fix List)) -> (Fix List,Fix List)
+machine restore save decode encode transition (_, (state,input)) =
+  let result = transition (restore state) (decode input)
+  in (save (fst result), encode (snd result))
+
+-- Zero is a valid saved number. Both malformed arguments default to zero.
+numbers = machine (readNat 0) natTree (readNat 0) natTree

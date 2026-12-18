@@ -5,17 +5,17 @@ export (Input, Start, Line, Quit, Action, Print, Prompt, Exit, terminal)
 data Input = Start | Line Text | Quit
 data Action = Print Text | Prompt Text | Exit Nat
 
-decodeEvent (RawPair tag fields) =
-  case (readNat 2 tag, rawList fields) of
+decodeEvent (PackFix (tag:fields)) =
+  case (readNat 2 tag, fields) of
     (0, []) -> Start
-    (1, [text]) -> Line (map (readNat 65533) (rawList text))
+    (1, [PackFix text]) -> Line (map (readNat 65533) text)
     _ -> Quit
 decodeEvent _ = Quit
 
-encodeText text = listRaw (map rawNat text)
-encodeAction (Print text) = RawPair (rawNat 0) (listRaw [encodeText text])
-encodeAction (Prompt text) = RawPair (rawNat 1) (listRaw [encodeText text])
-encodeAction (Exit code) = RawPair (rawNat 2) (listRaw [rawNat code])
+encodeText text = PackFix (map natTree text)
+encodeAction (Print text) = PackFix [natTree 0,encodeText text]
+encodeAction (Prompt text) = PackFix [natTree 1,encodeText text]
+encodeAction (Exit code) = PackFix [natTree 2,natTree code]
 
 terminal respond (_, (state, input)) =
   let result = respond state (decodeEvent input)

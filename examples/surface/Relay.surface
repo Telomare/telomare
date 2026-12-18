@@ -1,2 +1,2 @@
 -- Identity holds on every list, including the spine of any input tree.
-step (_, (s,i)) = (s, fmap listOps id (rawList i))
+step (_, (s,i)) = (s, fmap listOps id (forest i))

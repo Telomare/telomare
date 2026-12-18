@@ -1,7 +1,7 @@
 -- A nullary binding keeps the joined result, even on a single use.
-data View = Stop | More Raw
-view RawZero = Stop
-view (RawPair _ t) = More t
+data View = Stop | More (Fix List)
+view (PackFix []) = Stop
+view (PackFix (_:t)) = More (PackFix t)
 size t =
   let v = view t
   in case v of

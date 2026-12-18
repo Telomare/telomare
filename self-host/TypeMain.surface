@@ -4,7 +4,7 @@ import Tokens
 import TypeCheck
 
 tag TNat = 0
-tag TRaw = 1
+tag (TFix _) = 1
 tag TUnit = 2
 tag TBool = 4
 tag (TList _) = 5
@@ -18,7 +18,7 @@ report (ExpectedResult p t) = diagnostic p 18 [tag t]
 report (FunctionValue p name) = diagnostic p 19 name
 report (InvalidPath p) = diagnostic p 20 []
 report (NotFunction p t) = diagnostic p 22 [tag t]
-report (ExpectedRaw p t) = diagnostic p 23 [tag t]
+report (ExpectedTree p t) = diagnostic p 23 [tag t]
 report (RecursiveCall (Pos l c)) = (3,[(l,c,24,[])])
 report (EntryArity p n) = diagnostic p 26 [n]
 report (Unused (Pos l c) name) = (3,[(l,c,27,name)])

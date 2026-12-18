@@ -22,8 +22,8 @@ seed :: String -> IO ([Def], Resolved)
 seed src = do
   m <- typedBody <$> either fail pure (parseTyped "Input.surface" src)
   -- Supply the builtins that typed elaboration would normally introduce.
-  let pre = Module [] [DataDecl noPos "Builtin" [(x,[]) | x <- ["Unit","True","False","RawZero"]]]
-                      [Def x noPos [] Nothing Nothing | x <- ["rawAdd","rawLt","rawList","listRaw"]]
+  let pre = Module [] [DataDecl noPos "Builtin" [(x,[]) | x <- ["Unit","True","False","PackFix"]]]
+                      [Def x noPos [] Nothing Nothing | x <- ["extendTree","fewerChildren","forest","emptyTree"]]
   pure (modDefs m,resolveProgram pre (M.singleton "Input" m) "Input")
 
 -- Construct paths from the leaves up, independently of the resolver's stack.
@@ -73,13 +73,13 @@ reference src = do
             | Just decl <- M.lookup x tops = [record q 12 (position decl (text x))]
             | x == "fst" = [record q 9 (listV [N 0])]
             | x == "snd" = [record q 9 (listV [N 1])]
-            | x == "rawAdd" = [record q 10 zeroV]
-            | x == "rawLt" = [record q 13 zeroV]
-            | x == "rawList" = [record q 18 zeroV]
-            | x == "listRaw" = [record q 19 zeroV]
+            | x == "extendTree" = [record q 10 zeroV]
+            | x == "fewerChildren" = [record q 13 zeroV]
+            | x == "forest" = [record q 18 zeroV]
+            | x == "PackFix" = [record q 19 zeroV]
             | x == "True" = [record q 14 (listV [N 1])]
             | x == "False" = [record q 14 (listV [N 0])]
-            | x == "RawZero" = [record q 15 zeroV]
+            | x == "emptyTree" = [record q 15 zeroV]
           nodes _ e = error ("unexpected expression " ++ show e)
       pure (record p 0 (pairV (N (fromIntegral (defArity def))) (text name)) : nodes (scope Nothing (foldl PPair pat pats)) body)
     _ -> fail ("unexpected definition " ++ show def)
@@ -114,11 +114,11 @@ valid =
   , "swap x = (swap,x)"
   , "step x = (fst,snd)"
   , "fst (snd,x) = (fst,snd)"
-  , "step x = rawAdd (fst (snd x)) (snd (snd x))"
-  , "step (rawAdd,x) = rawAdd x"
-  , "step (rawLt,x) = if rawLt then True else False"
-  , "step x = if rawLt x then x else RawZero; rawLt x = True"
-  , "rawAdd x = rawAdd x x"
+  , "step x = extendTree (fst (snd x)) (snd (snd x))"
+  , "step (extendTree,x) = extendTree x"
+  , "step (fewerChildren,x) = if fewerChildren then True else False"
+  , "step x = if fewerChildren x then x else emptyTree; fewerChildren x = True"
+  , "extendTree x = extendTree x x"
   , "step x = " ++ unwords (replicate 128 "x")
   , "step ((a,aa),(a',_a)) = ((aa,a'),(_a,a))"
   , "-- names\nstep (_,\n (σ,ι)) = (ι,σ)"
@@ -141,7 +141,7 @@ invalid =
   , ("step x = (y,z)",p 1 11,"y",Nothing)
   , ("step x = f x\nf y = x",p 2 7,"x",Nothing)
   , ("step x = x\nf y = z",p 2 7,"z",Nothing)
-  , ("step x = rawAdd y x",p 1 17,"y",Nothing)
+  , ("step x = extendTree y x",p 1 21,"y",Nothing)
   , ("step x = if True then x else y",p 1 30,"y",Nothing)
   , ("step x = if a then b else c",p 1 13,"a",Nothing)
   , ("step x = case x of y:y -> y",p 1 22,"y",Just (p 1 20))
@@ -166,7 +166,7 @@ checkBudget = do
       , "      pat = PackFix (PPair p x (PackFix PWild))"
       , "      ref = PackFix (EVar p \"x\")"
       , "      body = PackFix (EPair ref ref)"
-      , "      result = case resolve (rawList i) [Definition p \"step\" 1 pat body] of"
+      , "      result = case resolve (forest i) [Definition p \"step\" 1 pat body] of"
       , "        Left Exhausted -> 4"
       , "        Left _ -> 2"
       , "        Right _ -> 0"

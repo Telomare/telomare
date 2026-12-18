@@ -1,6 +1,6 @@
 -- Both copies can share the state. Fusing the input projections still
 -- leaves a consumer of tails, so it changes the cost of sharing.
 step (_, (s,i)) =
-  let tails = map rawSnd (rawList i)
-      copies = (map id (rawList s), map id (map id (rawList s)))
-  in (s, (copies, (tails, map rawFst tails)))
+  let tails = map restTree (forest i)
+      copies = (map id (forest s), map id (map id (forest s)))
+  in (s, (copies, (tails, map firstTree tails)))

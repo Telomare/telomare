@@ -9,5 +9,5 @@ positive [] = 1
 positive (_ : xs) = positive xs + 1
 
 step (_, (s, i)) =
-  let xs = rawList i
+  let xs = forest i
   in (s, (assert (\r -> r == 1) (ones xs), assert (\r -> r > spine i) (positive xs)))

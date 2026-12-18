@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/single"
 cp self-host/*.surface "$study/Points.surface" "$work/single/"
 patch -R -s -d "$work/single" -p1 --fuzz=0 < "$study/lexer.patch"
-sed '/^request (RawPair/,$d' "$work/single/Main.surface" > "$work/single/Wire.surface"
+sed '/^request (PackFix/,$d' "$work/single/Main.surface" > "$work/single/Wire.surface"
 patch -s -d "$work/single" -p1 --fuzz=0 < "$study/buckets.patch"
 for mode in tree two; do
   cp -R "$work/single" "$work/$mode"

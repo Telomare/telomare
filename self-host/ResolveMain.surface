@@ -24,8 +24,8 @@ emit (_:fuel) (ResolvedBody (PackFix node):rest) out = case node of
   RLet (Pos l c) defs body ->
     let pending = foldr (\d xs -> ResolvedBody (snd (snd d)):xs) (ResolvedBody body:rest) defs
     in emit fuel pending ((l,c,21,[length defs]):out)
-  RawList (Pos l c) -> emit fuel rest ((l,c,18,[]):out)
-  ListRaw (Pos l c) -> emit fuel rest ((l,c,19,[]):out)
+  Forest (Pos l c) -> emit fuel rest ((l,c,18,[]):out)
+  Pack (Pos l c) -> emit fuel rest ((l,c,19,[]):out)
   RCase (Pos l c) x arms ->
     let pending = foldr (\arm xs -> ResolvedBody (snd arm):xs) rest arms
     in emit fuel (ResolvedBody x:pending) ((l,c,20,[length arms]):out)
@@ -35,7 +35,7 @@ emit (_:fuel) (ResolvedBody (PackFix node):rest) out = case node of
   Addition (Pos l c) -> emit fuel rest ((l,c,10,[]):out)
   Less (Pos l c) -> emit fuel rest ((l,c,13,[]):out)
   Truth (Pos l c) b -> emit fuel rest ((l,c,14,[if b then 1 else 0]):out)
-  ZeroRaw (Pos l c) -> emit fuel rest ((l,c,15,[]):out)
+  EmptyTree (Pos l c) -> emit fuel rest ((l,c,15,[]):out)
   RIf (Pos l c) test yes no ->
     emit fuel (ResolvedBody test:ResolvedBody yes:ResolvedBody no:rest) ((l,c,16,[]):out)
   RApp f x -> emit fuel (ResolvedBody f:ResolvedBody x:rest) ((0,0,11,[]):out)

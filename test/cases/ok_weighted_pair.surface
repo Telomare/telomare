@@ -5,6 +5,6 @@
 -- input: ((1, 2), (3, 4))
 -- output: 13
 -- A non-spine traversal consumes a pair of disjoint input projections.
-nodes RawZero = 0
-nodes (RawPair l r) = 1 + nodes l + nodes r
-step (_, (s, i)) = (s, nodes (RawPair (rawSnd i) (rawFst i)))
+nodes (PackFix []) = 0
+nodes (PackFix (l:r)) = 1 + nodes l + nodes (PackFix r)
+step (_, (s, i)) = (s, nodes (treeCons (restTree i) (firstTree i)))

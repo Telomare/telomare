@@ -1,4 +1,4 @@
 -- Return the previous input and the second field of each current triple.
 -- The two independent traversals can reuse proofs from Relay and Projections.
 step (_, (s,i)) =
-  (i, (map id (rawList s), map rawFst (map rawSnd (rawList i))))
+  (i, (map id (forest s), map firstTree (map restTree (forest i))))

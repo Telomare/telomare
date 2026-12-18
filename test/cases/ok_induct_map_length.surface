@@ -3,5 +3,5 @@
 -- input: 0
 -- output: 0
 step (_, (s, i)) =
-  let xs = rawList i
-  in (s, assert (\r -> length r == length xs) (map (\x -> rawAdd x (rawNat 1)) xs))
+  let xs = forest i
+  in (s, assert (\r -> length r == length xs) (map (\x -> extendTree x (natTree 1)) xs))

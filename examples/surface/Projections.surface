@@ -1,2 +1,2 @@
 -- Extract the second field of each right-associated triple.
-step (_, (s,i)) = (s, fmap listOps rawFst (fmap listOps rawSnd (rawList i)))
+step (_, (s,i)) = (s, fmap listOps firstTree (fmap listOps restTree (forest i)))

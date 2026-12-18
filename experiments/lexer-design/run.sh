@@ -13,7 +13,7 @@ cp self-host/*.surface "$study"/*.surface "$work/normal/"
 patch -R -s -d "$work/normal" -p1 --fuzz=0 < "$study/lexer.patch"
 sed 's/A | B | C | D | E | Hit/Hit | A | B | C | D | E/' "$study/Order.surface" > "$work/normal/First.surface"
 # Share the exact reply encoding, without the original step or decoder.
-sed '/^request (RawPair/,$d' "$work/normal/Main.surface" > "$work/normal/Wire.surface"
+sed '/^request (PackFix/,$d' "$work/normal/Main.surface" > "$work/normal/Wire.surface"
 for stage in Decode Classify Scan LayoutOnly; do
   case $stage in
     Decode) action='source' ;;
@@ -23,8 +23,8 @@ for stage in Decode Classify Scan LayoutOnly; do
   esac
   {
     printf 'import Scanner\nimport Lexer\nrun source = %s\n' "$action"
-    sed -n '/^request (RawPair/,$p' "$work/normal/Main.surface" |
-      sed 's/then run source else (1,\[\])/then Just (run source) else Nothing/;s/request RawZero = (1,\[\])/request RawZero = Nothing/'
+    sed -n '/^request (PackFix/,$p' "$work/normal/Main.surface" |
+      sed 's/then run source else (1,\[\])/then Just (run source) else Nothing/;s/request (PackFix \[\]) = (1,\[\])/request (PackFix \[\]) = Nothing/'
   } > "$work/normal/$stage.surface"
 done
 cp "$work/normal/"*.surface "$work/seed/"

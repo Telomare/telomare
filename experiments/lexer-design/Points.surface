@@ -13,11 +13,11 @@ lexPoints points = case scan points (Pos 1 1) [] points of
   Left (Diagnostic (Pos l col) problem) -> failure l col problem
   Right tokens -> (0,map located (layout tokens))
 
-request size (RawPair version text) =
-  if spine version == 1 then case decode size 2 [] (rawList text) of
+request size (PackFix (version:text)) =
+  if spine version == 1 then case decode size 2 [] text of
     Just source -> lexPoints source
     Nothing -> (1,[])
   else (1,[])
-request _ RawZero = (1,[])
+request _ (PackFix []) = (1,[])
 
 step ((_,size), (_,input)) = (0,request size input)

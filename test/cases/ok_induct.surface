@@ -3,5 +3,5 @@
 -- input: [(1, 1)]
 -- output: 0
 step (_, (s, i)) =
-  let xs = rawList i
-  in if all Nat xs then (s, assert (all Nat) (map (\x -> rawAdd x (rawNat 1)) xs)) else (s, [])
+  let xs = forest i
+  in if all isNumeral xs then (s, assert (all isNumeral) (map (\x -> extendTree x (natTree 1)) xs)) else (s, [])

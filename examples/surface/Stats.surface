@@ -1,0 +1,15 @@
+import Boundary
+
+-- State stores the count and total. Zero starts a fresh stream.
+initial = (0,0)
+restore (PackFix [a,b]) = case (decodeNat a, decodeNat b) of
+  (Just count, Just total) -> (count,total)
+  _ -> initial
+restore _ = initial
+save (count,total) = PackFix [natTree count, natTree total]
+
+transition :: (Nat,Nat) -> Maybe Nat -> ((Nat,Nat),Nat)
+transition (count,total) (Just n) = ((count + 1,total + n),count + 1)
+transition state Nothing = (state,fst state)
+
+step = machine restore save decodeNat natTree transition

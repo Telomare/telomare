@@ -5,10 +5,10 @@
 -- input: [1, 2]
 -- output: 1
 -- Mutual recursion, tail calls only, along the right spine (11.1, 11.2).
-even RawZero = 1
-even (RawPair _ n) = odd n
+even (PackFix []) = 1
+even (PackFix (_:n)) = odd (PackFix n)
 
-odd RawZero = 0
-odd (RawPair _ n) = even n
+odd (PackFix []) = 0
+odd (PackFix (_:n)) = even (PackFix n)
 
 step (_, (s, i)) = (s, even i)

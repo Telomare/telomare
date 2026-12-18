@@ -1,5 +1,5 @@
 step (_, (s,i)) =
-  let xs = rawList i
+  let xs = forest i
       left = fmap listOps succ (fmap listOps (readNat 0) xs)
       right = fmap listOps odd (fmap listOps succ [2,3,4])
   in (s,(left,right))

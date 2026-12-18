@@ -5,6 +5,6 @@
 -- input: 7
 -- output: 7
 -- pairs up to order: the canonical form has the smaller part first
-norm (RawPair a b) = if rawLt b a then RawPair b a else RawPair a b
+norm (PackFix (a:b)) = if fewerChildren (PackFix b) a then treeCons (PackFix b) a else treeCons a (PackFix b)
 norm x = x
 step (_, (s, i)) = (s, assert (fixedBy norm) (norm i))

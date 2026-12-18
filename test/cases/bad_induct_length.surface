@@ -1,4 +1,4 @@
 -- expect-error: must satisfy its annotation
 step (_, (s, i)) =
-  let xs = rawList i
-  in (s, assert (\r -> length r == length xs + 1) (map (\x -> rawAdd x (rawNat 1)) xs))
+  let xs = forest i
+  in (s, assert (\r -> length r == length xs + 1) (map (\x -> extendTree x (natTree 1)) xs))

@@ -7,4 +7,4 @@
 -- Tail calls skip zeros without disturbing the pending non-tail returns.
 keep [] = []
 keep (x : xs) = if isPair x then x : keep xs else keep xs
-step (_, (s, i)) = (s, keep (rawList i))
+step (_, (s, i)) = (s, keep (forest i))

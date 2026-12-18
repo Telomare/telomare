@@ -31,5 +31,5 @@ checkCount xs = case span (\x -> x == 1) xs of
       _ -> n == 2
 
 step (_, (s,i)) =
-  let xs = map spine (rawList i)
+  let xs = map spine (forest i)
   in (s,if checkChoice xs && checkCount xs then 1 else 0)

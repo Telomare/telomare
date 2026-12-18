@@ -5,5 +5,5 @@ gcd a b = gcd b (a mod b)
 
 -- The input can be any tree (8.5); anything that is not a pair gives 0.
 step (_, (s, i)) = case i of
-  RawPair a b -> (s, gcd (spine a) (spine b))
+  PackFix (a:bs) -> (s, gcd (spine a) (spine (PackFix bs)))
   _ -> (s, 0)

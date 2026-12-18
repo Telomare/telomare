@@ -108,8 +108,8 @@ project (PackFix x) = x
   exposes a value of type `f (Fix f)`. The library defines `embed` and
   `project`. Unification never unfolds a fixed point implicitly.
 * Apply the existing kind and storage checks. Reject `Fix Nat`, a
-  stored function or implementation, and treating `Raw` as a fixed
-  point. A partially applied data constructor must leave its final
+  stored function or implementation, and treating a `Fix List` as a
+  different fixed point. A partially applied data constructor must leave its final
   ordinary argument open. Different nominal layer constructors remain
   distinct even when their representations coincide.
 * Values are finite. No map, base case or inhabitant is required to
@@ -447,7 +447,7 @@ The [specification](../spec.txt) defines the language rules. Run
 
 | Stage | Work and acceptance criteria |
 | --- | --- |
-| 1. Fixed points (implemented) | §§9.3, 9.9 and 9.12 specify the public primitive and checked conversions. Tests cover both round trips, kinds, pattern coverage, storage, `Raw` boundaries, early erasure and explicit folds. |
+| 1. Fixed points (implemented) | §§9.3, 9.9 and 9.12 specify the public primitive and checked conversions. Tests cover both round trips, kinds, pattern coverage, storage, `Fix List` boundaries, early erasure and explicit folds. |
 | 2. Named layers (implemented) | §§9.3 and 13 specify derivation, qualified names and visibility. Tests cover parameterless and polymorphic trees, constructor parameters, repeated children, fixed fields, read-only and opaque modules, collisions, cycles, reordered declarations and cache invalidation. The two [tree folds](../examples/surface/TreeFolds.surface) compile to identical Core when run separately. |
 | 3. Associated types and evidence (implemented) | §§9.6 and 9.10–9.15 cover delayed equality checking, static map evidence and the two open interfaces. Tests cover abstract and concrete layers, nested lets, ambiguous partial applications, mismatched maps, independent readers and builders, and the generic `Fix` providers. The named, fixed-point and explicit folds compile to identical Core. |
 | 4. Verified pairs and library (implemented) | §§9 and 12 specify the two typed laws and bounded provider checks. Tests cover inherited and unused implementations, one-sided and mismatched claims, parent projections, ordered arguments, restricted exports and invalidation. The looping inverse passes both laws and fails termination checking. |

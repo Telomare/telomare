@@ -14,19 +14,22 @@ insert x (Node l v r) =
 -- The first state is 0 (8.3), and anything else that is not a tree resets.
 -- The host stores a tag and a list of fields. Reject the entire tree
 -- if any subtree or label is malformed.
-decodeTree (RawPair RawZero RawZero) = Just Leaf
-decodeTree (RawPair (RawPair RawZero RawZero) (RawPair l (RawPair v (RawPair r RawZero)))) =
-  if Nat v then node (decodeTree l) v (decodeTree r) else Nothing
+decodeTree (PackFix [PackFix []]) = Just Leaf
+decodeTree (PackFix [PackFix [PackFix []], l, v, r]) =
+  withNat Nothing (\value -> node (decodeTree l) value (decodeTree r)) v
 decodeTree _ = Nothing
 
 node (Just l) v (Just r) = Just (Node l v r)
 node _ _ _ = Nothing
 
-encodeTree Leaf = RawPair RawZero RawZero
-encodeTree (Node l v r) = RawPair (rawNat 1) (listRaw [encodeTree l, rawNat v, encodeTree r])
+encodeTree Leaf = PackFix [PackFix []]
+encodeTree (Node l v r) = PackFix [natTree 1, encodeTree l, natTree v, encodeTree r]
 
-step (_, (s, i)) =
-  let t = fromMaybe Leaf (decodeTree s)
-  in if Nat i
-       then let t' = insert i t in (encodeTree t', size t')
-       else (encodeTree Leaf, 0)
+restore s = fromMaybe Leaf (decodeTree s)
+
+transition :: Tree -> Nat -> (Tree,Nat)
+transition t i = let next = insert i t in (next, size next)
+
+step (_, (s,i)) =
+  let t = restore s
+  in withNat (encodeTree Leaf, 0) (\n -> first encodeTree (transition t n)) i

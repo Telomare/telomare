@@ -53,5 +53,5 @@ checkIdentity n =
      comonadAssociativity identityOps sameIdentity (Identity n) inc inc
 
 step (_, (s,input)) =
-  let xs = map spine (rawList input)
+  let xs = map spine (forest input)
   in (s, listChecks xs && listOrder xs && checkMaybe xs && checkEither xs && checkIdentity (sum xs))

@@ -13,13 +13,13 @@ same answer. A resource bound must cover the implementation that will run.
 
 For example, here is the complete program in examples/surface/Projections.surface.
 
-    step (_, (s,i)) = (s, fmap listOps rawFst (fmap listOps rawSnd (rawList i)))
+    step (_, (s,i)) = (s, fmap listOps firstTree (fmap listOps restTree (forest i)))
 
 On [(1,2,3),(4,5,6)] it keeps the state and returns [2,5]. The inner map
 takes the tail of each triple. The outer map takes the first field of that
 tail. The composition law of the list implementation permits one traversal.
 
-    step (_, (s,i)) = (s, fmap listOps (compose rawFst rawSnd) (rawList i))
+    step (_, (s,i)) = (s, fmap listOps (compose firstTree restTree) (forest i))
 
 Three different questions arise even in this small program.
 
@@ -106,8 +106,10 @@ I. PROGRAMS AND VALUES
         [] = 0                     x : xs = (x, xs)
 
     Thus [0,0] and the numeral 2 are the same tree. The surface language
-    distinguishes List Nat from Nat. A Raw value makes the underlying
-    tree available for inspection.
+    distinguishes List Nat from Nat. Every finite host tree has the
+    ordinary type Fix List. Zero is PackFix []. A pair with left child x
+    and right child PackFix xs is PackFix (x:xs). Neither wrapping nor
+    opening a fixed point changes the underlying value.
 
 2.4 Value equality is structural. The identity of a heap cell, sharing
     and evaluation history cannot be observed by a program.
@@ -130,9 +132,19 @@ I. PROGRAMS AND VALUES
         i    current input            o    output
         |0| = 0                       |(x,y)| = 1 + |x| + |y|
 
-    The surface argument has type ((Nat,Nat),(Raw,Raw)). Both components
-    of the result must be data. The next call receives the saved tree as
-    Raw even if the previous step constructed it at a more specific type.
+    The surface argument has type ((Nat,Nat),(Fix List,Fix List)).
+    Both components of the result must be data. The next call receives
+    the saved tree as Fix List, even if the previous step constructed it
+    at a more specific type.
+
+    The library adapter machine takes restore, save, decode, encode and
+    a transition of type s -> i -> (s,o). It restores s and decodes i
+    from the two trees, runs the transition, then saves s and encodes o.
+    These functions choose the policy for malformed values. In particular,
+    withNat fallback f x passes a Nat to f exactly when x is a numeral
+    (2.2), returning fallback otherwise. A Boolean test on x does not
+    refine its type.
+
 
 8.3 A fresh stream starts at zero. To resume, a host can supply a saved
     state. Returning zero resets the state. For example,
@@ -391,7 +403,7 @@ explicit promises independently of current callers.
     checking. Isolate nested groups. Before generalizing, reject any
     unsolved equality or quantified variable appearing only under Layer.
 
-9.7 A normalizer chooses a canonical representative. On Raw trees,
+9.7 A normalizer chooses a canonical representative. On Fix List trees,
     assert (fixedBy n) x checks structural equality of n x and x.
     For abstract data use an explicitly supplied comparison.
 
@@ -1091,7 +1103,7 @@ III. CHOOSING AN IMPLEMENTATION
      and its predictor remain total.
 
      Compiler. Without Q, bound the first projection by weighted input
-     paths. With --state-invariant NAME, check a Raw -> Bool definition
+     paths. With --state-invariant NAME, check a Fix List -> Bool definition
      from the main module on arbitrary raw states. Prove the base case
      and preservation by symbolic execution of the predicate and step.
      Section 8.5 still applies. No function may rely on Q for totality.

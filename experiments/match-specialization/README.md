@@ -20,8 +20,8 @@ strict subtrees, but one call site has two different paths. The
 The effect of specialization on the pair arm is equivalent to this code.
 
 ```haskell
-size (RawPair l r) =
-  if isPair l then 1 + size l else 1 + size r
+size (PackFix (l:r)) =
+  if isPair l then 1 + size l else 1 + size (PackFix r)
 ```
 
 Each recursive call now has one exact origin. The branches are mutually

@@ -669,14 +669,33 @@ check. Folds still need a separate termination proof.
 
 ## Boundary and limits
 
-The input to `step` is `((Nat, Nat), (Raw, Raw))`. The sizes come first.
-Decode the state and input using `RawPair` and `RawZero`, test `Nat x`
-to use a raw variable as a numeral in the successful branch, or use
-`readNat fallback x`. Every raw input is admissible. The result is a
-pair of new state and output. See [Main](examples/surface/Main.surface).
+Write a transition of type `s -> i -> (s,o)`. The library adapter checks
+that the new state has the same type as the old state.
+
+```haskell
+import Boundary
+
+transition :: Nat -> Nat -> (Nat,Nat)
+transition s i = let total = s + i in (total,total)
+step = numbers transition
+```
+
+`numbers` validates the state and input on each call. To choose the
+protocol and failure policy, use
+`machine restore save decode encode transition`. See the
+[boundary functions](prelude.md#at-the-host-boundary).
+
+The low-level input to `step` is `((Nat, Nat), (Fix List, Fix List))`.
+The sizes come first. The two trees may have any shape. Match
+`PackFix []` for zero or `PackFix (x:xs)` for a pair whose right subtree
+is `PackFix xs`. Use `withNat fallback f x` to pass a valid numeral to
+`f`. A Boolean test never changes the type of a variable. The result is
+a pair of saved state and output. See [Main](examples/surface/Main.surface).
+The [migration guide](experiments/typed-boundary/README.md#source-changes)
+lists replacements for the former `Raw` type and its operations.
 
 To prove a property of states across a stream, define a total function
-of type `Raw -> Bool` in the main module. A [stream build with
+of type `Fix List -> Bool` in the main module. A [stream build with
 `--state-invariant`](docs/optimization.md#state-predicates) checks the
 predicate at zero and proves that each admissible step preserves it.
 The ordinary checks on `step` still cover every raw state and input.

@@ -138,7 +138,7 @@ To inspect the specialized fold, add this step to the opening example
 and save the program as `Summary.surface`.
 
 ```haskell
-step (_, (s,i)) = (s, summarize (map (readNat 0) (rawList i)))
+step (_, (s,i)) = (s, summarize (map (readNat 0) (forest i)))
 ```
 
 ```sh

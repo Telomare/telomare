@@ -2,5 +2,5 @@ gcd a 0 = a
 gcd a b = gcd b (a % b)
 
 step (_, (s,i)) = case i of
-  RawPair x y -> (s, gcd (readNat 0 x) (readNat 0 y))
-  RawZero -> (s, 0)
+  PackFix (x:ys) -> (s, gcd (readNat 0 x) (readNat 0 (PackFix ys)))
+  PackFix [] -> (s, 0)

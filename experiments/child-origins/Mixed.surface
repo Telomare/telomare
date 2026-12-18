@@ -1,8 +1,8 @@
 -- One arm returns the whole input under the same tag as a child.
-data View = Done | More Raw
+data View = Done | More (Fix List)
 view t = case t of
-  RawZero -> Done
-  RawPair l r -> if isPair l then More t else More r
+  PackFix [] -> Done
+  PackFix (l:r) -> if isPair l then More t else More (PackFix r)
 size t = case view t of
   Done -> 0
   More x -> 1 + size x

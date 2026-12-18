@@ -25,13 +25,14 @@ seed src = do
     _ -> Left "expected a step definition"
 
 signature :: ReadP [Val]
-signature = string "step : ((Nat, Nat), (Raw, Raw)) -> " *> ty <* eof
+signature = string "step : ((Nat, Nat), (Fix List, Fix List)) -> " *> ty <* eof
   where
     ty = (string "Nat" >> pure [N 0])
-     +++ (string "Raw" >> pure [N 1])
+     +++ (string "Fix List" >> pure [N 1])
      +++ (string "Unit" >> pure [N 2])
      +++ (string "Bool" >> pure [N 4])
      +++ ((N 5 :) <$> (string "List " *> ty))
+     +++ (string "(Fix List)" >> pure [N 1])
      +++ do
        a <- string "(" *> ty
        b <- string ", " *> ty <* string ")"
@@ -56,7 +57,7 @@ checkBudget = do
       , "    Right (_,checked) -> case checkedBody checked of"
       , "      PackFix (VPair _ _) -> 0"
       , "      _ -> 1"
-      , "step (_,(_,i)) = (0,(probe (rawList i) [First],probe (rawList i) [First,First,First]))" ]
+      , "step (_,(_,i)) = (0,(probe (forest i) [First],probe (forest i) [First,First,First]))" ]
   -- A forged path reaches a Nat and then attempts one more projection.
   forM_ [0..8] $ \n -> verify client ("budget " ++ show n) (N n)
     (if n < 7 then 4 else 0) (N (if n < 5 then 4 else 20))

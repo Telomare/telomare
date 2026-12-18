@@ -2,4 +2,4 @@
 import Fixed
 import Syntax
 
-step (_, (s,i)) = (s, readDef decode (rawSnd i))
+step (_, (s,i)) = (s, readDef decode (restTree i))

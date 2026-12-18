@@ -1,4 +1,4 @@
 -- expect-error: must satisfy its annotation
 step (_, (s, i)) =
-  let xs = rawList i
-  in if all Nat xs then (s, assert (all Nat) (map (\x -> listRaw [x,x]) xs)) else (s, [])
+  let xs = forest i
+  in if all isNumeral xs then (s, assert (all isNumeral) (map (\x -> PackFix [x,x]) xs)) else (s, [])

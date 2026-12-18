@@ -8,4 +8,4 @@
 rev xs = let go [] acc = acc
              go (y : ys) acc = go ys (y : acc)
          in go xs []
-step (_, (s, i)) = (rev (rawList i), s)
+step (_, (s, i)) = (rev (forest i), s)

@@ -1,5 +1,5 @@
-step (_, (s,i)) = (s, total (rawList i) RawZero)
+step (_, (s,i)) = (s, total (forest i) emptyTree)
 
 total xs acc = case xs of
   [] -> acc
-  x:rest -> total rest (rawAdd acc x)
+  x:rest -> total rest (extendTree acc x)

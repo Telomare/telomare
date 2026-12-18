@@ -2,4 +2,4 @@
 -- output: 5
 -- input: (1, 2)
 -- output: 0
-step (_, (s, i)) = (s, if Nat i then assert (\n -> Nat (rawNat n)) i else 0)
+step (_, (s, i)) = (s, withNat 0 (\n -> assert (\x -> isNumeral (natTree x)) n) i)

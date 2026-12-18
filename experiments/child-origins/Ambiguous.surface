@@ -1,7 +1,7 @@
 -- Strict subtrees, but one call site with two possible paths.
-data View = Done | More Raw
-view RawZero = Done
-view (RawPair l r) = if isPair l then More l else More r
+data View = Done | More (Fix List)
+view (PackFix []) = Done
+view (PackFix (l:r)) = if isPair l then More l else More (PackFix r)
 size t = case view t of
   Done -> 0
   More x -> 1 + size x

@@ -70,8 +70,8 @@ main = do
     "      outer (x:xs) = let dead = bounded x in outer xs" (output "outer [[1],[4]]"))
   check "explicit promise" False (replace "      outer [] = 0"
     "      outer xs requires True\n      outer [] = 0" source)
-  let nested bound = replace "      ns = map (readNat 0) (rawList i)"
-        "      ns = map (compose (map (readNat 0)) rawList) (rawList i)"
+  let nested bound = replace "      ns = map (readNat 0) (forest i)"
+        "      ns = map (compose (map (readNat 0)) forest) (forest i)"
         (output ("if all (all (\\x -> x < " ++ bound ++ ")) ns then outer ns else 0"))
   check "arbitrary nested lists" trial (nested "4")
   check "weaker nested predicate" False (nested "5")
@@ -79,7 +79,7 @@ main = do
   check "mutual" trial mutual
   check "mutual violation" False (replace "  in (s,even [9,3,8,2])" "  in (s,even [9,3,8,4])" mutual)
   let folded bound args = unlines (init (lines mutual) ++
-        ["      ns = map (readNat 0) (rawList i)"
+        ["      ns = map (readNat 0) (forest i)"
         ,"  in (s,if all (\\x -> x < " ++ bound ++ ") ns then even " ++ args ++ " else 0)"])
   check "mutual induction" trial (folded "4" "ns")
   check "weaker mutual predicate" False (folded "5" "ns")

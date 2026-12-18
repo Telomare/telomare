@@ -1,6 +1,6 @@
-data View = Stop | More Raw
-view RawZero = Stop
-view (RawPair _ t) = More t
+data View = Stop | More (Fix List)
+view (PackFix []) = Stop
+view (PackFix (_:t)) = More (PackFix t)
 use Stop = 0
 use (More t) = assert (\_ -> False) (spine t)
 step (_, (s,i)) = (s, use (view i))

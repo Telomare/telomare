@@ -444,10 +444,25 @@ parseNat [] = Nothing
 parseNat xs =
   if all isDigit xs then Just (foldl (\n c -> 10 * n + (c - 48)) 0 xs) else Nothing
 
--- Host trees. Arithmetic on Raw is only for applications that deliberately
--- use spine arithmetic. Use readNat or decodeNat to validate a numeral.
-decodeNat x = if Nat x then Just x else Nothing
-isPair x = nonempty (rawList x)
+-- Host trees use the existing list and fixed point representations.
+emptyTree :: Fix List
+emptyTree = PackFix []
+forest :: Fix List -> List (Fix List)
+forest (PackFix xs) = xs
+treeCons x (PackFix xs) = PackFix (x:xs)
+firstTree (PackFix xs) = firstOrLeaf xs
+restTree (PackFix xs) = PackFix (tailOrEmpty xs)
+
+-- Count only immediate children. In particular, a leaf is a zero head.
+fewerChildren x y = shorter (forest x) (forest y)
+extendTree x y = prependLeaves x (forest y)
+trimTree x y = PackFix (dropLength (forest x) (forest y))
+
+readNat fallback x = withNat fallback id x
+isNumeral x = withNat False (const True) x
+decodeNat x = withNat Nothing Just x
+isPair (PackFix xs) = nonempty xs
+shorterThan xs n = shorter xs (forest (natTree n))
 fixedBy f x = same (f x) x
 
 -- Generic interpretations. Choose all field operations explicitly.

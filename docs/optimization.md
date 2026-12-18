@@ -373,11 +373,11 @@ each event and wraps from 15 to zero. A size estimate alone allows a
 out that increment at 15 when the saved state is a numeral.
 
 ```haskell
-valid :: Raw -> Bool
-valid s = Nat s && s < 16
+valid :: Fix List -> Bool
+valid s = isNumeral s && shorterThan (forest s) 16
 
 step (_, (s,_)) =
-  let next = if rawLt s (rawNat 15) then rawAdd s (rawNat 1) else rawNat 0
+  let next = if shorterThan (forest s) 15 then extendTree s (natTree 1) else emptyTree
   in (next, next)
 ```
 
@@ -391,7 +391,7 @@ printf '1\n2\n3\n' | newlang stream /tmp/ticks/WrappingCounter.core --state 14
 # 1
 ```
 
-Use a definition of type `Raw -> Bool` in the main module. The compiler
+Use a definition of type `Fix List -> Bool` in the main module. The compiler
 checks that the predicate is total, holds at zero, and holds again after
 every step from a state satisfying both the predicate and the node limit.
 It also proves that the successor fits the state limit. Try lowering that
@@ -449,7 +449,7 @@ newlang build examples/surface/Window.surface --all-inputs --model digits \
 ```
 
 The [projection example](../examples/surface/Projections.surface) maps
-`rawSnd` over a list, then maps `rawFst` over the result. The composition
+`restTree` over a list, then maps `firstTree` over the result. The composition
 law lets one traversal extract the second field of each triple.
 
 ```sh

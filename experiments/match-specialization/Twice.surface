@@ -1,4 +1,4 @@
-data View = Stop | More Raw
+data View = Stop | More (Fix List)
 direct _ r = More r
 choose l r = if isPair l then More l else More r
 
@@ -6,8 +6,8 @@ score t = case (if isPair t then More t else Stop) of
   Stop -> 1
   More x -> 2
 
-walk f RawZero = 0
-walk f (RawPair l r) = case f l r of
+walk f (PackFix []) = 0
+walk f (PackFix (l:r)) = case f l (PackFix r) of
   Stop -> 0
   More child -> score child + walk f child
 

@@ -1,4 +1,4 @@
 -- Both arms return the very same input subtree.
-size RawZero = 0
-size (RawPair l r) = 1 + size (if isPair l then r else r)
+size (PackFix []) = 0
+size (PackFix (l:r)) = 1 + size (if isPair l then (PackFix r) else (PackFix r))
 step (_, (s,i)) = (s, size i)

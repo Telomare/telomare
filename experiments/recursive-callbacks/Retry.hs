@@ -29,7 +29,7 @@ walk :: String -> Either String Compiled
 walk rhs = do
   m <- parseTyped "Walk.surface" (unlines
     [ "walk [] n = n + 1", "walk (y:ys) n = " ++ rhs
-    , "step (_, (s,i)) = (s,walk (rawList i) 0)" ])
+    , "step (_, (s,i)) = (s,walk (forest i) 0)" ])
   (loaded,_) <- fromSources (M.singleton "Walk" m) "Walk"
   compileLoaded loaded
 

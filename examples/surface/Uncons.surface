@@ -1,4 +1,4 @@
 -- Save the head and return the tail. Empty input preserves the state.
-step (_, (s,i)) = case rawList i of
-  [] -> (s,RawZero)
-  x:xs -> (x,listRaw xs)
+step (_, (s,i)) = case forest i of
+  [] -> (s,emptyTree)
+  x:xs -> (x,PackFix xs)

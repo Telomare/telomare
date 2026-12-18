@@ -1,3 +1,3 @@
 -- input: [1, 2, 3]
 -- output: [2, 6, 12]
-step (_, (s, xs)) = (s, map (\x -> rawAdd (rawMul x x) x) (rawList xs))
+step (_, (s, xs)) = (s, map (\x -> extendTree (natTree (lengthProduct (forest x) (forest x))) x) (forest xs))

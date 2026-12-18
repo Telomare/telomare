@@ -41,13 +41,13 @@ fixtures =
       ,"sizes [] = 0", "sizes (x:xs) = size x + sizes xs"
       ,"emptyTree = Rose (Forest [])", "grow [] = emptyTree"
       ,"grow (_:xs) = Rose (Forest [emptyTree, grow xs])"
-      ,"step (_, (s,i)) = (s, size (grow (rawList i)))"])
+      ,"step (_, (s,i)) = (s, size (grow (forest i)))"])
   , ("Tree", Always,
-      ["size RawZero = 1", "size (RawPair l r) = 1 + size l + size r"
+      ["size (PackFix []) = 1", "size (PackFix (l:r)) = 1 + size l + size (PackFix r)"
       ,"step (_, (s,i)) = (s,size i)"])
   , ("SplitTree", Extended,
-      ["size x = walk x", "walk RawZero = 1"
-      ,"walk (RawPair l r) = 1 + size l + size r", "step (_, (s,i)) = (s,size i)"])
+      ["size x = walk x", "walk (PackFix []) = 1"
+      ,"walk (PackFix (l:r)) = 1 + size l + size (PackFix r)", "step (_, (s,i)) = (s,size i)"])
   , ("Spine", Extended, spine "more xs")
   , ("Duplicate", Reject termination, spine "more xs + more xs")
   , ("Rebuilt", Reject termination,
@@ -65,7 +65,7 @@ fixtures =
       ++ body ++ ["sample i = Call (Args [Lit (readNat 0 i), Call (Args [Lit 2]), Call (Args [])])"
                  ,"step (_, (s,i)) = (s, total (sample i))"]
     spine body = ["count xs = " ++ body, "more [] = 0", "more (_:xs) = 1 + count xs", entry]
-    entry = "step (_, (s,i)) = (s,count (rawList i))"
+    entry = "step (_, (s,i)) = (s,count (forest i))"
 
 termination :: String
 termination = "cannot bound the recursion"

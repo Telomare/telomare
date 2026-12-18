@@ -3,4 +3,4 @@ step (_, (s,i)) =
       unsafe (x:xs) = assert (\n -> n < 4) x + unsafe xs
       outer [] = 0
       outer (x:xs) = let v = unsafe x in outer xs
-  in (s,outer [map (readNat 0) (rawList i)])
+  in (s,outer [map (readNat 0) (forest i)])

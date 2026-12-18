@@ -101,8 +101,8 @@ checkForCompilation checker source owner = do
   let types = [(defName d,t) | (_,d,t,_,_) <- obligations entry]
       predicate name = case M.lookup name (symbols entry) of
         Nothing -> Left ("unknown state invariant " ++ name)
-        Just key | lookup key types == Just (raw ~> bool) -> pure key
-                 | otherwise -> Left ("state invariant " ++ name ++ " must have type Raw -> Bool")
+        Just key | lookup key types == Just (hostTree ~> bool) -> pure key
+                 | otherwise -> Left ("state invariant " ++ name ++ " must have type Fix List -> Bool")
   pure (prelude,checked,plans,predicate)
 
 -- Discover tests in the requested module, including private definitions.
@@ -133,7 +133,7 @@ inferModules checker source mainName = run $ do
     else do
       -- The bundled prelude is a single closed, verified provider.
       -- Its version covers the primitive environment and proof rules too.
-      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/14/"
+      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/15/"
         (kernelSource,extraPrelude,preludeSource) (liftEither library)
       put state
       pure (env,runtime,rules)
@@ -238,7 +238,7 @@ checkModule checker owner main outer dependencies' parsed = do
   let constructors = map fst entries
   forM_ (names ++ methodNames ++ constructors) $ \n ->
     when (n `elem` ["assert","structure","derive","descend","roll","layer","Nat","True","False","L","R",
-                     "Nil","Cons","Unit","RawPair","RawZero","PackFix"])
+                     "Nil","Cons","Unit","PackFix"])
       (throwError ("reserved binding " ++ n))
   let bindings = entries ++ map fst methods ++ [e | (e,_,_,_) <- impls] ++ extra
       initial = extend base bindings

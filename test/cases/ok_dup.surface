@@ -5,4 +5,4 @@
 dup [] = 1
 dup (_ : xs) = dup xs + dup xs
 
-step (_, (s, i)) = (s, dup (rawList i))
+step (_, (s, i)) = (s, dup (forest i))

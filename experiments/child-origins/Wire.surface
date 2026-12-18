@@ -9,25 +9,25 @@ data View r
   | Variable Nat
   | Apply r r
   | Lambda (List (Fix Pattern)) r
-  | Bindings (List Raw) r
+  | Bindings (List (Fix List)) r
   | Conditional r r r
-  | Match r (List Raw)
+  | Match r (List (Fix List))
   | Tuple r r
   | Annotated r r
 
-withView k (RawPair tag (RawPair a b)) =
+withView k (PackFix (tag:a:b)) =
   let kind = name tag
   in if kind == 0 then k (Variable (name a))
-     else if kind == 2 then k (Apply a b)
-     else if kind == 3 then k (Lambda (patterns a) b)
-     else if kind == 4 then k (Bindings (rawList a) b)
-     else if kind == 5 then conditional k a b
-     else if kind == 6 then k (Match a (rawList b))
-     else if kind == 7 then k (Tuple a b)
-     else if kind == 8 then k (Annotated a b)
+     else if kind == 2 then k (Apply a (PackFix b))
+     else if kind == 3 then k (Lambda (patterns a) (PackFix b))
+     else if kind == 4 then k (Bindings (forest a) (PackFix b))
+     else if kind == 5 then conditional k a (PackFix b)
+     else if kind == 6 then k (Match a b)
+     else if kind == 7 then k (Tuple a (PackFix b))
+     else if kind == 8 then k (Annotated a (PackFix b))
      else k Literal
 withView k _ = k Literal
-conditional k a (RawPair b c) = k (Conditional a b c)
+conditional k a (PackFix (b:c)) = k (Conditional a b (PackFix c))
 conditional k _ _ = k Literal
 
 scan _ _ _ Literal = []

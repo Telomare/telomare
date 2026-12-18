@@ -5,10 +5,10 @@ import Recursion
 walkWith :: ((e -> Fix f -> a) -> e -> f (Fix f) -> a) -> e -> Fix f -> a
 walkWith visitNode env t = visitNode (walkWith visitNode) env (project t)
 
-decode :: Raw -> Fix Expr
+decode :: Fix List -> Fix Expr
 decode x = PackFix (readNode decode x)
 
 step (_, (s,i)) =
-  let predicates = isPair (rawFst i)
-      d = readDef decode (rawSnd i)
+  let predicates = isPair (firstTree i)
+      d = readDef decode (restTree i)
   in (s, free predicates (walkWith (visit predicates)) d)

@@ -78,9 +78,11 @@ declaration d = do
               (Just (Constructor i ns Variant)))
   pure (shape:cons)
 
--- The ordinary prelude implements these bindings. Raw is confined to
--- explicit boundary operations. There is no unconstrained observation
--- such as a : a -> Bool that tests the encoding of its argument.
+-- A tree is the list of left subtrees along its right spine.
+-- PackFix erases to identity and Cons already uses the host pair.
+hostTree :: Type
+hostTree = T "Fix" [index Unary (unary "List" [])]
+
 standard :: Infer Env
 standard = do
   let a = Slot 0
@@ -91,24 +93,25 @@ standard = do
       orders = [(op,nat ~> nat ~> bool) | op <- ["==","/=","<","<=",">",">="]]
       functions =
         [ ("fst",pair a b ~> a), ("snd",pair a b ~> b)
-        , ("Nat",raw ~> bool), ("readNat",nat ~> raw ~> nat)
-        , ("spine",raw ~> nat), ("same",raw ~> raw ~> bool), ("nonempty",list a ~> bool)
-        , ("rawNat",nat ~> raw), ("rawBool",bool ~> raw)
-        , ("rawList",raw ~> list raw), ("listRaw",list raw ~> raw)
-        , ("rawFst",raw ~> raw), ("rawSnd",raw ~> raw)
-        , ("rawLt",raw ~> raw ~> bool) ] ++
-        [(op,raw ~> raw ~> raw) | op <- ["rawAdd","rawSub","rawMul"]]
+        , ("withNat",a ~> (nat ~> a) ~> hostTree ~> a)
+        , ("spine",hostTree ~> nat), ("same",hostTree ~> hostTree ~> bool)
+        , ("natTree",nat ~> hostTree), ("nonempty",list a ~> bool)
+        , ("boolTree",bool ~> hostTree)
+        , ("shorter",list a ~> list b ~> bool)
+        , ("dropLength",list a ~> list b ~> list a)
+        , ("lengthProduct",list a ~> list b ~> nat)
+        , ("firstOrLeaf",list hostTree ~> hostTree)
+        , ("tailOrEmpty",list a ~> list a)
+        , ("prependLeaves",hostTree ~> list a ~> hostTree) ]
       ctors =
         [ ("False",bool,0,[0,0],Numeral)
         , ("True",bool,1,[0,0],Numeral)
         , ("Unit",unit,0,[0],Numeral)
         , ("Nil",list a,0,[0,2],Numeral)
         , ("Cons",a ~> list a ~> list a,1,[0,2],Fields)
-        , ("RawZero",raw,0,[0,2],Numeral)
-        , ("RawPair",raw ~> raw ~> raw,1,[0,2],Fields)
         , ("L",a ~> plus a b,0,[1,1],Variant)
         , ("R",b ~> plus a b,1,[1,1],Variant) ]
-      types = [(n,(n,[])) | n <- ["Nat","Positive","Bool","Raw","Unit","Text","Char"]] ++
+      types = [(n,(n,[])) | n <- ["Nat","Positive","Bool","Unit","Text","Char"]] ++
               [("Fix",("Fix",[Unary])),("List",("List",[Ordinary])),("NonEmpty",("NonEmpty",[Ordinary])),
                ("Sum",("+",[Ordinary,Ordinary]))]
   fs <- forM (arithmetic ++ orders ++ functions) $ \(n,t) -> do
@@ -117,14 +120,15 @@ standard = do
           "mod" -> "%"
           "div" -> "/"
           "nonempty" -> "@nonempty"
-          "rawFst" -> "fst"
-          "rawSnd" -> "snd"
-          "rawAdd" -> "+"
-          "rawSub" -> "-"
-          "rawMul" -> "*"
-          "rawLt" -> "<"
-          _ | n `elem` ["rawNat","rawBool","rawList","listRaw"] -> "@identity"
-            | otherwise -> n
+          "shorter" -> "<"
+          "dropLength" -> "-"
+          "lengthProduct" -> "*"
+          "firstOrLeaf" -> "fst"
+          "tailOrEmpty" -> "snd"
+          "prependLeaves" -> "+"
+          "natTree" -> "@identity"
+          "boolTree" -> "@identity"
+          _ -> n
     pure (n,Entry actual s Nothing)
   cs <- forM ctors $ \(n,t,i,ns,pat) -> do
     s <- closed t
@@ -141,10 +145,9 @@ standard = do
 extraPrelude :: String
 extraPrelude = unlines
   [ "", "Unit = 0", "Nil = 0", "Cons x xs = (x,xs)"
-  , "RawZero = 0", "RawPair x y = (x,y)"
   , "L x = (0,x)", "R x = (1,x)"
   , "spine x = 0 + x", "isPositive n = n > 0", "hasHead xs = if xs then True else False"
-  , "readNat fallback x = if Nat x then x else fallback"
+  , "withNat fallback accept x = if Nat x then accept x else fallback"
   , "interpretStructure u b c n shape = shape u b c n"
   , "descendLayer visit tree p = visit id (descendLayer visit) tree p"
   ]

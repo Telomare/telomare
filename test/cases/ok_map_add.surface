@@ -2,4 +2,4 @@
 -- output: [7, 8, 9, 10]
 -- input: 3
 -- output: [7, 7, 7]
-step (_, (s, xs)) = (s, map (\x -> rawAdd x (rawNat 7)) (rawList xs))
+step (_, (s, xs)) = (s, map (\x -> extendTree x (natTree 7)) (forest xs))

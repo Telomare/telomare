@@ -1,2 +1,2 @@
 -- Read the first field of each input pair in reverse order.
-step (_, (s,i)) = (s, fmap listOps rawFst (reverse (rawList i)))
+step (_, (s,i)) = (s, fmap listOps firstTree (reverse (forest i)))

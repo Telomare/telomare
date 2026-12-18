@@ -24,15 +24,15 @@ needed to run a step even when it preserves the step's result.
 
 This program accepts a list of raw trees, keeps the
 numerals and returns their sum. A raw input always has a finite right
-spine, so `rawList` can give us all the elements. `decodeNat` returns
+spine, so `forest` can give us all the elements. `decodeNat` returns
 `Nothing` for a malformed numeral.
 
 ```haskell
 total xs = sum (mapMaybe decodeNat xs)
 law emptyTotal = total [] == 0
-law singletonTotal n = total [rawNat n] == n
+law singletonTotal n = total [natTree n] == n
 
-step (_, (s,i)) = (s, total (rawList i))
+step (_, (s,i)) = (s, total (forest i))
 ```
 
 The two laws are proof obligations. The host runs only the step.
@@ -60,7 +60,7 @@ exposed this distinction when passing tuple patterns to `foldr`.
 
 An exhaustive `case` or named function may still need a fallback for
 encodings outside its input type. The type checker marks that fallback
-with `EUnreachable`. In `(case p of (x,_) -> rawAdd x) y`, only the
+with `EUnreachable`. In `(case p of (x,_) -> extendTree x) y`, only the
 real arm receives `y`. Applying an ordinary zero there would fail
 during specialization whenever the compiler could not see the pair.
 
@@ -87,7 +87,7 @@ in their original order. The rest of a row can still fail.
 
 This works only for columns whose refutable patterns are all checked
 numeric literals. Core equality compares right-spine lengths, so it would
-accept the raw tree `(1,1)` as the numeral `2`. Raw patterns and constructor
+accept the raw tree `(1,1)` as the numeral `2`. Tree patterns and constructor
 encodings still use structural tests. See the
 [lexer measurements](../self-host/README.md#numeric-patterns).
 
@@ -141,8 +141,8 @@ without an explicit contract on `map`.
 
 ```haskell
 step (_, (s, i)) =
-  let xs = rawList i
-  in (s, assert (\r -> length r == length xs) (map (\x -> rawAdd x (rawNat 1)) xs))
+  let xs = forest i
+  in (s, assert (\r -> length r == length xs) (map (\x -> extendTree x (natTree 1)) xs))
 ```
 
 ### Recovering structural descent through callbacks

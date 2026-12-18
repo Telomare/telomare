@@ -38,6 +38,6 @@ orders xs =
   clampWith descending 5 2 1 == 2
 
 step (_, (s,input)) =
-  let xs = map spine (rawList input)
+  let xs = map spine (forest input)
       n = length xs
   in (s, folds xs && orders xs && power 2 n == product (replicate n 2))

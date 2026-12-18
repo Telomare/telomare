@@ -12,15 +12,16 @@
  failure l col OutOfWork = (4,[(l,col,0,[])])
 
 -run source = case lexSource source of
-+run points = case lexPoints points of
++runWith accept points = case lexPoints points of
    Left (Diagnostic (Pos l col) problem) -> failure l col problem
-   Right tokens -> (0,map located tokens)
+-  Right tokens -> (0,map located tokens)
++  Right tokens -> accept tokens
 
 --- The file name is held by the caller. A non-numeral is not a code point.
--request (RawPair version text) =
--  let source = map (readNat 1114112) (rawList text)
+-request (PackFix (version:text)) =
+-  let source = map (readNat 1114112) text
 -  in if readNat 0 version == 1 && isText source then run source else (1,[])
--request RawZero = (1,[])
+-request (PackFix []) = (1,[])
 +-- The input size counts every pair, even in shared subtrees. The request
 +-- and version contribute two. Each list cell adds one plus the length of
 +-- its numeral. Any nonzero head on a numeral spine adds extra pairs.
@@ -30,15 +31,15 @@
 +  in if isChar c then decode size (n + 1 + c) (point c:acc) xs else Nothing
 +
 +-- Validate the entire request before reporting any source diagnostic.
-+request size (RawPair version text) =
-+  if spine version == 1 then case decode size 2 [] (rawList text) of
-+    Just points -> run points
++requestWith accept size (PackFix (version:text)) =
++  if spine version == 1 then case decode size 2 [] text of
++    Just points -> runWith accept points
 +    Nothing -> (1,[])
 +  else (1,[])
-+request _ RawZero = (1,[])
++requestWith _ _ (PackFix []) = (1,[])
 
 -step (_, (_,input)) = (0,request input)
-+step ((_,size), (_,input)) = (0,request size input)
++step ((_,size), (_,input)) = (0,requestWith (\ts -> (0,map located ts)) size input)
 --- a/Lexer.surface
 +++ b/Lexer.surface
 @@ -3,6 +3,9 @@

@@ -83,7 +83,7 @@ show why this matters even for a relatively small step file.
    Test variants that project the sizes as well as the data. Use the
    Haskell runner to execute the output.
 3. **Compile the [counter](../examples/counter.surface).** Add comments,
-   application and the real `rawAdd` definition. Then add a first-order
+   application and the real `extendTree` definition. Then add a first-order
    helper, a branch and one structurally recursive list traversal.
    Check malformed inputs, empty lists and a deliberately non-decreasing
    call. This reaches both the obligation checker and fuel generation.
@@ -196,7 +196,7 @@ tree (0:xs) = bindParse tree (\a -> mapParse (PairOf a) tree) xs
 tree (x:xs) = Parsed (Leaf x) xs
 tree [] = Rejected 0
 
-step (_,(_,i)) = (0,tree (map spine (rawList i)))
+step (_,(_,i)) = (0,tree (map spine (forest i)))
 ```
 
 Without the contract the second call lacks a structural path from the
@@ -236,7 +236,7 @@ to 1,018,548 Core nodes. A trial using the original token list as a
 structural bound and explicit stacks for pending children produced
 479,301 nodes for the same fragment. The swap forecast fell from
 34,215 to 22,008 arena instructions. The current version also recognizes
-the two kernel projections, `rawAdd`, `rawLt` and constants, and shares one budget across
+the two kernel projections, `extendTree`, `fewerChildren` and constants, and shares one budget across
 the pattern and body of each definition.
 
 The resolver keeps the pattern for type checking. A local reference carries the
@@ -249,8 +249,8 @@ also needs to suspend traversal of one definition while it checks another.
 ### How much inference do swap and counter need?
 
 The [checker](../self-host/TypeCheck.surface) checks the argument pattern
-against `((Nat,Nat),(Raw,Raw))` from the root down. It must check unused
-patterns too. A path through a `Raw` would let the program project from
+against `((Nat,Nat),(Fix List,Fix List))` from the root down. It must check unused
+patterns too. A pair projection through a `Fix List` would let the program project from
 an arbitrary input that could be zero. The checker infers the body type
 from the leaves up, following each local's path through the same boundary
 type. The result must be a pair of data values. For example,
@@ -259,7 +259,7 @@ in the body.
 
 The boundary fixes the types of the entry parameters. The checker specializes `fst`
 and `snd` from the pair type of their argument. It remembers the first
-`Raw` argument of `rawAdd` until it sees the second. A partial call
+`Fix List` argument of `extendTree` until it sees the second. A partial call
 cannot escape as data.
 
 ### How can we specialize first-order helpers?
@@ -310,7 +310,7 @@ passes `\(_,_,x) rest -> inside x:rest` to `foldr`. The seed based on
 needs only the prelude.
 
 ```haskell
-step (_,(_,i)) = (0,map (\(x,_) -> x) (zip (rawList i) (rawList i)))
+step (_,(_,i)) = (0,map (\(x,_) -> x) (zip (forest i) (forest i)))
 ```
 
 The seed reported that it could not prove the argument matched the
@@ -343,12 +343,12 @@ The seed at `6ed5810` rejected this with “a value that is not a function
 is applied to an argument”. A smaller example uses the prelude.
 
 ```haskell
-step (_,(_,i)) = (0,map use (zip (rawList i) (rawList i)))
-use p = (case p of (x,_) -> rawAdd x) (snd p)
+step (_,(_,i)) = (0,map use (zip (forest i) (forest i)))
+use p = (case p of (x,_) -> extendTree x) (snd p)
 ```
 
 Moving `(snd p)` inside the arm worked. Moving the pattern to a named
-helper, `pick (x,_) = rawAdd x`, and calling `pick p (snd p)` failed.
+helper, `pick (x,_) = extendTree x`, and calling `pick p (snd p)` failed.
 The common cause was the [fallback for an impossible encoding](compiler.md#applying-a-match-result).
 The specializer tried to call the zero it had inserted there.
 
@@ -361,7 +361,7 @@ application, the inferred result and the state across successive calls.
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests
-`rawLt RawZero i`. It takes the addition branch when the right spine
+`fewerChildren emptyTree i`. It takes the addition branch when the right spine
 of `i` is nonempty. Core takes its first arm on zero, so the generator
 passes the source `else` arm first. The compiler can discard an arm
 when the guard is constant, but both arms must type-check. Comparing
@@ -396,7 +396,7 @@ termination checking and non-tail calls remain open.
 
 ### How should the compiler emit a primitive?
 
-The typed seed maps `rawAdd` to addition. The [newlang implementation](../self-host/Arithmetic.surface)
+The seed lowers `extendTree` through `prependLeaves` to Core addition. The [newlang implementation](../self-host/Arithmetic.surface)
 builds the definition `swap ; repeat(go(succ))` from Appendix A. It
 first writes the operations in postorder, then interns nodes in a loop
 over those instructions. An earlier version called `intern` directly
@@ -480,7 +480,7 @@ bounded resumable passes with validated state and an overall host limit.
 ### Will a compiler-sized build fit?
 
 The [specializer](../src/Surface/Elab.hs) unfolds non-recursive helpers.
-Try `p0 x = rawAdd x x`, `p1 x = p0 (p0 x)` and so on, with
+Try `p0 x = extendTree x x`, `p1 x = p0 (p0 x)` and so on, with
 `step (_, (s,i)) = (s, p1 i)` calling the last helper. At revision
 `2725911`, going from `p4` to `p8` grew the step from 867 to 13,827
 tree nodes. The `digits` predictor grew from 1,110 to 3,510 distinct
@@ -512,7 +512,7 @@ scan n (x:xs) = case decodeNat x of
   Nothing -> Nothing
   Just c -> if isChar c then scan (n + 1) xs else Nothing
 
-step (_, (_,i)) = (0, scan 0 (rawList i))
+step (_, (_,i)) = (0, scan 0 (forest i))
 SURFACE
 newlang build "$out/Scan.surface" --model digits -o "$out"
 for file in examples/counter.surface examples/tictactoe.surface lib/Prelude.surface

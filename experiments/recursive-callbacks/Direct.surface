@@ -1,3 +1,3 @@
 walk [] n = n + 1
 walk (_:ys) n = walk ys n
-step (_, (s,i)) = (s,walk (rawList i) 0)
+step (_, (s,i)) = (s,walk (forest i) 0)

@@ -1,7 +1,7 @@
 -- Even a discarded payload must satisfy its annotation.
-data View = Stop | More Raw
-view RawZero = Stop
-view (RawPair _ t) = More (assert (\_ -> False) t)
+data View = Stop | More (Fix List)
+view (PackFix []) = Stop
+view (PackFix (_:t)) = More (assert (\_ -> False) (PackFix t))
 use Stop = 0
 use (More _) = 1
 step (_, (s,i)) = (s, use (view i))

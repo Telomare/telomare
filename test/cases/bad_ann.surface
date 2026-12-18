@@ -1,2 +1,2 @@
 -- expect-error: must satisfy its annotation
-step (_, (s, i)) = (s, assert Nat i)
+step (_, (s, i)) = (s, assert isNumeral i)

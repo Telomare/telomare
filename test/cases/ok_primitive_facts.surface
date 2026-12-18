@@ -5,7 +5,7 @@
 -- input: (1, 0)
 -- output: 1
 step (_, (s, i)) =
-  let a = rawAdd i s
-      b = rawSub i s
-  in (i, (if Nat a then assert Nat (rawNat a) else RawZero,
-          if Nat b then assert Nat (rawNat b) else RawZero))
+  let a = extendTree i s
+      b = trimTree i s
+  in (i, (if isNumeral a then assert isNumeral a else emptyTree,
+          if isNumeral b then assert isNumeral b else emptyTree))

@@ -6,12 +6,12 @@
 -- output: 1
 -- Each branch visits disjoint subtrees. Across branches the left
 -- subtree and its right child have comparable paths.
-visit c RawZero = rawNat 1
-visit c (RawPair l r) =
-  if c then RawPair (visit c l) (visit c r)
+visit c (PackFix []) = natTree 1
+visit c (PackFix (l:r)) =
+  if c then treeCons (visit c l) (visit c (PackFix r))
   else case l of
-    RawPair x xs -> visit c xs
-    _ -> rawNat 1
+    PackFix (x:xs) -> visit c (PackFix xs)
+    _ -> natTree 1
 step (_, (s, i)) = case i of
-  RawPair c t -> (s, visit (isPair c) t)
-  _ -> (s, rawNat 1)
+  PackFix (c:t) -> (s, visit (isPair c) (PackFix t))
+  _ -> (s, natTree 1)

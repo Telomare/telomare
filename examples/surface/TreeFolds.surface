@@ -20,5 +20,5 @@ fixedTree (x:xs) =
   PackFix (Tree.Layer.Node (PackFix (Tree.Layer.Leaf (readNat 0 x))) (fixedTree xs))
 
 step (_, (s,i)) =
-  let xs = rawList i
+  let xs = forest i
   in (s, (total (tree xs), explicit (fixedTree xs)))

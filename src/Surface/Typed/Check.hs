@@ -27,7 +27,7 @@ import Surface.Typed.Types
 type Checked = (Type,Expr)
 
 boundary :: Type
-boundary = pair (pair nat nat) (pair raw raw)
+boundary = pair (pair nat nat) (pair hostTree hostTree)
 
 -- Opening a domain must not fix a pre-existing unknown to the private
 -- type. Inspect the solutions of surrounding variables as well as the result.
@@ -142,13 +142,7 @@ expression env expr = case expr of
   EIf p cond yes no -> do
     (c,cond') <- expression env cond
     at p "if condition" (unify bool c)
-    -- Nat checks a raw host tree. Only the successful branch can use
-    -- this particular variable as a numeral.
-    let refined = case cond of
-          EApp (EVar _ "Nat") (EVar _ n)
-            | Just e <- M.lookup n (terms env) -> extend env [(n,e {scheme = mono nat})]
-          _ -> env
-    (a,yes') <- expression refined {guarded = True} yes
+    (a,yes') <- expression env {guarded = True} yes
     (b,no') <- expression env {guarded = True} no
     at p "if branches" (unify a b)
     pure (a,EIf p cond' yes' no')
@@ -173,7 +167,7 @@ expression env expr = case expr of
 -- unapplied PackFix still denotes the kernel's identity function.
 apply :: Expr -> Expr -> Expr
 apply (EVar _ "@packFix") x = x
-apply (EApp (EVar _ n) x) y | n == "Cons" || n == "RawPair" = EPair x y
+apply (EApp (EVar _ "Cons") x) y = EPair x y
 apply f x = EApp f x
 
 -- Use the caller's expected result first when constructing data. This
@@ -465,7 +459,7 @@ cachedGroup checker context (owner,main) promises env ds check raw = StateT $ \s
       -- Only the closed schemes and generated definitions escape. Private
       -- unification solutions cannot be reached by subsequent groups.
       replay = do
-        ((bindings,bodies),size) <- Proof.memo checker label "infer/8/" input compute
+        ((bindings,bodies),size) <- Proof.memo checker label "infer/9/" input compute
         let symbols = M.fromList ([(key n,"@" ++ owner ++ "." ++ n) | n <- names,global n] ++
                                   [(k,symbol e) | (k,e) <- imports])
             name n | Just suffix <- stripPrefix "@@view." n, Just i <- readMaybe suffix =

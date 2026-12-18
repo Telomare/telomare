@@ -123,7 +123,12 @@ typedTests dir = do
     "bad _ = 0"] "cannot store Nat -> Nat"
   reject "FixStatic" ["data Tag a r = Tag a", "step (_, (s,i)) = (s, PackFix (Tag listOps))"]
     "cannot store Collection List"
-  reject "FixRaw" ["import Recursion", "step (_, (s,i)) = (s, project i)"] "cannot unify Raw with Fix"
+  accept "FixTree" ["import Recursion", "step (_, (s,i)) = (s, project i)"]
+  reject "RemovedDomain" ["f :: Raw -> Raw","f x = x"] "unknown domain Raw"
+  reject "RemovedOperation" ["step (_, (s,i)) = (s,rawAdd s i)"] "unknown or private name rawAdd"
+  reject "NoRefinement" ["step (_, (s,i)) = (s,if isNumeral i then i + 1 else 0)"] "cannot unify"
+  reject "StateChange" ["import Boundary", "step = numbers (\\s i -> (True,i))"] "cannot unify Bool with Nat"
+  program (example "CheckedCounter") "2\n3\n(1,0)\n5\n" "2\n5\n5\n10\n"
   reject "FixImplicit" ["data Box r = Box r", "bad :: Fix Box -> Box (Fix Box)", "bad x = x"]
     "cannot unify Fix Box with Box (Fix Box)"
   reject "FixMismatch" ["data Box r = Box r", "data Other r = Other r",
@@ -576,45 +581,45 @@ typedTests dir = do
   -- Recursive calls obscure the encoding of a typed argument. Products,
   -- unit and single-constructor data are still exhaustive in lambdas.
   program (example "LastPair") "[]\n[5]\n[3,1,4]\n[]\n" "0\n0\n1\n4\n"
-  fixture "TupleLambda" ["step (_,(_,i)) = let xs = rawList i in",
-    "  (0,map (\\(x,(_,y)) -> rawAdd x y) (zip xs (zip xs xs)))"]
+  fixture "TupleLambda" ["step (_,(_,i)) = let xs = forest i in",
+    "  (0,map (\\(x,(_,y)) -> extendTree x y) (zip xs (zip xs xs)))"]
   program (scratch "TupleLambda") "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
-  fixture "RowLambda" ["data Row = Row Raw Raw","step (_,(_,i)) = let xs = rawList i in",
-    "  (0,zipWith (\\(Row x _) (a,b) -> rawAdd x b) (zipWith Row xs xs) (zip xs xs))"]
+  fixture "RowLambda" ["data Row = Row (Fix List) (Fix List)","step (_,(_,i)) = let xs = forest i in",
+    "  (0,zipWith (\\(Row x _) (a,b) -> extendTree x b) (zipWith Row xs xs) (zip xs xs))"]
   program (scratch "RowLambda") "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
-  fixture "UnitLambda" ["step (_,(_,i)) = (0,map (\\() -> True) (map (\\_ -> ()) (rawList i)))"]
+  fixture "UnitLambda" ["step (_,(_,i)) = (0,map (\\() -> True) (map (\\_ -> ()) (forest i)))"]
   program (scratch "UnitLambda") "[]\n[3,1,4]\n" "0\n[1, 1, 1]\n"
-  fixture "CurriedLambda" ["step (_,(_,i)) = let xs = rawList i in",
-    "  (0,zipWith (\\(a,_) -> \\x -> rawAdd a x) (zip xs xs) xs)"]
+  fixture "CurriedLambda" ["step (_,(_,i)) = let xs = forest i in",
+    "  (0,zipWith (\\(a,_) -> \\x -> extendTree a x) (zip xs xs) xs)"]
   program (scratch "CurriedLambda") "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
-  reject "PartialLambda" ["step (_,(_,i)) = (0,(\\(x,_:_) -> x) (i,rawList i))"]
+  reject "PartialLambda" ["step (_,(_,i)) = (0,(\\(x,_:_) -> x) (i,forest i))"]
     "the argument does not match the lambda's pattern"
-  reject "MixedLambda" ["step (_,(_,i)) = (0,(\\(a,b) (x:_) -> x) (i,i) (rawList i))"]
+  reject "MixedLambda" ["step (_,(_,i)) = (0,(\\(a,b) (x:_) -> x) (i,i) (forest i))"]
     "the argument does not match the lambda's pattern"
   reject "LambdaBody" ["step (_,(_,i)) = (0,(\\(x,_) -> assert (\\_ -> False) x) (i,i))"]
     "the value must satisfy its annotation"
   -- Applying a match result must pass remaining arguments only to real
   -- arms, even when specialization cannot see the shape of the product.
   program (example "History") "[]\n[5]\n[3,1,4]\n[]\n" "1\n1\n(5, 1)\n(4, 4)\n"
-  let zipped = "step (_,(_,i)) = (0,map use (zip (rawList i) (rawList i)))"
-  forM_ [ ("CaseCall", ["use p = (case p of (x,_) -> rawAdd x) (snd p)"])
-        , ("ClauseCall", ["use p = pick p (snd p)", "pick (x,_) = rawAdd x"])
-        , ("CaseBoth", ["use p = (case p of (_,_) -> rawAdd) (fst p) (snd p)"])
-        , ("CaseLet", ["use p = let f = case p of (x,_) -> rawAdd x in f (snd p)"])
-        , ("CasePartial", ["use p = let f = (case p of (_,_) -> rawAdd) (fst p) in f (snd p)"])
-        , ("ClauseLet", ["use p = let f = pick p in f (snd p)", "pick (x,_) = rawAdd x"])
-        , ("LambdaLet", ["use p = let f = (\\(x,_) -> rawAdd x) p in f (snd p)"])
+  let zipped = "step (_,(_,i)) = (0,map use (zip (forest i) (forest i)))"
+  forM_ [ ("CaseCall", ["use p = (case p of (x,_) -> extendTree x) (snd p)"])
+        , ("ClauseCall", ["use p = pick p (snd p)", "pick (x,_) = extendTree x"])
+        , ("CaseBoth", ["use p = (case p of (_,_) -> extendTree) (fst p) (snd p)"])
+        , ("CaseLet", ["use p = let f = case p of (x,_) -> extendTree x in f (snd p)"])
+        , ("CasePartial", ["use p = let f = (case p of (_,_) -> extendTree) (fst p) in f (snd p)"])
+        , ("ClauseLet", ["use p = let f = pick p in f (snd p)", "pick (x,_) = extendTree x"])
+        , ("LambdaLet", ["use p = let f = (\\(x,_) -> extendTree x) p in f (snd p)"])
         ] $ \(name,body) -> do
     fixture name (zipped:body)
     program (scratch name) "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
-  reject "PartialCall" ["step (_, (s,i)) = (0,(case rawList i of x:_ -> rawAdd x) s)"]
+  reject "PartialCall" ["step (_, (s,i)) = (0,(case forest i of x:_ -> extendTree x) s)"]
     "no alternative of this case matches"
   reject "LiteralCall" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> 0) s)"]
     "cannot unify Nat with"
-  reject "CaseBody" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> rawAdd (assert (\\_ -> False) a)) i)"]
+  reject "CaseBody" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> extendTree (assert (\\_ -> False) a)) i)"]
     "the value must satisfy its annotation"
   reject "CapturedCheck" [zipped,"use p = let f = pick p in f (snd p)",
-    "pick (x,_) = rawAdd (assert (\\_ -> False) x)"] "the value must satisfy its annotation"
+    "pick (x,_) = extendTree (assert (\\_ -> False) x)"] "the value must satisfy its annotation"
   reject "Impossible" ["bad x = x % 0"] "expected Positive"
   reject "Uncalled" ["bad :: Nat -> Nat","bad x = 12 % (x - 1)","step (_, (s,_)) = (s,bad 2)"] "cannot prove"
   reject "Callback" ["use :: (Nat -> Bool) -> Nat -> Nat",
@@ -622,7 +627,7 @@ typedTests dir = do
                      "step (_, (s,_)) = (s,use (\\x -> True) 0)"] "cannot prove"
   reject "Loop" ["loop x = loop x"] "cannot bound"
   reject "Store" ["bad = (id,0)"] "cannot store"
-  reject "Raw" ["step (_, (s,x)) = (s,x + 1)"] "cannot unify"
+  reject "TreeAsNumber" ["step (_, (s,x)) = (s,x + 1)"] "cannot unify"
   reject "Child" ["data Tree = Leaf | Branch Tree Tree",
                   "bad = descend (structure Tree) visit","visit keep call layer x = call Leaf x"] "abstract"
   reject "Escape" ["data Tree = Leaf | Branch Tree Tree",

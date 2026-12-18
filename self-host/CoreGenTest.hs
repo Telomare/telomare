@@ -23,7 +23,7 @@ swapSource, rightDeep, leftDeep, additions :: String
 swapSource = "step (_, (s, i)) = (i, s)"
 rightDeep = "step x = " ++ concat (replicate 128 "(x,") ++ "x" ++ replicate 128 ')'
 leftDeep = "step x = " ++ replicate 128 '(' ++ "x" ++ concat (replicate 128 ",x)")
-additions = "step (_, (s,i)) = (s," ++ concat (replicate 16 "rawAdd s (") ++ "i" ++ replicate 16 ')' ++ ")"
+additions = "step (_, (s,i)) = (s," ++ concat (replicate 16 "extendTree s (") ++ "i" ++ replicate 16 ')' ++ ")"
 
 -- Include trees whose node count differs from the length of the spine.
 inputs :: [Val]
@@ -120,7 +120,7 @@ checkBudget = do
     , "      def = Definition p \"step\" 1 (PackFix (PVar p \"x\")) body"
     , "      result = case checkModule [0,0,0,0,0] [def] of"
     , "        Left _ -> 1"
-    , "        Right (_,checked) -> case lower (rawList i) checked of"
+    , "        Right (_,checked) -> case lower (forest i) checked of"
     , "          Left OutOfFuel -> 4"
     , "          Left InvalidPrimitive -> 2"
     , "          Right _ -> 0"

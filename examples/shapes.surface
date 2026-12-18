@@ -7,11 +7,11 @@ area (Rect w h) = w * h
 
 addAll n xs = map (\x -> x + n) xs
 
-decodeShape (RawPair RawZero (RawPair r RawZero)) = fmapMaybe Circle (decodeNat r)
-decodeShape (RawPair (RawPair RawZero RawZero) (RawPair w (RawPair h RawZero))) =
-  if Nat w then fmapMaybe (Rect w) (decodeNat h) else Nothing
+decodeShape (PackFix [PackFix [], r]) = fmapMaybe Circle (decodeNat r)
+decodeShape (PackFix [PackFix [PackFix []], w, h]) =
+  withNat Nothing (\width -> fmapMaybe (Rect width) (decodeNat h)) w
 decodeShape _ = Nothing
 
 step (_, (s, i)) =
-  let shapes = map decodeShape (rawList i)
+  let shapes = map decodeShape (forest i)
   in if all isJust shapes then (s, addAll 1 (map area (catMaybes shapes))) else (s, [])

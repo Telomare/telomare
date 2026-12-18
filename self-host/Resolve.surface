@@ -1,6 +1,6 @@
 export (Side, First, Second, Binding, constructor Binding, InPattern, InLet,
         Resolved, Local, Self, Global, Projection, Addition, RPair, RApp, RUnit,
-        Less, Truth, ZeroRaw, RIf, RawList, ListRaw, RCase, RLet, RLambda,
+        Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
         ResolveError, Duplicate, Unbound, Multiple, Exhausted, resolve)
 import TreeFold
 import Recursion
@@ -13,8 +13,8 @@ data Operation = Tuple | Call | Conditional Pos | Cases Pos (List (Fix Pattern))
 data Binding = Binding Pos (List Side) | InPattern Pos Pos (List Side) | InLet Pos
 data Resolved r = Local Pos Binding | Self Pos | Projection Pos Side
                 | Global Pos Pos (List Nat) | Addition Pos | RPair r r | RApp r r | RUnit Pos
-                | Less Pos | Truth Pos Bool | ZeroRaw Pos | RIf Pos r r r
-                | RawList Pos | ListRaw Pos | RCase Pos r (List (Fix Pattern,r))
+                | Less Pos | Truth Pos Bool | EmptyTree Pos | RIf Pos r r r
+                | Forest Pos | Pack Pos | RCase Pos r (List (Fix Pattern,r))
                 | RLet Pos (List (Pos,List Pos,r)) r
                 | RLambda Pos Nat (Fix Pattern) r
 data ResolveError = Duplicate Pos Pos (List Nat) | Unbound Pos (List Nat)
@@ -75,13 +75,13 @@ locals env ((p,name,_):defs) = case lookupBy sameKey (key name) env of
 primitive p name =
   if sameText name "fst" then Right (Projection p First)
   else if sameText name "snd" then Right (Projection p Second)
-  else if sameText name "rawAdd" then Right (Addition p)
-  else if sameText name "rawLt" then Right (Less p)
+  else if sameText name "extendTree" then Right (Addition p)
+  else if sameText name "fewerChildren" then Right (Less p)
   else if sameText name "True" then Right (Truth p True)
   else if sameText name "False" then Right (Truth p False)
-  else if sameText name "RawZero" then Right (ZeroRaw p)
-  else if sameText name "rawList" then Right (RawList p)
-  else if sameText name "listRaw" then Right (ListRaw p)
+  else if sameText name "emptyTree" then Right (EmptyTree p)
+  else if sameText name "forest" then Right (Forest p)
+  else if sameText name "PackFix" then Right (Pack p)
   else Left (Unbound p name)
 
 reference names top env p name = case lookupBy sameKey (key name) env of

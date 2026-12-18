@@ -1,7 +1,7 @@
 -- Two different fields alias the same subtree. Expect exponential fuel.
-data View = Done | Both Raw Raw
-view RawZero = Done
-view (RawPair _ r) = Both r r
+data View = Done | Both (Fix List) (Fix List)
+view (PackFix []) = Done
+view (PackFix (_:r)) = Both (PackFix r) (PackFix r)
 size t = case view t of
   Done -> 1
   Both a b -> size a + size b

@@ -2,4 +2,4 @@
 -- output: (1, 2)
 -- input: [8, 9]
 -- output: 2
-step (_, (s, xs)) = (s, map (\x -> rawLt x (rawNat 8)) (rawList xs))
+step (_, (s, xs)) = (s, map (\x -> fewerChildren x (natTree 8)) (forest xs))

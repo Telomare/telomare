@@ -82,7 +82,7 @@ originalPos o p
 -- The type checker recognizes these syntactic forms before lookup.
 special :: String -> Bool
 special n = elem n ["assert","derive","structure","layer","roll","descend",
-                    "Nat","False","True","L","R","Unit","Cons","Nil","RawPair","RawZero"]
+                    "Nat","False","True","L","R","Unit","Cons","Nil"]
 
 canonical :: Bool -> (String -> Bool) -> Def -> State Origins Def
 canonical typed global = walk typed site local external

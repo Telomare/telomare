@@ -27,19 +27,18 @@ insert x (Node l v r) =
 
 -- The host stores a tag and a list of fields. Reject the entire tree
 -- if any subtree or label is malformed.
-decodeTree (RawPair RawZero RawZero) = Just Leaf
-decodeTree (RawPair (RawPair RawZero RawZero) (RawPair l (RawPair v (RawPair r RawZero)))) =
-  if Nat v then node (decodeTree l) v (decodeTree r) else Nothing
+decodeTree (PackFix [PackFix []]) = Just Leaf
+decodeTree (PackFix [PackFix [PackFix []], l, v, r]) =
+  withNat Nothing (\n -> node (decodeTree l) n (decodeTree r)) v
 decodeTree _ = Nothing
 
 node (Just l) v (Just r) = Just (Node l v r)
 node _ _ _ = Nothing
 
-encodeTree Leaf = RawPair RawZero RawZero
-encodeTree (Node l v r) = RawPair (rawNat 1) (listRaw [encodeTree l, rawNat v, encodeTree r])
+encodeTree Leaf = PackFix [PackFix []]
+encodeTree (Node l v r) = PackFix [natTree 1, encodeTree l, natTree v, encodeTree r]
 
 step (_, (s, i)) =
   let t = fromMaybe Leaf (decodeTree s)
-  in if Nat i
-       then let t' = insert i t in (encodeTree t', RawPair (rawNat (size t')) (rawNat (total t')))
-       else (encodeTree Leaf, RawZero)
+  in withNat (encodeTree Leaf, emptyTree)
+       (\n -> let t' = insert n t in (encodeTree t', treeCons (natTree (size t')) (natTree (total t')))) i

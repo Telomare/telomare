@@ -6,4 +6,4 @@ carry x [] = x
 carry x (_ : xs) = carry (x + 1) xs
 step (_, (s, i)) =
   let x = spine s
-  in (s, assert (\r -> r == x + spine i) (carry x (rawList i)))
+  in (s, assert (\r -> r == x + spine i) (carry x (forest i)))

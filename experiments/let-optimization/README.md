@@ -29,7 +29,7 @@ With no arguments it generates valid surface programs of this form,
 varying the number of additions.
 
 ```haskell
-step (_, (s,i)) = (s,rawAdd s (rawAdd s (rawAdd s i)))
+step (_, (s,i)) = (s,extendTree s (extendTree s (extendTree s i)))
 ```
 
 With file arguments it measures the open main body of each file.

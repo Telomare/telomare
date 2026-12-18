@@ -37,18 +37,25 @@ Use `newlang stream` for raw input and output. Existing scripts that
 passed values or backend options to `run` can switch to `stream` and
 keep their arguments.
 
-Here is the entire [running total](examples/counter.surface).
+This [running total](examples/surface/CheckedCounter.surface) accepts numbers.
+The [boundary adapter](lib/Boundary.surface) starts at zero and treats a
+malformed state or input as zero.
 
 ```haskell
-step (_, (s, i)) = (rawAdd s i, rawAdd s i)
+import Boundary
+
+transition :: Nat -> Nat -> (Nat,Nat)
+transition s i = let total = s + i in (total,total)
+
+step = numbers transition
 ```
 
-The host starts with state `s = 0` and reads one input `i` per line.
-`rawAdd` adds the two numerals. The host saves the first copy of the sum
-as the next state and prints the second.
+The host saves the first copy of the sum as the next state and prints the
+second. See [Stats](examples/surface/Stats.surface) for a pair of saved
+values and a different policy for malformed inputs.
 
 ```sh
-printf '2\n3\n5\n' | newlang stream examples/counter.surface
+printf '2\n3\n5\n' | newlang stream examples/surface/CheckedCounter.surface
 ```
 
 ```text
@@ -64,27 +71,27 @@ of programs and run the cost program first.
 
 ```sh
 out=$(mktemp -d)
-newlang build examples/counter.surface --model digits -o "$out"
-newlang eval "$out/counter.cost.core" '((2,3),(2,3))'  # (23, 18)
-newlang eval "$out/counter.core"      '((2,3),(2,3))'  # (5, 5)
+newlang build examples/surface/CheckedCounter.surface --model digits -o "$out"
+newlang eval "$out/CheckedCounter.cost.core" '((2,3),(2,3))'  # (295, 24)
+newlang eval "$out/CheckedCounter.core"      '((2,3),(2,3))'  # (5, 5)
 ```
 
 Why two copies of `(2,3)`? The argument is `((stateSize,inputSize),(state,input))`.
 Values are binary trees, and the numeral `n` contains exactly `n` pair nodes.
-So the sizes happen to equal the values here. The counter ignores the sizes
-with `_`. The host supplies them automatically when you use `stream`.
+So the sizes happen to equal the values here. The adapter ignores the sizes.
+The host supplies them automatically when you use `stream`.
 
-The first result bounds the step at **23 units of work and 18 units of
+The first result bounds the step at **295 units of work and 24 units of
 peak storage** under the `digits` model. The second says to save `5` and
 print `5`. To compare the prediction with the measured cost, resume the
 counter at state `2`.
 
 ```sh
-printf '3\n' | newlang stream examples/counter.surface --state 2 \
+printf '3\n' | newlang stream examples/surface/CheckedCounter.surface --state 2 \
   --backend interpreter --model digits --cost --measure
 ```
 
-The interpreter measures 23 units of work and 14 of storage. These are
+The interpreter measures 266 units of work and 22 of storage. These are
 [model units](docs/optimization.md#cost-reports). The default
 [arena backend](docs/execution.md#arena-backend) enforces separate limits
 on cells, instructions and I/O. Neither provides a wall-clock or process

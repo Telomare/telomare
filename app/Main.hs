@@ -42,7 +42,7 @@ usage = unlines
   , "      --domain FILE      certify one plan for all declared states and inputs"
   , "      --max-state-nodes S --max-input-nodes I"
   , "                         prove state closure and fixed per-step bounds for a stream"
-  , "      --state-invariant NAME   also prove a Raw -> Bool predicate on saved states"
+  , "      --state-invariant NAME   also prove a Fix List -> Bool predicate on saved states"
   , "      --all-inputs       prove ceilings a+bD+cL+dLD (prefix space with H0+)"
   , "                         L = annotated boundary size, D = digits(L)"
   , "      --contracts        infer, reuse and show traversal contracts with --all-inputs"

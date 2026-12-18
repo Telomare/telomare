@@ -41,7 +41,7 @@ size expr = case expr of
 
 chain :: Int -> Either String Compiled
 chain n = do
-  let src = "step (_, (s,i)) = (s," ++ concat (replicate n "rawAdd s (") ++ "i" ++ replicate n ')' ++ ")"
+  let src = "step (_, (s,i)) = (s," ++ concat (replicate n "extendTree s (") ++ "i" ++ replicate n ')' ++ ")"
   m <- parseTyped "Chain.surface" src
   (loaded,_) <- fromSources (M.singleton "Chain" m) "Chain"
   compileLoaded loaded

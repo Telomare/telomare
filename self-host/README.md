@@ -4,7 +4,9 @@ The compiler reads one module containing `step` and first-order helpers.
 It supports variables, wildcards in patterns, unit, tuples, local
 values, first-order lambdas, Boolean conditionals, single-arm cases,
 two-arm list cases and tail-recursive traversals. The primitives
-are `fst`, `snd`, `rawAdd`, `rawLt`, `rawList` and `listRaw`.
+are `fst`, `snd`, `extendTree`, `fewerChildren`, `emptyTree`,
+`forest` and `PackFix`. The supported fixed point is `Fix List`. Programs
+using `import Boundary` still need the seed's module and type checkers.
 The first [cost generator](#generating-a-digits-report) handles
 straight-line steps, conditionals, list cases and list traversals such
 as [SumList](../examples/surface/SumList.surface).
@@ -47,7 +49,7 @@ the same Core file. The helper can appear on either side of `step`.
 ```haskell
 step (_, (s, i)) = (total s i, total s i)
 
-total state input = rawAdd state input
+total state input = extendTree state input
 ```
 
 ```sh
@@ -57,7 +59,7 @@ cmp "$out/Counter.core" "$out/HelperCounter.core"
 ```
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests
-`rawLt RawZero i`. The same inputs now produce `2`, `5`, `0` and `4`.
+`fewerChildren emptyTree i`. The same inputs now produce `2`, `5`, `0` and `4`.
 
 The [local version](../examples/surface/LetCounter.surface) resets the
 previous state on zero before adding the input. Both uses of `total` refer to
@@ -65,8 +67,8 @@ the same definition. The reference to `previous` looks forward.
 
 ```haskell
 step (_, (s,i)) =
-  let total = rawAdd previous i
-      previous = if rawLt RawZero i then s else RawZero
+  let total = extendTree previous i
+      previous = if fewerChildren emptyTree i then s else emptyTree
   in (total,total)
 ```
 
@@ -166,7 +168,7 @@ takes at least one argument. Patterns allow unqualified names, wildcards,
 unit, grouping, tuples, `[]` and cons. Expressions
 allow variable references including qualified names, unit, grouping,
 tuples, application, lambdas with one or more patterns, `True`, `False`,
-`RawZero`, `if … then … else …`,
+`PackFix`, `if … then … else …`,
 `let … in …` with a block of named values and `case … of` with a block
 of alternatives.
 Both trees use `Fix`. As in the seed, `(a,b,c)`
@@ -258,13 +260,13 @@ by its resolved body in preorder. It omits the pattern from this test
 encoding. Pair and unit records keep tags 6 and 7. Tag 5 carries the
 binder line and column followed by the path, with 0 for first and 1 for
 second. Tag 8 denotes the definition itself. Tag 9 carries the side of a
-kernel projection. Tag 10 denotes `rawAdd` and tag 11 an application.
+kernel projection. Tag 10 denotes `extendTree` and tag 11 an application.
 Tag 12 carries another definition's line, column and name.
-Tags 13–16 denote `rawLt`, a Boolean literal (payload 0 or 1),
-`RawZero` and a conditional in guard, then, else order.
+Tags 13–16 denote `fewerChildren`, a Boolean literal (payload 0 or 1),
+`emptyTree` and a conditional in guard, then, else order.
 Tag 17 carries the case or lambda position, binder position and
 projection path for a name introduced by that pattern. Tags 18 and
-19 denote `rawList` and `listRaw`.
+19 denote `forest` and `PackFix`.
 Tag 20 carries the arm count and precedes the scrutinee and arm bodies.
 Tag 21 carries the local binding count and precedes the right-hand
 sides and body. Tag 22 carries the line and column of a local definition.
@@ -305,7 +307,7 @@ representation to large scopes.
 ## Checking a step
 
 [TypeCheck.surface](TypeCheck.surface) starts at `step`, which takes
-one argument of type `((Nat,Nat),(Raw,Raw))`. The checker visits
+one argument of type `((Nat,Nat),(Fix List,Fix List))`. The checker visits
 every field in a pattern, including unused ones. A pair pattern needs
 a pair type and a unit pattern needs `Unit`. Helpers can receive unit
 even though the entry boundary has no unit fields.
@@ -315,12 +317,12 @@ input type. Unit expressions have type `Unit`, and a pair combines its
 children's types. The result of `step` must be a pair, which can come directly
 from a local. For example, `step (sizes,_) = sizes` returns `(Nat,Nat)`.
 
-The checker accepts `fst` and `snd` on pairs. Both `rawAdd` and `rawLt`
-take two `Raw` arguments and return `Raw` and `Bool` respectively. An `if` requires
+The checker accepts `fst` and `snd` on pairs. Both `extendTree` and `fewerChildren`
+take two `Fix List` arguments and return `Fix List` and `Bool` respectively. An `if` requires
 a `Bool` guard. Both arms must have the same type down to the last tuple
 field, even when the guard is a literal.
-The partial call `rawAdd s` can be the callee in
-`(rawAdd s) i`. Functions cannot be stored as data. On success,
+The partial call `extendTree s` can be the callee in
+`(extendTree s) i`. Functions cannot be stored as data. On success,
 `checkModule` returns the entry position and a `CheckedStep` with a first-order body and its
 inferred result type. A projection extends a local path, selects
 a checked tuple field or stays attached to a conditional until lowering.
@@ -340,9 +342,9 @@ cabal test typecheck-test --test-show-details=direct
 
 The [adapter](TypeMain.surface) returns one record at the definition
 with tag 0 and the result type in preorder. Codes 0–5 denote
-`Nat`, `Raw`, `Unit`, pair, `Bool` and list. A list has one child, its
+`Nat`, `Fix List`, `Unit`, pair, `Bool` and list. A list has one child, its
 element type. Swap returns `[0, [1, 1, 0, 3, 1, 1]]`
-for `(Raw,Raw)`. The second request tries to split the last raw input at
+for `(Fix List,Fix List)`. The second request tries to split the last raw input at
 the third comma. It returns `[2, [1, 12, 16, 1]]`.
 
 | Diagnostic tag | Location | Payload |
@@ -354,11 +356,11 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 | 19 | Function used as data | Name |
 | 20 | Local with an invalid projection path | Empty, indicates an inconsistent resolved tree |
 | 22 | Data value used as a function | Outer type code |
-| 23 | Argument to `rawAdd`, `rawLt` or `rawList` with a type other than `Raw` | Outer type code |
+| 23 | Argument to `extendTree`, `fewerChildren` or `forest` with a type other than `Fix List` | Outer type code |
 | 26 | Wrong number of `step` parameters | Arity |
 | 31 | Non-Boolean guard | Outer type code |
 | 32 | `if` or `case` whose arms differ in type | First incompatible type codes in source order |
-| 35 | List case or `listRaw` applied to a non-list | Outer type code |
+| 35 | List case or `PackFix` applied to a non-list | Outer type code |
 | 37 | Tail call changing a parameter type | Initial and recursive type codes at the first mismatch |
 
 Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
@@ -407,7 +409,7 @@ cons pattern still needs a proof and returns unsupported.
 
 With one exhaustive arm, the compiler knows which body to use. That
 body can supply a partially applied function to an enclosing call, as
-in `(case pair of (a,_) -> rawAdd a) i`. The argument `i` keeps its
+in `(case pair of (a,_) -> extendTree a) i`. The argument `i` keeps its
 outer scope. Only the fully applied addition reaches Core. This
 [exposed a seed error](../docs/self-hosting.md#applying-the-result-of-a-match)
 when a recursive call produces the pair.
@@ -429,8 +431,8 @@ pairing can expand a small block into an exponential tree.
 
 ### List traversal
 
-`rawList` views a raw tree as a list of raw elements along its right
-spine. `listRaw` reverses that conversion. Both erase to identity.
+`forest` exposes the children of a `Fix List` as a list along its right
+spine. This subset supports `PackFix` on that list type. Both erase to identity.
 The checker accepts an empty and a cons arm in either order. A final
 wildcard or variable may cover the remaining shape.
 
@@ -452,15 +454,15 @@ which returns a stop tag and the result.
 
 [Lower.surface](Lower.surface) takes a `CheckedStep`. An empty binding
 path emits `id`. Longer paths compose `fst` and `snd` in order from the
-root, so reading the input size emits `fst ; snd`. Unit, `RawZero` and
+root, so reading the input size emits `fst ; snd`. Unit, `emptyTree` and
 `False` emit `zero`. `True` emits `<zero, zero>` and tuples emit pairs.
 The [fold](TreeFold.surface) threads the node table through children
 in source order before adding their parent.
 
 [Arithmetic.surface](Arithmetic.surface) builds the Core definition of
-`add` from Appendix A. `rawAdd s i` prefixes one zero to `s` for each
+`add` from Appendix A. `extendTree s i` prefixes one zero to `s` for each
 pair on the right spine of `i`. This gives addition on numerals and
-preserves the original tail on other trees. `rawLt s i` compares the
+preserves the original tail on other trees. `fewerChildren s i` compares the
 lengths of the two right spines. The first use of each primitive emits
 its definition. Later uses share its root within the same table.
 The conditional builder passes the `else` arm to Core's zero branch
@@ -502,7 +504,7 @@ The default arena ran the compiler at 31,673 forecast instructions for
 swap, 113,630 for counter, 142,635 for the helper version, 422,251 for
 reset, 546,258 for the local version, 113,589 for uncons, 320,729 for
 sum, 610,809 for the last pair, 670,523 for history and 237,593 for
-16 nested calls to `rawAdd`.
+16 nested calls to `extendTree`.
 For 128 nested pairs the counts were 765,375 for right nesting and
 984,323 for left nesting.
 
@@ -539,7 +541,7 @@ limit at entry and refines the storage bounds after each trip. For
 `SumList` the seed and bootstrap both select three fields and keep the
 whole second field. The resulting report has 1,678 distinct nodes.
 
-Projections after a traversal or `rawAdd` extend the right-associated
+Projections after a traversal or `extendTree` extend the right-associated
 Core chain. For a loop, the first `snd` after the iterator belongs to
 the loop. For addition, the planner matches the factors of the interned
 definition in order. In either case it translates the remaining projections
@@ -588,7 +590,7 @@ nodes before simplification. The local counter returns bounds of
 16 generated terms with the seed's translation of the emitted step and
 checks bounds on 16 boundaries per program. The cases include one and
 two projections after a list traversal and both fields of a list obtained
-from `rawAdd`. The translator's main expression nests nearly 40,000
+from `extendTree`. The translator's main expression nests nearly 40,000
 bindings. The seed now [eliminates them](../experiments/let-optimization/README.md)
 without rescanning each body. The explicit signature
 of `predict` exercises the prover's handling of

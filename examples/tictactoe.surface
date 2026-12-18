@@ -1,3 +1,5 @@
+import Boundary
+
 -- Two-player Tic-Tac-Toe with ASCII text graphics.
 --
 -- Boundary types for host binding generation (`newlang bindgen`):
@@ -110,31 +112,31 @@ handle g Quit = (g, [Print "Goodbye!\n", Exit 0])
 handle g _ = (g, renderActions g BadMove)
 
 -- Only these adapters know the host representation.
-decodeInput (RawPair tag fields) =
-  case (readNat 3 tag, rawList fields) of
+decodeInput (PackFix (tag:fields)) =
+  case (readNat 3 tag, fields) of
     (0, []) -> Start
     (1, [pos]) -> maybe BadInput Play (decodeNat pos)
     (2, []) -> Quit
     _ -> BadInput
 decodeInput _ = BadInput
 
-tagged tag fields = RawPair (rawNat tag) (listRaw fields)
-encodeText text = listRaw (map rawNat text)
+tagged tag fields = PackFix (natTree tag:fields)
+encodeText text = PackFix (map natTree text)
 encodeAction (Print text) = tagged 0 [encodeText text]
 encodeAction (Prompt text) = tagged 1 [encodeText text]
-encodeAction (Exit code) = tagged 2 [rawNat code]
+encodeAction (Exit code) = tagged 2 [natTree code]
 
-encodeCell Empty = rawNat 0
-encodeCell MarkX = rawNat 1
-encodeCell MarkO = rawNat 2
+encodeCell Empty = natTree 0
+encodeCell MarkX = natTree 1
+encodeCell MarkO = natTree 2
 decodeCell x = case readNat 3 x of
   0 -> Just Empty
   1 -> Just MarkX
   2 -> Just MarkO
   _ -> Nothing
 
-encodePlayer TurnX = rawNat 0
-encodePlayer TurnO = rawNat 1
+encodePlayer TurnX = natTree 0
+encodePlayer TurnO = natTree 1
 decodePlayer x = case readNat 2 x of
   0 -> Just TurnX
   1 -> Just TurnO
@@ -143,23 +145,21 @@ decodePlayer x = case readNat 2 x of
 encodeStatus (Playing p) = tagged 0 [encodePlayer p]
 encodeStatus (Won p) = tagged 1 [encodePlayer p]
 encodeStatus Draw = tagged 2 []
-decodeStatus (RawPair tag fields) = case (readNat 3 tag, rawList fields) of
+decodeStatus (PackFix (tag:fields)) = case (readNat 3 tag, fields) of
   (0, [p]) -> fmapMaybe Playing (decodePlayer p)
   (1, [p]) -> fmapMaybe Won (decodePlayer p)
   (2, []) -> Just Draw
   _ -> Nothing
 decodeStatus _ = Nothing
 
-save (MkGame board status) = tagged 0 [listRaw (map encodeCell board), encodeStatus status]
-restore (RawPair RawZero fields) = case rawList fields of
-  [board, status] ->
-    let cells = map decodeCell (rawList board)
+save (MkGame board status) = tagged 0 [PackFix (map encodeCell board), encodeStatus status]
+restore (PackFix (PackFix []:fields)) = case fields of
+  [PackFix board, status] ->
+    let cells = map decodeCell board
     in if length cells == 9 && all isJust cells
          then maybe newGame (MkGame (catMaybes cells)) (decodeStatus status)
          else newGame
   _ -> newGame
 restore _ = newGame
 
-step (_, (s, i)) =
-  let result = handle (restore s) (decodeInput i)
-  in (save (fst result), map encodeAction (snd result))
+step = machine restore save decodeInput (\xs -> PackFix (map encodeAction xs)) handle

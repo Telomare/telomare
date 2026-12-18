@@ -4,9 +4,9 @@
 -- output: (10, 6)
 -- The first pair overlaps at the tail of the left input. The second
 -- has disjoint paths of unequal depth, with the shorter path last.
-sizeOf RawZero = 0
-sizeOf (RawPair l r) = 1 + sizeOf l + sizeOf r
+sizeOf (PackFix []) = 0
+sizeOf (PackFix (l:r)) = 1 + sizeOf l + sizeOf (PackFix r)
 step (_, (s, i)) =
-  let x = rawFst i
-      t = rawSnd x
-  in (s, (sizeOf (RawPair t x), sizeOf (RawPair t (rawSnd i))))
+  let x = firstTree i
+      t = restTree x
+  in (s, (sizeOf (treeCons t x), sizeOf (treeCons t (restTree i))))

@@ -1,0 +1,6 @@
+import Boundary
+
+transition :: Nat -> Nat -> (Nat,Nat)
+transition s i = let total = s + i in (total,total)
+
+step = numbers transition

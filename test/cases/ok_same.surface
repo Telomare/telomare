@@ -5,4 +5,4 @@
 -- input: 0
 -- output: 1
 -- Structural equality needs tree recursion on arbitrary input (2.4).
-step (_, (s, i)) = (s, same (rawFst i) (rawSnd i))
+step (_, (s, i)) = (s, same (firstTree i) (restTree i))

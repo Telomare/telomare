@@ -181,12 +181,39 @@ for the tested inputs.
 
 ## At the host boundary
 
-Use `decodeNat` for a checked conversion, `readNat fallback` for a default,
-and `rawNat` or `rawBool` to encode a result. `rawList` and `listRaw` view
-a tree as a finite list of raw left children and vice versa. `same`
-compares two raw trees structurally. `spine` counts right edges even on
-malformed numerals. `rawFst`, `rawSnd`, `rawAdd`, `rawSub`, `rawMul` and
-`rawLt` expose the core tree operations for protocols that use them.
-For example, `rawAdd x y` prepends as many zeros to `x` as there are
-right edges in `y`. Use ordinary numeric operations after validating
-inputs when you need numeric results.
+Import [Boundary](lib/Boundary.surface) to write a transition of type
+`s -> i -> (s,o)`. Use `step = numbers transition` for numeric state,
+input and output. The adapter checks each incoming number and defaults
+malformed values to zero. For other protocols, use
+
+```haskell
+step = machine restore save decode encode transition
+```
+
+`restore` handles zero at startup and every possible resumed state.
+`save` writes a state that `restore` should recover. The types of these
+functions must agree with the transition. Test the round trip and the
+wire format separately. [Stats](examples/surface/Stats.surface) checks the
+entire saved pair and ignores malformed input.
+
+A host tree has type `Fix List`. `emptyTree` is `PackFix []`, and
+`treeCons x (PackFix xs)` builds `PackFix (x:xs)`. `forest` exposes
+the list. The first child and remaining tree are `firstTree` and
+`restTree`, both defaulting to the empty tree. `isPair` tests for a
+nonempty list. `same` compares trees structurally.
+
+* `isNumeral` tests whether every child is empty. `withNat fallback f t`
+  calls `f` with the checked numeral or returns the fallback. `decodeNat`
+  returns a `Maybe Nat` and `readNat fallback` returns a `Nat`.
+  Encode numbers and Booleans with `natTree` and `boolTree`.
+* `spine` counts children, including nonempty ones. `fewerChildren`
+  compares counts. `extendTree x y` prepends one empty child to `x`
+  per child of `y`. `trimTree x y` drops that many, stopping at zero.
+  The [low-level counter](examples/counter.surface) illustrates this
+  distinction. On input `(1,0)` it adds one. The checked counter adds zero.
+* The underlying list operations are `shorter xs ys`, `shorterThan xs n`,
+  `dropLength xs ys`, `lengthProduct xs ys` and `tailOrEmpty xs`.
+  `dropLength` drops as many elements from `xs` as there are in `ys`.
+  `lengthProduct` multiplies the lengths. For lists of trees, `firstOrLeaf`
+  returns the first child or an empty tree. `prependLeaves t xs` prepends
+  one empty child to `t` per item in `xs`.

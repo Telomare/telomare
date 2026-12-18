@@ -40,6 +40,6 @@ sorted xs =
      and (zipWith (<=) ys (drop 1 ys))
 
 step (_, (s,input)) =
-  let xs = map spine (rawList input)
+  let xs = map spine (forest input)
   in (s, and [functor xs, monoid xs [2,1] [0], folds xs, selection xs,
               traversals xs, sorted xs])

@@ -15,5 +15,5 @@ law allFields x y = iff (everyChange even (Replace x y)) (even x && even y)
 compareChanges a b = (exact a b, byParity a b)
 
 step (_, (s,i)) = case i of
-  RawPair a b -> (s, compareChanges (Set (readNat 0 a)) (Set (readNat 0 b)))
-  RawZero -> (s, compareChanges Keep Keep)
+  PackFix (a:bs) -> (s, compareChanges (Set (readNat 0 a)) (Set (readNat 0 (PackFix bs))))
+  PackFix [] -> (s, compareChanges Keep Keep)

@@ -15,4 +15,4 @@ total :: Fix ExprNode -> Nat
 total = cata (fixed exprOps) add
 
 literal x = embed (Lit (readNat 0 x))
-step (_, (s,i)) = (s, total (embed (Call (map literal (rawList i)))))
+step (_, (s,i)) = (s, total (embed (Call (map literal (forest i)))))

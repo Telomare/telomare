@@ -3,6 +3,6 @@ import RawWalk
 
 scan predicates d = foldr insertFree [] (definition predicates (walk predicates) [] d)
 step (_, (s,i)) =
-  let predicates = isPair (rawFst i)
-      d = rawSnd i
+  let predicates = isPair (firstTree i)
+      d = restTree i
   in (s, (scan predicates d, scan (not predicates) d))

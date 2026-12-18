@@ -1,6 +1,6 @@
 -- The two projections can share one traversal after map id disappears.
 step (_, (s,i)) =
-  let xs = rawList i
-      p = map rawFst xs
-      q = map rawFst (map id xs)
+  let xs = forest i
+      p = map firstTree xs
+      q = map firstTree (map id xs)
   in (s,(p,q))

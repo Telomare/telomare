@@ -1,4 +1,4 @@
 -- input: [1, 4, 2]
 -- output: [4, 3, 4]
 step (_, (s, xs)) =
-  (s, map (\x -> rawAdd x (rawNat 3)) (map (\x -> rawBool (rawLt x (rawNat 17))) (map (\x -> rawAdd (rawMul x x) (rawNat 2)) (rawList xs))))
+  (s, map (\x -> extendTree x (natTree 3)) (map (\x -> boolTree (fewerChildren x (natTree 17))) (map (\x -> extendTree (natTree (lengthProduct (forest x) (forest x))) (natTree 2)) (forest xs))))

@@ -279,7 +279,7 @@ limits and atomic rollback.
 An ordinary `.surface` module can double as its own host interface schema by
 defining `Input` and `Output` as data declarations or wire aliases such as
 `wire Output = List Action`. Bindings support `Nat`, `Bool`, `Char`, `Text`,
-`Raw`, lists, pairs and monomorphic data. Only types reachable from
+`Fix List` for arbitrary host trees, lists, pairs and monomorphic data. Only types reachable from
 `Input` and `Output` appear in the generated API. The host validates
 Unicode scalar values and marshals text as UTF-8.
 
@@ -376,8 +376,8 @@ return a map or a chain of maps over the input. This [test case](../test/cases/o
 applies the same function five times.
 
 ```haskell
-f x = rawAdd (rawMul x x) (rawNat 1)
-step (_, (s, xs)) = (s, map f (map f (map f (map f (map f (rawList xs))))))
+f x = extendTree (natTree (lengthProduct (forest x) (forest x))) (natTree 1)
+step (_, (s, xs)) = (s, map f (map f (map f (map f (map f (forest xs))))))
 ```
 
 The [matcher](../src/Backend/Arena/ScalarMap.hs) combines the arithmetic

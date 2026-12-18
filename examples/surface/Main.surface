@@ -2,5 +2,5 @@ import Compare
 
 -- The host can send any tree. Decode its children before comparing.
 step (_, (state, input)) = case input of
-  RawPair a b -> (state, compareFields (readNat 0 a) (readNat 0 b))
-  RawZero -> (state, (False,False))
+  PackFix (a:bs) -> (state, compareFields (readNat 0 a) (readNat 0 (PackFix bs)))
+  PackFix [] -> (state, (False,False))

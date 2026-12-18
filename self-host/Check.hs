@@ -113,7 +113,7 @@ checkClients lexer = do
   -- Exercise the parser entry directly, with the same reply encoding.
   typed <- client $ unlines
     [ "import Main", "import Lexer", "import Tokens"
-    , "step (_,(_,i)) = (0,case lexSource (map spine (rawList i)) of"
+    , "step (_,(_,i)) = (0,case lexSource (map spine (forest i)) of"
     , "  Left (Diagnostic (Pos l col) p) -> failure l col p"
     , "  Right tokens -> (0,map located tokens))" ]
   let run = evalWith True (cStep lexer) . boundary . request
@@ -129,7 +129,7 @@ checkClients lexer = do
       ends n r = [(n,mod r 5),(n + div r 5 - 1,mod r 5)]
       probes = concat (zipWith ends starts runs) ++ [(last starts,0),(1114111,0)]
       (points,expected) = unzip probes
-  classify <- client "import Scanner\nstep (_,(_,i)) = (0,map (compose classify spine) (rawList i))\n"
+  classify <- client "import Scanner\nstep (_,(_,i)) = (0,map (compose classify spine) (forest i))\n"
   let result = classify (listV (map N points))
   unless (result == pairV zeroV (listV (map N expected))) (fail "wrong Unicode classification")
   putStrLn ("Checked " ++ show (length probes) ++ " Unicode range endpoints")

@@ -192,7 +192,7 @@ readExpr defs h current trailing stack (Token p t) = case t of
     then Stop (Unsupported (Token p t))
     else atom defs h current (embed (EVar p w)) stack
   Con w ->
-    if elemBy sameText w ["True","False","RawZero"] then atom defs h current (embed (EVar p w)) stack
+    if elemBy sameText w ["True","False","PackFix"] then atom defs h current (embed (EVar p w)) stack
     else Stop (Unsupported (Token p t))
   Symbol 40 -> more defs (Reading h Nothing True (Group p current []:stack))
   _ -> if trailing && keyword "if" t then more defs (Reading h Nothing True (Guard p current:stack))

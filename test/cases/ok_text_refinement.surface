@@ -12,5 +12,5 @@ checkText xs requires isText xs
 checkText _ = True
 
 step (_, (s, i)) =
-  let c = if Nat i then safeAscii i else 63
+  let c = withNat 63 safeAscii i
   in if checkText "hi!" then (s, c) else (s, 0)

@@ -1,7 +1,7 @@
 -- Both checks depend on the original producer's branch condition.
-data View = Stop | More Raw
-view RawZero = Stop
-view (RawPair _ t) = More t
+data View = Stop | More (Fix List)
+view (PackFix []) = Stop
+view (PackFix (_:t)) = More (PackFix t)
 step (_, (s,i)) =
   case view i of
     Stop -> (s, assert (\_ -> not (isPair i)) 0)

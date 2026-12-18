@@ -1,7 +1,7 @@
 -- Structural descent needs a retry. The assertion must still be rejected.
-data View = Stop | More Raw
-view RawZero = Stop
-view (RawPair _ t) = More (assert (\_ -> False) t)
+data View = Stop | More (Fix List)
+view (PackFix []) = Stop
+view (PackFix (_:t)) = More (assert (\_ -> False) (PackFix t))
 size t = case view t of
   Stop -> 0
   More x -> 1 + size x

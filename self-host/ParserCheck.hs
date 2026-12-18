@@ -65,8 +65,8 @@ valid =
   , "step x = case x of\n  [] -> x\n  _:xs -> case xs of\n    [] -> x\n    y:_ -> y"
   , "step x = (case x of [] -> (); (y:ys) -> y, x)"
   , "step x = f x case x of [] -> if True then x else (); y:ys -> ys"
-  , "sum [] = RawZero\nsum (x:xs) = rawAdd x (sum xs)"
-  , "step x = if if x then True else False then x else RawZero"
+  , "sum [] = emptyTree\nsum (x:xs) = extendTree x (sum xs)"
+  , "step x = if if x then True else False then x else emptyTree"
   , "step x = (if x then if y then x else y else z,if a then b else if c then d else e)"
   , "step x = f x if a then b else c d"
   , "step x = let y = x in y"
@@ -140,7 +140,7 @@ errors =
   , ("step x = let y = x in",2,1,22,8,[8])
   , ("step x = let M.y = x in x",2,1,14,12,[])
   , ("step x = let f a = a in f x",3,1,16,0,[0,97])
-  , ("step x = let y :: Raw; y = x in y",3,1,16,0,[4,58,58])
+  , ("step x = let y :: Nat; y = x in y",3,1,16,0,[4,58,58])
   , ("step x = \\x",2,1,12,34,[8])
   , ("step x = \\x ->",2,1,15,8,[8])
   , ("step x = \\M.x -> x",2,1,11,12,[])

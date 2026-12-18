@@ -110,11 +110,10 @@ a ~> b = T "->" [a,b]
 pair a b = T "," [a,b]
 plus a b = T "+" [a,b]
 
-nat, positive, bool, raw, unit, text :: Type
+nat, positive, bool, unit, text :: Type
 nat = T "Nat" []
 positive = T "Positive" []
 bool = T "Bool" []
-raw = T "Raw" []
 unit = T "Unit" []
 text = list nat
 

@@ -20,37 +20,37 @@ handle acc (Req ReverseText flag ch txt tr _) =
 
 -- The host stores a tag and a list of fields. Reject the entire tree
 -- if any subtree or label is malformed.
-decodeTree (RawPair RawZero RawZero) = Just Leaf
-decodeTree (RawPair (RawPair RawZero RawZero) (RawPair l (RawPair v (RawPair r RawZero)))) =
-  if Nat v then node (decodeTree l) v (decodeTree r) else Nothing
+decodeTree (PackFix [PackFix []]) = Just Leaf
+decodeTree (PackFix [PackFix [PackFix []], l, v, r]) =
+  withNat Nothing (\n -> node (decodeTree l) n (decodeTree r)) v
 decodeTree _ = Nothing
 
 node (Just l) v (Just r) = Just (Node l v r)
 node _ _ _ = Nothing
 
-encodeTree Leaf = RawPair RawZero RawZero
-encodeTree (Node l v r) = RawPair (rawNat 1) (listRaw [encodeTree l, rawNat v, encodeTree r])
+encodeTree Leaf = PackFix [PackFix []]
+encodeTree (Node l v r) = PackFix [natTree 1, encodeTree l, natTree v, encodeTree r]
 
 mode 1 = SumTree
 mode 2 = WideMul
 mode 3 = ReverseText
 mode _ = Echo
 
-decode (RawPair RawZero fields) = case rawList fields of
+decode (PackFix (PackFix []:fields)) = case fields of
   [m,b,c,t,tr,xs] ->
     let n = readNat 0 c
         ch = if isChar n then (n :: Char) else (63 :: Char)
         tree = fromMaybe Leaf (decodeTree tr)
-    in Just (Req (mode (spine m)) (isPair b) ch (map spine (rawList t)) tree (map spine (rawList xs)))
+    in Just (Req (mode (spine m)) (isPair b) ch (map spine (forest t)) tree (map spine (forest xs)))
   _ -> Nothing
 decode _ = Nothing
 
 encode (Res flag ch txt tr total (x,y)) =
-  RawPair RawZero (listRaw [rawBool flag, rawNat ch, listRaw (map rawNat txt),
-                           encodeTree tr, rawNat total, RawPair (rawNat x) (rawNat y)])
+  treeCons emptyTree (PackFix [boolTree flag, natTree ch, PackFix (map natTree txt),
+                           encodeTree tr, natTree total, treeCons (natTree x) (natTree y)])
 
 step (_, (s,i)) =
   let acc = readNat 0 s
   in case decode i of
     Just req -> second encode (handle acc req)
-    Nothing -> (acc, RawZero)
+    Nothing -> (acc, emptyTree)

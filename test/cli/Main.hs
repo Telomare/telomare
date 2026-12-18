@@ -167,24 +167,24 @@ streamContracts dir = do
   accept (wrap ++ ["--max-time","189","--max-space","170","--max-allocation","140"])
     ["proved state invariant valid","successor nodes <= 15, time <= 189, space <= 170, allocation <= 140"]
   check ["stream",dir </> "WrappingCounter.core","--state","14"] "1\n2\n3\n" ExitSuccess "15\n0\n1\n" []
-  putSource ["bad s = Nat s && s > 0","valid s = Nat s && s < 16",
-             "wrong :: Raw -> Nat","wrong s = 1","partial s requires Nat s","partial s = True",
-             "step (_, (s,_)) = (rawAdd s (rawNat 1), s)"]
+  putSource ["bad s = isNumeral s && fewerChildren emptyTree s","valid s = isNumeral s && shorterThan (forest s) 16",
+             "wrong :: Fix List -> Nat","wrong s = 1","partial s requires isNumeral s","partial s = True",
+             "step (_, (s,_)) = (extendTree s (natTree 1), s)"]
   forM_ [("missing","unknown state invariant"),("bad","at state zero"),("valid","on every successor"),
-         ("wrong","must have type Raw -> Bool"),("partial","precondition")] $ \(name,msg) ->
+         ("wrong","must have type Fix List -> Bool"),("partial","precondition")] $ \(name,msg) ->
     reject (verify name ++ nodes "16" "5") msg
   -- A short right spine does not bound the size of the left child.
-  putSource ["short s = rawLt s (rawNat 2)","step (_, (s,i)) = (RawPair i RawZero, s)"]
+  putSource ["short s = fewerChildren s (natTree 2)","step (_, (s,i)) = (treeCons i emptyTree, s)"]
   reject (verify "short" ++ nodes "1" "3") "cannot prove successor nodes <= 1"
   accept (verify "short" ++ nodes "4" "3") ["proved state invariant short"]
-  putSource ["valid s = case s of","  RawZero -> True","  RawPair a b -> Nat a && Nat b && a + b < 16",
-             "step (_, (s,_)) = (RawPair (rawSnd s) (rawFst s), s)"]
+  putSource ["valid s = case s of","  PackFix [] -> True","  PackFix (a:bs) -> withNat False (\\x -> withNat False (\\y -> x + y < 16) (PackFix bs)) a",
+             "step (_, (s,_)) = (treeCons (restTree s) (firstTree s), s)"]
   accept (verify "valid" ++ nodes "16" "32") ["proved state invariant valid"]
   let stored = verify "good" ++ nodes "16" "32" ++ ["--proof-opt","--store",dir </> "store"]
-      relay = "step (_, (s,i)) = (s, fmap listOps id (rawList i))"
-  putSource ["good s = Nat s",relay]
+      relay = "step (_, (s,i)) = (s, fmap listOps id (forest i))"
+  putSource ["good s = isNumeral s",relay]
   accept stored ["proved state invariant good","chose rewrite 1"]
-  putSource ["good s = Nat s && s > 0",relay]
+  putSource ["good s = isNumeral s && fewerChildren emptyTree s",relay]
   reject stored "at state zero"
 
 proofOptimization :: FilePath -> IO ()
@@ -240,7 +240,7 @@ proofOptimization dir = do
   -- The middle record has a faster alternative but its space bound rises.
   -- Switch in both directions, using the actual previous state each time.
   stream <- fixture "Stream"
-    ["step (_, (s,i)) = (i, (s,fmap listOps succ (fmap listOps (readNat 0) (rawList i))))"]
+    ["step (_, (s,i)) = (i, (s,fmap listOps succ (fmap listOps (readNat 0) (forest i))))"]
   check (optimized stream ++ ["--cost","--measure"]) "[]\n[1,2]\n[]\n"
     ExitSuccess "1\n[0, 2, 3]\n([1, 2], 0)\n"
     ["chose rewrite","kept original","bound:    time 508, space 36","measured: time 463, space 25"]
@@ -573,12 +573,12 @@ proofStore dir = do
   writeFile scope "step (_, (seed, seed)) = (seed, (\\v -> v) seed)\n"
   check scoped "3\n" (ExitFailure 1) "" ["duplicate pattern binding"]
   -- Both the constructors and the patterns erase to pairs. Coverage
-  -- evidence for a product must not leak into a Raw specialization.
-  let pairs pat make = "step (_,(_,i)) = (0,map (\\" ++ pat ++ " -> x) (map (\\y -> " ++ make ++ ") (rawList i)))\n"
+  -- evidence for a product must not leak into a tree specialization.
+  let pairs pat make = "step (_,(_,i)) = (0,map (\\" ++ pat ++ " -> x) (map (\\y -> " ++ make ++ ") (forest i)))\n"
   writeFile scope (pairs "(x,_)" "(y,y)")
   forM_ ["[miss]","[cached]"] $ \status ->
     check scoped "[2,3]\n" ExitSuccess "[2, 3]\n" ["specialize step " ++ status]
-  writeFile scope (pairs "(RawPair x _)" "RawPair y y")
+  writeFile scope (pairs "(PackFix (x:_))" "treeCons y y")
   check scoped "[0]\n" (ExitFailure 1) "" ["the argument does not match the lambda's pattern"]
   -- Reuse the typed match and its specialization with a pending argument.
   copyFile "examples/surface/History.surface" scope
@@ -607,7 +607,7 @@ proofStore dir = do
   check verifyMutual "" ExitSuccess "ok\n" [group ++ "[miss]"]
   check verifyMutual "" ExitSuccess "ok\n" [group ++ "[cached]","specialize @Mutual.odd [cached]"]
   src <- readFile' mutual
-  writeFile mutual (unlines [if line == "odd RawZero = 0" then "odd RawZero = 2" else line
+  writeFile mutual (unlines [if line == "odd (PackFix []) = 0" then "odd (PackFix []) = 2" else line
                             | line <- lines src])
   check verifyMutual "" ExitSuccess "ok\n"
     [group ++ "[miss]","specialize @Mutual.even [miss]","specialize @Mutual.odd [miss]"]
@@ -707,7 +707,7 @@ equivalenceGraph dir = do
             found <- doesFileExist edge
             if found then writeFile edge "damaged" else pure ()
       direct = dir </> "Direct.surface"
-      same = "step (_, (s,i)) = (s, map id (rawList i))\n"
+      same = "step (_, (s,i)) = (s, map id (forest i))\n"
       limits = ["--all-inputs","--contracts","--max-time","4+2D"]
       tight = optimized direct ++ limits
   writeFile direct same
@@ -725,13 +725,13 @@ equivalenceGraph dir = do
                          "time <= 4+2D","chose rewrite 1"]
   -- The whole-step link no longer matches. Reuse the traversal only,
   -- recomputing the bound for the new state update.
-  writeFile direct "step (_, (s,i)) = (i, map id (rawList i))\n"
+  writeFile direct "step (_, (s,i)) = (i, map id (forest i))\n"
   check tight "" failed "" ["stored traversal","time <= 3+3D","could not certify"]
   _ <- successful (optimized direct ++ ["--all-inputs","--max-time","3+3D"])
     ["stored traversal","calls 1","chose rewrite 1"]
-  writeFile direct "step (_, (s,i)) = (s, map rawFst (rawList i))\n"
+  writeFile direct "step (_, (s,i)) = (s, map firstTree (forest i))\n"
   check tight "" failed "" ["could not certify"]
-  writeFile direct "step (_, (s,i)) = (s, assert (\\_ -> False) (map id (rawList i)))\n"
+  writeFile direct "step (_, (s,i)) = (s, assert (\\_ -> False) (map id (forest i)))\n"
   check tight "" failed "" ["cannot prove"]
   writeFile direct same
   _ <- successful tight ["stored equivalence from plan 0 (forward)"]
@@ -806,7 +806,7 @@ equivalenceGraph dir = do
     rows ExitSuccess projected ["time 347, space 39","time 171, space 34","chose rewrite 1"]
   -- A separate consumer still needs the inner traversal's result.
   let shared = dir </> "Shared.surface"
-  writeFile shared "step (_, (s,i)) = let tails = map rawSnd (rawList i) in (s,(tails, map rawFst tails))\n"
+  writeFile shared "step (_, (s,i)) = let tails = map restTree (forest i) in (s,(tails, map firstTree tails))\n"
   _ <- successful (optimized shared ++ ["--contracts","--all-inputs","--max-time","281+47D+241L+38LD"])
     ["stored traversal","calls 1","chose rewrite 1"]
   check ["stream",output </> "Shared.core"] "[(1,2,3),(4,5,6)]\n" ExitSuccess "[[(2, 3), (5, 6)], 2, 5]\n" []
@@ -914,7 +914,7 @@ terminalTests dir = do
     "respond s Quit = (s, [Print \"!\", Exit 7, Print \"ignored\"])", "step = terminal respond"])
   check ["run",app] "q\nlast" (ExitFailure 7) "qlast!" []
   writeFile app (unlines ["import Terminal","wire Output = List Action",
-    "step (_, (s, _)) = (s, [rawNat 0])"])
+    "step (_, (s, _)) = (s, [natTree 0])"])
   check ["run",app] "" failure "" ["invalid action"]
   check ["run","examples/counter.surface"] "1\n" failure "" ["terminal interface","newlang stream"]
   check ["run","example.core"] "" failure "" ["newlang run FILE.surface","newlang stream"]
@@ -1009,11 +1009,11 @@ main = withScratch $ \dir -> do
     ["line 3 (InputLimit)","line 4 (InputLimit)"]
   check (independent ++ ["--output-bytes","1"]) "1\n10\n3" failure "1\n3\n" ["line 2 (OutputLimit)"]
   check independent "1\n[\n2\n" failure "1\n" ["line 2 (InvalidSyntax)"]
-  writeFile echo "step (_, (s, i)) = (s, rawAdd s i)\n"
+  writeFile echo "step (_, (s, i)) = (s, extendTree s i)\n"
   exchangeLines "2" independent
   fatalOpenPipe independent
   check (independent ++ ["--state","10"]) "1\n2\n3" ExitSuccess "11\n12\n13\n" []
-  writeFile echo "step (_, (s, i)) = if isPair i then (s, i) else (rawNat 1, s)\n"
+  writeFile echo "step (_, (s, i)) = if isPair i then (s, i) else (natTree 1, s)\n"
   check independent "0\n0\n0" ExitSuccess "0\n1\n1\n" []
   writeFile sizes "step = <snd;snd, fst;fst>\n"
   let resume s = ["stream",sizes,"--state",s] ++ arena

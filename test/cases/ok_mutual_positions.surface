@@ -6,17 +6,17 @@
 -- output: 2
 -- Six members, five parameters each. Only the fourth or fifth parameter
 -- descends, so the old search missed the solution in its first 4096 tries.
-f a b c d RawZero = a
-f a b c d (RawPair _ t) = g b c d t a
-g a b c RawZero d = a
-g a b c (RawPair _ t) d = h b c d a t
-h a b c d RawZero = a
-h a b c d (RawPair _ t) = j b c d t a
-j a b c RawZero d = a
-j a b c (RawPair _ t) d = k b c d a t
-k a b c d RawZero = a
-k a b c d (RawPair _ t) = m b c d t a
-m a b c RawZero d = a
-m a b c (RawPair _ t) d = f b c d a t
+f a b c d (PackFix []) = a
+f a b c d (PackFix (_:t)) = g b c d (PackFix t) a
+g a b c (PackFix []) d = a
+g a b c (PackFix (_:t)) d = h b c d a (PackFix t)
+h a b c d (PackFix []) = a
+h a b c d (PackFix (_:t)) = j b c d (PackFix t) a
+j a b c (PackFix []) d = a
+j a b c (PackFix (_:t)) d = k b c d a (PackFix t)
+k a b c d (PackFix []) = a
+k a b c d (PackFix (_:t)) = m b c d (PackFix t) a
+m a b c (PackFix []) d = a
+m a b c (PackFix (_:t)) d = f b c d a (PackFix t)
 
 step (_, (s, i)) = (s, f 1 2 3 4 i)

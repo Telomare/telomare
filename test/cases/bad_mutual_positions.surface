@@ -1,9 +1,9 @@
 -- expect-error: no argument gets structurally smaller
 -- Both calls descend, but they force different parameters of f for
 -- either choice of parameter of g.
-f (RawPair a _) (RawPair b _) = g a b + g b a
+f (PackFix (a:_)) (PackFix (b:_)) = g a b + g b a
 f _ _ = 0
-g (RawPair a _) (RawPair b _) = f a b
+g (PackFix (a:_)) (PackFix (b:_)) = f a b
 g _ _ = 0
 
 step (_, (s, i)) = (s, f s i)

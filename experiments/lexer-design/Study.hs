@@ -96,7 +96,7 @@ checkIndex dir generate = do
       (points,expected) = unzip probes
   writeFile (dir </> "Classes.surface") (generate runs)
   let path = dir </> "Lookup.surface"
-  writeFile path "import Scanner\nstep (_,(_,i)) = (0,map (compose classify spine) (rawList i))\n"
+  writeFile path "import Scanner\nstep (_,(_,i)) = (0,map (compose classify spine) (forest i))\n"
   c <- compileFile path >>= either fail pure
   let result = evalWith True (cStep c) (Oracle.boundary (listV (map N points)))
   unless (result == pairV zeroV (listV (map N expected))) (fail "wrong Unicode classification")

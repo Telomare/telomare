@@ -1,7 +1,7 @@
-export (Type, TNat, TRaw, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VLess, VBool, VZero, VIf, VProject, VLoop,
+export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VLess, VBool, VZero, VIf, VProject, VLoop,
         CheckedStep, checkedBody, resultType,
         TypeError, WrongEntry, ExpectedPair, ExpectedUnit, ExpectedResult,
-        FunctionValue, InvalidPath, NotFunction, ExpectedRaw, RecursiveCall, EntryArity, Unused, HigherOrder,
+        FunctionValue, InvalidPath, NotFunction, ExpectedTree, RecursiveCall, EntryArity, Unused, HigherOrder,
         ExpectedBool, ExpectedList, UnsupportedPattern, BranchMismatch, ArgumentMismatch, RecursiveBinding, NoFuel, checkModule)
 
 import Recursion
@@ -10,11 +10,13 @@ import Syntax
 import Tokens
 import Traversal
 
-data Type = TNat | TRaw | TUnit | TBool | TList Type | TPair Type Type
+-- The current subset has one unary type constructor for fixed points.
+data Family = ListF
+data Type = TNat | TFix Family | TUnit | TBool | TList Type | TPair Type Type
 data TypeError = WrongEntry Pos (List Nat) | ExpectedPair Pos Type
                | ExpectedUnit Pos Type | ExpectedResult Pos Type
                | FunctionValue Pos (List Nat) | InvalidPath Pos | NoFuel
-               | NotFunction Pos Type | ExpectedRaw Pos Type | RecursiveCall Pos
+               | NotFunction Pos Type | ExpectedTree Pos Type | RecursiveCall Pos
                | EntryArity Pos Nat | Unused Pos (List Nat) | HigherOrder Pos (List Nat)
                | ExpectedBool Pos Type | BranchMismatch Pos Type Type
                | ExpectedList Pos Type | UnsupportedPattern Pos
@@ -27,31 +29,31 @@ data CheckedStep = CheckedStep (Fix Value) Type
 checkedBody (CheckedStep body _) = body
 resultType (CheckedStep _ t) = t
 
-boundary = TPair (TPair TNat TNat) (TPair TRaw TRaw)
+boundary = TPair (TPair TNat TNat) (TPair (TFix ListF) (TFix ListF))
 
 -- Each call is specialized at its actual argument types. Keep the
 -- corresponding checked values to substitute without capturing names.
 data Argument = Arg Type (Fix Value)
 data Scope = Scope Argument (List (List Nat)) (List (Pos,Argument))
 data Closure = Closure Scope (Fix Pattern) (Fix Resolved)
-data RawOp = Plus | LessThan
-data Function = Select Side | Binary RawOp | Partial RawOp (Fix Value)
+data TreeOp = Plus | LessThan
+data Function = Select Side | Binary TreeOp | Partial TreeOp (Fix Value)
               | ToList | FromList
               | Helper (List Nat) Nat (Maybe Argument)
               | Lambda Closure Nat (Maybe Argument)
 data Inferred = Data Pos Argument | Function Pos Function
 
-rawName Plus = "rawAdd"
-rawName LessThan = "rawLt"
-binary Plus a b = Arg TRaw (embed (VAdd a b))
+opName Plus = "extendTree"
+opName LessThan = "fewerChildren"
+binary Plus a b = Arg (TFix ListF) (embed (VAdd a b))
 binary LessThan a b = Arg TBool (embed (VLess a b))
 
-functionName ToList = "rawList"
-functionName FromList = "listRaw"
+functionName ToList = "forest"
+functionName FromList = "PackFix"
 functionName (Select First) = "fst"
 functionName (Select Second) = "snd"
-functionName (Binary op) = rawName op
-functionName (Partial op _) = rawName op
+functionName (Binary op) = opName op
+functionName (Partial op _) = opName op
 functionName (Helper name _ _) = name
 functionName (Lambda _ _ _) = "\\"
 
@@ -93,8 +95,8 @@ data Job = Match (Fix Pattern) Type | Visit Scope (Fix Resolved)
          | CloseLoop Pos Type (Fix Value) (Fix Value)
 data Action = Yield Inferred | Enter Pos (List Nat) Argument | Apply Pos Closure Argument
 
-call p ToList _ (Arg TRaw x) = Right (Yield (Data p (Arg (TList TRaw) x)))
-call p FromList _ (Arg (TList TRaw) x) = Right (Yield (Data p (Arg TRaw x)))
+call p ToList _ (Arg (TFix ListF) x) = Right (Yield (Data p (Arg (TList (TFix ListF)) x)))
+call p FromList _ (Arg (TList (TFix ListF)) x) = Right (Yield (Data p (Arg (TFix ListF) x)))
 call _ FromList q (Arg t _) = Left (ExpectedList q t)
 call p (Select side) q arg = mapRight (compose Yield (Data p)) (selectField q side arg)
 call p (Helper name n args) _ x =
@@ -105,9 +107,9 @@ call p (Lambda closure n args) _ x =
   let packed = pack args x
   in if n == 1 then Right (Apply p closure packed)
      else Right (Yield (Function p (Lambda closure (n - 1) (Just packed))))
-call p (Binary op) _ (Arg TRaw x) = Right (Yield (Function p (Partial op x)))
-call p (Partial op a) _ (Arg TRaw x) = Right (Yield (Data p (binary op a x)))
-call _ _ q (Arg t _) = Left (ExpectedRaw q t)
+call p (Binary op) _ (Arg (TFix ListF) x) = Right (Yield (Function p (Partial op x)))
+call p (Partial op a) _ (Arg (TFix ListF) x) = Right (Yield (Data p (binary op a x)))
+call _ _ q (Arg t _) = Left (ExpectedTree q t)
 
 infer Tuple (Function p f) _ = Left (FunctionValue p (functionName f))
 infer Tuple (Data p x) right = case right of
@@ -138,8 +140,8 @@ leaf defs (Scope arg active matches) node = case node of
   Local p (InLet q) -> case lookupBy samePos q matches of
     Nothing -> Left (InvalidPath p)
     Just value -> Right (Data p value)
-  RawList p -> Right (Function p ToList)
-  ListRaw p -> Right (Function p FromList)
+  Forest p -> Right (Function p ToList)
+  Pack p -> Right (Function p FromList)
   Self p -> case active of
     name:_ -> helper defs p name
     [] -> Left (InvalidPath p)
@@ -148,7 +150,7 @@ leaf defs (Scope arg active matches) node = case node of
   Addition p -> Right (Function p (Binary Plus))
   Less p -> Right (Function p (Binary LessThan))
   Truth p b -> Right (Data p (Arg TBool (embed (VBool b))))
-  ZeroRaw p -> Right (Data p (Arg TRaw (embed VZero)))
+  EmptyTree p -> Right (Data p (Arg (TFix ListF) (embed VZero)))
   RUnit p -> Right (Data p (Arg TUnit (embed VUnit)))
   _ -> Left NoFuel
 
@@ -199,7 +201,7 @@ mark name ((x,def):rest) =
 
 -- Compare the entire product one node at a time. A shared helper
 -- argument can describe a type much larger than its source.
-compareTypes _ TRaw TRaw rest = Right rest
+compareTypes _ (TFix ListF) (TFix ListF) rest = Right rest
 compareTypes _ TNat TNat rest = Right rest
 compareTypes _ TUnit TUnit rest = Right rest
 compareTypes _ TBool TBool rest = Right rest
@@ -208,7 +210,7 @@ compareTypes p (TPair a b) (TPair x y) rest = Right (Compare p a x:Compare p b y
 compareTypes (AtBranch p) a b _ = Left (BranchMismatch p a b)
 compareTypes (AtCall p) a b _ = Left (ArgumentMismatch p a b)
 
--- For now only rawList introduces a list. A case must cover both
+-- For now only forest introduces a list. A case must cover both
 -- shapes without relying on any proof that a branch is unreachable.
 data Shape = Empty | Full (Fix Pattern) (Fix Pattern) | Any | Other
 shape (PackFix node) = case node of

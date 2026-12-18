@@ -11,4 +11,4 @@ comment n (45:125:_) = n
 comment n (10:xs) = comment (n + 1) xs
 comment n (_:xs) = comment n xs
 comment n [] = n
-step (_, (s,i)) = (s, comment 0 (map (readNat 0) (rawList i)))
+step (_, (s,i)) = (s, comment 0 (map (readNat 0) (forest i)))
