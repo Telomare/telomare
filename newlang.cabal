@@ -32,6 +32,7 @@ library internal
                       Core.Sharing
                       Core.Syntax
                       Core.PredictorHelper
+                      Surface.Descent.Domain
     build-depends:    array, binary, bytestring, process, transformers
     exposed-modules:  Backend.Arena
                       Backend.Arena.Checked

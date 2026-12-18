@@ -315,13 +315,58 @@ descentChecks check = do
           , IR.SLet "r" (IR.RIf (IR.AVar "g") t f) ] (IR.AVar "r")
         inst = IR.Inst 0 "count" noPos ["xs","flag"] body Nothing False False False
         raw = IR.Program (IM.singleton 0 inst) start ("ns","ni","s","i") noPos
-        Descent prog _ failed = analyzeDescent IS.empty raw
+        -- Move the same guard into a separate instance. Its parameter
+        -- is a constructed pair with both actuals in reverse order.
+        guardBody = IR.Block
+          [ IR.SLet "flag" (IR.RFst (IR.AVar "arg"))
+          , IR.SLet "xs" (IR.RSnd (IR.AVar "arg"))
+          , IR.SLet "g" (IR.RIf (IR.AVar "xs") (row "full" a b) (row "empty" c d)) ] (IR.AVar "g")
+        helper = IR.Inst 1 "guard" noPos ["arg"] guardBody Nothing False False False
+        caller = inst { IR.instBody = IR.Block
+          [ IR.SLet "arg" (IR.RPair (IR.AVar "flag") (IR.AVar "xs"))
+          , IR.SLet "g" (IR.RCall 1 [IR.AVar "arg"] [Nothing] Nothing)
+          , IR.SLet "r" (IR.RIf (IR.AVar "g") t f) ] (IR.AVar "r") }
+        remote = raw { IR.progInsts = IM.fromList [(0,caller),(1,helper)] }
         safe = c /= k && d /= k
-    check "guard truth table" (IS.null failed == safe) (show table)
-    when (safe && IS.null failed) $ forM_ bits $ \flag -> do
-      let input = pairV zeroV (pairV (if flag then N 1 else zeroV) (N 3))
-          expected = if (if flag then a else b) == k then N 3 else zeroV
-      check "guard normalization preserves the flag" (interp prog input == Right expected) (show (table,flag))
+    forM_ [("local",raw),("summarized",remote)] $ \(label,p) -> do
+      let Descent prog _ failed = analyzeDescent IS.empty p
+      check (label ++ " guard truth table") (IS.null failed == safe) (show table)
+      when (safe && IS.null failed) $ forM_ bits $ \flag -> do
+        let input = pairV zeroV (pairV (if flag then N 1 else zeroV) (N 3))
+            expected = if (if flag then a else b) == k then N 3 else zeroV
+        check (label ++ " guard preserves the flag") (interp prog input == Right expected) (show (table,flag))
+
+  -- A helper returning a constant could hide a non-decreasing call.
+  -- Its own recursion must have a bound before we can use that constant.
+  let call x i = IR.SLet x (IR.RCall i [IR.AVar "xs",IR.AVar "flag"] [Nothing,Nothing] Nothing)
+      instanceOf i ss r = IR.Inst i "test" noPos ["xs","flag"] (IR.Block ss r) Nothing False False False
+      loop = IR.Block [call "again" 0] (IR.AVar "again")
+      caller = instanceOf 0 [call "g" 1, IR.SLet "r" (IR.RIf (IR.AVar "g") loop (result False))] (IR.AVar "r")
+      failures helper =
+        let p = IR.Program (IM.fromList [(0,caller),(1,helper)]) start ("ns","ni","s","i") noPos
+            Descent _ _ failed = analyzeDescent IS.empty p
+        in IS.toList failed
+  check "bounded helper rules out an impossible branch" (null (failures (instanceOf 1 [] (bit False)))) ""
+  forM_ [0,1] $ \target -> do
+    let helper = instanceOf 1 [call "ignored" target] (bit False)
+    check "no circular or unbounded summaries" (failures helper == [0,1]) (show target)
+  let proof = IR.Block [call "ignored" 0] (bit True)
+      proofHelper = instanceOf 1 [IR.SAssume proof] (bit False)
+      measured = (instanceOf 1 [] (bit False)) { IR.instMeasure = Just proof }
+  check "proof calls participate in summary cycles" (failures proofHelper == [0,1]) ""
+  check "measure calls participate in summary cycles" (failures measured == [0]) ""
+
+  -- Each level tests both children with the next helper. Expansion
+  -- would require over a billion paths. The root fact must survive.
+  let level i =
+        let child x arg = IR.SLet x (IR.RCall (i+1) [IR.AVar arg,IR.AVar "flag"] [Nothing,Nothing] Nothing)
+            right = IR.Block [IR.SLet "r" (IR.RSnd (IR.AVar "xs")), child "b" "r"] (IR.AVar "b")
+        in instanceOf i [IR.SLet "l" (IR.RFst (IR.AVar "xs")), child "a" "l",
+                         IR.SLet "test" (IR.RIf (IR.AVar "a") right (result False))] (IR.AVar "test")
+      root = instanceOf 0 [call "g" 1, IR.SLet "r" (IR.RIf (IR.AVar "g") recur (result False))] (IR.AVar "r")
+      chain = IM.fromList ([(0,root),(31,instanceOf 31 [] (IR.AVar "xs"))] ++ [(i,level i) | i <- [1..30]])
+      Descent _ _ failed = analyzeDescent IS.empty (IR.Program chain start ("ns","ni","s","i") noPos)
+  check "large summaries preserve root evidence" (IS.null failed) (show failed)
 
   -- A chain of opaque choices produces one more alternative per step.
   -- The last alternative must survive even when it exceeds the budget.
@@ -1445,9 +1490,43 @@ main = do
     "let ys = tailOrEmpty xs in if (if nonempty ys then True else nonempty xs) then 1 + f ys else 0"
   checkResult merged (N 1) 1
   checkResult merged (N 3) 3
+  -- A successful search proves the input nonempty. The converse fails
+  -- on lists of leaves, including the suffix after the last pair.
+  forM_ [ "if any isPair xs then 1 + f (tailOrEmpty xs) else 0"
+        , "if nonempty (filter isPair xs) then 1 + f (tailOrEmpty xs) else 0"
+        , "if has xs then 1 + f (tailOrEmpty xs) else 0; has [] = False; has (x:ys) = if isPair x then True else has ys"
+        , "if g xs > 0 then 1 + f (tailOrEmpty xs) else 0; g xs = if any isPair xs then 1 + g (tailOrEmpty xs) else 0"
+        ] $ \body -> do
+    c <- either fail pure (walk body)
+    checkResult c zeroV 0
+    checkResult c (N 4) 0
+    checkResult c (listV [N 0,N 1,N 0]) 2
+  counter <- either fail pure $ walk "if all isPair xs then 0 else 1 + f (tailOrEmpty xs)"
+  checkResult counter zeroV 0
+  checkResult counter (listV [N 1,N 0,N 1]) 2
+  skip <- either fail pure $ walk
+    "if any isPair (tailOrEmpty xs) then 1 + f (tailOrEmpty (tailOrEmpty xs)) else 0"
+  checkResult skip (listV [N 1]) 0
+  checkResult skip (listV [N 0,N 1,N 0,N 1]) 2
+  forM_ [ "if length xs > 0 then 1 + f (tailOrEmpty xs) else 0"
+        , "if length xs == 0 then 0 else 1 + f (tailOrEmpty xs)"
+        ] $ \body -> do
+    c <- either fail pure (walk body)
+    check "length guard normalizes to a list match" (cStep c == cStep original) body
+    checkResult c zeroV 0
+    checkResult c (N 4) 4
+  case walk "if length xs > 0 then assert (\\_ -> False) 1 + f (tailOrEmpty xs) else 0" of
+    Left msg -> check "summarized guard keeps obligations" ("cannot prove" `isInfixOf` msg) msg
+    Right _ -> check "summarized guard keeps obligations" False "discarded a failing assertion"
   -- A projection is total even on zero. No evidence from another
   -- branch, a finished match or a caller can justify that step.
   forM_ [ "f (tailOrEmpty xs)"
+        , "if any isPair xs then 0 else f (tailOrEmpty xs)"
+        , "if all isPair xs then f (tailOrEmpty xs) else 0"
+        , "if length xs == 0 then f (tailOrEmpty xs) else 0"
+        , "if null (filter isPair xs) then f (tailOrEmpty xs) else 0"
+        , "if any isPair xs then f (tailOrEmpty (tailOrEmpty xs)) else 0"
+        , "if any isPair xs then f (filter isPair xs) else 0"
         , "let ys = tailOrEmpty xs in assert (\\_ -> if f ys == 0 then True else True) 1"
         , "let ys = tailOrEmpty xs in if nonempty xs then 0 else f ys"
         , "let ys = tailOrEmpty xs in if nonempty xs then f (tailOrEmpty ys) else 0"

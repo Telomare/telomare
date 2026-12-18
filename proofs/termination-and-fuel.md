@@ -51,11 +51,11 @@ and starts each recursive instance with an empty table.
 
 ### Deriving the call origins
 
-[Descent](../src/Surface/Descent.hs) analyzes each specialized instance
-independently. A structured block is acyclic because a call consumes
-the current argument facts and gives back an unknown result. A forward
-traversal therefore visits each join after all its predecessors. Only
-the component check above needs to follow edges between instances.
+[Descent](../src/Surface/Descent.hs) first analyzes each specialized
+instance with all call results unknown. If a group still needs a bound,
+it can also use summaries from earlier components, as described below.
+In either case a structured block is acyclic. A forward traversal visits
+each join after all its predecessors.
 
 The analysis tracks paths independently of whether their edges are strict.
 Each parameter starts at its own root. An alias preserves its path
@@ -96,6 +96,33 @@ a pair and the other zero. Those implications give equivalence up
 to swapping the arms. A single implication can prove descent but
 cannot justify that rewrite. The computation of the guard remains
 available for proof checks and data uses.
+
+### Using results of earlier components
+
+Take the dependency order of the original graph, including calls in
+proofs and measures. Each member of a component sees only summaries
+from its dependencies outside that component. Publish the component's
+summaries together after its dependencies and its own recursion have
+bounds. This permits induction in dependency order. In particular, no
+member can use a claim about its own result to eliminate a recursive
+edge. The ordinary measure and obligation checks still apply.
+
+For each outcome of a body, project the block invariant onto facts
+about formal parameter paths. Forget all local choice indices.
+An impossible outcome remains impossible. If an implication has more
+than 32 facts, keep only facts at parameter roots. This weakening
+prevents repeated calls on both children from doubling the paths
+exported at each level of a chain of helpers.
+
+If the call returns that outcome, each retained path has the stated
+shape on the corresponding actual argument. Project the actual value
+along the path and conjoin its facts for that shape. Every execution
+of the call witnesses all these facts, even for constructed arguments
+or several formals bound to the same value. The result itself remains
+opaque to projection. For arithmetic tests, spine length is zero
+exactly on the empty tree. Hence comparison with zero can preserve or
+negate a truth outcome, and a sum is zero exactly when both operands
+are zero. These transfers likewise give no projection identity.
 
 ### Following constructed fields
 

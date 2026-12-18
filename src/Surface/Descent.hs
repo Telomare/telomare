@@ -1,24 +1,23 @@
 -- | Forward must analysis on specialized, single-assignment blocks. The
 -- only control-flow joins within an instance are the results of RIf.
--- Recursive calls are uses, not back edges here. Surface.Termination
--- solves the constraints between instances using the resulting origins.
+-- Across instances we can use the results of bounded dependencies.
 module Surface.Descent (Descent(..), analyzeDescent) where
 
+import Data.Graph (flattenSCC)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
-import Data.List (inits)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, listToMaybe)
-import Numeric.Natural (Natural)
+import Data.Maybe (fromMaybe, listToMaybe)
 
+import Surface.Descent.Domain
 import Surface.IR
-import Surface.Termination (unboundedInstances)
+import Surface.Termination (dependencyGroups, instCalls, unboundedInstances)
 
 -- Preserve the shape and cost of code already justified by direct
 -- matches. Only groups needing more evidence (including specialization
 -- retries) need guard propagation and normalization. Always start from
 -- the original IR, never from another pass's call annotations.
-data Mode = Direct | Guards deriving Eq
+data Mode = Direct | Guards (IM.IntMap Summary)
 
 data Descent = Descent
   { analyzed :: Program
@@ -29,108 +28,37 @@ data Descent = Descent
 analyzeDescent :: IS.IntSet -> Program -> Descent
 analyzeDescent retried prog
   | IS.null targets = Descent direct targets IS.empty
-  | otherwise = Descent updated targets (unboundedInstances updated)
+  | IS.null failed = Descent updated targets IS.empty
+  | otherwise = Descent final targets (unboundedInstances final)
   where
     raw = progInsts prog
-    direct = prog { progInsts = IM.map (analyze Direct) raw }
+    direct = prog { progInsts = IM.map (fst . analyze Direct) raw }
     targets = IS.union retried (unboundedInstances direct)
     updated = direct { progInsts = IM.union
-      (IM.map (analyze Guards) (IM.restrictKeys raw targets)) (progInsts direct) }
+      (IM.map (fst . analyze (Guards IM.empty)) (IM.restrictKeys raw targets)) (progInsts direct) }
 
--- Parameter paths have a known shape (True means pair), with pair
--- facts closed under prefixes. A conditional result can additionally
--- have a restricted set of alternatives. Missing keys are unconstrained.
-data Facts = Facts
-  { shapes :: M.Map Origin Bool
-  , choices :: M.Map Name IS.IntSet
-  }
+    failed = unboundedInstances updated
+    final = withSummaries failed raw updated
 
-empty :: Facts
-empty = Facts M.empty M.empty
-
--- Nothing is an infeasible edge. Just empty is an unconstrained edge.
-type Edge = Maybe Facts
-
--- Sequential composition accumulates facts, rejecting contradictions.
-refine :: Facts -> Facts -> Edge
-refine (Facts a xs) (Facts b ys)
-  | or (M.intersectionWith (/=) a b) = Nothing
-  | or (M.intersectionWith IS.disjoint xs ys) = Nothing
-  | otherwise = Just (Facts (M.union a b) (M.unionWith IS.intersection xs ys))
-
--- At a join keep only facts that hold on every feasible incoming edge.
--- An alternative possible on either edge is still possible afterwards.
-join :: Edge -> Edge -> Edge
-join Nothing b = b
-join a Nothing = a
-join (Just (Facts a xs)) (Just (Facts b ys)) =
-  Just (Facts (M.filterWithKey (\k v -> M.lookup k b == Just v) a)
-              (M.intersectionWith IS.union xs ys))
-
--- Keep a constructed pair's fields together, including the facts under
--- which it was returned. Only a projection can identify a parameter
--- subtree. In particular a freshly built pair never has an origin.
-type Value = [(Facts, Shape)]
-data Shape
-  = Projection Origin
-  | Literal Natural
-  | Pair Value Value
-  | Opaque Edge Edge  -- only implications for nonzero and zero remain
-
-one :: Shape -> Value
-one v = [(empty,v)]
-
-unknown :: Value
-unknown = one (Opaque (Just empty) (Just empty))
-
--- Substituting one value for another still requires a single exact path.
-path :: Value -> Maybe Origin
-path ((_,Projection o):rest) | all agrees rest = Just o
+-- Keep existing bounds and code for groups that succeeded locally.
+-- Check the remaining groups in dependency order on the original graph.
+-- All members see the same incoming table, so a group cannot use its own
+-- results to obtain a bound. A failed dependency blocks publication too.
+withSummaries :: IS.IntSet -> IM.IntMap Inst -> Program -> Program
+withSummaries failed raw prog = prog { progInsts = insts }
   where
-    agrees (_,Projection p) = o == p
-    agrees _ = False
-path _ = Nothing
-
-outcome :: Bool -> Value -> Edge
-outcome yes = foldl' join Nothing . map possible
-  where
-    possible (given,v) = evidence v >>= refine given
-    evidence (Projection o@(i,p)) = Just (empty { shapes = known })
+    (_,insts) = foldl' visit (IM.empty,progInsts prog) (dependencyGroups raw)
+    visit prior@(known,done) component
+      | not (all (`IM.member` known) (IS.toList dependencies)) = prior
+      | not (IM.null retries) && not (IS.null (unboundedInstances candidate)) = prior
+      | otherwise = (IM.union (IM.map snd checked) known, IM.union retries done)
       where
-        known | yes = M.fromDistinctAscList [((i,q),True) | q <- inits p]
-              | otherwise = M.singleton o False
-    evidence (Opaque t f) = if yes then t else f
-    evidence (Literal n) | (n /= 0) == yes = Just empty
-    evidence Pair{} | yes = Just empty
-    evidence _ = Nothing
-
-under :: Facts -> Value -> Value
-under env vs = [(both,v) | (given,v) <- vs, Just both <- [refine env given]]
-
--- Bound the width at each join and projection. Never truncate the list:
--- an omitted alternative could be the only one returning the parent.
--- Retain the ordinary must analysis even when field tracking gives up.
-bounded :: Value -> Value
-bounded vs
-  | null (drop 32 vs) = vs
-  | Just o <- path vs = one (Projection o)
-  | otherwise = one (Opaque (outcome True vs) (outcome False vs))
-
--- The fresh SSA name identifies this choice, even when the condition
--- itself is opaque. Projections inherit its index, so testing a tag
--- also narrows a payload that was extracted before the test.
-merge :: Name -> Facts -> Value -> Facts -> Value -> Value
-merge x yes t no f = bounded (zipWith mark [0..] (under yes t ++ under no f))
-  where
-    mark i (fs,v) = (fs { choices = M.insert x (IS.singleton i) (choices fs) },v)
-
-field :: Bool -> Value -> Value
-field side vs = bounded [r | (given,v) <- vs, r <- under given (child v)]
-  where
-    child (Projection (i,p)) = one (Projection (i,p ++ [side]))
-    child (Pair l r) = if side then r else l
-    child (Literal n) = one (Literal (if side && n > 0 then n - 1 else 0))
-    child Opaque{} = unknown
+        members = IS.fromList (flattenSCC component)
+        group = IM.restrictKeys raw members
+        dependencies = IS.difference (IS.unions (map instCalls (IM.elems group))) members
+        checked = IM.map (analyze (Guards known)) group
+        retries = IM.map fst (IM.restrictKeys checked failed)
+        candidate = prog { progInsts = IM.union retries (IM.restrictKeys done members) }
 
 data Scope = Scope
   { mode :: Mode
@@ -139,9 +67,10 @@ data Scope = Scope
   , facts :: Facts
   }
 
-analyze :: Mode -> Inst -> Inst
-analyze how inst = inst { instBody = fst (block initial (instBody inst)) }
+analyze :: Mode -> Inst -> (Inst, Summary)
+analyze how inst = (inst { instBody = body }, summarize result)
   where
+    (body,result) = block initial (instBody inst)
     initial = foldr (uncurry bind) (Scope how M.empty M.empty empty)
       [ (x, one (Projection (i,[]))) | (i,x) <- zip [0..] (instParams inst) ]
 
@@ -154,19 +83,7 @@ bind x v env = env { values = M.insert x v (values env), sources = src }
 
 value :: Scope -> Atom -> Value
 value _ (ANat n) = one (Literal n)
-value env (AVar x) = filter feasible (M.findWithDefault unknown x (values env))
-  where feasible (given,_) = isJust (refine (facts env) given)
-
--- A call can choose among strict paths. Check each parent under both
--- the facts at the call and those on the edge that produced this value.
--- A single unknown or unguarded alternative invalidates the evidence.
-origin :: Scope -> Atom -> Maybe CallOrigin
-origin env a = traverse strict (value env a) >>= callOrigin
-  where
-    strict (given,Projection o@(i,p@(_:_)))
-      | let parent = (i,init p)
-      , any (\fs -> M.lookup parent (shapes fs) == Just True) [facts env,given] = Just o
-    strict _ = Nothing
+value env (AVar x) = feasible (facts env) (M.findWithDefault unknown x (values env))
 
 block :: Scope -> Block -> (Block, Value)
 block env (Block ss r) = go env ss
@@ -199,19 +116,27 @@ binding env x rhs = case rhs of
   RPair l r -> keep (one (Pair (value env l) (value env r)))
   RFst a -> project False a
   RSnd a -> project True a
-  RPrim{} -> keep unknown
+  RPrim p a b -> keep $ case mode env of
+    Direct -> unknown
+    Guards _ -> primitive p (value env a) (value env b)
   RIf c t f -> branch env x c t f
-  RCall g args _ fuel -> emit x (RCall g (map argument args) (map (origin env) args) fuel) unknown
+  RCall g args _ fuel ->
+    let vs = map (value env) args
+        call = RCall g (zipWith argument args vs) (map (origin (facts env)) vs) fuel
+        result = case mode env of
+          Guards known | Just summary <- IM.lookup g known -> instantiate summary vs
+          _ -> unknown
+    in emit x call result
   where
     keep = emit x rhs
     -- Restore the literal for an empty child after recording which
     -- child it denotes. Leave parameters forwarded as-is.
-    argument a | Just o@(_,_:_) <- path (value env a)
-               , M.lookup o (shapes (facts env)) == Just False = ANat 0
-               | otherwise = a
+    argument a v | Just o@(_,_:_) <- path v
+                 , M.lookup o (shapes (facts env)) == Just False = ANat 0
+                 | otherwise = a
     project side a =
       let v = field side (value env a)
-          r | mode env == Guards, Just o <- path v
+          r | Guards _ <- mode env, Just o <- path v
               , Just src <- M.lookup o (sources env) = RAtom src
             | otherwise = rhs
       in emit x r v
@@ -221,7 +146,7 @@ branch env x c t f = case mode env of
   -- Keep both arms and forget their result in the direct pass. A
   -- computed guard can only contribute evidence in the full analysis.
   Direct -> emit x (RIf c (arm True t) (arm False f)) unknown
-  Guards -> case (enter True, enter False) of
+  Guards _ -> case (enter True, enter False) of
     (Nothing, _) -> block env f
     (_, Nothing) -> block env t
     (Just yes, Just no) ->

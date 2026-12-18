@@ -176,6 +176,34 @@ longer lists. Replacing `one` with `nonempty xs` would change the answer.
 The compiler simplifies a guard to a test of a projection only when
 the two outcomes establish opposite facts about that projection.
 
+### Guards computed by recursive helpers
+
+```haskell
+count xs = if any isPair xs then 1 + count (tailOrEmpty xs) else 0
+```
+
+The empty clause of `any` returns `False`. A true result therefore
+proves that `xs` is nonempty, even if the analysis knows nothing about
+the predicate or the recursive result inside `any`. A false result
+gives no such guarantee. The code still tests `any isPair xs` because
+a nonempty list can consist entirely of leaves.
+
+If local analysis leaves a group without a bound, the compiler visits
+the call graph in dependency order. The [abstract value operations](../src/Surface/Descent/Domain.hs)
+summarize each helper by the shapes of its parameter paths implied by
+each result outcome. A caller interprets those paths on its actual
+arguments. For example, `any isPair (tailOrEmpty xs)` returning true
+establishes that both `xs` and its tail are nonempty.
+
+The same analysis infers that a false `all p xs`, a nonempty
+`filter p xs`, and a positive `length xs` require a nonempty input.
+It uses the specialized bodies, so user-defined helpers work too.
+Every member of a recursive group must obtain a bound before the
+group can supply summaries to its callers. Calls within the group
+have unknown results. A summary conveys no subtree identity for the
+returned value, so calling `count (filter isPair xs)` still needs a
+separate argument for termination.
+
 ### Choosing among children
 
 A recursive argument can have several possible paths. Each must lead

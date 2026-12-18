@@ -3,6 +3,7 @@
 -- runtime groups again because erasure can split a component.
 module Surface.Termination
   ( checkTermination, checkMeasureDependencies, unboundedInstances
+  , dependencyGroups, instCalls
   , Kind(..), Group(..), runtimeGroups, groupCalls
   ) where
 
@@ -31,12 +32,16 @@ data Group = Group
   , grKind :: Kind
   }
 
+-- | Callees before callers, including proof-only calls and measures.
+dependencyGroups :: IM.IntMap Inst -> [SCC Int]
+dependencyGroups insts = stronglyConnComp
+  [ (i, i, IS.toList (instCalls inst)) | (i, inst) <- IM.toList insts ]
+
 runtimeGroups :: IS.IntSet -> Program -> Either String (IM.IntMap Group, Program)
 runtimeGroups linear prog0 = do
   let reach = reachable prog0
       insts0 = IM.restrictKeys (progInsts prog0) reach
-      sccs = stronglyConnComp
-               [ (i, i, IS.toList (instCalls inst)) | (i, inst) <- IM.toList insts0 ]
+      sccs = dependencyGroups insts0
       cyclic = [ ms | CyclicSCC ms <- sccs ]
             ++ [ [i] | AcyclicSCC i <- sccs, i `IS.member` instCalls (insts0 IM.! i) ]
   groups <- forM cyclic $ \ms -> do
@@ -51,8 +56,7 @@ checkMeasureDependencies :: Program -> Either String ()
 checkMeasureDependencies prog = mapM_ check cycles
   where
     insts = progInsts prog
-    cycles = [ IS.fromList ms | CyclicSCC ms <- stronglyConnComp
-                 [ (i, i, IS.toList (instCalls f)) | (i,f) <- IM.toList insts ] ]
+    cycles = [ IS.fromList ms | CyclicSCC ms <- dependencyGroups insts ]
     check group = mapM_ (member group . (insts IM.!)) (IS.toList group)
     member group f = case instMeasure f of
       Just b | not (IS.disjoint group (blockCalls b)) ->
