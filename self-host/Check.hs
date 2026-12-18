@@ -80,7 +80,11 @@ fixtures =
   , "f =\nimplementation\n  g = 1\nh = implementation body\nx = implementation"
   , "let (case a of A -> in x, y)\n  [where x\n , y\n ] of"
   , "x = (let a = 1\n    [case x of Y -> z", "] in , )\n{ let x = 2 }"
-  ]
+  ] ++
+  -- The inner 'in' starts before, at or after the binding column.
+  [ unlines ["f =", "  let x =", "        let y = z"
+            ,replicate (col-1) ' ' ++ "in y", "      w = x", "  in w"]
+  | col <- [9,13,15] ]
 
 -- Check the seed's formatted diagnostic as well as the structural reply.
 errors :: [(String,Int,Int,Natural,String,String)]

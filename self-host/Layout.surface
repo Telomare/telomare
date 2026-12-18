@@ -7,10 +7,12 @@ data Pending = Normal | Intro | Begin Bool
 data Cursor = Cursor (List Context) (List Token)
 
 -- Output is accumulated backwards. A bracket suspends the offside rule.
-dedent p col (Implicit b n:cs) out =
-  if col < n then dedent p col cs (Token p Close:out)
+-- Leave the nearest let for 'in' to close, even when it starts to the
+-- left of that let's bindings. Case arms above it can still dedent.
+dedent p col atIn (Implicit b n:cs) out =
+  if col < n && not (atIn && b) then dedent p col atIn cs (Token p Close:out)
   else Cursor (Implicit b n:cs) out
-dedent _ _ cs out = Cursor cs out
+dedent _ _ _ cs out = Cursor cs out
 
 aligned col (Implicit _ n:_) = col == n
 aligned _ _ = False
@@ -62,14 +64,14 @@ before _ _ cs out = Cursor cs out
 isIn (Keyword w) = sameText w "in"
 isIn _ = False
 
-startLine p col t cs out = case dedent p col cs out of
+startLine p col atIn cs out = case dedent p col atIn cs out of
   Cursor rest acc ->
-    if aligned col rest && not (isIn t) then Cursor rest (Token p (Symbol 59):acc)
+    if aligned col rest && not atIn then Cursor rest (Token p (Symbol 59):acc)
     else Cursor rest acc
 
 prepare (Begin b) _ p col _ cs out = Cursor (Implicit b col:cs) (Token p Open:out)
 prepare Normal newLine p col t cs out =
-  if newLine then startLine p col t cs out else Cursor cs out
+  if newLine then startLine p col (isIn t) cs out else Cursor cs out
 prepare Intro _ _ _ _ cs out = Cursor cs out
 
 pendingAfter Intro _ _ _ = Begin False

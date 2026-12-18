@@ -302,6 +302,31 @@ the bootstrap step, and 42 and 4 for the seed step. Keep testing the
 cost of the actual term and investigate runtime sharing before compiling large blocks
 with repeated uses. Local function definitions still need support.
 
+### Nested let layout
+
+Save this example as `Inner.surface`. Each `in` lines up with its own
+`let`. The binding `c` belongs to the outer group.
+
+```haskell
+step (_, (s,i)) =
+  let a =
+        let b = i
+        in b
+      c = s
+  in (c,a)
+```
+
+At `2013e81`, the [seed lexer](../src/Surface/Lexer.hs) emitted two
+closing tokens at line 4, column 9. The indentation change closed the
+group starting at `b` in column 13. Then `closeLet` closed the outer
+group too. The parser reported “expected 'in', found end of block”.
+
+Both the seed and the [bootstrap](../self-host/Layout.surface) now
+stop at the nearest `let` when a line begins with `in`. The keyword
+closes that group once. The next line starts a new binding at column 7,
+and the last `in` closes the outer group. Run
+`cabal run -v0 newlang -- check Inner.surface` to check the example.
+
 ### What did lambda patterns expose?
 
 When resolving local definitions, [Resolve.surface](../self-host/Resolve.surface)

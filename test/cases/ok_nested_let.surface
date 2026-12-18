@@ -1,0 +1,18 @@
+-- input: []
+-- output: 0
+-- input: [3]
+-- output: 3
+-- input: [1,2]
+-- output: 1
+-- input: []
+-- output: 4
+-- The inner 'in' closes the case and its let. The next binding
+-- still belongs to the outer let.
+step (_, (s,i)) =
+  let next =
+        let x = case forest i of
+              [] -> s
+              a:_ -> a
+        in extendTree s x
+      out = trimTree next s
+  in (next,out)

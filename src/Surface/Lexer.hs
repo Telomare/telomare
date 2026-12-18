@@ -97,8 +97,10 @@ layout toks = case toks of
       [] -> []
       t : rest
         | tok t == TEOF -> [ Token p TVClose | Implicit _ _ <- ctx ] ++ [t]
-        -- first token of a line: offside checks
-        | posLine p > lastLine, Implicit _ n : ctx' <- ctx, posCol p < n ->
+        -- On a line starting with 'in', dedent intervening case arms
+        -- but leave the nearest let for closeLet to consume exactly once.
+        | posLine p > lastLine, Implicit fromLet n : ctx' <- ctx, posCol p < n
+        , not (fromLet && tok t == TKw "in") ->
             Token p TVClose : go ctx' lastLine ts
         | posLine p > lastLine, lastLine > 0, Implicit _ n : _ <- ctx, posCol p == n
         , tok t /= TKw "in" ->
