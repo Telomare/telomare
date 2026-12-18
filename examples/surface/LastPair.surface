@@ -1,0 +1,7 @@
+-- Save the last element and return its predecessor. Pad short inputs
+-- on the left with the saved state.
+step (_, (s,i)) = (\(a,b) -> (b,a)) (lastPair (rawList i) (s,s))
+
+lastPair xs (a,b) = case xs of
+  [] -> (a,b)
+  x:ys -> lastPair ys (b,x)

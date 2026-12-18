@@ -130,7 +130,7 @@ rewrite names rules src = filter (not . null . snd) $ runWriterT $ do
       EPair x y -> EPair <$> go x <*> go y
       EIf p c x y -> EIf p <$> go c <*> go x <*> go y
       EAnn p x t -> EAnn p <$> go x <*> pure t
-      ELam p ps x -> ELam p ps <$> visit (bind env ps) x
+      ELambda p coverage ps x -> ELambda p coverage ps <$> visit (bind env ps) x
       ECase p x alts -> ECase p <$> go x <*> mapM (\(pat,y) -> (pat,) <$> visit (bind env [pat]) y) alts
       ELet p ds x ->
         let inner = hide env (map defName ds)

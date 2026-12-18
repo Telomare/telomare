@@ -125,7 +125,10 @@ expression env expr = case expr of
     args <- mapM (const fresh) ps
     (env',ps') <- patternEnv env (zip ps args)
     (out,body') <- expression env' body
-    pure (foldr (~>) out args,ELam p ps' body')
+    -- Check the source patterns. Cons and a product both erase to
+    -- PPair, but Cons alone does not cover a List.
+    let coverage = if covers env [ps] then Exhaustive else NeedsProof
+    pure (foldr (~>) out args,ELambda p coverage ps' body')
   ELet p ds body -> do
     -- SCC traversal visits independent roots in reverse order. Seed
     -- it with the ready bindings in reverse declaration order so that
@@ -461,7 +464,7 @@ cachedGroup checker context (owner,main) promises env ds check raw = StateT $ \s
       -- Only the closed schemes and generated definitions escape. Private
       -- unification solutions cannot be reached by subsequent groups.
       replay = do
-        ((bindings,bodies),size) <- Proof.memo checker label "infer/6/" input compute
+        ((bindings,bodies),size) <- Proof.memo checker label "infer/7/" input compute
         let symbols = M.fromList ([(key n,"@" ++ owner ++ "." ++ n) | n <- names,global n] ++
                                   [(k,symbol e) | (k,e) <- imports])
             name n | Just suffix <- stripPrefix "@@view." n, Just i <- readMaybe suffix =

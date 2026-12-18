@@ -572,6 +572,26 @@ typedTests dir = do
   reject "BadField" ["import Edits","import Every","divides n = 12 % n == 0",
                      "allDivide = every (structure Edit) divides","bad = allDivide (Replace 3 0)"] "expected Positive"
   reject "BadList" ["first (x:_) = x","heads = map first","bad = heads [[1],[]]"] "expected NonEmpty"
+  -- Recursive calls obscure the encoding of a typed argument. Products,
+  -- unit and single-constructor data are still exhaustive in lambdas.
+  program (example "LastPair") "[]\n[5]\n[3,1,4]\n[]\n" "0\n0\n1\n4\n"
+  fixture "TupleLambda" ["step (_,(_,i)) = let xs = rawList i in",
+    "  (0,map (\\(x,(_,y)) -> rawAdd x y) (zip xs (zip xs xs)))"]
+  program (scratch "TupleLambda") "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
+  fixture "RowLambda" ["data Row = Row Raw Raw","step (_,(_,i)) = let xs = rawList i in",
+    "  (0,zipWith (\\(Row x _) (a,b) -> rawAdd x b) (zipWith Row xs xs) (zip xs xs))"]
+  program (scratch "RowLambda") "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
+  fixture "UnitLambda" ["step (_,(_,i)) = (0,map (\\() -> True) (map (\\_ -> ()) (rawList i)))"]
+  program (scratch "UnitLambda") "[]\n[3,1,4]\n" "0\n[1, 1, 1]\n"
+  fixture "CurriedLambda" ["step (_,(_,i)) = let xs = rawList i in",
+    "  (0,zipWith (\\(a,_) -> \\x -> rawAdd a x) (zip xs xs) xs)"]
+  program (scratch "CurriedLambda") "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
+  reject "PartialLambda" ["step (_,(_,i)) = (0,(\\(x,_:_) -> x) (i,rawList i))"]
+    "the argument does not match the lambda's pattern"
+  reject "MixedLambda" ["step (_,(_,i)) = (0,(\\(a,b) (x:_) -> x) (i,i) (rawList i))"]
+    "the argument does not match the lambda's pattern"
+  reject "LambdaBody" ["step (_,(_,i)) = (0,(\\(x,_) -> assert (\\_ -> False) x) (i,i))"]
+    "the value must satisfy its annotation"
   reject "Impossible" ["bad x = x % 0"] "expected Positive"
   reject "Uncalled" ["bad :: Nat -> Nat","bad x = 12 % (x - 1)","step (_, (s,_)) = (s,bad 2)"] "cannot prove"
   reject "Callback" ["use :: (Nat -> Bool) -> Nat -> Nat",

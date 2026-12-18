@@ -139,9 +139,9 @@ walk typed pos local external = definition M.empty
       EVar p n -> EVar <$> pos p <*> use sc n
       ENat{} -> pure e
       EApp a b -> EApp <$> go a <*> go b
-      ELam p ps b -> do
+      ELambda p coverage ps b -> do
         (inner,ps') <- patterns sc ps
-        ELam <$> pos p <*> pure ps' <*> expr inner b
+        ELambda <$> pos p <*> pure coverage <*> pure ps' <*> expr inner b
       ELet p ds b -> do
         inner <- bind sc (map defName ds)
         ELet <$> pos p <*> mapM (definition inner) ds <*> expr inner b

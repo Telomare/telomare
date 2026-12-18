@@ -1,4 +1,4 @@
-{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveAnyClass, PatternSynonyms #-}
 -- | Surface syntax. See surface-language.md for concrete examples and
 -- spec.txt, Part II for the static rules.
 module Surface.Syntax where
@@ -16,17 +16,27 @@ instance Show Pos where
 noPos :: Pos
 noPos = Pos "<builtin>" 0 0
 
+-- Only typed coverage can exclude a failed match after erasure.
+data LambdaMatch = NeedsProof | Exhaustive
+  deriving (Show,Generic,Binary)
+
 data Expr
   = EVar Pos String
   | ENat Natural
   | EApp Expr Expr
-  | ELam Pos [Pat] Expr
+  | ELambda Pos LambdaMatch [Pat] Expr
   | ELet Pos [Def] Expr
   | EIf Pos Expr Expr Expr
   | ECase Pos Expr [(Pat, Expr)]
   | EPair Expr Expr
   | EAnn Pos Expr Expr            -- ^ Refinement obligation (spec 9.1).
   deriving (Show,Generic,Binary)
+
+-- Source and synthetic lambdas start without coverage evidence.
+pattern ELam :: Pos -> [Pat] -> Expr -> Expr
+pattern ELam p ps b <- ELambda p _ ps b
+  where ELam p ps b = ELambda p NeedsProof ps b
+{-# COMPLETE EVar, ENat, EApp, ELam, ELet, EIf, ECase, EPair, EAnn #-}
 
 data Pat
   = PVar Pos String

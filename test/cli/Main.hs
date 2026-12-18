@@ -572,6 +572,14 @@ proofStore dir = do
   check scoped "3\n" ExitSuccess "0\n" ["infer Scope.step [miss]","specialize step [miss]"]
   writeFile scope "step (_, (seed, seed)) = (seed, (\\v -> v) seed)\n"
   check scoped "3\n" (ExitFailure 1) "" ["duplicate pattern binding"]
+  -- Both the constructors and the patterns erase to pairs. Coverage
+  -- evidence for a product must not leak into a Raw specialization.
+  let pairs pat make = "step (_,(_,i)) = (0,map (\\" ++ pat ++ " -> x) (map (\\y -> " ++ make ++ ") (rawList i)))\n"
+  writeFile scope (pairs "(x,_)" "(y,y)")
+  forM_ ["[miss]","[cached]"] $ \status ->
+    check scoped "[2,3]\n" ExitSuccess "[2, 3]\n" ["specialize step " ++ status]
+  writeFile scope (pairs "(RawPair x _)" "RawPair y y")
+  check scoped "[0]\n" (ExitFailure 1) "" ["the argument does not match the lambda's pattern"]
   -- The TotalOrder argument needs a generated adapter for le. Give the
   -- adapter a different fresh ID and rename both type and term variables.
   let adapters = dir </> "Adapters.surface"

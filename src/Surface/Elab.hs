@@ -39,7 +39,7 @@ data V
 
 data Code
   = CDef DefRef
-  | CLam Pos Env [Pat] Expr
+  | CLam Pos LambdaMatch Env [Pat] Expr
   | COp String
   | CProj Bool
   | CCon String Natural Int Bool
@@ -262,7 +262,7 @@ conValue tag bare args
 arity :: Code -> Int
 arity c = case c of
   CDef r -> defArity (drDef r)
-  CLam _ _ ps _ -> length ps
+  CLam _ _ _ ps _ -> length ps
   COp _ -> 2
   CProj _ -> 1
   CCon _ _ n _ -> n
@@ -284,7 +284,7 @@ eval env e args = case e of
   EApp f a -> do
     av <- eval env a []
     eval env f (av : args)
-  ELam p ps b -> apply (VFun (CLam p env ps b) []) args
+  ELambda p coverage ps b -> apply (VFun (CLam p coverage env ps b) []) args
   ELet _ ds b -> do
     env' <- bindStore env [] ds
     eval env' b args
@@ -346,11 +346,15 @@ deeper m = do
 
 reduce :: Code -> [V] -> [V] -> M V
 reduce code now later = case code of
-  CLam p env ps body -> deeper $
-    matchRows p now [Row ps env (\env' as -> eval env' body as)]
-      (do emit (SFail (Oblig p "the argument does not match the lambda's pattern"))
-          pure (natV' 0))
-      later
+  CLam p coverage env ps body -> deeper $
+    -- An impossible encoding has no result to apply to later arguments.
+    -- Keep the normal matcher for binding fields and tracking origins.
+    let failed = case coverage of
+          Exhaustive -> pure (natV' 0)
+          NeedsProof -> do
+            emit (SFail (Oblig p "the argument does not match the lambda's pattern"))
+            pure (natV' 0)
+    in matchRows p now [Row ps env (\env' as -> eval env' body as)] failed later
   CDef r -> callDef r now later
   COp op -> do
     r <- case now of
@@ -604,7 +608,7 @@ capturedOf :: Code -> M [(Int, V)]
 capturedOf code = do
   r <- case code of
     CDef r -> evalStateT (capDef r) S.empty
-    CLam p env ps b -> do
+    CLam p _ env ps b -> do
       fv <- fvOf p (fvExpr (ELam p ps b))
       evalStateT (capNames env fv) S.empty
     CSusp p env e -> evalStateT (capNames env (fvExpr e)) (S.singleton p)
@@ -635,7 +639,7 @@ capturedOf code = do
 codeKey :: Code -> CodeKey
 codeKey c = case c of
   CDef r -> KDef (defPos (drDef r))
-  CLam p _ _ _ -> KLam p
+  CLam p _ _ _ _ -> KLam p
   COp o -> KOp o
   CProj b -> KProj b
   CCon n _ _ _ -> KCon n
@@ -918,7 +922,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/5/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/6/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)

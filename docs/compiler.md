@@ -40,6 +40,20 @@ See the [language guide](../surface-language.md) for how signatures,
 patterns and recursion affect checking. The [prelude](../prelude.md)
 distinguishes a proved law from an executable property.
 
+### Matching lambda parameters
+
+The [type checker](../src/Surface/Typed/Check.hs) checks the whole row
+of lambda patterns with the same coverage test used for named functions.
+It records the result before erasing constructors. A tuple pattern is
+exhaustive on a product. A cons pattern can miss the empty list, even
+though both patterns become `PPair` in the erased tree.
+
+The [specializer](../src/Surface/Elab.hs) matches the fields in both
+cases. If the row is exhaustive, a failed match represents an impossible
+encoding and produces no proof obligation. Otherwise the prover must
+still rule out failure. The same rule applies when more arguments await
+the result of the lambda. Only successful matches receive those arguments.
+
 ### Matching numeric literals
 
 [Type checking](../src/Surface/Typed/Environment.hs) marks a literal
