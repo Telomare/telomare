@@ -20,7 +20,7 @@ import Numeric.Natural (Natural)
 
 import Core.Library (Prim (..), primVal)
 import Core.Value
-import Surface.Descent (analyzeDescent)
+import qualified Surface.Descent as Descent
 import Surface.IR
 import qualified Surface.ProofCache as Proof
 import Surface.Resolve
@@ -83,7 +83,8 @@ data ES = ES
   { esProof :: Bool
   , esNext :: !Int
   , esBlock :: [Stmt]                    -- ^ current block, reversed
-  , esRetry :: S.Set Shape              -- ^ members of unbounded groups in the first pass
+  , esRetry :: S.Set Shape              -- ^ specializations selected for a retry
+  , esMatches :: IS.IntSet              -- ^ instances with an immediate match to split
   , esUnfold :: Maybe Unfold
   , esCanSplit :: Bool                  -- ^ in a retried body, outside another split
   , esInsts :: IM.IntMap Inst
@@ -238,7 +239,9 @@ branchIf c mt me = do
       | null st && null se && at == ae -> pure (VAtom at)
       | otherwise -> do
           a <- emitLet (RIf c (Block st at) (Block se ae))
-          enabled <- gets esCanSplit
+          -- Discover immediate matches on the first attempt. Retaining a
+          -- join until its first use does not move the consumer yet.
+          enabled <- gets (\s -> esCanSplit s || (S.null (esRetry s) && isJust (esCur s)))
           let yes = runtime t
               no = runtime e
               w = matchLeaves yes + matchLeaves no
@@ -501,10 +504,16 @@ matchRows p vs rows failK args = case rows of
         VEmpty{} -> emptyCase c
         VAtom (ANat n) -> pairCase c (natV' 0) (natV' (n - 1))
         VPair a b _ -> pairCase c a b
-        v@VJoin{} -> do
-          enabled <- gets esCanSplit
+        v@(VJoin n _ _ _) -> do
+          st <- get
           let resume x = matchRows p (setAt c x vs) rows failK args
-          if not enabled then resume (plain v) else do
+          if not (esCanSplit st) then do
+            case (esCur st,esBlock st) of
+              (Just (i,_),SLet x RIf{} : _) | x == n ->
+                put st { esMatches = IS.insert i (esMatches st) }
+              _ -> pure ()
+            resume (plain v)
+          else do
             modify (\s -> s { esCanSplit = False })
             result <- splitMatch resume v
             modify (\s -> s { esCanSplit = True })
@@ -989,7 +998,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/13/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/14/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -1017,7 +1026,7 @@ elaborateEntry predicate proof test prelude mods mainName = do
       stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
         p : _ -> p
         [] -> noPos
-      st0 targets budget = ES proof 0 [] targets budget False IM.empty M.empty M.empty IM.empty
+      st0 targets budget = ES proof 0 [] targets IS.empty budget False IM.empty M.empty M.empty IM.empty
                M.empty Nothing 0 noPos M.empty (resRecursive res) mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)
@@ -1050,10 +1059,16 @@ elaborateEntry predicate proof test prelude mods mainName = do
               -- Fresh IDs can change between specialization attempts.
               keys = esKeys st
               retried = IS.fromList (M.elems (M.restrictKeys keys targets))
-          in Right (analyzeDescent retried raw,keys)
-  ((original,failed),keys) <- attempt S.empty Nothing
-  let affected = M.filter (`IS.member` failed) keys
-      targets = M.keysSet affected
+          in Right (Descent.analyzeDescent retried raw,keys,esMatches st)
+  (first,keys,matches) <- attempt S.empty Nothing
+  let original = Descent.analyzed first
+      failed = Descent.unbounded first
+      affected = M.filter (`IS.member` failed) keys
+      -- Splitting an immediate match can eliminate the intermediate
+      -- layer even when its fields already prove descent. Keep the
+      -- analyzed program as a fallback. Only failures justify unfolding.
+      selected = IS.union failed (IS.intersection matches (Descent.guarded first))
+      targets = M.keysSet (M.filter (`IS.member` selected) keys)
       -- Keep independent contract proofs and measure checks on the
       -- ordinary path, even when the actual arguments look convenient.
       eligible (SFun _ args _) i =
@@ -1065,9 +1080,9 @@ elaborateEntry predicate proof test prelude mods mainName = do
       helpers = M.keysSet (M.filterWithKey eligible affected)
       choose [] = original
       choose (budget:rest)
-        | Right ((candidate,remaining),_) <- attempt targets budget
-        , IS.null remaining = candidate
+        | Right (candidate,_,_) <- attempt targets budget
+        , IS.null (Descent.unbounded candidate) = Descent.analyzed candidate
         | otherwise = choose rest
-      chosen | IS.null failed = original
+      chosen | S.null targets = original
              | otherwise = choose (Nothing : [Just (Unfold helpers 32 1024 False) | not (S.null helpers)])
   pure (chosen, resWarnings res)

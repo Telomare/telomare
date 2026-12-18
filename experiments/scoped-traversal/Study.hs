@@ -53,6 +53,7 @@ expr :: Expr -> Encode
 expr e = case e of
   EVar _ x -> node 0 (name x) (pure zeroV)
   ENat _ -> pure zeroV
+  EUnreachable -> pure zeroV  -- coverage fallback has no free names
   EApp a b -> node 2 (expr a) (expr b)
   ELam _ ps b -> node 3 (many pat ps) (expr b)
   ELet _ ds b -> node 4 (many def ds) (expr b)

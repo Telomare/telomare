@@ -48,7 +48,13 @@ main = do
           expected <- readFile path
           unless (expected == actual) (fail ("changed " ++ name))
   putStrLn mode
-  forM_ ["Parent","Mixed","Unchecked","Named","Agree","Fused"] (Study.declines . file)
+  forM_ ["Parent","Mixed","Unchecked","Fused"] (Study.declines . file)
+  forM_ ["Named","Agree"] $ \name ->
+    if mode == "targeted" then do
+      c <- build name
+      forM_ [0..8] $ \n -> run c (N n) (N n)
+      print (name,termSize (cStep c))
+    else Study.declines (file name)
   forM_ ["BadProducer","BadConsumer","BadRetry"] $ \name -> do
     r <- compileFile (file name)
     case r of

@@ -37,7 +37,7 @@ import Core.Term
 import Core.Text
 import Core.Value
 import Surface.Compile
-import Surface.Descent (analyzeDescent)
+import Surface.Descent (Descent(Descent), analyzeDescent)
 import Surface.Elab (elaborate)
 import qualified Surface.EGraph as EG
 import qualified Surface.Traversal as Traversal
@@ -50,6 +50,7 @@ import qualified Surface.ProofCache as Proof
 import Surface.Prove (prove)
 import Surface.Resolve (fvDef)
 import Surface.Syntax (modDefs, noPos)
+import Surface.Termination (groupCalls)
 
 -- A tiny deterministic generator (no dependencies).
 newtype Gen = Gen Integer
@@ -313,13 +314,36 @@ descentChecks check = do
           , IR.SLet "r" (IR.RIf (IR.AVar "g") t f) ] (IR.AVar "r")
         inst = IR.Inst 0 "count" noPos ["xs","flag"] body Nothing False False False
         raw = IR.Program (IM.singleton 0 inst) start ("ns","ni","s","i") noPos
-        (prog,failed) = analyzeDescent IS.empty raw
+        Descent prog _ failed = analyzeDescent IS.empty raw
         safe = c /= k && d /= k
     check "guard truth table" (IS.null failed == safe) (show table)
     when (safe && IS.null failed) $ forM_ bits $ \flag -> do
       let input = pairV zeroV (pairV (if flag then N 1 else zeroV) (N 3))
           expected = if (if flag then a else b) == k then N 3 else zeroV
       check "guard normalization preserves the flag" (interp prog input == Right expected) (show (table,flag))
+
+  -- A chain of opaque choices produces one more alternative per step.
+  -- The last alternative must survive even when it exceeds the budget.
+  let alternatives n lastField =
+        let ref i = "view" ++ show (i :: Int)
+            use x = IR.Block [] (IR.AVar x)
+            branch i = IR.SLet (ref i) (IR.RIf (IR.AVar "opaque") (use "good") (use (ref (i-1))))
+            full = IR.Block
+              ([ IR.SLet "ys" (IR.RSnd (IR.AVar "xs"))
+               , IR.SLet "opaque" (IR.RPrim PEq (IR.AVar "flag") (bit True))
+               , IR.SLet "good" (IR.RPair (bit True) (IR.AVar "ys"))
+               , IR.SLet (ref 0) (IR.RPair (bit True) (IR.AVar lastField)) ] ++
+               map branch [1..n-1] ++
+               [ IR.SLet "arg" (IR.RSnd (IR.AVar (ref (n-1))))
+               , IR.SLet "r" (IR.RCall 0 [IR.AVar "arg",IR.AVar "flag"] [Nothing,Nothing] Nothing) ])
+              (IR.AVar "r")
+            body = IR.Block [IR.SLet "v" (IR.RIf (IR.AVar "xs") full (result False))] (IR.AVar "v")
+            inst = IR.Inst 0 "views" noPos ["xs","flag"] body Nothing False False False
+            raw = IR.Program (IM.singleton 0 inst) start ("ns","ni","s","i") noPos
+            Descent _ _ failed = analyzeDescent IS.empty raw
+        in IS.null failed
+  check "all 32 alternatives agree on a child" (alternatives 32 "ys") ""
+  check "overflow cannot hide a parent" (not (alternatives 33 "xs")) ""
 
 stageChecks :: (String -> Bool -> String -> IO ()) -> IO ()
 stageChecks check = do
@@ -1643,6 +1667,52 @@ main = do
     , "sample n = PackFix (Node (PackFix (Leaf n)) (PackFix (Leaf 2)))"
     , "step (_, (s,i)) = (s,para binOps score (sample (readNat 0 i)))" ]
   checkResult inlinePara (N 9) 20
+
+  section "structural descent through named views"
+  let view variants producer cases = compileInstance
+        [ "data View = Done | " ++ variants
+        , "view (PackFix []) = Done"
+        , "view (PackFix (l:r)) = " ++ producer
+        , "size t = let v = view t in case v of " ++ cases
+        , "step (_, (s,i)) = (s,size i)" ]
+      more producer = view "More (Fix List)" producer "Done -> 0; More x -> 1 + size x"
+      rejectView = rejectedFor "cannot bound the recursion"
+      origins c = sort [o | f <- IM.elems (IR.progInsts (cIR c))
+                           , (_, [o]) <- groupCalls (IS.singleton (IR.instId f)) (IR.instBody f)]
+  named <- either fail pure (more "More (PackFix r)")
+  checkResult named zeroV 0
+  checkResult named (N 5) 5
+  check "named payload keeps its path" (origins named == [Just (0,[True])]) ""
+  immediate <- either fail pure $ compileInstance
+    [ "data View = Done | More (Fix List)"
+    , "view (PackFix []) = Done", "view (PackFix (_:r)) = More (PackFix r)"
+    , "size t = case view t of Done -> 0; More x -> 1 + size x"
+    , "step (_, (s,i)) = (s,size i)" ]
+  directSize <- either fail pure $ compileInstance
+    [ "size (PackFix []) = 0", "size (PackFix (_:r)) = 1 + size (PackFix r)"
+    , "step (_, (s,i)) = (s,size i)" ]
+  check "immediate match still eliminates the view" (cStep immediate == cStep directSize) ""
+  -- The arithmetic test has no projection facts. Its two results give
+  -- the same payload slot different origins, identified only by the tag.
+  tagged <- either fail pure $ view "GoLeft (Fix List) | GoRight (Fix List)"
+    "if spine l == 2 then GoLeft l else GoRight (PackFix r)"
+    "Done -> 0; GoLeft x -> 1 + size x; GoRight x -> 1 + size x"
+  check "tag selects the corresponding child"
+    (origins tagged == [Just (0,[False]),Just (0,[True])]) (show (origins tagged))
+  checkResult tagged (pairV (N 2) (N 4)) 3
+  checkResult tagged (pairV (N 1) (N 4)) 5
+  forM_ [ view "Both (Fix List) (Fix List)" "Both (PackFix r) (PackFix r)"
+            "Done -> 1; Both x y -> size x + size y"
+        , view "More (Fix List)" "More (PackFix r)"
+            "Done -> 1; More x -> size x + (case v of Done -> size t; More y -> size y)"
+        ] $ \program -> do
+    twice <- either fail pure program
+    check "duplicate visits still overlap" (any (isInfixOf "exponential") (cWarnings twice)) ""
+    checkResult twice (N 4) 16
+  rejectView "different children under one tag" (more "if isPair l then More l else More (PackFix r)")
+  rejectView "constructed parent" (more "More (treeCons l (PackFix r))")
+  rejectView "unknown payload" (more "if isPair l then More (natTree 5) else More (PackFix r)")
+  rejected "assertion inside a named view" (more "More (assert (\\_ -> False) (PackFix r))")
 
   section "bounded unfolding of recursive callbacks"
   let walkWith helpers body = compileInstance (helpers ++

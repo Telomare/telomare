@@ -2,13 +2,14 @@
 -- only control-flow joins within an instance are the results of RIf.
 -- Recursive calls are uses, not back edges here. Surface.Termination
 -- solves the constraints between instances using the resulting origins.
-module Surface.Descent (analyzeDescent) where
+module Surface.Descent (Descent(..), analyzeDescent) where
 
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import Data.List (inits)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Numeric.Natural (Natural)
 
 import Surface.IR
 import Surface.Termination (unboundedInstances)
@@ -19,10 +20,16 @@ import Surface.Termination (unboundedInstances)
 -- the original IR, never from another pass's call annotations.
 data Mode = Direct | Guards deriving Eq
 
-analyzeDescent :: IS.IntSet -> Program -> (Program, IS.IntSet)
+data Descent = Descent
+  { analyzed :: Program
+  , guarded :: IS.IntSet   -- ^ groups that needed more than direct matches
+  , unbounded :: IS.IntSet -- ^ groups still lacking a bound
+  }
+
+analyzeDescent :: IS.IntSet -> Program -> Descent
 analyzeDescent retried prog
-  | IS.null targets = (direct,IS.empty)
-  | otherwise = (updated,unboundedInstances updated)
+  | IS.null targets = Descent direct targets IS.empty
+  | otherwise = Descent updated targets (unboundedInstances updated)
   where
     raw = progInsts prog
     direct = prog { progInsts = IM.map (analyze Direct) raw }
@@ -30,54 +37,99 @@ analyzeDescent retried prog
     updated = direct { progInsts = IM.union
       (IM.map (analyze Guards) (IM.restrictKeys raw targets)) (progInsts direct) }
 
--- A fact describes the shape at a parameter path (True means pair).
--- Missing keys are unknown. Pair facts are closed under taking prefixes.
-type Facts = M.Map Origin Bool
+-- Parameter paths have a known shape (True means pair), with pair
+-- facts closed under prefixes. A conditional result can additionally
+-- have a restricted set of alternatives. Missing keys are unconstrained.
+data Facts = Facts
+  { shapes :: M.Map Origin Bool
+  , choices :: M.Map Name IS.IntSet
+  }
+
+empty :: Facts
+empty = Facts M.empty M.empty
 
 -- Nothing is an infeasible edge. Just empty is an unconstrained edge.
 type Edge = Maybe Facts
 
 -- Sequential composition accumulates facts, rejecting contradictions.
-refine :: Edge -> Edge -> Edge
-refine (Just a) (Just b)
-  | not (or (M.intersectionWith (/=) a b)) = Just (M.union a b)
-refine _ _ = Nothing
+refine :: Facts -> Facts -> Edge
+refine (Facts a xs) (Facts b ys)
+  | or (M.intersectionWith (/=) a b) = Nothing
+  | or (M.intersectionWith IS.disjoint xs ys) = Nothing
+  | otherwise = Just (Facts (M.union a b) (M.unionWith IS.intersection xs ys))
 
 -- At a join keep only facts that hold on every feasible incoming edge.
+-- An alternative possible on either edge is still possible afterwards.
 join :: Edge -> Edge -> Edge
 join Nothing b = b
 join a Nothing = a
-join (Just a) (Just b) = Just (M.filterWithKey (\k v -> M.lookup k b == Just v) a)
+join (Just (Facts a xs)) (Just (Facts b ys)) =
+  Just (Facts (M.filterWithKey (\k v -> M.lookup k b == Just v) a)
+              (M.intersectionWith IS.union xs ys))
 
--- The exact value and its two implications are independent. A Boolean
--- mask can establish that xs is a pair without being xs or even testing
--- precisely for a pair. In particular its other outcome may say nothing.
-data Value = Value
-  { path :: Maybe Origin
-  , nonzero :: Edge
-  , zero :: Edge
-  }
+-- Keep a constructed pair's fields together, including the facts under
+-- which it was returned. Only a projection can identify a parameter
+-- subtree. In particular a freshly built pair never has an origin.
+type Value = [(Facts, Shape)]
+data Shape
+  = Projection Origin
+  | Literal Natural
+  | Pair Value Value
+  | Opaque Edge Edge  -- only implications for nonzero and zero remain
+
+one :: Shape -> Value
+one v = [(empty,v)]
 
 unknown :: Value
-unknown = Value Nothing (Just M.empty) (Just M.empty)
+unknown = one (Opaque (Just empty) (Just empty))
 
-literal :: Bool -> Value
-literal True = unknown { zero = Nothing }
-literal False = unknown { nonzero = Nothing }
-
-projection :: Origin -> Value
-projection o@(i,p) = Value (Just o)
-  (Just (M.fromDistinctAscList [((i,q),True) | q <- inits p]))
-  (Just (M.singleton o False))
-
--- Include the condition on the way out of each arm, separately for
--- each possible truth value of the result. No arm-local names escape.
-merge :: Facts -> Value -> Facts -> Value -> Value
-merge yes t no f = Value identical (outcome nonzero) (outcome zero)
+path :: Value -> Maybe Origin
+path ((_,Projection o):rest) | all agrees rest = Just o
   where
-    identical | path t == path f = path t
-              | otherwise = Nothing
-    outcome get = join (refine (Just yes) (get t)) (refine (Just no) (get f))
+    agrees (_,Projection p) = o == p
+    agrees _ = False
+path _ = Nothing
+
+outcome :: Bool -> Value -> Edge
+outcome yes = foldl' join Nothing . map possible
+  where
+    possible (given,v) = evidence v >>= refine given
+    evidence (Projection o@(i,p)) = Just (empty { shapes = known })
+      where
+        known | yes = M.fromDistinctAscList [((i,q),True) | q <- inits p]
+              | otherwise = M.singleton o False
+    evidence (Opaque t f) = if yes then t else f
+    evidence (Literal n) | (n /= 0) == yes = Just empty
+    evidence Pair{} | yes = Just empty
+    evidence _ = Nothing
+
+under :: Facts -> Value -> Value
+under env vs = [(both,v) | (given,v) <- vs, Just both <- [refine env given]]
+
+-- Bound the width at each join and projection. Never truncate the list:
+-- an omitted alternative could be the only one returning the parent.
+-- Retain the ordinary must analysis even when field tracking gives up.
+bounded :: Value -> Value
+bounded vs
+  | null (drop 32 vs) = vs
+  | Just o <- path vs = one (Projection o)
+  | otherwise = one (Opaque (outcome True vs) (outcome False vs))
+
+-- The fresh SSA name identifies this choice, even when the condition
+-- itself is opaque. Projections inherit its index, so testing a tag
+-- also narrows a payload that was extracted before the test.
+merge :: Name -> Facts -> Value -> Facts -> Value -> Value
+merge x yes t no f = bounded (zipWith mark [0..] (under yes t ++ under no f))
+  where
+    mark i (fs,v) = (fs { choices = M.insert x (IS.singleton i) (choices fs) },v)
+
+field :: Bool -> Value -> Value
+field side vs = bounded [r | (given,v) <- vs, r <- under given (child v)]
+  where
+    child (Projection (i,p)) = one (Projection (i,p ++ [side]))
+    child (Pair l r) = if side then r else l
+    child (Literal n) = one (Literal (if side && n > 0 then n - 1 else 0))
+    child Opaque{} = unknown
 
 data Scope = Scope
   { mode :: Mode
@@ -89,8 +141,8 @@ data Scope = Scope
 analyze :: Mode -> Inst -> Inst
 analyze how inst = inst { instBody = fst (block initial (instBody inst)) }
   where
-    initial = foldr (uncurry bind) (Scope how M.empty M.empty M.empty)
-      [ (x, projection (i,[])) | (i,x) <- zip [0..] (instParams inst) ]
+    initial = foldr (uncurry bind) (Scope how M.empty M.empty empty)
+      [ (x, one (Projection (i,[]))) | (i,x) <- zip [0..] (instParams inst) ]
 
 bind :: Name -> Value -> Scope -> Scope
 bind x v env = env { values = M.insert x v (values env), sources = src }
@@ -100,14 +152,15 @@ bind x v env = env { values = M.insert x v (values env), sources = src }
       Nothing -> sources env
 
 value :: Scope -> Atom -> Value
-value _ (ANat n) = literal (n /= 0)
-value env (AVar x) = M.findWithDefault unknown x (values env)
+value _ (ANat n) = one (Literal n)
+value env (AVar x) = filter feasible (M.findWithDefault unknown x (values env))
+  where feasible (given,_) = isJust (refine (facts env) given)
 
 -- Both projections of zero yield zero. A path can therefore be known
 -- well before it is strict. Check its parent at the point of use.
 origin :: Scope -> Atom -> Maybe Origin
 origin env a = case path (value env a) of
-  Just o@(i,p) | null p || M.lookup (i,init p) (facts env) == Just True -> Just o
+  Just o@(i,p) | null p || M.lookup (i,init p) (shapes (facts env)) == Just True -> Just o
   _ -> Nothing
 
 block :: Scope -> Block -> (Block, Value)
@@ -138,7 +191,7 @@ emit x rhs v = (Block [SLet x rhs] (AVar x),v)
 binding :: Scope -> Name -> Rhs -> (Block, Value)
 binding env x rhs = case rhs of
   RAtom a -> keep (value env a)
-  RPair{} -> keep (literal True)
+  RPair l r -> keep (one (Pair (value env l) (value env r)))
   RFst a -> project False a
   RSnd a -> project True a
   RPrim{} -> keep unknown
@@ -148,22 +201,22 @@ binding env x rhs = case rhs of
     keep = emit x rhs
     -- Restore the literal for an empty child after recording which
     -- child it denotes. Leave parameters forwarded as-is.
-    argument a | Just o@(_,_:_) <- path (value env a), M.lookup o (facts env) == Just False = ANat 0
+    argument a | Just o@(_,_:_) <- path (value env a)
+               , M.lookup o (shapes (facts env)) == Just False = ANat 0
                | otherwise = a
-    project side a = case path (value env a) of
-      Just (i,p) ->
-        let o = (i,p ++ [side])
-            r | mode env == Guards = maybe rhs RAtom (M.lookup o (sources env))
-              | otherwise = rhs
-        in emit x r (projection o)
-      Nothing -> keep unknown
+    project side a =
+      let v = field side (value env a)
+          r | mode env == Guards, Just o <- path v
+              , Just src <- M.lookup o (sources env) = RAtom src
+            | otherwise = rhs
+      in emit x r v
 
 branch :: Scope -> Name -> Atom -> Block -> Block -> (Block, Value)
 branch env x c t f = case mode env of
   -- Keep both arms and forget their result in the direct pass. A
   -- computed guard can only contribute evidence in the full analysis.
-  Direct -> emit x (RIf c (arm nonzero t) (arm zero f)) unknown
-  Guards -> case (enter nonzero, enter zero) of
+  Direct -> emit x (RIf c (arm True t) (arm False f)) unknown
+  Guards -> case (enter True, enter False) of
     (Nothing, _) -> block env f
     (_, Nothing) -> block env t
     (Just yes, Just no) ->
@@ -173,13 +226,14 @@ branch env x c t f = case mode env of
             Just (source,True) -> RIf source a b
             Just (source,False) -> RIf source b a
             Nothing -> RIf c a b
-      in emit x rhs (merge yes u no v)
+      in emit x rhs (merge x yes u no v)
   where
-    enter get = refine (Just (facts env)) (get (value env c))
-    arm get = fst . block (env { facts = fromMaybe (facts env) (enter get) })
+    enter yes = outcome yes (value env c) >>= refine (facts env)
+    arm yes = fst . block (env { facts = fromMaybe (facts env) (enter yes) })
 
 -- A one-way implication suffices for descent, but rewriting a test
 -- requires opposite facts about the same in-scope value on both edges.
 equivalent :: M.Map Origin Atom -> Facts -> Facts -> Maybe (Atom,Bool)
 equivalent src yes no = listToMaybe
-  [ (a,b) | (o,b) <- M.toList yes, M.lookup o no == Just (not b), Just a <- [M.lookup o src] ]
+  [ (a,b) | (o,b) <- M.toList (shapes yes), M.lookup o (shapes no) == Just (not b)
+          , Just a <- [M.lookup o src] ]

@@ -168,7 +168,7 @@ f xs = let one = if nonempty xs then null (tailOrEmpty xs) else False
        in if one then 1 + f (tailOrEmpty xs) else 0
 ```
 
-Each value carries separate facts for its nonzero and zero outcomes.
+The analysis computes separate facts for a value's nonzero and zero outcomes.
 At a conditional, the analysis keeps what all feasible ways of reaching
 each outcome have in common. Here `one` can be true only for a singleton,
 so the recursive call is safe. Its false outcome covers both empty and
@@ -176,21 +176,54 @@ longer lists. Replacing `one` with `nonempty xs` would change the answer.
 The compiler simplifies a guard to a test of a projection only when
 the two outcomes establish opposite facts about that projection.
 
-A value returned from a conditional retains an exact path only if all
-reachable arms agree. Calls inside proofs use the surrounding facts,
+At a call, a value has an exact path only if all alternatives still
+possible there agree. Calls inside proofs use the surrounding facts,
 and proof assumptions stay local. [Surface.Termination](../src/Surface/Termination.hs)
 then checks for a consistent decreasing parameter across every call
 in each recursive group.
 
-### Recovering structural descent through callbacks
+### Following fields through a view
 
-For groups that still lack a bound, the elaborator first tries
+The analysis can follow a child through a constructed value, including
+one bound to a name and used more than once.
+
+```haskell
+data View = Done | More (Fix List)
+view (PackFix []) = Done
+view (PackFix (_:r)) = More (PackFix r)
+
+size t =
+  let v = view t
+  in case v of
+    Done -> 0
+    More x -> 1 + size x
+```
+
+The two results of `view` carry different facts about `t`. Matching
+`More` establishes both that `t` has children and that `x` is its
+right child. The tag and payload refer to the same choice even when
+the IR extracts the payload before testing the tag.
+
+The wrapper itself has no input path. If the same tag can carry either
+child, the analysis keeps both possibilities and cannot certify a
+single path at that call. A join or projection with more than 32
+alternatives falls back to facts true across all of them. See the
+[argument for field tracking](../proofs/termination-and-fuel.md#following-constructed-fields).
+
+### Specializing matches and callbacks
+
+The elaborator can also try
 [moving an immediate match into its producer](../experiments/match-specialization/README.md).
-If that fails, it can also [unfold a recursive helper](../experiments/recursive-callbacks/README.md)
+This can separate two child paths into distinct call sites. It can
+also eliminate the temporary view, so groups that needed the full
+analysis remain eligible for this optimization even after all calls
+have a bound.
+
+For groups that still lack a bound, including proof-only calls, the
+elaborator can [unfold a recursive helper](../experiments/recursive-callbacks/README.md)
 at the call site. This lets a callback use a child of the caller's
-argument directly. Both retries target the remaining unbounded
-specializations, including proof-only calls. The compiler checks each
-candidate for guarded descent again before accepting it.
+argument directly. The compiler checks each candidate for guarded
+descent again before accepting it.
 
 The helper must take a function argument and have no contract or
 termination measure. Its first pattern test must inspect a known right

@@ -2,7 +2,7 @@
 
 [Child origins](../child-origins/README.md) · [Scoped traversal](../scoped-traversal/README.md)
 
-**The compiler retries match specialization for unbounded recursive groups.**
+**The compiler can specialize an immediate match to expose children or eliminate a temporary view.**
 A match on a freshly returned layer can run in each arm that built it.
 This lets the existing pattern compiler see each child directly.
 The [prototype](split.patch)
@@ -80,7 +80,9 @@ Three restrictions keep this experiment small.
   it twice. [Between](Between.surface) evaluates another argument and
   checks an annotation between production and consumption. Both retained
   their stock IR listings and Core. Even the single use in
-  [Named](Named.surface) is currently too indirect.
+  [Named](Named.surface) is too indirect for this transformation.
+  The current [descent analysis](../../docs/compiler.md#following-fields-through-a-view)
+  can follow the field across the binding without opening the match.
 * One opening has at most 16 leaves. The matcher can follow the nested
   choices of this producer. While resuming the consumer, it suppresses
   further openings in that instance. The experimental limit controls the
@@ -128,11 +130,13 @@ The retry build passed all seven suites in a separate project copy.
 
 ## Targeting individual groups
 
-The [current elaborator](../../src/Surface/Elab.hs) uses the
-[termination classifier](../../src/Surface/Lower.hs) to find all unbounded
-groups, including proof-only calls. It replays elaboration, enabling
-the transformation only for those groups' specialization keys. It
-reclassifies the entire candidate. If that fails, it can also try
+The [current elaborator](../../src/Surface/Elab.hs) records immediate
+matches on its first pass. The [termination classifier](../../src/Surface/Termination.hs)
+identifies groups that need more than direct matches, including
+proof-only calls. Within those groups, the compiler retries unbounded
+instances and instances where splitting an immediate match could
+eliminate the temporary view. It selects them by specialization key
+and reclassifies the entire candidate. For unbounded groups it can also try
 [bounded callback unfolding](../recursive-callbacks/README.md) before
 falling back to the original IR. All proof checks still apply.
 The specialization cache version changed to prevent reuse of older IR.
@@ -141,13 +145,13 @@ In [the callback regression](../../test/cases/ok_match_retry.surface)
 `walk direct` already has a bound. `walk choose` needs a retry. Matching by
 source definition would select both. The test compares the erased body
 of `walk direct` with its body when compiled alone. The
-[mutual regression](../../test/cases/ok_match_mutual.surface) checks that
-the retry reaches every member of a failing group.
+[mutual regression](../../test/cases/ok_match_mutual.surface) exercises
+field recovery and immediate matches across two parameter orders.
 
 One retry can still expand multiple matches in a selected body. The
 16-leaf limit controls one site. It does not guarantee smaller code.
-Metadata recovery remains a possible complement for shared values and
-for calls with a single agreed origin.
+For shared values, field recovery requires a single agreed origin at
+each recursive call.
 
 ### Separate timing observation
 
@@ -163,6 +167,8 @@ run `timeout 6 "$(cabal list-bin exe:newlang)" check experiments/match-specializ
 Run the following from the repository root with GHC, project dependencies,
 GNU patch and Perl. The script uses Git to read Elab at `a27a7b3` for
 the three historical comparisons, then checks the current implementation.
+The historical builds translate checked numerals and coverage fallbacks
+to their original syntax and call the current termination checker.
 
 ```sh
 sh experiments/match-specialization/run.sh

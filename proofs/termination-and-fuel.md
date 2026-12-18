@@ -79,10 +79,10 @@ Entering an arm conjoins the incoming facts with the facts for the
 selected outcome. Opposite facts for one path make the edge impossible.
 For each outcome of a conditional result, conjoin each arm's entry facts
 with its result facts for that outcome. Discard impossible alternatives
-and intersect the remaining fact sets. Every execution comes through
-one of these alternatives, so each retained fact holds. Exact projection
-identity requires agreement across all reachable arms, independent of
-which outcome the result takes. These rules establish the invariant by
+and retain the facts common to the remaining alternatives. Every execution
+comes through one of these alternatives, so each retained fact holds.
+Exact projection identity requires agreement across all alternatives
+feasible at the call. These rules establish the invariant by
 induction on the block. Calls in proof blocks are analyzed under the
 enclosing facts. No facts flow back out of a proof.
 
@@ -95,11 +95,39 @@ to swapping the arms. A single implication can prove descent but
 cannot justify that rewrite. The computation of the guard remains
 available for proof checks and data uses.
 
+### Following constructed fields
+
+The full analysis keeps a list of possible values with their required
+facts. For every execution there must be a compatible entry describing
+the actual value. A constructed pair stores the lists for its two
+fields. It acquires no origin of its own. Projection selects a field
+and conjoins its facts with those of the pair. For a literal numeral
+the left projection is zero and the right is the truncated predecessor.
+Projecting an opaque value gives an unknown result.
+
+Each alternative returned by a conditional gets an index local to the
+fresh name of that conditional. An execution witnesses one such index.
+Every projection of the result inherits that same choice. Conjoining
+facts intersects the sets of permitted indices for each name. An empty
+intersection rules out the alternative. Joining feasible paths unions
+their sets, with a missing restriction allowing every index. Thus a test
+of the tag can rule out an incompatible payload even if the payload
+was projected earlier. An unknown tag permits either outcome.
+
+At a join or projection with more than 32 alternatives, the analysis
+keeps a unanimous projection if one exists. Otherwise it forgets field
+structure and keeps only the implications of each truth outcome across
+the entire list. Discarding just the excess entries could hide a parent
+or a conflicting child. The single-path requirement at each call still
+applies. In particular, two fields containing the same child yield two
+uses of the same path in the overlap check.
+
 ### Retrying specialization
 
-If any groups still lack a bound, [Elab](../src/Surface/Elab.hs) can specialize
-the entry once more. It selects members by their specialization keys
-because fresh instance numbers can change. Only the selected bodies may
+[Elab](../src/Surface/Elab.hs) can retry unbounded groups and optimize
+immediate matches in groups that needed the full analysis. It selects
+members by their specialization keys because fresh instance numbers
+can change. Only the selected bodies may
 move an immediate match into the branches that produced its scrutinee.
 The conditional must still be the final statement. Each arm retains
 its original statements followed by the match on that arm's result.
