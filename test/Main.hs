@@ -1082,6 +1082,31 @@ main = do
   check "local assertion preserves Core" (cStep plainCount == cStep checkedCount) ""
   checkResult checkedCount (listV (map N [1,0,1,1,1])) 3
 
+  section "recursive callback specialization"
+  -- Each fold passes its callback unchanged. Increasing depths across
+  -- sibling calls must not count as growth along a recursive path.
+  let flipped n = concat (replicate n "(flip ") ++ "trimTree" ++ replicate n ')'
+      folds ns = compileStep ("[" ++ intercalate ","
+        ["foldl " ++ flipped n ++ " s (forest i)" | n <- ns] ++ "]")
+      depths = [0..16]
+  deep <- either fail pure (folds depths)
+  shallow <- either fail pure (folds (map (`mod` 2) depths))
+  check "fixed fold callbacks cancel in pairs" (cStep deep == cStep shallow) ""
+  -- The first recursive call adds one wrapper, then reuses that shape.
+  stable <- either fail pure $ compileInstance
+    [ "walk f g z [] = z"
+    , "walk f g z (x:xs) = walk (flip g) g (f z x) xs"
+    , "step (_, (s,i)) = let g = " ++ flipped 12 ++ " in (s,walk g g s (forest i))" ]
+  checkResult stable (listV [N 1,N 2]) 2
+  -- A small source can expand into a huge key without any recursion.
+  let duplicate f = "(compose " ++ f ++ " " ++ f ++ ")"
+      name k = "f" ++ show k
+      bindings = ["      " ++ name (k+1) ++ " = " ++ duplicate (name k) | k <- [0..16 :: Int]]
+  case compileInstance (["step (_, (s,i)) =", "  let f0 = id"] ++ bindings ++
+                        ["  in (s,map f17 (forest i))"]) of
+    Left msg -> check "bound callback expansion" ("callback too large" `isInfixOf` msg) msg
+    Right _ -> check "bound callback expansion" False "unbounded work building a key"
+
   section "termination inference before checking callers"
   let caller = ["call :: Nat -> Nat", "call n = bridge n", "bridge n = count n",
                 "step ((_,n),_) = (0,call n)"]

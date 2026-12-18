@@ -1,0 +1,12 @@
+-- input: 3
+-- output: 3
+-- input: [4, 5]
+-- output: [7, 8]
+-- Each lambda closes over the previous callback. Only the saved tree
+-- should become an extra runtime argument of the map traversal.
+wrap f = \x -> f x
+step (_, (s,i)) =
+  let f4 = wrap (wrap (wrap (wrap (extendTree s))))
+      f8 = wrap (wrap (wrap (wrap f4)))
+      f12 = wrap (wrap (wrap (wrap f8)))
+  in (i,map f12 (forest i))

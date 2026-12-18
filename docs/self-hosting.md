@@ -358,6 +358,51 @@ The seed and bootstrap now agree on the example in `History.surface`.
 Run `cabal test cli-test typecheck-test coregen-test` to check the
 application, the inferred result and the state across successive calls.
 
+### Fixed callbacks at the specialization depth limit
+
+While adding [tree folds](../self-host/README.md#list-traversal), we found
+that the seed at `59f791c` rejected a callback that stays fixed throughout
+a traversal. Save this program as `Fold.surface`.
+
+```haskell
+step (_, (s,i)) =
+  let f4 = flip (flip (flip (flip trimTree)))
+      f8 = flip (flip (flip (flip f4)))
+      f12 = flip (flip (flip (flip f8)))
+  in (s,foldl f12 s (forest i))
+```
+
+```sh
+cabal run -v0 newlang -- types Fold.surface
+cabal run -v0 newlang -- check Fold.surface
+```
+
+Both commands now succeed. At `59f791c`, the seed inferred a pair of
+`Fix List` results but reported “a function value grows without bound
+through recursion” at `foldl`. Removing two flips preserved the behavior
+and made the check succeed, since each pair of flips cancels.
+
+[Section 10.3](../spec.txt) permits passing a callback unchanged through
+recursion. The [prelude](../lib/Prelude.surface) passes exactly the same
+`f` to each recursive call of `foldl`. The old specializer started at
+depth zero for `foldl`. The twelve wrappers put `trimTree` at depth 13,
+exceeding the limit of 12 on the first call.
+
+The [specializer](../src/Surface/Elab.hs) now looks up the callback
+shape first. An existing shape reuses its instance. For a new instance
+the compiler records the deepest function in the shape. It tracks how
+often this depth reaches a new maximum for the same definition along
+the active call chain, including calls through other definitions.
+Returning to the caller restores the previous maximum and count.
+
+Two work limits remain. Twelve increases stop recursive specialization.
+This catches [growing lambdas](../test/cases/bad_closure.surface) and
+[mutually recursive wrappers](../test/cases/bad_mutual_closure.surface).
+A finite sequence that takes that many increases to settle can also
+reach this limit. Separately, the compiler visits at most 65,536 function
+nodes per specialization key. A small expression can duplicate a callback
+exponentially even before recursion begins.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

@@ -1,0 +1,7 @@
+-- expect-error: 10.4c
+-- The partially applied callback grows once per trip around the cycle.
+left f z [] = z
+left f z (x:xs) = right (flip f) (f z x) xs
+right f z [] = z
+right f z (x:xs) = left f (f z x) xs
+step (_, (s,i)) = (s,left trimTree s (forest i))

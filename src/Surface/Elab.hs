@@ -61,6 +61,10 @@ data Shape = SDyn | SConst Natural | SSeen Int | SFun CodeKey [Shape] [Shape]
 data CodeKey = KDef Pos | KLam Pos | KOp String | KProj Bool | KCon String | KSusp Pos
   deriving (Eq, Ord)
 
+-- Deepest callback and number of increases along the active chain of
+-- specializations of one recursive definition.
+data Growth = Growth !Int !Int
+
 -- Monad ----------------------------------------------------------------------
 
 data Err = Err String | FunBranch
@@ -83,6 +87,7 @@ data ES = ES
   , esCanSplit :: Bool                  -- ^ in a retried body, outside another split
   , esInsts :: IM.IntMap Inst
   , esKeys :: M.Map Shape Int
+  , esGrowth :: M.Map Pos Growth
   , esOverride :: IM.IntMap V
   , esCur :: Maybe (Int, Maybe Atom)     -- ^ instance being built, its measure
   , esDepth :: !Int
@@ -664,15 +669,23 @@ codeKey c = case c of
   CCon n _ _ _ -> KCon n
   CSusp p _ _ -> KSusp p
 
-data FS = FS { fsSeen :: IM.IntMap Int, fsLeaves :: [(Atom, Maybe Origin)] }
+data FS = FS
+  { fsSeen :: IM.IntMap Int
+  , fsLeaves :: [(Atom, Maybe Origin)]
+  , fsDepth :: !Int
+  , fsFunctions :: !Int
+  }
 
 -- | The static shape of a value and its runtime leaves.
 flatV :: Bool -> Int -> V -> StateT FS M Shape
 flatV captured depth v = case v of
   VFun code args -> do
-    when (depth > 12) $ lift $ err
-      "a function value grows without bound through recursion (spec 10.4c); \
-      \write the function in direct style"
+    -- Partial applications can duplicate a shared callback exponentially
+    -- even before the first recursive call. Bound the work of making one
+    -- key independently of whether specialization is growing.
+    count <- gets fsFunctions
+    when (count >= 65536) $ lift $ err "callback too large to specialize"
+    modify (\s -> s { fsDepth = max depth (fsDepth s), fsFunctions = count + 1 })
     as <- mapM (flatV False (depth + 1)) args
     caps <- lift (capturedOf code)
     cs <- forM caps $ \(i, cv) -> do
@@ -794,7 +807,7 @@ callDef r args later
         errAt p ("the recursive function " ++ defName d ++ " is applied to too many arguments \
                  \(recursive functions cannot return functions)")
       saved <- get
-      (shape, fs) <- runStateT (flatV False 0 (VFun (CDef r) args)) (FS IM.empty [])
+      (shape, fs) <- runStateT (flatV False 0 (VFun (CDef r) args)) (FS IM.empty [] 0 0)
       case esUnfold saved of
         Just u | esCanSplit saved, S.member shape (unfoldTargets u), shortInput d args -> do
           when (callsLeft u == 0) (err "callback expansion limit reached")
@@ -804,7 +817,7 @@ callDef r args later
           res <- inline
           modify (\s -> s { esUnfold = fmap (\v -> v { expanding = expanding u }) (esUnfold s) })
           pure res
-        _ -> emitInstance p shape (reverse (fsLeaves fs))
+        _ -> emitInstance p shape fs
   where
     d = drDef r
     inline = deeper $ do
@@ -817,11 +830,12 @@ callDef r args later
       unless (isFun res) $
         contractPost True (defPos d) r (take (defArity d) args) res
       pure res
-    emitInstance p shape leaves = do
+    emitInstance p shape fs = do
+      let leaves = reverse (fsLeaves fs)
       keys <- gets esKeys
       iid <- case M.lookup shape keys of
         Just i -> pure i
-        Nothing -> createInst r args shape
+        Nothing -> createInst r args shape (fsDepth fs)
       contractPre True p r args
       coverCond True p r args
       -- Establish descent before unfolding the call or assuming its
@@ -839,9 +853,21 @@ callDef r args later
       contractPost False p r args resV
       pure resV
 
-createInst :: DefRef -> [V] -> Shape -> M Int
-createInst r args shape = do
+-- Count only new peaks on re-entry. A fixed callback (10.3) hits esKeys,
+-- and a finite change of callback can settle on an existing instance.
+-- Keep the history across mutual calls, but never across sibling calls.
+createInst :: DefRef -> [V] -> Shape -> Int -> M Int
+createInst r args shape depth = do
   let d = drDef r
+  active <- gets esGrowth
+  let growth@(Growth _ increases) = case M.lookup (defPos d) active of
+        Nothing -> Growth depth 0
+        Just old@(Growth peak n)
+          | depth > peak -> Growth depth (n + 1)
+          | otherwise -> old
+  when (increases >= 12) $ err
+    "callback keeps growing during recursive specialization (spec 10.4c); \
+    \write the function in direct style"
   iid <- freshInt
   n <- gets (M.size . esKeys)
   when (n > 2000) $ errAt (defPos d) "too many specialized copies of recursive functions"
@@ -852,7 +878,7 @@ createInst r args shape = do
     _ -> err "internal: rebuild"
   saved <- get
   put saved { esBlock = [], esCanSplit = False, esOverride = IM.union (rbOver rb) (esOverride saved)
-            , esCur = Nothing, esPos = defPos d }
+            , esCur = Nothing, esPos = defPos d, esGrowth = M.insert (defPos d) growth active }
   -- the measure on its own, for fuel at calls from outside (11.3)
   (mstmts, mres) <- inBlock (maybe (natV' 0) (\a -> VAtom a Nothing) <$> measureOf r args')
   let measureBlock = case (defHeader d >>= hdDecreasing, mres) of
@@ -877,7 +903,7 @@ createInst r args shape = do
                (defName d == "same" && posFile (defPos d) == "<prelude>")
                (isJust (defSig d) || isJust (defHeader d >>= hdRequires) || isJust (defHeader d >>= hdEnsures))
   modify (\s -> s { esBlock = esBlock saved, esCanSplit = esCanSplit saved, esOverride = esOverride saved
-                  , esCur = esCur saved, esPos = esPos saved
+                  , esCur = esCur saved, esPos = esPos saved, esGrowth = esGrowth saved
                   , esInsts = IM.insert iid inst (esInsts s) })
   pure iid
 
@@ -941,7 +967,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/7/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/8/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -969,7 +995,7 @@ elaborateEntry predicate proof test prelude mods mainName = do
       stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
         p : _ -> p
         [] -> noPos
-      st0 targets budget = ES proof 0 [] targets budget False IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
+      st0 targets budget = ES proof 0 [] targets budget False IM.empty M.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
                mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)
