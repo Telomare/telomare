@@ -822,7 +822,11 @@ slice target n (Block ss r) = (Block kept result, inputs)
         SDecr _ _ _ a b -> keep s (M.union (want Whole a) (want Whole b))
         SOblig ob b -> check (SOblig ob) b
         SAssume b -> check SAssume b
-        SUniversal x -> (s:rest,M.delete x live)
+        -- A signature's arbitrary input introduces no facts or checks.
+        -- A dead binder alone would force the entire entry proof to run.
+        SUniversal x
+          | M.member x live -> (s:rest,M.delete x live)
+          | otherwise -> (rest,live)
         SLet x rhs ->
           let need = M.findWithDefault Unused x live
               earlier = M.delete x live

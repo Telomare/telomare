@@ -79,6 +79,12 @@ observations of the result. A binding may require no observation, just
 the right-spine length, or the whole tree. The maximum of all uses,
 including those in alternative arms, covers each use.
 
+* The synthetic entry for a signature introduces arbitrary inputs with
+  `SUniversal`. Each introduces a fresh tree with no assumptions or
+  checks. Retain the binding if any remaining statement or the requested
+  result observes the tree. Otherwise all assignments to it give the same
+  observations. Removing that binding preserves the set of cases for
+  every other input.
 * A pair's length is one plus its tail length. Replacing its head by
   zero preserves this observation. Taking a first projection requires
   the whole input. A second projection needs only length when the result

@@ -1037,6 +1037,25 @@ main = do
   check "local assertion preserves Core" (cStep plainCount == cStep checkedCount) ""
   checkResult checkedCount (listV (map N [1,0,1,1,1])) 3
 
+  section "arbitrary inputs in signature proofs"
+  -- The recursive call to length keeps each match in the ordinary main
+  -- proof. With no remaining checks the synthetic entry can skip them all.
+  let flags = ["data Flag = A | B | C | D | E | Hit",
+               "value Hit = length [()]", "value _ = 0"]
+  signed <- either fail pure $ compileInstance $ flags ++
+    [ "count :: Flag -> Flag -> Flag -> Flag -> Flag -> Flag -> Flag -> Nat"
+    , "count a b c d e f g = value a + value b + value c + value d + value e + value f + value g"
+    , "step (_, (s,_)) = (s,count Hit B C D E A Hit)" ]
+  checkResult signed zeroV 2
+  -- The actual caller is safe, but the signature must cover Hit Hit too.
+  case compileInstance (flags ++
+    [ "count :: Flag -> Flag -> Nat"
+    , "count a b = assert (\\n -> n < 2) (value a + value b)"
+    , "step (_, (s,_)) = (s,count A Hit)" ]) of
+      Left msg -> check "live signature inputs"
+        ("checking @Recursive.count" `isInfixOf` msg && "must satisfy its annotation" `isInfixOf` msg) msg
+      Right _ -> check "live signature inputs" False "checked only the actual call"
+
   -- The second pass must check unsafe even though outer discards its result.
   case compileInstance
     [ "step (_, (s,i)) ="
