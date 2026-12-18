@@ -3,7 +3,8 @@
 -- specialization (item 10) and match compilation. Function values are gone;
 -- recursive functions survive as instances that call each other.
 module Surface.IR
-  ( Name, Path, Origin, Atom (..), Rhs (..), Stmt (..), Block (..), Oblig (..)
+  ( Name, Path, Origin, CallOrigin (..), callOrigin
+  , Atom (..), Rhs (..), Stmt (..), Block (..), Oblig (..)
   , Inst (..), Program (..)
   , erase, eraseProgram, dce
   , blockCalls, rhsCalls, freeVarsBlock, freeVarsStmts
@@ -14,6 +15,8 @@ import Data.Binary (Binary)
 import GHC.Generics (Generic)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
+import Data.List.NonEmpty (NonEmpty)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
@@ -25,9 +28,26 @@ type Name = String
 -- | A projection path: False is fst, True is snd.
 type Path = [Bool]
 
--- | A parameter of the enclosing instance and a projection path. At a
--- call every edge must be justified by a match or a nonzero guard (11.2).
+-- | One exact projection, including the parameter itself at the empty path.
 type Origin = (Int, Path)
+
+type ChildPath = NonEmpty Bool
+
+-- | Structural descent evidence for one argument (11.2). Every alternative
+-- is a strict child path under the same parameter of the caller.
+data CallOrigin = CallOrigin Int (NonEmpty ChildPath)
+  deriving (Eq, Ord, Show, Generic, Binary)
+
+-- | The caller must justify every edge before combining the alternatives.
+-- Keep a canonical ordering so equivalent choices give identical evidence.
+callOrigin :: [Origin] -> Maybe CallOrigin
+callOrigin [] = Nothing
+callOrigin os@((i,_):_) = do
+  paths <- traverse child os
+  CallOrigin i <$> NE.nonEmpty (S.toAscList (S.fromList paths))
+  where
+    child (j,p) | i == j = NE.nonEmpty p
+                | otherwise = Nothing
 
 data Atom = AVar Name | ANat Natural
   deriving (Eq, Ord, Show, Generic, Binary)
@@ -39,7 +59,7 @@ data Rhs
   | RSnd Atom
   | RPrim Prim Atom Atom
   | RIf Atom Block Block                    -- ^ nonzero: first block
-  | RCall Int [Atom] [Maybe Origin] (Maybe Atom)
+  | RCall Int [Atom] [Maybe CallOrigin] (Maybe Atom)
     -- ^ instance, arguments, their origins, and (after the size pass) a
     -- node-count bound for the argument that fuels the callee
   deriving (Eq, Ord, Show, Generic, Binary)

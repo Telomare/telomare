@@ -10,6 +10,7 @@ import Control.Monad (forM, guard)
 import Data.Graph (SCC (..), stronglyConnComp)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
+import qualified Data.List.NonEmpty as NE
 import Data.Maybe (mapMaybe)
 
 import qualified Core.Growth as G
@@ -96,7 +97,7 @@ reachable p = go IS.empty (IS.toList (blockCalls (progMain p)))
 
 -- | Calls into the group made by a block, with the origins of their
 -- arguments.
-groupCalls :: IS.IntSet -> Block -> [(Int, [Maybe Origin])]
+groupCalls :: IS.IntSet -> Block -> [(Int, [Maybe CallOrigin])]
 groupCalls grp (Block ss _) = concatMap stmt ss
   where
     stmt s = case s of
@@ -122,7 +123,7 @@ classify linear insts ms =
     grp = IS.fromList ms
     hasMeasure i = maybe False (const True) (instMeasure (insts IM.! i))
     -- On a call f -> g, choosing g's decreasing parameter forces f's:
-    -- its argument must have a unique origin strictly inside that parameter.
+    -- all possible paths for that argument start at one caller parameter.
     -- Every member can reach root, so following incoming calls from root
     -- determines the whole assignment, or finds a conflict. Trying root's
     -- parameters in order preserves the order of valid assignments.
@@ -142,17 +143,18 @@ classify linear insts ms =
         guard (k >= 0 && k < arity g)
         callers <- forM (IM.findWithDefault [] g incoming) $ \(f,orgs) ->
           case drop k orgs of
-            Just (j,p) : _ | not (null p) -> Just ((f,j), and p)
+            Just (CallOrigin j paths) : _ -> Just ((f,j), all and paths)
             _ -> Nothing
         follow (IM.insert g k pos) (spine && all snd callers) (map fst callers ++ todo)
-    -- Count positions, including zero leaves. An ancestor in one branch
-    -- and a descendant in another are compatible, never simultaneous.
+    -- Count positions, including zero leaves. A call visits just one
+    -- candidate subtree. Separate calls can visit the same subtree.
     disjoint pos f = G.maxWeight (usage pos (instBody (insts IM.! f))) <= 1
     usage pos (Block ss _) = foldr (G.together . stmt) G.none ss
       where
         stmt s = case s of
           SLet _ (RCall g _ orgs _) | g `IS.member` grp -> case drop (pos IM.! g) orgs of
-            Just (_, p) : _ -> G.subtree p
+            Just (CallOrigin _ paths) : _ ->
+              foldr (G.alternative . G.subtree . NE.toList) G.none paths
             _ -> G.none
           SLet _ (RIf _ a b) -> G.alternative (usage pos a) (usage pos b)
           _ -> G.none

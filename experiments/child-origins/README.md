@@ -11,7 +11,7 @@ directly for later passes.
 
 ## Where an origin disappears
 
-In [Elab](../../src/Surface/Elab.hs), a parameter starts with an empty
+In the historical elaborator at `a27a7b3`, a parameter starts with an empty
 path. A successful pair match extends the path by a left or right edge.
 A known `VPair` retains its fields through construction and matching.
 The break occurs at `branchIf`. Each arm returns an atom from `inBlock`,
@@ -33,7 +33,7 @@ It leaves instructions alone and fills gaps in call origins.
    This experimental limit bounds the width of a set. Total work can
    still grow with the number of joins and path lengths.
 4. Leave strict descent, overlap and fuel selection to the existing
-   [classifier](../../src/Surface/Lower.hs). Two fields carrying the same
+   [classifier](../../src/Surface/Termination.hs). Two fields carrying the same
    input child must count as two visits to that child.
 
 | Fixture | Stock | Recovery | Reason |
@@ -47,9 +47,10 @@ It leaves instructions alone and fills gaps in call origins.
 | [Unchecked](Unchecked.surface) | Reject | Reject | The second projection of zero is zero |
 | [Ambiguous](Ambiguous.surface) | Reject | Reject | One tag can carry either child at a single call site |
 
-The last example terminates. A choice of paths would need corresponding
-changes to the overlap and fuel analysis. Picking either path arbitrarily
-could hide two calls on the same subtree.
+The last example terminates. The [current compiler](../../docs/compiler.md#choosing-among-children)
+can keep both paths and combine their masks by pointwise maximum for
+one call. Picking either path arbitrarily could hide two calls on the
+same subtree. The experiment preserves the original single-path rule.
 
 ## What blocked the original visitor
 

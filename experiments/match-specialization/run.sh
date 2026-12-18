@@ -24,13 +24,9 @@ check() {
   fi
 }
 
-# The current type checker distinguishes checked numerals and impossible
-# fallback rows. Translate them to the old checker's representation for
-# the three historical elaborators only.
+# Adapt the three historical elaborators to the current syntax and IR.
 git show a27a7b3:src/Surface/Elab.hs > "$work/historical.hs"
-sed -e '/^headPat env p = case p of$/a\  PCheckedNat n -> headPat env (PNat n)' \
-    -e '/^eval env e args = case e of$/a\  EUnreachable -> eval env (ENat 0) args' \
-    "$work/historical.hs" > "$work/src/Surface/Elab.hs"
+sed -f "$origins/historical-elab.sed" "$work/historical.hs" > "$work/src/Surface/Elab.hs"
 check stock
 patch -s -d "$work" -p1 --fuzz=0 < "$study/split.patch"
 # Termination checking no longer takes the set of linear measures.

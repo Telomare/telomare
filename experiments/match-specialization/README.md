@@ -15,7 +15,9 @@ Consider [Ambiguous](../child-origins/Ambiguous.surface). A reader
 chooses a child based on a runtime test and wraps the result in `More`.
 The caller recurses after matching `More x`. Both possible children are
 strict subtrees, but one call site has two different paths. The
-[origin analysis](../child-origins/Origins.hs) conservatively rejects it.
+[experimental origin analysis](../child-origins/Origins.hs) conservatively
+rejects it. The [current analysis](../../docs/compiler.md#choosing-among-children)
+keeps both paths even when the view is bound to a name.
 
 The effect of specialization on the pair arm is equivalent to this code.
 
@@ -142,16 +144,17 @@ falling back to the original IR. All proof checks still apply.
 The specialization cache version changed to prevent reuse of older IR.
 
 In [the callback regression](../../test/cases/ok_match_retry.surface)
-`walk direct` already has a bound. `walk choose` needs a retry. Matching by
-source definition would select both. The test compares the erased body
+`walk direct` has a direct bound. `walk choose` can eliminate its view
+on a retry. Matching by source definition would select both.
+The test compares the erased body
 of `walk direct` with its body when compiled alone. The
 [mutual regression](../../test/cases/ok_match_mutual.surface) exercises
 field recovery and immediate matches across two parameter orders.
 
 One retry can still expand multiple matches in a selected body. The
 16-leaf limit controls one site. It does not guarantee smaller code.
-For shared values, field recovery requires a single agreed origin at
-each recursive call.
+For shared values, every possible path at a recursive call must descend
+from the same parameter.
 
 ### Separate timing observation
 

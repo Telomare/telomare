@@ -16,7 +16,8 @@ check() {
   "$work/check" "$1" "$work" lib/*.surface examples/surface/*.surface "$scope"/*.surface
 }
 # Isolate origin recovery from the subsequent match specialization pass.
-git show a27a7b3:src/Surface/Elab.hs > "$work/Elab.hs"
+git show a27a7b3:src/Surface/Elab.hs > "$work/historical.hs"
+sed -f "$study/historical-elab.sed" "$work/historical.hs" > "$work/Elab.hs"
 cp "$work/Elab.hs" "$work/src/Surface/"
 check stock
 sed -e '/^import Surface.IR$/a import qualified Origins' \

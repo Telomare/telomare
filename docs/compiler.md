@@ -176,11 +176,39 @@ longer lists. Replacing `one` with `nonempty xs` would change the answer.
 The compiler simplifies a guard to a test of a projection only when
 the two outcomes establish opposite facts about that projection.
 
-At a call, a value has an exact path only if all alternatives still
-possible there agree. Calls inside proofs use the surrounding facts,
-and proof assumptions stay local. [Surface.Termination](../src/Surface/Termination.hs)
-then checks for a consistent decreasing parameter across every call
-in each recursive group.
+### Choosing among children
+
+A recursive argument can have several possible paths. Each must lead
+strictly inside the same parameter of the caller.
+
+```haskell
+size (PackFix []) = 0
+size (PackFix (l:r)) = 1 + size (if isPair l then l else PackFix r)
+```
+
+The recursive call takes either the left or the right child. Both paths
+are strict because the outer match established a pair. If an arm takes
+a deeper path, it can justify the extra edge with a test inside that
+arm. An unknown value, an unguarded edge, the parameter itself, or
+children of different parameters prevent a structural proof for that
+argument. Calls inside proofs use the surrounding facts, and proof
+assumptions stay local.
+
+[Surface.Termination](../src/Surface/Termination.hs) checks for a
+consistent decreasing parameter across every call in the recursive
+group. The compiler can use right-spine fuel only when **every** path
+goes exclusively right. For the example above it uses a bound on the
+whole tree. The overlap check takes the pointwise maximum of the
+possible subtrees for one call and adds the contributions of separate
+calls. A second visit to `l` could overlap the first call, so it would
+require the conservative exponential bound.
+
+In the Haskell IR, `RCall` now carries `[Maybe CallOrigin]`. An `Origin`
+still denotes one exact projection. After proving each projection's
+parent is a pair, use `callOrigin` to combine them into evidence for one
+argument. It rejects an empty list, an empty path or mixed parameters,
+and removes duplicates. The specialization and proof caches use new
+versions for this representation.
 
 ### Following fields through a view
 
@@ -205,8 +233,9 @@ right child. The tag and payload refer to the same choice even when
 the IR extracts the payload before testing the tag.
 
 The wrapper itself has no input path. If the same tag can carry either
-child, the analysis keeps both possibilities and cannot certify a
-single path at that call. A join or projection with more than 32
+child, the analysis keeps both paths for the call. Replacing a value
+with an existing projection still requires agreement on one exact
+path. A join or projection with more than 32
 alternatives falls back to facts true across all of them. See the
 [argument for field tracking](../proofs/termination-and-fuel.md#following-constructed-fields).
 

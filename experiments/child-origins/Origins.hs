@@ -89,7 +89,7 @@ statement e s@(SLet x rhs) = case rhs of
         (f',no) = block (assume e c False) f
     in bind (limit (yes ++ no)) (SLet x (RIf c t' f'))
   RCall i args os fuel ->
-    let keep a old = old <|> origin (facts e a)
+    let keep a old = old <|> (origin (facts e a) >>= callOrigin . pure)
     in bind [Unknown] (SLet x (RCall i args (zipWith keep args os) fuel))
   RPrim{} -> bind [Unknown] s
   where

@@ -27,7 +27,7 @@ import Surface.Resolve (fvDef, fvTypedDef)
 import Surface.Syntax
 
 -- Count the recovered origins even when the group as a whole fails.
-calls :: Block -> [(Int,[Maybe Origin])]
+calls :: Block -> [(Int,[Maybe CallOrigin])]
 calls (Block ss _) = concatMap one ss
   where
     one (SLet _ (RCall i _ os _)) = [(i,os)]
@@ -47,7 +47,7 @@ inspect file expected = do
       -- Parameter 2 is the wire input. collect recurses on its last argument.
       direct = [os !! 2 | (g,os) <- edges, g == instId i]
       lists = [last os | (g,os) <- edges, instName (progInsts p IM.! g) == "@Syntax.collect"]
-      strict (Just (2,_:_)) = True
+      strict (Just (CallOrigin 2 _)) = True
       strict _ = False
       summary = (length direct, length (filter strict direct), length lists, length (filter isJust lists))
   print (file,summary)

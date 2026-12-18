@@ -25,11 +25,13 @@ cannot merge body components without placing a measure edge on a cycle.
 
 For structural descent, pick a member of the component and try each of
 its parameters in turn. At a call from f to g, suppose g's selected
-parameter is j. Argument j must have a recorded origin (i, p) with a
-nonempty projection path p. This forces f's selected parameter to be i.
-Follow incoming calls, rejecting a missing or empty origin or conflicting
-choices for a member. Process every incoming call when first assigning a
-member, including self calls and repeated calls from the same caller.
+parameter is j. Argument j must have a recorded origin (i, P) with a
+nonempty set P of nonempty projection paths. Every path in P starts
+at parameter i of f, so f's selected parameter is forced even if the
+actual path depends on the input. Follow incoming calls, rejecting
+missing evidence or conflicting choices for a member. Process every
+incoming call when first assigning a member, including self calls and
+repeated calls from the same caller.
 
 Every member can reach the initial member, so this propagation assigns
 the entire component. A successful assignment witnesses strict descent on
@@ -81,8 +83,8 @@ For each outcome of a conditional result, conjoin each arm's entry facts
 with its result facts for that outcome. Discard impossible alternatives
 and retain the facts common to the remaining alternatives. Every execution
 comes through one of these alternatives, so each retained fact holds.
-Exact projection identity requires agreement across all alternatives
-feasible at the call. These rules establish the invariant by
+Substitution of an exact projection requires agreement across all
+feasible alternatives. These rules establish the invariant by
 induction on the block. Calls in proof blocks are analyzed under the
 enclosing facts. No facts flow back out of a proof.
 
@@ -118,9 +120,18 @@ At a join or projection with more than 32 alternatives, the analysis
 keeps a unanimous projection if one exists. Otherwise it forgets field
 structure and keeps only the implications of each truth outcome across
 the entire list. Discarding just the excess entries could hide a parent
-or a conflicting child. The single-path requirement at each call still
-applies. In particular, two fields containing the same child yield two
-uses of the same path in the overlap check.
+or a conflicting child.
+
+At a call, filter out alternatives incompatible with the current facts.
+For each remaining alternative, combine its required facts with those
+at the call. The parent of its path must be a pair under these facts.
+Thus every actual execution supplies a strict subtree, even if different
+alternatives use different guards. If any alternative has no projection,
+has an empty path, lacks a parent proof or uses a different parameter,
+this argument provides no descent evidence. Otherwise collect the
+distinct paths into P. Removing duplicate paths within a call is sound
+because an execution selects one argument value. Two calls through
+fields carrying the same child still contribute two visits.
 
 ### Retrying specialization
 
@@ -142,8 +153,8 @@ lowering classifies the erased groups again.
 
 Inside a component assign each invocation a natural rank. Use the size
 of the selected logical subtree for structural recursion, or its spine
-length for paths consisting solely of right edges. A successful nested
-pattern traverses at least one actual pair, so either choice strictly
+length if every possible path in the group consists solely of right
+edges. Each path traverses at least one actual pair, so either choice strictly
 decreases in its respective case. Otherwise use the stated measure.
 The implementation compares right-spine lengths, which coincide with
 values on numerals. Even on a nonnumeral, the fuel arithmetic and the
@@ -175,9 +186,13 @@ which have their own fuel. Let m be the initial rank or an upper bound.
   prefix-free, with no repetition. Therefore all invocation paths are
   distinct by induction at their first divergence. A tree of m pair
   nodes has m+1 zero leaves, giving at most 2m+1 positions. Sharing does
-  not change positions. Each call marks its entire subtree, including
-  zero positions, with weight one. The compiler adds weights in sequence
-  and takes pointwise maxima over alternatives. The [Bend path_weight
+  not change positions. For each path in P, mark its entire subtree,
+  including zero positions, with weight one. A call's mask is the
+  pointwise maximum of these masks. It covers the actual path, and the
+  call contributes at most one even where possible subtrees overlap.
+  The compiler adds weights in sequence and takes pointwise maxima over
+  branches. This may overcount correlated choices at distinct calls,
+  which is safe for an upper bound. The [Bend path_weight
   law](bend/LAWS.bend) checks this merge in the uncompressed model.
   At each position the resulting weight bounds the number of actual
   child subtrees containing it. A maximum of one rules out duplication

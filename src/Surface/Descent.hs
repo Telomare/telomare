@@ -83,6 +83,7 @@ one v = [(empty,v)]
 unknown :: Value
 unknown = one (Opaque (Just empty) (Just empty))
 
+-- Substituting one value for another still requires a single exact path.
 path :: Value -> Maybe Origin
 path ((_,Projection o):rest) | all agrees rest = Just o
   where
@@ -156,12 +157,16 @@ value _ (ANat n) = one (Literal n)
 value env (AVar x) = filter feasible (M.findWithDefault unknown x (values env))
   where feasible (given,_) = isJust (refine (facts env) given)
 
--- Both projections of zero yield zero. A path can therefore be known
--- well before it is strict. Check its parent at the point of use.
-origin :: Scope -> Atom -> Maybe Origin
-origin env a = case path (value env a) of
-  Just o@(i,p) | null p || M.lookup (i,init p) (shapes (facts env)) == Just True -> Just o
-  _ -> Nothing
+-- A call can choose among strict paths. Check each parent under both
+-- the facts at the call and those on the edge that produced this value.
+-- A single unknown or unguarded alternative invalidates the evidence.
+origin :: Scope -> Atom -> Maybe CallOrigin
+origin env a = traverse strict (value env a) >>= callOrigin
+  where
+    strict (given,Projection o@(i,p@(_:_)))
+      | let parent = (i,init p)
+      , any (\fs -> M.lookup parent (shapes fs) == Just True) [facts env,given] = Just o
+    strict _ = Nothing
 
 block :: Scope -> Block -> (Block, Value)
 block env (Block ss r) = go env ss

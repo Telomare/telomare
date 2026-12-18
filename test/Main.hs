@@ -9,6 +9,7 @@ import qualified Data.ByteString.Char8 as Bytes
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import System.Directory (listDirectory)
 import Data.IORef
@@ -50,7 +51,7 @@ import qualified Surface.ProofCache as Proof
 import Surface.Prove (prove)
 import Surface.Resolve (fvDef)
 import Surface.Syntax (modDefs, noPos)
-import Surface.Termination (groupCalls)
+import Surface.Termination (Group(..), Kind(..), groupCalls, runtimeGroups)
 
 -- A tiny deterministic generator (no dependencies).
 newtype Gen = Gen Integer
@@ -1677,12 +1678,13 @@ main = do
         , "step (_, (s,i)) = (s,size i)" ]
       more producer = view "More (Fix List)" producer "Done -> 0; More x -> 1 + size x"
       rejectView = rejectedFor "cannot bound the recursion"
-      origins c = sort [o | f <- IM.elems (IR.progInsts (cIR c))
-                           , (_, [o]) <- groupCalls (IS.singleton (IR.instId f)) (IR.instBody f)]
+      paths (IR.CallOrigin i ps) = (i,map NE.toList (NE.toList ps))
+      origins c = sort [fmap paths o | f <- IM.elems (IR.progInsts (cIR c))
+                                     , (_, [o]) <- groupCalls (IS.singleton (IR.instId f)) (IR.instBody f)]
   named <- either fail pure (more "More (PackFix r)")
   checkResult named zeroV 0
   checkResult named (N 5) 5
-  check "named payload keeps its path" (origins named == [Just (0,[True])]) ""
+  check "named payload keeps its path" (origins named == [Just (0,[[True]])]) ""
   immediate <- either fail pure $ compileInstance
     [ "data View = Done | More (Fix List)"
     , "view (PackFix []) = Done", "view (PackFix (_:r)) = More (PackFix r)"
@@ -1698,7 +1700,7 @@ main = do
     "if spine l == 2 then GoLeft l else GoRight (PackFix r)"
     "Done -> 0; GoLeft x -> 1 + size x; GoRight x -> 1 + size x"
   check "tag selects the corresponding child"
-    (origins tagged == [Just (0,[False]),Just (0,[True])]) (show (origins tagged))
+    (origins tagged == [Just (0,[[False]]),Just (0,[[True]])]) (show (origins tagged))
   checkResult tagged (pairV (N 2) (N 4)) 3
   checkResult tagged (pairV (N 1) (N 4)) 5
   forM_ [ view "Both (Fix List) (Fix List)" "Both (PackFix r) (PackFix r)"
@@ -1709,10 +1711,64 @@ main = do
     twice <- either fail pure program
     check "duplicate visits still overlap" (any (isInfixOf "exponential") (cWarnings twice)) ""
     checkResult twice (N 4) 16
-  rejectView "different children under one tag" (more "if isPair l then More l else More (PackFix r)")
   rejectView "constructed parent" (more "More (treeCons l (PackFix r))")
   rejectView "unknown payload" (more "if isPair l then More (natTree 5) else More (PackFix r)")
   rejected "assertion inside a named view" (more "More (assert (\\_ -> False) (PackFix r))")
+
+  section "structural descent along alternative paths"
+  let left = (0,[False])
+      right = (0,[True])
+  check "call paths are a canonical set"
+    (fmap paths (IR.callOrigin [right,left,right]) == Just (0,[[False],[True]])) ""
+  forM_ [[],[left,(0,[])],[left,(1,[True])]] $ \invalid ->
+    check "invalid call paths have no evidence" (IR.callOrigin invalid == Nothing) (show invalid)
+  let size base body = compileInstance
+        [ "size (PackFix []) = " ++ base
+        , "size (PackFix (l:r)) = " ++ body
+        , "step (_, (s,i)) = (s,size i)" ]
+      choose = "size (if isPair l then l else PackFix r)"
+      skip = "size (if nonempty r then restTree (PackFix r) else PackFix r)"
+      fuel c spine disjoint = do
+        (groups,_) <- either fail pure (runtimeGroups IS.empty (cErased c))
+        let kinds = [(s,d) | Group _ (KStruct _ s d) <- IM.elems groups]
+        check "path choice selects the right fuel" (kinds == [(spine,disjoint)]) (show kinds)
+        check "overlap warning" (any (isInfixOf "exponential") (cWarnings c) == not disjoint)
+          (show (cWarnings c))
+  -- One call, two paths. A spine bound would run out on the deep left child.
+  forM_ [size "0" ("1 + " ++ choose), more "if isPair l then More l else More (PackFix r)"] $ \program -> do
+    c <- either fail pure program
+    check "one tag can carry either child" (origins c == [Just (0,[[False],[True]])]) (show (origins c))
+    fuel c False True
+    checkResult c (pairV (N 7) zeroV) 8
+    checkResult c (N 5) 5
+  -- Only the arm taking two steps establishes the second pair.
+  shorter <- either fail pure (size "0" ("1 + " ++ skip))
+  fuel shorter True True
+  checkResult shorter (N 5) 3
+  -- Comparable paths within one call are exclusive. Adding a separate
+  -- visit to the left child still gives disjoint subtrees.
+  separate <- either fail pure (size "1" ("size l + " ++ skip))
+  fuel separate False True
+  checkResult separate (pairV (N 5) (N 2)) 6
+  -- A second call can overlap either candidate. Exercise both directions.
+  let leftChain = iterate (\v -> pairV v zeroV) zeroV !! 4
+  forM_ [("size l",leftChain),("size (PackFix r)",N 4)] $ \(other,input) -> do
+    overlap <- either fail pure (size "1" (choose ++ " + " ++ other))
+    fuel overlap False False
+    checkResult overlap input 16
+  mutualChoice <- either fail pure $ compileInstance
+    [ "left n (PackFix []) = n"
+    , "left n (PackFix (l:r)) = right (if isPair l then l else PackFix r) (n+1)"
+    , "right (PackFix []) n = n"
+    , "right (PackFix (l:r)) n = left (n+1) (if isPair l then l else PackFix r)"
+    , "step (_, (s,i)) = (s,left 0 i)" ]
+  checkResult mutualChoice (pairV (N 7) zeroV) 8
+  rejectView "unguarded second edge" $
+    size "0" "1 + size (if nonempty r then PackFix r else restTree (PackFix r))"
+  rejectView "different caller parameters" $ compileInstance
+    [ "size (PackFix (l:r)) (PackFix (x:y)) = size (if isPair l then l else x) (PackFix (x:y))"
+    , "size _ _ = 0"
+    , "step (_, (s,i)) = (s,size i s)" ]
 
   section "bounded unfolding of recursive callbacks"
   let walkWith helpers body = compileInstance (helpers ++
