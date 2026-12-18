@@ -152,6 +152,8 @@ When a recursive group lacks a bound, the elaborator first tries
 During that retry it also tracks [Boolean guards on list traversals](self-hosting.md#boolean-guards-on-list-traversals).
 For example, `nonempty xs` in the true arm and `null xs` in the false arm
 both justify treating `tailOrEmpty xs` as a strict child of `xs`.
+When an inlined helper such as [`tail`](self-hosting.md#recursion-through-a-partial-list-helper)
+matches `xs` again, it gets the same children and their projection paths.
 The specializer follows the values returned by the predicate, so a local
 definition with the same name confers no special privileges.
 

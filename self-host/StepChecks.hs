@@ -1,5 +1,5 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
-module StepChecks (exampleSources, stagedArithmetic, flippedFold, shadowedProjections, projectedTails, guardedTails, checkedTails,
+module StepChecks (exampleSources, stagedArithmetic, flippedFold, shadowedProjections, projectedTails, guardedTails,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
 import Control.Monad (unless)
@@ -36,27 +36,21 @@ projectedTails :: [String]
 projectedTails =
   [ "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; rest -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf rest))"
   , "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; _ -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))"
+  , "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; _ -> f (tail xs) (extendTree a (head xs))"
   , "step (_, (s,i)) = (s,f s (forest i))\nf a xs = case xs of x:_ -> f (trimTree a x) (tailOrEmpty xs); [] -> a" ]
 
--- Vary both the polarity of the test and the position of the list.
+-- Both compilers must recognize the same child through a total
+-- projection or a helper that pattern matches the tested list again.
 guardedTails :: [String]
 guardedTails =
   [ prefix ++ guard
-  | (prefix,next) <-
+  | (h,t) <- [("firstOrLeaf","tailOrEmpty"),("head","tail")]
+  , (prefix,next) <-
       [ ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = ",
-         "f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))")
+         "f (" ++ t ++ " xs) (extendTree a (" ++ h ++ " xs))")
       , ("step (_, (s,i)) = (s,f s (forest i))\nf a xs = ",
-         "f (trimTree a (firstOrLeaf xs)) (tailOrEmpty xs)") ]
+         "f (trimTree a (" ++ h ++ " xs)) (" ++ t ++ " xs)") ]
   , guard <- ["if nonempty xs then " ++ next ++ " else a","if null xs then a else " ++ next] ]
-
--- The seed loses the structural descent through tail's own pattern.
--- Compare with the same loop using total projections under the guard.
-checkedTails :: [(String,String)]
-checkedTails =
-  [ (walk "head" "tail",walk "firstOrLeaf" "tailOrEmpty")
-  | walk <- [ \h t -> "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if nonempty xs then f (" ++ t ++ " xs) (extendTree a (" ++ h ++ " xs)) else a"
-            , \h t -> "step (_, (s,i)) = (s,f s (forest i))\nf a xs = if null xs then a else f (trimTree a (" ++ h ++ " xs)) (" ++ t ++ " xs)"
-            , \h t -> "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; _ -> f (" ++ t ++ " xs) (extendTree a (" ++ h ++ " xs))" ] ]
 
 -- Run the same files through every pass, including the cost translator.
 exampleSources :: IO [(String,String)]

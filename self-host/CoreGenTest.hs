@@ -157,7 +157,6 @@ main = do
               [leftDeep, additions, "step x = ((x,()),(x,()))", "step (_, (s,i)) = ((s,i),(s,i))"]
       check = verify compiler
   forM_ cases $ \src -> checkProgram compiler examples src src
-  forM_ checkedTails $ uncurry (checkProgram compiler examples)
   -- Apply the arguments inside each arm for the seed. The bootstrap
   -- must emit the same behavior when a local stores the partial call.
   checkProgram compiler examples stagedArithmetic
@@ -173,7 +172,7 @@ main = do
         ["; v" ++ show (i+1) ++ " = (v" ++ show i ++ ",v" ++ show i ++ ")" | i <- [0..11 :: Int]]
         ++ " in v12"
   check "local value expansion bound" (request shared) 4 zeroV
-  putStrLn ("Executed " ++ show (length cases + length checkedTails + 1) ++ " generated steps on " ++ show (length inputs)
+  putStrLn ("Executed " ++ show (length cases + 1) ++ " generated steps on " ++ show (length inputs)
             ++ " boundaries each. Compiler Core tree size " ++ show (termSize (cStep compiler)))
   args <- getArgs
   when ("--arena" `elem` args) (probeArena (cStep compiler) examples)

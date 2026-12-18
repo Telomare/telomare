@@ -68,8 +68,7 @@ main = do
   examples <- exampleSources
   let check = verify compiled
       programs = map snd examples ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails
-      comparisons = [(src,src) | src <- programs] ++ checkedTails
-  forM_ comparisons $ \(src,reference) -> case seed reference of
+  forM_ programs $ \src -> case seed src of
     Right (p,[sig]) | [(tags,"")] <- readP_to_S signature sig ->
       check src (request src) 0 (listV [record p 0 (listV tags)])
     other -> fail (src ++ " unexpected seed result " ++ show other)
@@ -96,5 +95,5 @@ main = do
       large = "dup x = (x,x); same y = if True then y else y; step x = fst (x,same (" ++ expanded ++ "))"
   check "branch comparison bound" (request large) 4 zeroV
   checkBudget
-  putStrLn ("Matched " ++ show (length comparisons + 1) ++ " result types and " ++ show (length invalid)
+  putStrLn ("Matched " ++ show (length programs + 1) ++ " result types and " ++ show (length invalid)
             ++ " entry or type errors. Core tree size " ++ show (termSize (cStep compiled)))

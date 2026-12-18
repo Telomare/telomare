@@ -38,9 +38,13 @@ to the recorded origins and the rule of one fixed parameter per member.
 
 In the nonzero arm of a match, the two projections of the tested
 variable are its actual children. The specializer reuses these children
-for projections through aliases of the same IR variable. It restores the
-previous bindings before the zero arm and starts each recursive instance
-with an empty table. Projecting an untested variable adds no origin.
+for projections through aliases of the same IR variable. A second match
+on that variable can take the pair alternative directly because the
+outer test excludes zero. Matching the fields proceeds as usual. This
+preserves the original paths and adds no edge for the repeated test.
+The specializer restores the previous bindings before the zero arm
+and starts each recursive instance with an empty table. Projecting
+an untested variable adds no origin.
 Both projections of zero return zero, so neither proves strict descent.
 
 When a nested match discovers zero, a later alternative can still bind

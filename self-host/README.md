@@ -563,9 +563,9 @@ cabal test coregen-test --test-show-details=direct --test-options=--arena
 [CoreGenTest.hs](CoreGenTest.hs) checks sharing and Core file round trips,
 then executes the generated steps on 25 boundaries each against the seed's
 IR and Core. For the partial arithmetic call, it compares the generated
-Core with the seed's fully applied equivalent. For recursion on `tail xs`,
-it uses the seed's equivalent loop with total projections. Shadowed tuple
-projections use the same source in both compilers. Both compilers handle the
+Core with the seed's fully applied equivalent. For recursion on `tail xs`
+and shadowed tuple projections it compares the exact Core produced by
+both compilers from the same source. Both compilers handle the
 same folds with twelve and thirteen flips. The test checks the exact terms
 for swap and all four counters and runs them across successive inputs.
 Uncons and sum match the seed's

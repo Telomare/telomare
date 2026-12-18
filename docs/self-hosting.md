@@ -660,29 +660,34 @@ step (_, (s,i)) = (s,f (forest i) s)
 f xs a = if nonempty xs then f (tail xs) (extendTree a (head xs)) else a
 ```
 
-The seed reports that no argument gets structurally smaller. Changing
-only `tail xs` to `tailOrEmpty xs` makes it accept the loop. The same
-failure occurs with `dropOne (_:rest) = rest` in place of `tail`.
-A guarded call to `tail` outside recursion passes the nonempty check.
+That seed reported that no argument got structurally smaller. Changing
+only `tail xs` to `tailOrEmpty xs` made it accept the loop. The same
+failure occurred with `dropOne (_:rest) = rest` in place of `tail`.
+A guarded call to `tail` outside recursion passed the nonempty check.
 
 The [prelude](../lib/Prelude.surface) defines `tail` by matching a cons.
-In the [specializer](../src/Surface/Elab.hs), a direct projection can
-reuse the children recorded by the guard. Matching the parameter again
-in `matchRows` emits another conditional. Its result loses the link to
-the smaller child. Binding the entire nonempty list in a case arm gives
-the helper an already matched pair and avoids the second test.
+The [specializer](../src/Surface/Elab.hs) already reused the children
+recorded by the guard for a direct projection. Matching the parameter
+again in `matchRows` emitted a second conditional. Combining the smaller
+child with the impossible empty alternative lost its origin.
+
+Now `matchRows` reuses the known pair for the same variable. It still
+checks patterns on the children, so a single nonempty test cannot
+justify a helper that requires two elements. The [seed tests](../test/Main.hs)
+also check that assertions in the helper still run.
 
 ```sh
-cabal run -v0 newlang -- check Guard.surface
 out=$(mktemp -d)
+cabal run -v0 newlang -- build Guard.surface -o "$out"
 cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
-  < Guard.surface > "$out/Guard.core"
+  < Guard.surface > "$out/Bootstrap.core"
+cmp "$out/Guard.core" "$out/Bootstrap.core"
 printf '[]\n[3,4]\n[2,0,1]\n' | cabal run -v0 newlang -- stream "$out/Guard.core" --state 2
 ```
 
-The bootstrap returns `2`, `9` and `5`. [CoreGenTest.hs](../self-host/CoreGenTest.hs)
-compares its Core with the seed's output using total projections under
-the same guard. The tests cover both Boolean guards and a list case.
+Both compilers return `2`, `9` and `5`. [CoreGenTest.hs](../self-host/CoreGenTest.hs)
+compares the Core emitted from the same source for both Boolean guards
+and a list case.
 
 ### How should the compiler emit a primitive?
 

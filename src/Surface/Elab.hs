@@ -548,13 +548,18 @@ matchRows p vs rows failK args = case rows of
             result <- splitMatch resume v
             modify (\s -> s { esCanSplit = True })
             pure result
-        VAtom a@(AVar n) org ->
-          branchIf a
-            (withChildren n org $ \l r ->
-              matchRows p (setAt c (VPair l r (Just n) org) vs) rows failK args)
+        VAtom a@(AVar n) org -> do
+          -- A helper such as tail may match a parameter already known
+          -- to be a pair. Joining its result with the impossible zero
+          -- arm would lose the child's origin. Still match both fields.
+          let resume v = matchRows p (setAt c v vs) rows failK args
+              pair l r = resume (VPair l r (Just n) org)
+          matched <- gets (M.lookup n . esMatched)
+          case matched of
+            Just (l,r) -> pair l r
             -- A later row may bind this same subtree after a deeper
             -- pattern failed. Learning that it is empty preserves its origin.
-            (matchRows p (setAt c (VAtom (ANat 0) org) vs) rows failK args)
+            Nothing -> branchIf a (withChildren n org pair) (resume (VAtom (ANat 0) org))
   where
     -- PEq compares spine lengths. Only checked Nat literals establish
     -- that this is exact. Constructor encodings and raw patterns still
@@ -1017,7 +1022,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/10/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/11/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
