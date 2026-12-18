@@ -12,6 +12,10 @@ The compiler can also use laws you prove to find equivalent ways to run
 a step. Each version has its own cost program, so you can choose one that
 fits a particular budget.
 
+**Expect breaking changes until newlang can [compile itself](docs/self-hosting.md).**
+Work on the compiler may uncover reasons to change the language, standard
+library or command-line tools.
+
 [Language guide](surface-language.md) · [Examples](examples/surface) ·
 [Specification](spec.txt) · [Compiler internals](docs/compiler.md)
 
