@@ -1,0 +1,5 @@
+step (_, (s,i)) = (s, total (rawList i) RawZero)
+
+total xs acc = case xs of
+  [] -> acc
+  x:rest -> total rest (rawAdd acc x)

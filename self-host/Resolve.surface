@@ -1,0 +1,145 @@
+export (Side, First, Second, Binding, constructor Binding, InPattern, InLet,
+        Resolved, Local, Self, Global, Projection, Addition, RPair, RApp, RUnit,
+        Less, Truth, ZeroRaw, RIf, RawList, ListRaw, RCase, RLet, RLambda,
+        ResolveError, Duplicate, Unbound, Multiple, Exhausted, resolve)
+import TreeFold
+import Recursion
+import Syntax
+import Tokens
+
+data Side = First | Second
+data Operation = Tuple | Call | Conditional Pos | Cases Pos (List (Fix Pattern)) | Locals Pos (List Pos)
+               | Lambda Pos Nat (Fix Pattern)
+data Binding = Binding Pos (List Side) | InPattern Pos Pos (List Side) | InLet Pos
+data Resolved r = Local Pos Binding | Self Pos | Projection Pos Side
+                | Global Pos Pos (List Nat) | Addition Pos | RPair r r | RApp r r | RUnit Pos
+                | Less Pos | Truth Pos Bool | ZeroRaw Pos | RIf Pos r r r
+                | RawList Pos | ListRaw Pos | RCase Pos r (List (Fix Pattern,r))
+                | RLet Pos (List (Pos,List Pos,r)) r
+                | RLambda Pos Nat (Fix Pattern) r
+data ResolveError = Duplicate Pos Pos (List Nat) | Unbound Pos (List Nat)
+                  | Multiple Pos Pos (List Nat) | Exhausted
+
+-- A cheap checksum discards most misses before comparing full names.
+-- Keep the spelling to disambiguate collisions.
+key name = (sum name,name)
+sameKey (a,x) (b,y) = a == b && sameText x y
+
+-- The fold visits one pattern node per step, before the corresponding
+-- body. Each arm or lambda binds a fresh pattern. Its position identifies
+-- the matched value and the path selects a field within that value.
+data Env = Env (List ((Nat,List Nat),Binding))
+data Work = Body Env (Fix Expr)
+          | Bind (Maybe Pos) Env (Fix Expr) Env (List (Fix Pattern,List Side))
+
+scope origin outer (pat,body) = Bind origin outer body (Env []) [(pat,[])]
+
+binding Nothing p path = Binding p path
+binding (Just q) p path = InPattern q p path
+position (Binding p _) = p
+position (InPattern _ p _) = p
+position (InLet p) = p
+
+continuePattern origin outer body env [] = case (outer,env) of
+  (Env earlier,Env local) -> Continue (Body (Env (foldr Cons earlier local)) body)
+continuePattern origin outer body env rest = Continue (Bind origin outer body env rest)
+
+bind origin outer body (Env env) ((PackFix node,path):rest) =
+  let next = continuePattern origin outer body (Env env)
+      split a b = next ((a,First:path):(b,Second:path):rest)
+  in case node of
+    PPair _ a b -> Right (split a b)
+    PCons _ x xs -> Right (split x xs)
+    PVar p name -> case lookupBy sameKey (key name) env of
+      Just prior -> Left (Duplicate p (position prior) name)
+      Nothing ->
+        let local = Env ((key name,binding origin p (reverse path)):env)
+        in Right (continuePattern origin outer body local rest)
+    _ -> Right (next rest)
+bind _ _ _ _ [] = Left Exhausted
+
+-- Collect the whole module before visiting bodies, including forward
+-- references. Repeated names need multi-clause matching.
+globals env [] = Right env
+globals env (Definition p name _ _ _:defs) = case lookupBy sameText name env of
+  Just earlier -> Left (Multiple p earlier name)
+  Nothing -> globals ((name,p):env) defs
+
+-- Collect the whole let group before resolving any right-hand side.
+-- Only names in this group can conflict. Outer names may be shadowed.
+locals env [] = Right env
+locals env ((p,name,_):defs) = case lookupBy sameKey (key name) env of
+  Just prior -> Left (Multiple p (position prior) name)
+  Nothing -> locals ((key name,InLet p):env) defs
+
+primitive p name =
+  if sameText name "fst" then Right (Projection p First)
+  else if sameText name "snd" then Right (Projection p Second)
+  else if sameText name "rawAdd" then Right (Addition p)
+  else if sameText name "rawLt" then Right (Less p)
+  else if sameText name "True" then Right (Truth p True)
+  else if sameText name "False" then Right (Truth p False)
+  else if sameText name "RawZero" then Right (ZeroRaw p)
+  else if sameText name "rawList" then Right (RawList p)
+  else if sameText name "listRaw" then Right (ListRaw p)
+  else Left (Unbound p name)
+
+reference names top env p name = case lookupBy sameKey (key name) env of
+  Just binding -> Right (Local p binding)
+  Nothing -> case lookupBy sameText name names of
+    Just q -> if sameText name top then Right (Self p) else Right (Global p q name)
+    Nothing -> primitive p name
+
+-- Carry referenced local sites up the fold. Positions distinguish a
+-- nested binding from a dependency on an outer name with the same text.
+resolved (Local p (InLet site)) = Leaf (embed (Local p (InLet site)),[site])
+resolved node = Leaf (embed node,[])
+
+view names top (Bind origin outer body env pending) = bind origin outer body env pending
+view names top (Body (Env env) (PackFix node)) =
+  let child = Body (Env env)
+  in case node of
+    EVar p name -> mapRight resolved (reference names top env p name)
+    EUnit p -> Right (resolved (RUnit p))
+    EPair a b -> Right (Children Tuple (child a) [child b])
+    EApp f x -> Right (Children Call (child f) [child x])
+    ELambda p n pat body ->
+      Right (Children (Lambda p n pat) (scope (Just p) (Env env) (pat,body)) [])
+    EIf p test yes no -> Right (Children (Conditional p) (child test) [child yes,child no])
+    ECase p x arms ->
+      Right (Children (Cases p (map fst arms)) (child x) (map (scope (Just p) (Env env)) arms))
+    ELet p defs body -> case locals [] defs of
+      Left e -> Left e
+      Right local ->
+        let inside = Body (Env (foldr Cons env local))
+            items = foldr (\(_,_,x) rest -> inside x:rest) [inside body] defs
+            sites = map fst defs
+        in case items of
+          x:xs -> Right (Children (Locals p sites) x xs)
+          [] -> Left Exhausted
+
+combineExpr Tuple [(a,_),(b,_)] = Right (RPair a b)
+combineExpr Call [(f,_),(x,_)] = Right (RApp f x)
+combineExpr (Lambda p n pat) [(body,_)] = Right (RLambda p n pat body)
+combineExpr (Conditional p) [(test,_),(yes,_),(no,_)] = Right (RIf p test yes no)
+combineExpr (Cases p patterns) ((x,_):arms) = Right (RCase p x (zip patterns (map fst arms)))
+combineExpr (Locals p sites) children = case reverse children of
+  (body,_):defs -> Right (RLet p (zipWith (\q (x,uses) -> (q,uses,x)) sites (reverse defs)) body)
+  [] -> Left Exhausted
+combineExpr _ _ = Left Exhausted
+
+combine op children =
+  let uses = foldr (\(_,xs) rest -> foldr Cons rest xs) [] children
+  in mapRight (\node -> (embed node,uses)) (combineExpr op children)
+
+bodies fuel names acc [] = Right (reverse acc)
+bodies fuel names acc (Definition p name n pat body:defs) =
+  let root = scope Nothing (Env []) (pat,body)
+  in case foldTree (view names name) combine Exhausted fuel root of
+    Left e -> Left e
+    Right (tree,_) -> bodies fuel names (Definition p name n pat tree:acc) defs
+
+resolve :: List a -> List (Definition (Fix Expr)) -> Either ResolveError (List (Definition (Fix Resolved)))
+resolve fuel defs = case globals [] defs of
+  Left e -> Left e
+  Right names -> bodies fuel names [] defs

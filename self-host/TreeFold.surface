@@ -1,0 +1,36 @@
+export (Branch, Children, Continue, Leaf, foldTree, foldTreeWith)
+
+-- Visit one node per unit of fuel. The first child is mandatory.
+-- Accumulate results in reverse and pass them to join in source order.
+data Branch op t a = Children op t (List t) | Continue t | Leaf a
+data Frame op t a = Frame op (List t) (List a)
+data Visit e op t a s = Next t (List (Frame op t a)) s | Complete (a,s) | Failed e
+
+ascend join result [] = Complete result
+ascend join (x,s) (Frame op (next:pending) prev:rest) =
+  Next next (Frame op pending (x:prev):rest) s
+ascend join (x,s) (Frame op [] prev:rest) = case join op (reverse (x:prev)) s of
+  Left e -> Failed e
+  Right result -> ascend join result rest
+
+walk _ _ _ _ (Complete result) = Right result
+walk _ _ _ _ (Failed e) = Left e
+walk _ _ exhausted [] _ = Left exhausted
+walk view join exhausted (_:fuel) (Next node frames s) = case view node s of
+  Left e -> Left e
+  Right (Children op a b) -> walk view join exhausted fuel (Next a (Frame op b []:frames) s)
+  Right (Continue child) -> walk view join exhausted fuel (Next child frames s)
+  Right (Leaf result) -> walk view join exhausted fuel (ascend join result frames)
+
+foldTreeWith :: (t -> s -> Either e (Branch op t (a,s))) -> (op -> List a -> s -> Either e (a,s)) -> e -> List b -> t -> s -> Either e (a,s)
+foldTreeWith view join exhausted fuel tree s = walk view join exhausted fuel (Next tree [] s)
+
+withoutState (Children op a b) = Children op a b
+withoutState (Continue child) = Continue child
+withoutState (Leaf x) = Leaf (x,())
+
+foldTree :: (t -> Either e (Branch op t a)) -> (op -> List a -> Either e a) -> e -> List b -> t -> Either e a
+foldTree view join exhausted fuel tree =
+  let visit node _ = mapRight withoutState (view node)
+      combineNode op xs _ = mapRight (\z -> (z,())) (join op xs)
+  in mapRight fst (foldTreeWith visit combineNode exhausted fuel tree ())

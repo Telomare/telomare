@@ -1,0 +1,79 @@
+-- Demand on the children retained by a loop's storage description.
+-- A leaf still retains the value, width and aggregate caps.
+data Mask = Tip | Fork Nat Mask Mask
+
+splits Tip = 0
+splits (Fork n _ _) = n
+parts Tip = (Tip,Tip)
+parts (Fork _ a b) = (a,b)
+
+fork a b =
+  let n = splits a + splits b
+  in if n < 4096 then Just (Fork (n + 1) a b) else Nothing
+
+merge :: Mask -> Mask -> Maybe Mask
+merge Tip b = Just b
+merge a Tip = Just a
+merge (Fork _ a b) (Fork _ c d) = case merge a c of
+  Nothing -> Nothing
+  Just l -> case merge b d of
+    Nothing -> Nothing
+    Just r -> fork l r
+
+-- Work backwards through the selected code. Nested loops contribute
+-- zero and one trip. The loop itself refines the mask at its back edge.
+data Flow = Pass | Clear | TakeFirst | TakeSecond
+          | Split Flow Flow | Sequence Flow Flow | Repeat Flow
+          | AddDigits Flow | LessDigits Flow
+
+pull :: Flow -> Mask -> Maybe Mask
+pull Pass m = Just m
+pull Clear _ = Just Tip
+pull TakeFirst m = fork m Tip
+pull TakeSecond m = fork Tip m
+pull (AddDigits body) m = pull body m
+pull (LessDigits body) m = pull body m
+pull (Sequence a b) m = case pull b m of
+  Nothing -> Nothing
+  Just n -> pull a n
+pull (Split a b) m = case parts m of
+  (l,r) -> case pull a l of
+    Nothing -> Nothing
+    Just x -> case pull b r of
+      Nothing -> Nothing
+      Just y -> merge x y
+pull (Repeat body) m = case fork Tip m of
+  Nothing -> Nothing
+  Just out -> case pull body out of
+    Nothing -> Nothing
+    Just more -> case merge m more of
+      Nothing -> Nothing
+      Just state -> fork Tip state
+
+-- Demand follows the defining terms even when execution uses an intrinsic.
+swapFlow = Split TakeSecond TakeFirst
+oneFlow = Split Clear Clear
+addFlow = AddDigits (Sequence swapFlow (Repeat (Split oneFlow (Split Clear Pass))))
+lessFlow =
+  let subtract = Sequence swapFlow (Repeat (Split oneFlow TakeSecond))
+      start = Split Pass (Split oneFlow Pass)
+      onZero = Repeat (Split Clear (Split Clear (Sequence TakeSecond oneFlow)))
+      onNonzero = Repeat (Split Clear Clear)
+  in LessDigits (Sequence swapFlow (Sequence subtract (Sequence start (Sequence onZero onNonzero))))
+
+demand body m = case fork Tip m of
+  Nothing -> Nothing
+  Just out -> pull body out
+
+grow 0 _ _ m = m
+grow n limit body m = case demand body m of
+  Nothing -> m
+  Just more -> case merge m more of
+    Nothing -> m
+    Just next ->
+      if splits m < splits next && splits next <= limit
+      then grow (n - 1) limit body next else m
+
+stateMask body = case demand body Tip of
+  Nothing -> Tip
+  Just direct -> grow (splits direct) (2 * splits direct) body direct

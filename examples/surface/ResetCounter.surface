@@ -1,0 +1,5 @@
+-- Add positive inputs to the running total. Zero resets the counter.
+step (_, (s, i)) =
+  if rawLt RawZero i
+  then (rawAdd s i, rawAdd s i)
+  else (RawZero, RawZero)

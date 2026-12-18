@@ -1,0 +1,13 @@
+import Tokens
+
+data Pattern r = PVar Pos (List Nat) | PWild | PPair Pos r r | PUnit Pos | PNil Pos | PCons Pos r r
+data Expr r = EVar Pos (List Nat) | EApp r r | EPair r r | EUnit Pos | EIf Pos r r r
+            | ECase Pos r (List (Fix Pattern,r))
+            | ELet Pos (List (Pos,List Nat,r)) r
+            | ELambda Pos Nat (Fix Pattern) r
+
+data Definition r = Definition Pos (List Nat) Nat (Fix Pattern) r
+
+-- Application and parameter packing have no delimiter. There are fewer
+-- branches than leaves, and each leaf still has its own token.
+treeBudget = foldr (\_ xs -> ():():xs) []

@@ -374,12 +374,42 @@ several functors while keeping track of which implementation justifies
 each step. See [how the compiler checks these laws](surface-obligations.md)
 for examples and limits.
 
+## Parsing token lists
+
+Import [`Parsing`](lib/Parsing.surface) to build parsers from ordinary
+functions. A parser takes a `List t` and returns `Parsed value rest` or
+`Rejected error`. For example, this parser recognizes a leading 1
+optionally followed by 2.
+
+```haskell
+import Parsing
+
+literal n = takeToken (\_ -> n) (\x -> if x == n then Just x else Nothing)
+both = bindParse (literal 1) (\_ -> mapParse (\_ -> 12) (literal 2))
+eitherForm = orParse both (literal 1)
+```
+
+`takeToken` consumes a matching token. Its first argument builds an
+error from `Just token` on a mismatch or `Nothing` at end of input.
+`bindParse` passes the value to a function that parses the remaining
+tokens. `mapParse` transforms only the value. `orParse` returns the
+first success or retries the second parser on the original input,
+keeping the second error if both fail. For example, `eitherForm [1,3]`
+returns `Parsed 1 [3]`.
+
+For a loop, use `parseLoop advance eof initial tokens`. Each call to
+`advance state token` consumes one token and returns `More nextState`,
+`Done value` or `Stop error`. Exhausting the input first rejects with
+`eof state`. See the [counting example](test/prelude/ParsingChecks.surface)
+and [nested pair parser](self-host/Parser.surface).
+
 ## Public and private names
 
 An import first looks for a sibling `Name.surface` file. If absent, the
 compiler can load the bundled `Semigroup`, `Monoid`, `Commutative`,
 `Algebra`, `AlgebraInstances`, `Functional`, `FunctionalInstances`,
-`FunctionalLaws`, `Composition`, `Recursion`, `Order` and `OrderInstances` modules. Every file has its own
+`FunctionalLaws`, `Composition`, `Recursion`, `Order`, `OrderInstances`,
+`Parsing` and `Terminal` modules. Every file has its own
 scope. Cyclic imports and ambiguous imported names are errors. Without
 an export list, local declarations, constructors, descriptions and
 definitions are public, except for the named handlers of `derive`.

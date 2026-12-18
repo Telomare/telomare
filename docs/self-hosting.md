@@ -49,10 +49,25 @@ installation.
 
 ## Start with one complete path
 
-The [single-file lexer](../self-host/README.md) now covers the input and
-tokenization part of this path. Run `cabal test lexer-test` to compare
-its compiled Core with the seed. The next step is to parse the swap
-directly from the located tokens.
+The [single-file lexer](../self-host/README.md),
+[parser](../self-host/README.md#parsing-a-module),
+[name resolver](../self-host/README.md#resolving-names),
+[type checker](../self-host/README.md#checking-a-step) and
+[Core generator](../self-host/README.md#generating-core) now compile
+swap, the [counter](../examples/counter.surface), a
+[counter with a helper](../examples/surface/HelperCounter.surface), a
+[counter that resets on zero](../examples/surface/ResetCounter.surface),
+[a counter with local values](../examples/surface/LetCounter.surface),
+[uncons](../examples/surface/Uncons.surface), a
+[tail-recursive list sum](../examples/surface/SumList.surface),
+[a lambda over a traversal result](../examples/surface/LastPair.surface) and
+[a call through a single-arm case](../examples/surface/History.surface) from
+source to executable steps. Run
+`cabal test lexer-test parser-test resolver-test typecheck-test coregen-test report-test`
+to compare the passes with the seed. The seed also builds both standard
+predictors for the Core generator. Preserve sharing as the predictor
+translation grows. The [measurements](../experiments/predictor-sharing/README.md)
+show why this matters even for a relatively small step file.
 
 1. **Make a reference harness.** Pass a versioned request as one raw input
    to a stateless `step`. Include an entry name, named source texts,
@@ -90,10 +105,34 @@ printf '2\n3\n' | newlang stream "$out/Swap.core"       # 0 then 2
 newlang eval "$out/Swap.cost.core" '((2,3),(2,3))'      # (5, 12)
 ```
 
-Return Core as a table of the seven node forms with references to earlier
-rows and an explicit root. Check tags, arities and references before
-running it. A temporary host adapter can use [Core.Text](../src/Core/Text.hs)
-to print it. For build parity, emit the public files in newlang and
+The [bootstrap compiler](../self-host/CoreMain.surface) returns Core as
+a table with references to earlier rows and an explicit root. The
+[host reader](../self-host/CoreReply.hs) checks tags, arities and references
+before running the term. A temporary [adapter](../self-host/Bootstrap.hs)
+uses [Core.Text](../src/Core/Text.hs) to print it. Swap has five distinct
+nodes. Swap, the original counter, its helper and reset variants and
+the uncons and sum examples match the seed's steps exactly. Other programs can
+differ. For example, `step x = x` emits `id` while the
+seed reconstructs the boundary from four fields. Compare their results
+on valid boundaries
+and derive costs from the term actually emitted.
+
+The [newlang digits translator](../self-host/README.md#generating-a-digits-report)
+now handles swap, the counters, uncons and the recursive list sum. It
+emits the standard report before simplification. Loop analysis uses
+an explicit work list to bound all visits to nested loops. The seed can
+[unfold short, known folds](../experiments/recursive-callbacks/README.md),
+but the number of visits here depends on runtime data. Projections
+after a loop or addition now contribute their own reports. The seed
+[eliminates bindings](../experiments/let-optimization/README.md) without
+rescanning the translator's main expression for each local name.
+
+The seed [checks dependencies first](../experiments/verification-order/README.md)
+to infer the demand analysis loop's termination measure. It can verify
+the translator's [explicit signature](../experiments/predictor-proof/README.md)
+without exploring the entire generated program.
+
+For build parity, emit the public files in newlang and
 round-trip them through the existing readers. Preserve shared subterms
 throughout. Even swap's `digits` predictor has 10,692 tree nodes and
 only 844 distinct nodes.
@@ -104,6 +143,11 @@ The main dependency is the [implicit prelude](../src/Surface/Typed.hs).
 Every ordinary module gets a checked [Prelude.surface](../lib/Prelude.surface).
 It already uses interfaces, implementation builders and laws. Even a
 compiler written entirely with simple equations inherits this dependency.
+
+As the compiler grows, consider adding generally useful functions and
+types to the [standard library](../lib). For example, other programs
+could use parser combinators, while newlang's grammar belongs in the
+compiler.
 
 For the first self-build, define a documented subset of today's language.
 Use the existing [primitive environment](../src/Surface/Typed/Environment.hs)
@@ -132,6 +176,239 @@ compiler can handle it, or via an explicit rebuild from stage 0. Keep the
 last working compiler and the matching sources for each such transition.
 
 ## Design questions to settle with experiments
+
+### Can a parser use the suffix returned by another parser?
+
+Yes, for straight-line sequencing. [Parsing](../lib/Parsing.surface)
+passes the unconsumed tokens to the next parser. Recursive descent needs
+additional evidence. In this small prefix grammar zero starts a pair
+and any other number is a leaf.
+
+```haskell
+import Parsing
+data Tree = Leaf Nat | PairOf Tree Tree
+
+shorter xs (Parsed _ rest) = length rest < length xs
+shorter xs (Rejected _) = True
+
+tree xs ensures shorter xs decreasing length xs
+tree (0:xs) = bindParse tree (\a -> mapParse (PairOf a) tree) xs
+tree (x:xs) = Parsed (Leaf x) xs
+tree [] = Rejected 0
+
+step (_,(_,i)) = (0,tree (map spine (rawList i)))
+```
+
+Without the contract the second call lacks a structural path from the
+input. The contract proves termination, but the first child receives
+the entire remaining stream. Adding both child input lengths can exceed
+the parent length, so the compiler gives this tree parser exponential
+fuel. The [bootstrap parser](../self-host/Parser.surface) uses a
+single `parseLoop` over the module. Its state records the current
+definition, pending arguments, earlier tuple fields and open conditionals. No recursive
+call needs a bound on a suffix returned by another parser. A trial
+with a separate loop calling a parser for each definition took about
+38 seconds locally to run the parser adapter. The single loop took
+about five seconds through Core generation on the same input.
+
+The test adapter also traverses the finished trees. The first version
+with direct recursion took over 35 seconds to produce a reply locally.
+The [adapter](../self-host/Parse.surface) uses a structural bound for a
+preorder traversal. A call like `f x y` has five nodes and only three
+tokens. Each leaf still has its own token and every internal node has
+at least two children. Two units per token therefore cover both trees.
+
+The earlier single-definition parser exposed a proof-search issue.
+Replacing `treeBudget` in
+[Syntax.surface](../self-host/Syntax.surface) with
+`treeBudget tokens = append tokens tokens` gives the same traversal
+budget. Running `newlang check self-host/Parse.surface` with that version
+hit the case limit after about 14 seconds locally. A fold that emits
+two units per token checked in about 0.35 seconds. Investigate how the
+contract on `append` interacts with the surrounding parser before
+depending on this pattern in more passes.
+
+### How should name resolution traverse a parsed tree?
+
+A first [resolver](../self-host/Resolve.surface) used direct recursion
+over both trees. It passed the termination checks, but the step grew
+to 1,018,548 Core nodes. A trial using the original token list as a
+structural bound and explicit stacks for pending children produced
+479,301 nodes for the same fragment. The swap forecast fell from
+34,215 to 22,008 arena instructions. The current version also recognizes
+the two kernel projections, `rawAdd`, `rawLt` and constants, and shares one budget across
+the pattern and body of each definition.
+
+The resolver keeps the pattern for type checking. A local reference carries the
+position of its binder and a path of first and second projections.
+Resolving `step (_, (s, i)) = (i, s)` gives `snd ; snd` for `i` and
+`snd ; fst` for `s`. The [tree fold](../self-host/TreeFold.surface)
+shares the bounded traversal across resolution and lowering. The checker
+also needs to suspend traversal of one definition while it checks another.
+
+### How much inference do swap and counter need?
+
+The [checker](../self-host/TypeCheck.surface) checks the argument pattern
+against `((Nat,Nat),(Raw,Raw))` from the root down. It must check unused
+patterns too. A path through a `Raw` would let the program project from
+an arbitrary input that could be zero. The checker infers the body type
+from the leaves up, following each local's path through the same boundary
+type. The result must be a pair of data values. For example,
+`step (sizes,_) = sizes` returns `(Nat,Nat)` and needs no pair constructor
+in the body.
+
+The boundary fixes the types of the entry parameters. The checker specializes `fst`
+and `snd` from the pair type of their argument. It remembers the first
+`Raw` argument of `rawAdd` until it sees the second. A partial call
+cannot escape as data.
+
+### How can we specialize first-order helpers?
+
+Collect the module's names before resolving bodies, with a separate
+parameter scope per definition. A helper may precede or follow its
+caller. Preserve the arity when packing parameters into a product.
+For example, `total s i` takes two arguments and `total (s,i)` takes one.
+
+The checker starts at `step`. At a complete call it suspends the caller,
+checks the helper pattern against the actual arguments and substitutes
+their checked values into the body by projection path. This lets
+`keep x = x` work at several types in one module without inferring a
+general signature. The active call chain detects cycles. Returning
+restores the caller's scope, so `keep (keep x)` is legal.
+
+This approach has two limits. First, an unused helper has no call site
+from which to obtain argument types. Report it as unsupported until
+the compiler can check the definition independently. Second, expanding
+a chain of helpers can take exponential work or produce an exponentially
+large tree. Keep explicit limits on checking and lowering even though
+the final Core table shares repeated nodes.
+
+### How should local values be checked?
+
+The [local counter](../examples/surface/LetCounter.surface) defines
+`total` before `previous`, which it uses. Collect the entire block
+before resolving any expression in it. Track dependencies by definition
+position so that a shadowing name in a nested block cannot create a
+false cycle. Check definitions in dependency order, including unused
+values, and reject cycles as unsupported.
+
+The [first implementation](../self-host/README.md#local-values)
+substitutes each checked value at its uses. The counter emits
+`<total,total>` with a single table entry for the addition. The seed
+emits `<total,id> ; <fst,fst>`, which evaluates the addition once.
+Both return `(5,5)` on state 2 and input 3. On that boundary
+`measureFresh Digits` gives 77 units of time and 7 of fresh space for
+the bootstrap step, and 42 and 4 for the seed step. Keep testing the
+cost of the actual term and investigate runtime sharing before compiling large blocks
+with repeated uses. Local function definitions still need support.
+
+### What did lambda patterns expose?
+
+When resolving local definitions, [Resolve.surface](../self-host/Resolve.surface)
+passes `\(_,_,x) rest -> inside x:rest` to `foldr`. The seed based on
+`e61c6ef` rejected this pattern and two similar uses. A smaller example
+needs only the prelude.
+
+```haskell
+step (_,(_,i)) = (0,map (\(x,_) -> x) (zip (rawList i) (rawList i)))
+```
+
+The seed reported that it could not prove the argument matched the
+lambda's pattern. Changing the callback to `fst` or a named helper
+`key (x,_) = x` worked. Every element of the zipped list is a pair,
+but the symbolic prover had lost that fact across a recursive call.
+The type checker already knew the pattern covered the whole domain.
+It now [passes that evidence to the specializer](compiler.md#matching-lambda-parameters).
+
+[LastPair](../examples/surface/LastPair.surface) reproduces the same
+issue within the bootstrap subset. It uses a lambda to swap the two
+fields of a loop result. Check it through both compilers with
+`cabal test cli-test coregen-test`. The CLI cases also require rejection
+for partial patterns, including a cons inside a tuple, and for a false
+assertion inside an exhaustive lambda.
+
+The original seed also accepted the workaround `\p -> (snd p,fst p)`.
+With the fixed seed, the arena forecasts 73 instructions for the
+projection version on state zero and input `[3,1,4]`, and 75 for
+`\(a,b) -> (b,a)`. The pattern still checks the shape before projecting
+the fields. These counts measure one execution of the generated program.
+Compiling the example in the bootstrap took 610,809 forecast instructions.
+
+### Applying the result of a match
+
+The [history example](../examples/surface/History.surface) unpacks a
+pair returned by a recursive helper. Its one arm supplies the first
+two arguments of `remember`. The last argument comes from the caller.
+The seed at `6ed5810` rejected this with “a value that is not a function
+is applied to an argument”. A smaller example uses the prelude.
+
+```haskell
+step (_,(_,i)) = (0,map use (zip (rawList i) (rawList i)))
+use p = (case p of (x,_) -> rawAdd x) (snd p)
+```
+
+Moving `(snd p)` inside the arm worked. Moving the pattern to a named
+helper, `pick (x,_) = rawAdd x`, and calling `pick p (snd p)` failed.
+The common cause was the [fallback for an impossible encoding](compiler.md#applying-a-match-result).
+The specializer tried to call the zero it had inserted there.
+
+The bootstrap [checks a single total pattern](../self-host/README.md#single-arm-cases)
+and keeps the body's result available to the enclosing expression.
+The seed and bootstrap now agree on the example in `History.surface`.
+Run `cabal test cli-test typecheck-test coregen-test` to check the
+application, the inferred result and the state across successive calls.
+
+### What does a branch add?
+
+The [reset counter](../examples/surface/ResetCounter.surface) tests
+`rawLt RawZero i`. It takes the addition branch when the right spine
+of `i` is nonempty. Core takes its first arm on zero, so the generator
+passes the source `else` arm first. The compiler can discard an arm
+when the guard is constant, but both arms must type-check. Comparing
+product types consumes work for every field, including shared fields
+created by helper calls.
+
+For a projection such as `fst (if c then (a,b) else (x,y))`, lower
+the guard once and carry the projection into both arms. This emits
+only the code for `c`, `a` and `x`. Delaying this step until lowering
+also bounds the work of projecting from nested conditionals.
+
+The parser closes completed `else` arms before handling the next
+delimiter. Putting the delimiter cases inside that recursive traversal
+produced 11,199,209 Core tree nodes for the parser adapter. Returning
+the current expression and remaining stack to a separate delimiter
+handler reduced that to 972,020.
+
+### How much recursion can the bootstrap compiler justify?
+
+The [first traversal rule](../self-host/Traversal.surface) checks a
+two-argument helper with an empty case and a cons case. The cons arm
+must pass the tail as the next value of the matched parameter.
+Resolution records the case position and a path within the pattern.
+This distinguishes a tail that shadows the original name from a call
+on the unchanged input. Unrecognized recursion still returns unsupported.
+
+The compiler checks the loop body against the current parameter types,
+including the type of the next accumulator. It emits a tagged loop
+with one fuel cell per list element and one for the empty case. This
+works in either parameter order and permits nested traversals. General
+termination checking and non-tail calls remain open.
+
+### How should the compiler emit a primitive?
+
+The typed seed maps `rawAdd` to addition. The [newlang implementation](../self-host/Arithmetic.surface)
+builds the definition `swap ; repeat(go(succ))` from Appendix A. It
+first writes the operations in postorder, then interns nodes in a loop
+over those instructions. An earlier version called `intern` directly
+at every node of a statically composed builder. That exceeded the
+prover's case limit when checking `addition`. The loop keeps the builder
+independent of the table lookup branches.
+
+Interning shares the emitted nodes but repeated calls can still search
+the entire table for each node of the definition. Keeping the addition
+root in the lowering state cut the forecast for compiling 16 nested calls
+from 2,494,157 to 199,853 arena instructions. Keep such references local
+to the table that assigned them.
 
 ### Can the checker express the compiler's data?
 
@@ -215,6 +492,14 @@ execution separately. Double the depth of helper chains and the number
 of names in scope. Compare simple association lists against indexed
 trees for symbol lookup and interning. If repeated unfolding dominates,
 investigate sharing before increasing limits.
+
+With the list traversal implemented, the bootstrap compiler has 3,991,999
+step tree nodes and 39,865 distinct nodes. The standard `digits` predictor
+has 805,892 distinct nodes but 4,646,015,647 tree nodes. Keep child IDs
+through translation and simplification, count uses along both edges of a
+pair, and bound intermediate demand masks during backwards analysis.
+The [reproducer and measurements](../experiments/predictor-sharing/README.md)
+cover both models under a 6 GiB virtual address limit.
 
 This small scan validates each code point and counts it. Run from the
 repository root with `newlang` and `jq` on the path.

@@ -6,6 +6,7 @@ build-type:         Simple
 extra-source-files: lib/*.surface
                     self-host/*.surface
                     self-host/GenerateClasses.hs
+                    self-host/Bootstrap.hs
                     self-host/README.md
                     runtime/c/*.h
                     runtime/c/*.c
@@ -172,6 +173,46 @@ test-suite lexer-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   self-host
     main-is:          Check.hs
+    build-depends:    newlang:internal
+
+test-suite parser-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   self-host
+    main-is:          ParserCheck.hs
+    other-modules:    StepChecks
+    build-depends:    newlang:internal
+
+test-suite resolver-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   self-host
+    main-is:          ResolverCheck.hs
+    other-modules:    StepChecks
+    build-depends:    newlang:internal
+
+test-suite typecheck-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   self-host
+    main-is:          TypeCheckTest.hs
+    other-modules:    StepChecks, StepCases
+    build-depends:    newlang:internal
+
+test-suite coregen-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   self-host
+    main-is:          CoreGenTest.hs
+    other-modules:    StepChecks, StepCases, CoreReply
+    build-depends:    newlang:internal
+
+test-suite report-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   self-host
+    main-is:          ReportTest.hs
+    other-modules:    StepChecks, CoreReply
     build-depends:    newlang:internal
 
 test-suite linear-test

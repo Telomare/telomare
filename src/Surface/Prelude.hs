@@ -38,4 +38,4 @@ bundledSources = $(listE
        tupE [stringE name, stringE src]
   | name <- ["Semigroup","Monoid","Commutative","Algebra","AlgebraInstances",
              "Functional","FunctionalInstances","FunctionalLaws","Composition","Recursion",
-             "Order","OrderInstances","Terminal"] ])
+             "Order","OrderInstances","Parsing","Terminal"] ])

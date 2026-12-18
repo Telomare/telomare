@@ -1,0 +1,92 @@
+import Core
+import TreeFold
+
+-- A closed term is a reversed chain of row indices. Delay composition
+-- until a pair, iterator or final output needs a single row. This drops
+-- identities and associates compositions to the right.
+data Expr = Arg Nat | Atom Node | Call Nat | Ref (List Nat)
+          | Then Expr Expr | Both Expr Expr | Times Expr | Under Expr | Closed Expr
+
+here = Ref []
+z = Atom Zero
+left = Atom Fst
+right = Atom Snd
+one = Both z z
+inc a = Both z a
+fs a = Then a left
+sn a = Then a right
+
+-- Arg 0 names the input. Each binding adds (value,previous environment).
+-- The new variable has the next absolute level.
+save a b = Then (Both a here) (Under b)
+
+choose p yes no =
+  let test = Then (Both p one) (Times z)
+      start = Both test (Both one here)
+      stop = Times (Both z (Then right yes))
+  in Then start (Then stop (Times no))
+
+repeatTerm body =
+  let start = Both left (Both one right)
+      tick = choose left here (Then right body)
+  in Then start (Then (Times tick) right)
+
+-- A loop extends the environment with its state just like a binding.
+loop fuel initial body =
+  let result = Both (fs left) (Both (sn left) right)
+      tick = Then (Both (Under body) right) result
+  in fs (Then (Both fuel (Both initial here)) (repeatTerm tick))
+
+prepend (i,table) j = intern (Comp j i) table
+seal [] table = intern Id table
+seal (i:rest) table = foldl prepend (i,table) rest
+
+data Action = Compose | Post Node | PairUp | Iterate
+data Failure = NoWork | InvalidExpression
+
+-- Each intervening binding adds a right projection. A local binding
+-- ends in a left projection, while the input needs no final projection.
+variable depth n table =
+  if depth < n then Left InvalidExpression
+  else if depth == 0 then Right (Leaf ([],table))
+  else case intern Snd table of
+    (s,t) ->
+      let path = replicate (depth - n) s
+      in if n == 0 then Right (Leaf (path,t)) else case intern Fst t of
+        (f,u) -> Right (Leaf (f:path,u))
+
+view lib (Arg n,d) table = variable d n table
+view lib (Atom op,_) table = case intern op table of
+  (i,t) -> Right (Leaf ([i],t))
+view lib (Call name,_) table = case lookupBy (==) name lib of
+  Nothing -> Left InvalidExpression
+  Just chain -> Right (Leaf (chain,table))
+view lib (Ref chain,_) table = Right (Leaf (chain,table))
+-- Keep a trailing primitive on the composition frame. Projections are
+-- common in loop templates and need no separate child visit or append.
+view lib (Then a (Atom op),d) _ = Right (Children (Post op) (a,d) [])
+view lib (Then a b,d) _ = Right (Children Compose (a,d) [(b,d)])
+view lib (Both a b,d) _ = Right (Children PairUp (a,d) [(b,d)])
+view lib (Times a,d) _ = Right (Children Iterate (a,d) [])
+view lib (Under a,d) _ = Right (Continue (a,d + 1))
+-- A nested closed term uses its own input as level zero.
+view lib (Closed a,_) _ = Right (Continue (a,0))
+
+single (i,t) = Right ([i],t)
+combineTerm Compose [a,b] table = Right (append b a,table)
+combineTerm (Post op) [a] table = case intern op table of
+  (i,t) -> Right (i:a,t)
+combineTerm PairUp [a,b] table = case seal a table of
+  (i,t) -> case seal b t of
+    (j,u) -> single (intern (Pair i j) u)
+combineTerm Iterate [a] table = case seal a table of
+  (i,t) -> single (intern (Iter i) t)
+combineTerm _ _ _ = Left InvalidExpression
+
+build fuel lib expr table =
+  foldTreeWith (view lib) combineTerm NoWork fuel (expr,0) table
+
+compileBlocks _ [] lib table = Right (lib,table)
+compileBlocks fuel ((name,expr):rest) lib table = case build fuel lib expr table of
+  Left e -> Left e
+  Right (chain,next) -> compileBlocks fuel rest ((name,chain):lib) next

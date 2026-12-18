@@ -1,0 +1,58 @@
+import Parse
+import Resolve
+import Syntax
+import Tokens
+
+side First = 0
+side Second = 1
+
+-- Use the same preorder and token bound as the parser adapter.
+data Output = ResolvedDef (Definition (Fix Resolved)) | ResolvedBody (Fix Resolved)
+emit _ [] out = (0,reverse out)
+emit [] _ _ = (4,[])
+emit (_:fuel) (ResolvedDef (Definition (Pos l c) name n _ body):rest) out =
+  emit fuel (ResolvedBody body:rest) ((l,c,0,n:name):out)
+emit (_:fuel) (ResolvedBody (PackFix node):rest) out = case node of
+  Local (Pos l c) (Binding (Pos line col) path) ->
+    emit fuel rest ((l,c,5,line:col:map side path):out)
+  Local (Pos l c) (InPattern (Pos a b) (Pos line col) path) ->
+    emit fuel rest ((l,c,17,a:b:line:col:map side path):out)
+  Local (Pos l c) (InLet (Pos line col)) ->
+    emit fuel rest ((l,c,22,[line,col]):out)
+  RLambda (Pos l c) n _ body ->
+    emit fuel (ResolvedBody body:rest) ((l,c,23,[n]):out)
+  RLet (Pos l c) defs body ->
+    let pending = foldr (\d xs -> ResolvedBody (snd (snd d)):xs) (ResolvedBody body:rest) defs
+    in emit fuel pending ((l,c,21,[length defs]):out)
+  RawList (Pos l c) -> emit fuel rest ((l,c,18,[]):out)
+  ListRaw (Pos l c) -> emit fuel rest ((l,c,19,[]):out)
+  RCase (Pos l c) x arms ->
+    let pending = foldr (\arm xs -> ResolvedBody (snd arm):xs) rest arms
+    in emit fuel (ResolvedBody x:pending) ((l,c,20,[length arms]):out)
+  Self (Pos l c) -> emit fuel rest ((l,c,8,[]):out)
+  Global (Pos l c) (Pos line col) name -> emit fuel rest ((l,c,12,line:col:name):out)
+  Projection (Pos l c) which -> emit fuel rest ((l,c,9,[side which]):out)
+  Addition (Pos l c) -> emit fuel rest ((l,c,10,[]):out)
+  Less (Pos l c) -> emit fuel rest ((l,c,13,[]):out)
+  Truth (Pos l c) b -> emit fuel rest ((l,c,14,[if b then 1 else 0]):out)
+  ZeroRaw (Pos l c) -> emit fuel rest ((l,c,15,[]):out)
+  RIf (Pos l c) test yes no ->
+    emit fuel (ResolvedBody test:ResolvedBody yes:ResolvedBody no:rest) ((l,c,16,[]):out)
+  RApp f x -> emit fuel (ResolvedBody f:ResolvedBody x:rest) ((0,0,11,[]):out)
+  RPair a b -> emit fuel (ResolvedBody a:ResolvedBody b:rest) ((0,0,6,[]):out)
+  RUnit (Pos l c) -> emit fuel rest ((l,c,7,[]):out)
+
+problem (Duplicate (Pos l c) (Pos line col) name) = (2,[(l,c,13,line:col:name)])
+problem (Unbound (Pos l c) name) = (2,[(l,c,14,name)])
+problem (Multiple (Pos l c) (Pos line col) name) = (3,[(l,c,25,line:col:name)])
+problem Exhausted = (4,[])
+
+withResolved accept budget defs = case resolve budget defs of
+  Left e -> problem e
+  Right tree -> accept budget tree
+
+resolveRequest accept = parseRequest (withResolved accept)
+
+resolved budget defs = emit budget (map ResolvedDef defs) []
+
+step ((_,size), (_,input)) = (0,resolveRequest resolved size input)

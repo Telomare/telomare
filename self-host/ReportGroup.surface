@@ -1,0 +1,49 @@
+export (groupLimit, refineState)
+import ReportBuild
+import ReportBlocks
+
+-- The pinned fields contribute all of their storage. Only elements
+-- count towards the budget for a field whose spine can change.
+cap True a = fcap a
+cap False a = unionCap a
+
+collect [] _ _ = ([],z)
+collect [p] _ a = ([],cap p a)
+collect (p:rest) level a = case collect rest (level + 1) (Arg level) of
+  (saved,total) -> (fs (applyTo splitCode a):saved,
+                    plus (cap p (applyTo firstCode a)) total)
+
+groupLimit pins = case collect pins 1 x of
+  (saved,total) -> Closed (bindings saved total)
+
+-- A field computation returns a description and the extra storage
+-- outside the group. Keep any local bindings in order for the caller.
+field True _ a = ([],Both a z)
+field False level a =
+  let u = Arg level
+      f = Arg (level + 1)
+      desc = node (val a) (width a) f (lo u (hcap a)) u (backbone a) (kids a)
+  in ([lo (fs x) (unionCap a),lo (fcap a) (plus u (backbone a))],Both desc (backbone a))
+
+-- A missing description or a left zero that allows compression makes
+-- the tuple refinement unusable. In either case retain the original cap.
+refine [] _ a = ([],Both a (fcap a))
+refine [p] level a = field p level a
+refine (p:rest) level a = case field p level (fs (kids a)) of
+  (ls,l) ->
+    let i = level + length ls
+    in case refine rest (i + 1) (sn (kids a)) of
+      (rs,r) ->
+        let j = i + 1 + length rs
+            extra = Arg (j + 1)
+            f = lo (fcap a) (plus extra (fs x))
+            children = Both (fs (Arg i)) (fs (Arg j))
+            desc = node (val a) (width a) f (hcap a) (unionCap a) (backbone a) children
+            backup = Both a (fcap a)
+            amount = inc (plus (sn (Arg i)) (sn (Arg j)))
+            update = bindings (concat [ls,[l],rs,[r,amount]])
+                       (choose (fs (val a)) backup (Both desc extra))
+        in ([],choose (kids a) backup update)
+
+refineState pins = case refine pins 1 (sn x) of
+  (saved,result) -> Closed (bindings saved (fs result))

@@ -1,0 +1,5 @@
+-- Local definitions share a scope, including references to later values.
+step (_, (s,i)) =
+  let total = rawAdd previous i
+      previous = if rawLt RawZero i then s else RawZero
+  in (total,total)

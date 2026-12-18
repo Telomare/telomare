@@ -1,4 +1,112 @@
-# A lexer written in newlang
+# A bootstrap compiler written in newlang
+
+The compiler reads one module containing `step` and first-order helpers.
+It supports variables, wildcards in patterns, unit, tuples, local
+values, first-order lambdas, Boolean conditionals, single-arm cases,
+two-arm list cases and tail-recursive traversals. The primitives
+are `fst`, `snd`, `rawAdd`, `rawLt`, `rawList` and `listRaw`.
+The first [cost generator](#generating-a-digits-report) handles
+straight-line steps, conditionals, list cases and list traversals such
+as [SumList](../examples/surface/SumList.surface).
+The [self-hosting plan](../docs/self-hosting.md) tracks
+the larger language needed to compile the compiler itself.
+
+## Try it
+
+From the repository root, compile swap and run two inputs through it.
+
+```sh
+cabal build exe:newlang
+out=$(mktemp -d)
+printf 'step (_, (s, i)) = (i, s)\n' |
+  cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs > "$out/Swap.core"
+cat "$out/Swap.core"
+printf '2\n3\n' | cabal run -v0 newlang -- stream "$out/Swap.core"
+```
+
+The file contains `step = <snd ; snd, snd ; fst>`. The first output
+is the initial state `0`. The second is the previous input `2`.
+[Bootstrap.hs](Bootstrap.hs) uses the Haskell seed to build
+[CoreMain.surface](CoreMain.surface). That newlang program compiles the
+source on stdin. The host validates its reply and prints the Core file.
+
+Use the same adapter on the [counter](../examples/counter.surface).
+
+```sh
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < examples/counter.surface > "$out/Counter.core"
+printf '2\n3\n0\n4\n' | cabal run -v0 newlang -- stream "$out/Counter.core"
+```
+
+The outputs are `2`, `5`, `5` and `9`. Each step saves the new total
+and returns it as the output.
+
+The [helper version](../examples/surface/HelperCounter.surface) produces
+the same Core file. The helper can appear on either side of `step`.
+
+```haskell
+step (_, (s, i)) = (total s i, total s i)
+
+total state input = rawAdd state input
+```
+
+```sh
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < examples/surface/HelperCounter.surface > "$out/HelperCounter.core"
+cmp "$out/Counter.core" "$out/HelperCounter.core"
+```
+
+The [reset counter](../examples/surface/ResetCounter.surface) tests
+`rawLt RawZero i`. The same inputs now produce `2`, `5`, `0` and `4`.
+
+The [local version](../examples/surface/LetCounter.surface) resets the
+previous state on zero before adding the input. Both uses of `total` refer to
+the same definition. The reference to `previous` looks forward.
+
+```haskell
+step (_, (s,i)) =
+  let total = rawAdd previous i
+      previous = if rawLt RawZero i then s else RawZero
+  in (total,total)
+```
+
+```sh
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < examples/surface/ResetCounter.surface > "$out/ResetCounter.core"
+printf '2\n3\n0\n4\n' | cabal run -v0 newlang -- stream "$out/ResetCounter.core"
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < examples/surface/LetCounter.surface > "$out/LetCounter.core"
+printf '2\n3\n0\n4\n' | cabal run -v0 newlang -- stream "$out/LetCounter.core"
+```
+
+The [uncons example](../examples/surface/Uncons.surface) saves the head
+and returns the tail. The [sum example](../examples/surface/SumList.surface)
+visits every element. The following inputs produce `0`, `5` and `8`.
+
+```sh
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < examples/surface/SumList.surface > "$out/SumList.core"
+printf '[]\n[5]\n[3,1,4]\n' | cabal run -v0 newlang -- stream "$out/SumList.core"
+```
+
+The [last pair example](../examples/surface/LastPair.surface) uses
+`\(a,b) -> (b,a)` to reorder a traversal result. It saves the last
+element and outputs its predecessor. The saved state fills in missing
+elements for short inputs. This stream produces `0`, `0`, `1` and `4`.
+
+```sh
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < examples/surface/LastPair.surface > "$out/LastPair.core"
+printf '[]\n[5]\n[3,1,4]\n[]\n' | cabal run -v0 newlang -- stream "$out/LastPair.core"
+```
+
+The [history example](../examples/surface/History.surface) uses a single
+case arm to unpack the same result. It applies `remember` to the two
+fields inside the arm and supplies the saved state outside the case.
+On the same inputs it outputs `1`, `1`, `(5, 1)` and `(4, 4)`. The first
+two outputs encode the pair `(0,0)` as the numeral `1`.
+
+## Lexer protocol
 
 [Lexer.surface](Lexer.surface) exposes
 `lexSource :: List Nat -> Either Diagnostic (List Token)` for a parser to
@@ -8,14 +116,9 @@ tokens including EOF. [Layout.surface](Layout.surface) inserts virtual
 braces and semicolons. Positions start at line 1, column 1. Only LF starts
 a new line and a tab occupies one column.
 
-This is the first source pass in the [self-hosting plan](../docs/self-hosting.md).
 The Haskell seed still builds it with the ordinary checked prelude. The
 bootstrap subset will need the list and text operations it uses, including
 `map`, `foldl`, `span`, `break`, `equalBy` and `isChar`.
-
-## Try it
-
-From the repository root, run
 
 ```sh
 printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"{-")' |
@@ -54,13 +157,444 @@ character from the input. This lets helpers return arbitrary suffixes
 without requiring the prover to infer that `span` made progress. Layout
 recurses on the token list and closes blocks by descending the stack.
 
-## What the comparison checks
+## Parsing a module
+
+[Parser.surface](Parser.surface) reads the located tokens from
+`lexSource` and produces the trees in [Syntax.surface](Syntax.surface).
+Definitions are separated by layout or semicolons. Each top-level definition
+takes at least one argument. Patterns allow unqualified names, wildcards,
+unit, grouping, tuples, `[]` and cons. Expressions
+allow variable references including qualified names, unit, grouping,
+tuples, application, lambdas with one or more patterns, `True`, `False`,
+`RawZero`, `if … then … else …`,
+`let … in …` with a block of named values and `case … of` with a block
+of alternatives.
+Both trees use `Fix`. As in the seed, `(a,b,c)`
+means `(a,(b,c))` and `f x y` means `(f x) y`. Parentheses can group a
+callee or an argument. Infix `mod` and `div` remain unsupported.
+The parser keeps name positions and the comma for each pattern pair.
+Name resolution and type checking come later, so duplicate binders
+and unbound references still parse.
+
+```sh
+printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step x = (x,)")' |
+  cabal run -v0 newlang -- stream self-host/Parse.surface
+cabal test parser-test --test-show-details=direct
+```
+
+The [test adapter](Parse.surface) shares the lexer request and record
+format. For each definition in source order it emits a definition record,
+then the pattern and expression in preorder. The definition payload
+starts with the arity followed by the name's code points. The parser
+packs multiple parameters into a left-associated pattern. For example,
+`f a b c` has arity three and pattern `((a,b),c)`. Pairs,
+applications and wildcards use line and column zero in this encoding.
+
+| Tag | Node | Children |
+| --- | --- | --- |
+| 0 | Definition | Pattern and body |
+| 1, 2, 4 | Binder, wildcard, unit pattern | None |
+| 3 | Pattern pair | Left and right patterns |
+| 5, 7 | Reference, unit expression | None |
+| 6 | Expression pair | Left and right expressions |
+| 8 | Application | Callee and argument |
+| 9 | Conditional at the `if` position | Guard, then arm, else arm |
+| 10 | Empty list pattern | None |
+| 11 | Cons pattern | Head and tail patterns |
+| 12 | Case with arm count | Scrutinee, then pattern and body of each arm |
+| 13 | Let with binding count | Local definitions in source order, then body |
+| 14 | Local definition with name | Right-hand side |
+| 15 | Lambda at the backslash, with arity | Packed parameter pattern and body |
+
+Status 2 includes lexer errors. Parser diagnostic tags 4–11 indicate
+the expected block start, name, argument, equals sign, expression,
+comma or closing parenthesis, block end and end of file respectively.
+The payload holds the actual token tag followed by its payload. Tag 12
+reports a qualified binder. Tags 29 and 30 indicate a missing `then`
+or `else` respectively. Tags 33 and 34 expect `of` and `->`. Tag 40
+expects `in` after a local block. The second example above
+returns `[2, [1, 13, 8, 6, 41]]` because the parser found `)` where
+it needed another expression.
+
+Status 3 reports a recognized unsupported token, such as a number,
+an infix comparison or a parameter on a local function. It makes no claim about the
+validity of the rest of the source. Status 4 with no records would
+indicate that the adapter exhausted its tree traversal bound.
+
+[ParserCheck.hs](ParserCheck.hs) compares both Core and the IR
+interpreter with the typed seed parser on 83 modules, including 128
+nested pairs, a 128-field tuple, a chain of 128 names and 32 nested
+conditionals or lambdas. It checks 43 diagnostics and four malformed requests.
+The arena forecast for the swap above is
+19,897 instructions through lexing and 23,886 through parsing, including
+the respective output encodings. Both fit the default limit.
+
+## Resolving names
+
+[Resolve.surface](Resolve.surface) collects all top-level names before
+resolving any bodies. Each local use carries
+the position of its binder and a path from the root of the argument.
+For `step (_, (s, i)) = (i, s)`, the path to `i` is second then second.
+The path to `s` is second then first. Binding the whole argument gives
+an empty path. Wildcards and unit bind nothing.
+
+The resolver visits the pattern from left to right before checking the
+body. Parameters shadow top-level definitions, which shadow the
+primitives. Each definition gets a fresh parameter scope. Each case
+arm adds its own bindings after the scrutinee has been resolved. A
+pattern can shadow an outer name but cannot bind it twice. A `let`
+introduces all its names together. They shadow outer names throughout
+the block, including every right-hand side. There are
+no imports or implicit prelude names.
+
+```sh
+printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step (x,x) = x")' |
+  cabal run -v0 newlang -- stream self-host/ResolveMain.surface
+cabal test resolver-test --test-show-details=direct --test-options=--arena
+```
+
+The [adapter](ResolveMain.surface) emits each definition record followed
+by its resolved body in preorder. It omits the pattern from this test
+encoding. Pair and unit records keep tags 6 and 7. Tag 5 carries the
+binder line and column followed by the path, with 0 for first and 1 for
+second. Tag 8 denotes the definition itself. Tag 9 carries the side of a
+kernel projection. Tag 10 denotes `rawAdd` and tag 11 an application.
+Tag 12 carries another definition's line, column and name.
+Tags 13–16 denote `rawLt`, a Boolean literal (payload 0 or 1),
+`RawZero` and a conditional in guard, then, else order.
+Tag 17 carries the case or lambda position, binder position and
+projection path for a name introduced by that pattern. Tags 18 and
+19 denote `rawList` and `listRaw`.
+Tag 20 carries the arm count and precedes the scrutinee and arm bodies.
+Tag 21 carries the local binding count and precedes the right-hand
+sides and body. Tag 22 carries the line and column of a local definition.
+Tag 23 carries the lambda arity and precedes its body.
+Each reference record starts at the use position.
+
+On a duplicate, status 2 with tag 13 points to the second binder and
+carries the first binder's line and column followed by the name. Tag 14
+points to an unbound use and carries the name. Repeated top-level or local names
+require multiple clauses, so status 3 with tag 25 reports the second
+definition and carries the first location and name. The traversal consumes
+one unit per pattern or expression node from a shared budget per definition. Each
+leaf has a token and there are fewer internal nodes than leaves.
+The parser adapter supplies two units per token to cover implicit
+applications. A short budget returns status 4 and no partial records.
+
+[ResolverCheck.hs](ResolverCheck.hs) checks scope against the seed and
+derives paths independently from the parsed pattern. Both Core and the
+IR interpreter matched 61 modules and 21 name errors. The optional arena
+probe also checks the output. The swap took 26,195 forecast instructions.
+For a pattern `(x1,x2,...,xn)`, the following counts include lexing,
+parsing and writing the result.
+
+| Binders | Return x1 | Return the whole tuple by name |
+| ---: | ---: | ---: |
+| 16 | 64,789 | 125,260 |
+| 32 | 130,046 | 270,182 |
+| 64 | 290,548 | 636,130 |
+| 128 | 728,915 | 1,667,003 |
+
+The resolver compares sums of code points before checking full local
+names. Equal sums still require identical spellings. The association
+list can require quadratic work to check distinct
+binders. Wide tuples also have right-associated paths whose combined
+length grows quadratically. Revisit both costs before extending this
+representation to large scopes.
+
+## Checking a step
+
+[TypeCheck.surface](TypeCheck.surface) starts at `step`, which takes
+one argument of type `((Nat,Nat),(Raw,Raw))`. The checker visits
+every field in a pattern, including unused ones. A pair pattern needs
+a pair type and a unit pattern needs `Unit`. Helpers can receive unit
+even though the entry boundary has no unit fields.
+
+For each local use, the checker follows the binder's path through the
+input type. Unit expressions have type `Unit`, and a pair combines its
+children's types. The result of `step` must be a pair, which can come directly
+from a local. For example, `step (sizes,_) = sizes` returns `(Nat,Nat)`.
+
+The checker accepts `fst` and `snd` on pairs. Both `rawAdd` and `rawLt`
+take two `Raw` arguments and return `Raw` and `Bool` respectively. An `if` requires
+a `Bool` guard. Both arms must have the same type down to the last tuple
+field, even when the guard is a literal.
+The partial call `rawAdd s` can be the callee in
+`(rawAdd s) i`. Functions cannot be stored as data. On success,
+`checkModule` returns the entry position and a `CheckedStep` with a first-order body and its
+inferred result type. A projection extends a local path, selects
+a checked tuple field or stays attached to a conditional until lowering.
+
+Each helper call collects arguments until it reaches the definition's
+arity. The checker then binds the argument types and values, checks the
+helper body and substitutes the result at the call. A helper such as
+`keep x = x` can be used at different types in one module. Because
+checking starts from concrete calls, a helper unreachable from `step`
+is reported as unsupported. This avoids accepting an unchecked body.
+
+```sh
+printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step (_,a,b,c) = (a,b)")' |
+  cabal run -v0 newlang -- stream self-host/TypeMain.surface
+cabal test typecheck-test --test-show-details=direct
+```
+
+The [adapter](TypeMain.surface) returns one record at the definition
+with tag 0 and the result type in preorder. Codes 0–5 denote
+`Nat`, `Raw`, `Unit`, pair, `Bool` and list. A list has one child, its
+element type. Swap returns `[0, [1, 1, 0, 3, 1, 1]]`
+for `(Raw,Raw)`. The second request tries to split the last raw input at
+the third comma. It returns `[2, [1, 12, 16, 1]]`.
+
+| Diagnostic tag | Location | Payload |
+| --- | --- | --- |
+| 15 | First definition in a module missing `step` | Name |
+| 16 | Comma or projection argument that needs a pair | Outer type code |
+| 17 | Unit pattern on a different type | Outer type code |
+| 18 | Non-pair result | Outer type code |
+| 19 | Function used as data | Name |
+| 20 | Local with an invalid projection path | Empty, indicates an inconsistent resolved tree |
+| 22 | Data value used as a function | Outer type code |
+| 23 | Argument to `rawAdd`, `rawLt` or `rawList` with a type other than `Raw` | Outer type code |
+| 26 | Wrong number of `step` parameters | Arity |
+| 31 | Non-Boolean guard | Outer type code |
+| 32 | `if` or `case` whose arms differ in type | First incompatible type codes in source order |
+| 35 | List case or `listRaw` applied to a non-list | Outer type code |
+| 37 | Tail call changing a parameter type | Initial and recursive type codes at the first mismatch |
+
+Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
+the callee), unreachable helpers (27 with the name) and functions
+bound as local values, passed to or returned from helpers or lambdas,
+or selected by a conditional (28 with the function name). A lambda
+uses the backslash as its diagnostic name. Tag 36 covers patterns that require
+additional matching or proof rules, including partial list matches.
+Tag 41 points to a `let` whose local values depend on each other cyclically.
+
+The checker spends one unit per pattern node, expression node,
+combination, local binding, guard check and helper return. Comparing the types of two
+arms also costs one unit per pair of type nodes visited.
+The adapter gives checking and
+lowering separate limits of four units per token for a single definition
+and sixteen per token when helpers can expand the tree. The latter is
+a work limit, since repeated calls can grow exponentially. Encoding
+the result type allows seven type nodes per unit. Exhaustion returns
+status 4 with no partial output.
+
+[TypeCheckTest.hs](TypeCheckTest.hs) compares Core and IR with the seed
+on 116 signatures and 55 entry or type errors. It also checks error
+precedence, invalid paths and work limits. The swap took 30,681
+forecast arena instructions through type checking and result encoding.
+
+### First-order lambdas
+
+The checker saves a lambda's lexical scope, including enclosing case
+and local bindings. At a complete call it matches the packed arguments
+and checks the body in that scope. For example, `(\a (b,c) -> (a,c)) s x`
+binds `a` to `s` and `c` to the second field of `x`. A parameter may
+shadow an outer name. The argument expressions still use the caller's
+bindings. No function value survives into Core.
+
+The bootstrap accepts variable, wildcard, tuple and unit parameters.
+List parameters still need a proof of coverage. The [seed compiler
+issue](../docs/self-hosting.md#what-did-lambda-patterns-expose) appeared
+when matching a tuple returned from a recursive helper.
+
+### Single-arm cases
+
+For `case x of (a,b) -> body`, the checker visits the scrutinee once,
+checks the entire pattern and binds its fields in the scope of the body.
+Variables, wildcards, unit and nested tuples work here. A lone `[]` or
+cons pattern still needs a proof and returns unsupported.
+
+With one exhaustive arm, the compiler knows which body to use. That
+body can supply a partially applied function to an enclosing call, as
+in `(case pair of (a,_) -> rawAdd a) i`. The argument `i` keeps its
+outer scope. Only the fully applied addition reaches Core. This
+[exposed a seed error](../docs/self-hosting.md#applying-the-result-of-a-match)
+when a recursive call produces the pair.
+
+### Local values
+
+The resolver records each use of a local value by its definition's
+position. The checker keeps only dependencies within the current block.
+Each round schedules every definition whose dependencies are satisfied
+and removes those sites from the pending dependencies. At most one
+round per definition is needed. If no definition is ready, the checker
+reports a cycle even when the body never uses the cyclic values.
+
+Every right-hand side is checked once per specialization, including
+unused values. The checker substitutes checked values at their uses.
+The Core table shares identical code, but evaluating two uses can still
+cost twice as much. Lowering keeps its work limit because repeated
+pairing can expand a small block into an exponential tree.
+
+### List traversal
+
+`rawList` views a raw tree as a list of raw elements along its right
+spine. `listRaw` reverses that conversion. Both erase to identity.
+The checker accepts an empty and a cons arm in either order. A final
+wildcard or variable may cover the remaining shape.
+
+[Traversal.surface](Traversal.surface) recognizes two-argument helpers
+whose body matches one parameter against `[]` and `x:xs`. The empty arm
+returns the result. The cons arm must end in a direct self-call with
+the matched tail in the same argument position. The checker compares
+the resolved case and field path, so reusing the parameter name for
+the tail works. Passing the unchanged parameter returns status 3, tag 24.
+The other argument can be a tuple, and the loop can return a different
+type from the accumulator.
+
+The loop starts with the argument pair and a fuel value formed by
+prefixing a zero to the list. Each nonempty step returns a continue
+tag and the next arguments. The extra unit pays for the empty case,
+which returns a stop tag and the result.
+
+## Generating Core
+
+[Lower.surface](Lower.surface) takes a `CheckedStep`. An empty binding
+path emits `id`. Longer paths compose `fst` and `snd` in order from the
+root, so reading the input size emits `fst ; snd`. Unit, `RawZero` and
+`False` emit `zero`. `True` emits `<zero, zero>` and tuples emit pairs.
+The [fold](TreeFold.surface) threads the node table through children
+in source order before adding their parent.
+
+[Arithmetic.surface](Arithmetic.surface) builds the Core definition of
+`add` from Appendix A. `rawAdd s i` prefixes one zero to `s` for each
+pair on the right spine of `i`. This gives addition on numerals and
+preserves the original tail on other trees. `rawLt s i` compares the
+lengths of the two right spines. The first use of each primitive emits
+its definition. Later uses share its root within the same table.
+The conditional builder passes the `else` arm to Core's zero branch
+and the `then` arm to its nonzero branch. Only the selected arm runs.
+
+[Core.surface](Core.surface) stores each distinct node once. The
+[adapter](CoreMain.surface) returns status 0 with a header
+`(line,column,7,[root])` at the definition, followed by zero-based rows
+`(0,0,tag,children)`. Every child index must refer to an earlier row.
+
+| Tag | Core form | Children |
+| --- | --- | --- |
+| 0, 1, 2, 3 | Identity, zero, first, second | None |
+| 4 | Composition | First function, then second function |
+| 5 | Pair | Left and right functions |
+| 6 | Iteration | Body |
+
+Swap uses five rows. Row 0 is `snd`, row 1 composes 0 with itself,
+row 2 is `fst`, row 3 composes 0 with 2 and root 4 pairs 1 with 3.
+[CoreReply.hs](CoreReply.hs) checks the entire table, including the
+root and every reference. Earlier diagnostics pass through unchanged.
+Status 2 with tag 21 indicates an inconsistent primitive definition.
+Status 4 indicates the generator exhausted its expression traversal bound.
+
+```sh
+printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' |
+  cabal run -v0 newlang -- stream self-host/CoreMain.surface
+cabal test coregen-test --test-show-details=direct --test-options=--arena
+```
+
+[CoreGenTest.hs](CoreGenTest.hs) checks sharing and Core file round trips,
+then executes 120 generated steps on 25 boundaries each against the seed's
+IR and Core. It checks the exact terms for swap and all four counters
+and runs them across successive inputs. Uncons and sum match the seed's
+Core exactly. The sum test also checks a list of 128 ones. The last
+pair and history tests check state and output across four successive inputs.
+
+The default arena ran the compiler at 31,673 forecast instructions for
+swap, 113,630 for counter, 142,635 for the helper version, 422,251 for
+reset, 546,258 for the local version, 113,589 for uncons, 320,729 for
+sum, 610,809 for the last pair, 670,523 for history and 237,593 for
+16 nested calls to `rawAdd`.
+For 128 nested pairs the counts were 765,375 for right nesting and
+984,323 for left nesting.
+
+No existing row can refer to the newest row, so a parent with that child
+can skip the search for duplicates. Other lookups still scan a list and
+can make the total work quadratic.
+
+## Generating a digits report
+
+[ReportMain.surface](ReportMain.surface) runs the same front end and
+lowering as the step adapter. [Predict.surface](Predict.surface) walks
+the emitted Core table backwards to select instructions, then translates
+each selected row once in forward order. Reusing a report still charges
+both calls when two children share a row.
+
+The translator supports identity, zero, projections, pairs, composition,
+and the exact library roots for addition and less-than. It recognizes
+these roots by interning the definitions in the input table. It matches
+the complete Core encoding of a conditional before examining individual
+iterators. [ReportLoop.surface](ReportLoop.surface) accounts for each arm
+as a loop that exits after at most one trip. [ReportDemand.surface](ReportDemand.surface)
+computes which child descriptions the loop retains. The seed infers the
+termination measure for `grow` before checking its callers in `Predict`
+thanks to [dependency-ordered verification](../experiments/verification-order/README.md).
+
+For a complete traversal loop, [ReportOrigins.surface](ReportOrigins.surface)
+tries groups of two to four fields. It tracks which fields must keep
+their whole storage in the group and which need only their elements.
+Each candidate gets 4,096 work-list transitions, including visits to
+nested loops. The [bounded unfolding retry](../experiments/recursive-callbacks/README.md)
+requires a known spine, so these runtime iterations still need a shared
+budget. [ReportGroup.surface](ReportGroup.surface) computes the shared
+limit at entry and refines the storage bounds after each trip. For
+`SumList` the seed and bootstrap both select three fields and keep the
+whole second field. The resulting report has 1,678 distinct nodes.
+
+Projections after a traversal or `rawAdd` extend the right-associated
+Core chain. For a loop, the first `snd` after the iterator belongs to
+the loop. For addition, the planner matches the factors of the interned
+definition in order. In either case it translates the remaining projections
+as a separate sequence, preserving their time and storage costs. The
+planner visits only the original rows even when matching against library
+definitions added to the table. Unrecognized iterations return status 3,
+tag 38.
+
+[ReportBlocks.surface](ReportBlocks.surface) implements the width,
+inherited space and fresh storage calculations for the standard digits
+report. [ReportBuild.surface](ReportBuild.surface) compiles each fixed
+template with a budget of 4,096 visits. Its reversed chains omit identities
+and delay composition until a parent needs a single row. When a chain
+ends in a primitive such as a projection, the composition frame holds
+that operation and adds it after compiling the prefix. This preserves
+the order of the rows and cuts the largest template for
+[`LastPair`](../examples/surface/LastPair.surface) from 4,159 visits to
+2,879.
+
+A generated report uses the same row format as a step, with header tag 8. An
+inconsistent block or reference gives status 2, tag 39. Budget exhaustion
+gives status 4. The host checks the table and prints the unsimplified
+predictor with its model and schema.
+
+```sh
+out=$(mktemp -d)
+printf 'step (_, (s, i)) = (i, s)\n' |
+  cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs --digits > "$out/Swap.cost.core"
+cabal run -v0 newlang -- eval "$out/Swap.cost.core" '((2,3),(2,3))'
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs --digits \
+  < examples/surface/LetCounter.surface > "$out/LetCounter.cost.core"
+cabal run -v0 newlang -- eval "$out/LetCounter.cost.core" '((2,3),(2,3))'
+cabal test report-test --test-show-details=direct
+```
+
+Swap returns `(5, 12)`. Its report has 10,722 tree nodes and 845 distinct
+nodes before simplification. The local counter returns bounds of
+`(89, 20)` for time and total space, including both uses of `total`.
+[ReportTest.hs](ReportTest.hs) compares
+16 generated terms with the seed's translation of the emitted step and
+checks bounds on 16 boundaries per program. The cases include one and
+two projections after a list traversal and both fields of a list obtained
+from `rawAdd`. The translator's main expression nests nearly 40,000
+bindings. The seed now [eliminates them](../experiments/let-optimization/README.md)
+without rescanning each body. The explicit signature
+of `predict` exercises the prover's handling of
+[unused symbolic inputs](../experiments/predictor-proof/README.md).
+
+## What the lexer comparison checks
 
 [Check.hs](Check.hs) compiles the step once, supplies exact tree sizes and
 a nonzero saved state, and compares its state and output with the expected
 encoding of [Surface.Lexer](../src/Surface/Lexer.hs). It checks examples,
-library modules, test inputs and all six lexer modules, including malformed
-edits to each. The comparison matched 31,395 tokens across 163 files.
+library modules, test inputs and the bootstrap compiler, including
+malformed edits to each. The comparison matched 55,243 tokens across 193 files.
 It also tests the compiled classifier on both ends of every pinned run
 and on the remaining suffix, 5,566 checks in all.
 Small cases also run through the IR interpreter with obligations enabled.

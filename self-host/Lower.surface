@@ -1,0 +1,80 @@
+export (LowerError, OutOfFuel, InvalidPrimitive, lower)
+import Core
+import Arithmetic
+import TreeFold
+import Resolve
+import TypeCheck
+
+data LowerError = OutOfFuel | InvalidPrimitive
+
+projection First = Fst
+projection Second = Snd
+
+-- Paths run from the boundary to a binder. Compose in that order,
+-- with no trailing identity and no projection for the whole input.
+path [] table = intern Id table
+path [side] table = intern (projection side) table
+path (side:rest) table = case intern (projection side) table of
+  (i,next) -> case path rest next of
+    (j,last) -> intern (Comp i j) last
+
+data Operator = MakePair | Sum (List Side) | LessThan | Choose | Forward | Repeat (List Side)
+
+-- Cache library roots in the table that owns them, only on first use.
+data Cache = Cache (Maybe Nat) (Maybe Nat)
+data State = State Table Cache
+keep cache (i,table) = (i,State table cache)
+
+-- Push outstanding projections through each branch. Selecting a field
+-- this way avoids emitting unused siblings or composing after a chain.
+view (PackFix node,suffix) (State table cache) = case node of
+  Load sides -> Right (Leaf (keep cache (path (foldr Cons suffix sides) table)))
+  VUnit -> Right (Leaf (keep cache (intern Zero table)))
+  VZero -> Right (Leaf (keep cache (intern Zero table)))
+  VBool False -> Right (Leaf (keep cache (intern Zero table)))
+  VBool True -> case trueTerm table of
+    Nothing -> Left InvalidPrimitive
+    Just result -> Right (Leaf (keep cache result))
+  VPair a b -> case suffix of
+    [] -> Right (Children MakePair (a,[]) [(b,[])])
+    First:rest -> Right (Children Forward (a,rest) [])
+    Second:rest -> Right (Children Forward (b,rest) [])
+  VAdd a b -> Right (Children (Sum suffix) (a,[]) [(b,[])])
+  VLess a b -> Right (Children LessThan (a,[]) [(b,[])])
+  VIf c a b -> Right (Children Choose (c,[]) [(a,suffix),(b,suffix)])
+  VProject side x -> Right (Children Forward (x,side:suffix) [])
+  VLoop entry tick -> Right (Children (Repeat suffix) (entry,[]) [(tick,[])])
+
+library build (Just i) table = Just (i,table)
+library build Nothing table = build table
+
+apply build cached update a b table = case intern (Pair a b) table of
+  (args,next) -> case library build cached next of
+    Nothing -> Left InvalidPrimitive
+    Just (root,last) -> Right (keep (update (Just root)) (intern (Comp args root) last))
+
+endPath [] table = (Nothing,table)
+endPath sides table = case path sides table of
+  (i,next) -> (Just i,next)
+
+generate Forward [x] state = Right (x,state)
+generate MakePair [a,b] (State table cache) = Right (keep cache (intern (Pair a b) table))
+generate (Sum []) [a,b] (State table (Cache add lt)) = apply addition add (\i -> Cache i lt) a b table
+generate (Sum (side:rest)) [a,b] (State table cache) = case path (side:rest) table of
+  (suffix,next) -> apply (additionThen suffix) Nothing (\_ -> cache) a b next
+generate LessThan [a,b] (State table (Cache add lt)) = apply lessThan lt (Cache add) a b table
+generate Choose [test,yes,no] (State table cache) = case conditional test yes no table of
+  Nothing -> Left InvalidPrimitive
+  Just result -> Right (keep cache result)
+generate (Repeat sides) [entry,tick] (State table cache) = case endPath sides table of
+  (suffix,next) -> case repeatLoop entry tick suffix next of
+    Nothing -> Left InvalidPrimitive
+    Just result -> Right (keep cache result)
+generate _ _ _ = Left InvalidPrimitive
+
+program (root,State table _) = finish (root,table)
+
+lower :: List a -> CheckedStep -> Either LowerError Program
+lower fuel checked =
+  let initial = State emptyTable (Cache Nothing Nothing)
+  in mapRight program (foldTreeWith view generate OutOfFuel fuel (checkedBody checked,[]) initial)

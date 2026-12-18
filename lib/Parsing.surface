@@ -1,0 +1,32 @@
+-- A parser takes a list of tokens. Success leaves the unconsumed suffix.
+data ParseResult t e a = Parsed a (List t) | Rejected e
+
+bindParse :: (List t -> ParseResult t e a) -> (a -> List t -> ParseResult t e b) -> List t -> ParseResult t e b
+bindParse p next input = case p input of
+  Rejected e -> Rejected e
+  Parsed a rest -> next a rest
+
+mapParse :: (a -> b) -> (List t -> ParseResult t e a) -> List t -> ParseResult t e b
+mapParse f p = bindParse p (\x -> Parsed (f x))
+
+-- The second parser retries the original input. Its error wins if both fail.
+orParse :: (List t -> ParseResult t e a) -> (List t -> ParseResult t e a) -> List t -> ParseResult t e a
+orParse p q input = case p input of
+  Rejected _ -> q input
+  Parsed a rest -> Parsed a rest
+
+takeToken :: (Maybe t -> e) -> (t -> Maybe a) -> List t -> ParseResult t e a
+takeToken err f [] = Rejected (err Nothing)
+takeToken err f (t:ts) = case f t of
+  Nothing -> Rejected (err (Just t))
+  Just x -> Parsed x ts
+
+-- Every transition consumes exactly one token, including the final one.
+data ParseStep s e a = More s | Done a | Stop e
+
+parseLoop :: (s -> t -> ParseStep s e a) -> (s -> e) -> s -> List t -> ParseResult t e a
+parseLoop advance eof s [] = Rejected (eof s)
+parseLoop advance eof s (t:ts) = case advance s t of
+  More next -> parseLoop advance eof next ts
+  Done a -> Parsed a ts
+  Stop e -> Rejected e

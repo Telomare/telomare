@@ -1,0 +1,49 @@
+export (Node, Id, Zero, Fst, Snd, Comp, Pair, Iter,
+        Table, emptyTable, intern, reopen, Program, constructor Program, finish, row)
+
+-- References are zero-based row numbers. A node refers only to earlier
+-- rows, so equality needs just a tag and at most two numbers.
+data Node = Id | Zero | Fst | Snd | Comp Nat Nat | Pair Nat Nat | Iter Nat
+data Table = Table Nat (List (Node,Nat))
+data Program = Program Nat (List Node)
+
+sameNode Id Id = True
+sameNode Zero Zero = True
+sameNode Fst Fst = True
+sameNode Snd Snd = True
+sameNode (Comp a b) (Comp x y) = a == x && b == y
+sameNode (Pair a b) (Pair x y) = a == x && b == y
+sameNode (Iter a) (Iter b) = a == b
+sameNode _ _ = False
+
+emptyTable = Table 0 []
+
+-- No existing row can mention the most recently allocated row.
+-- This skips a table scan at every level of a fresh chain of pairs.
+fresh next (Pair a b) = a + 1 == next || b + 1 == next
+fresh next (Comp a b) = a + 1 == next || b + 1 == next
+fresh next (Iter a) = a + 1 == next
+fresh _ _ = False
+
+intern :: Node -> Table -> (Nat,Table)
+intern node (Table next rows) =
+  let add = (next,Table (next + 1) ((node,next):rows))
+  in if fresh next node then add else case lookupBy sameNode node rows of
+    Just i -> (i,Table next rows)
+    Nothing -> add
+
+finish (root,Table _ rows) = Program root (reverse (map fst rows))
+
+-- Reuse the row numbers of a program produced by finish.
+reopen (Program _ rows) =
+  let n = length rows
+  in Table n (reverse (zip rows (indices n)))
+
+-- Keep the wire tags independent of the constructor order.
+row Id = (0,0,0,[])
+row Zero = (0,0,1,[])
+row Fst = (0,0,2,[])
+row Snd = (0,0,3,[])
+row (Comp a b) = (0,0,4,[a,b])
+row (Pair a b) = (0,0,5,[a,b])
+row (Iter a) = (0,0,6,[a])

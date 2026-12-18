@@ -1,0 +1,37 @@
+export (Traversal, Traverse, traversal)
+import Recursion
+import Resolve
+import Syntax
+import Tokens
+
+-- A two-argument tail loop. The empty arm supplies the result and the
+-- nonempty arm supplies the next pair of arguments. Keep the case and
+-- call positions for binding and diagnostics.
+data Traversal = Traverse Pos Side (Fix Pattern) (Fix Pattern)
+                          (Fix Resolved) Pos (Fix Resolved)
+
+sameCase (Pos l c) (Pos a b) = l == a && c == b
+
+-- Only the tail of this very case proves descent. Names can shadow
+-- the original parameter, so compare resolved paths and scopes.
+tailOf p (PackFix (Local _ (InPattern q _ [Second]))) = sameCase p q
+tailOf _ _ = False
+
+decreases p First a _ = tailOf p a
+decreases p Second _ b = tailOf p b
+
+loop p side x xs done (PackFix (RApp (PackFix (RApp (PackFix (Self call)) a)) b)) =
+  if decreases p side a b then Just (Traverse p side x xs done call (embed (RPair a b)))
+  else Nothing
+loop _ _ _ _ _ _ = Nothing
+
+arms p side (PackFix (PNil _),done) (PackFix (PCons _ x xs),next) =
+  loop p side x xs done next
+arms p side (PackFix (PCons _ x xs),next) (PackFix (PNil _),done) =
+  loop p side x xs done next
+arms _ _ _ _ = Nothing
+
+traversal :: Nat -> Fix Resolved -> Maybe Traversal
+traversal 2 (PackFix (RCase p (PackFix (Local _ (Binding _ [side]))) [a,b])) =
+  arms p side a b
+traversal _ _ = Nothing

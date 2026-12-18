@@ -1,0 +1,35 @@
+import Parsing
+
+-- The first alternative can consume the first token before failing.
+literal n = takeToken (\_ -> n) (\x -> if x == n then Just x else Nothing)
+both = bindParse (literal 1) (\_ -> mapParse (\_ -> 12) (literal 2))
+eitherForm = orParse both (literal 1)
+
+checkChoice xs = case eitherForm xs of
+  Parsed n rest -> case xs of
+    1:2:tail -> n == 12 && equalBy (==) rest tail
+    1:tail -> n == 1 && equalBy (==) rest tail
+    _ -> False
+  Rejected n -> n == 1 && headMaybeIsNotOne xs
+
+headMaybeIsNotOne (1:_) = False
+headMaybeIsNotOne _ = True
+
+advance n 0 = Done n
+advance n 1 = More (n + 1)
+advance _ _ = Stop 2
+countOnes = parseLoop advance (\_ -> 3) 0
+
+checkCount xs = case span (\x -> x == 1) xs of
+  (prefix,suffix) -> case countOnes xs of
+    Parsed n rest -> case suffix of
+      0:tail -> n == length prefix && equalBy (==) rest tail
+      _ -> False
+    Rejected n -> case suffix of
+      [] -> n == 3
+      0:_ -> False
+      _ -> n == 2
+
+step (_, (s,i)) =
+  let xs = map spine (rawList i)
+  in (s,if checkChoice xs && checkCount xs then 1 else 0)

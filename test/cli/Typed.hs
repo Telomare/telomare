@@ -507,6 +507,7 @@ typedTests dir = do
   program "test/prelude/Properties.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
   program "test/prelude/Generic.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
   program "test/prelude/FunctionalChecks.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
+  program "test/prelude/ParsingChecks.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
   program "test/prelude/Examples.surface" "0\n1\n9\n10\n42\n123\n" (concat (replicate 6 "1\n"))
   api (example "Compare") ["equalEdit : (a -> b -> Bool) -> Edit a -> Edit b -> Bool",
                           "checkFields : Nat -> Nat -> (Bool, Bool)"]

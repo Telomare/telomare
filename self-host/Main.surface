@@ -21,9 +21,9 @@ failure l col MissingCommentEnd = (2,[(l,col,1,[])])
 failure l col MissingQuote = (2,[(l,col,2,[])])
 failure l col OutOfWork = (4,[(l,col,0,[])])
 
-run points = case lexPoints points of
+runWith accept points = case lexPoints points of
   Left (Diagnostic (Pos l col) problem) -> failure l col problem
-  Right tokens -> (0,map located tokens)
+  Right tokens -> accept tokens
 
 -- The input size counts every pair, even in shared subtrees. The request
 -- and version contribute two. Each list cell adds one plus the length of
@@ -34,11 +34,11 @@ decode size n acc (x:xs) =
   in if isChar c then decode size (n + 1 + c) (point c:acc) xs else Nothing
 
 -- Validate the entire request before reporting any source diagnostic.
-request size (RawPair version text) =
+requestWith accept size (RawPair version text) =
   if spine version == 1 then case decode size 2 [] (rawList text) of
-    Just points -> run points
+    Just points -> runWith accept points
     Nothing -> (1,[])
   else (1,[])
-request _ RawZero = (1,[])
+requestWith _ _ RawZero = (1,[])
 
-step ((_,size), (_,input)) = (0,request size input)
+step ((_,size), (_,input)) = (0,requestWith (\ts -> (0,map located ts)) size input)

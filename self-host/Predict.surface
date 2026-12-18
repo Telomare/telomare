@@ -1,0 +1,206 @@
+export (predict, ReportError, UnsupportedIteration, InvalidReport, NoFuel)
+import Arithmetic
+import Core
+import ReportBuild
+import ReportBlocks
+import ReportDemand
+import ReportLoop
+import ReportOrigins
+
+data ReportError = UnsupportedIteration | InvalidReport | NoFuel
+data Plan = Ordinary Node | Add (Maybe Nat) | Less
+          | Choice Nat Nat Nat Nat | Iteration Nat (Maybe Nat)
+
+-- A projection following an intrinsic extends its right-associated
+-- chain. Compare the factors by interned row number and keep the suffix.
+prefix _ [] _ _ = Nothing
+prefix rows (_:fuel) expected actual = case atMay actual rows of
+  Just (Comp a b) -> case atMay expected rows of
+    Just (Comp x y) -> if a == x then prefix rows fuel y b else Nothing
+    _ -> if a == expected then Just b else Nothing
+  _ -> Nothing
+
+-- Match the whole conditional before descending into its individual
+-- iterators. Strip the zero arm's leading snd to recover the source term.
+afterSecond rows ident i = case atMay i rows of
+  Just Snd -> Just ident
+  Just (Comp a b) -> case atMay a rows of
+    Just Snd -> Just b
+    _ -> Nothing
+  _ -> Nothing
+
+choice rows a b = case (atMay a rows,atMay b rows) of
+  (Just (Pair flag saved),Just (Comp stop run)) ->
+    case (atMay flag rows,atMay saved rows,atMay stop rows,atMay run rows) of
+      (Just (Comp start test),Just (Pair oneId ident),Just (Iter onZero),Just (Iter yes)) ->
+        case (atMay start rows,atMay test rows,atMay onZero rows) of
+          (Just (Pair p unit),Just (Iter zero),Just (Pair tag payload)) ->
+            case (atMay unit rows,atMay ident rows,atMay zero rows) of
+              (Just (Pair l r),Just Id,Just Zero) ->
+                if unit == oneId && zero == tag && zero == l && zero == r
+                then fmapMaybe (\no -> Choice p saved no yes) (afterSecond rows ident payload)
+                else Nothing
+              _ -> Nothing
+          _ -> Nothing
+      _ -> Nothing
+  _ -> Nothing
+
+-- Repeat starts with (fuel,(one,state)), preserves a stopped state
+-- and projects the final payload. Only the body is charged separately.
+iteration rows a b = case (atMay a rows,atMay b rows) of
+  (Just (Pair f initial),Just (Comp tick s)) ->
+    case (atMay f rows,atMay initial rows,atMay tick rows) of
+      (Just Fst,Just (Pair unit tailId),Just (Iter guard)) ->
+        case atMay guard rows of
+          Just (Comp l r) -> case choice rows l r of
+            Just (Choice test saved no yes) -> case atMay saved rows of
+              Just (Pair oneId ident) ->
+                if f == test && unit == oneId && no == ident
+                then case (atMay tailId rows,afterSecond rows ident yes,afterSecond rows ident s) of
+                  (Just Snd,Just body,Just end) ->
+                    Just (body,if end == ident then Nothing else Just end)
+                  _ -> Nothing
+                else Nothing
+              _ -> Nothing
+            _ -> Nothing
+          _ -> Nothing
+      _ -> Nothing
+  _ -> Nothing
+
+failure NoWork = NoFuel
+failure InvalidExpression = InvalidReport
+
+-- Interning an identical library definition recovers its existing root.
+-- A missing definition gets a fresh index beyond the end of the input.
+-- Descend only through reachable instructions. The iterators inside
+-- intrinsics do not execute separately in the digits model.
+plan _ _ _ [] _ out = Right out
+plan rows add lt ((i,node):rest) needed out =
+  if not (elem i needed) then plan rows add lt rest needed out
+  else if i == add then plan rows add lt rest needed ((i,Add Nothing):out)
+  else if i == lt then plan rows add lt rest needed ((i,Less):out)
+  else let more = (i,Ordinary node):out
+       in case node of
+         Pair a b -> plan rows add lt rest (a:b:needed) more
+         Comp a b -> case prefix rows rows add i of
+           Just end -> plan rows add lt rest (end:needed) ((i,Add (Just end)):out)
+           Nothing -> case choice rows a b of
+             Just (Choice p saved no yes) ->
+               plan rows add lt rest (p:saved:no:yes:needed) ((i,Choice p saved no yes):out)
+             _ -> case iteration rows a b of
+               Just (body,end) -> plan rows add lt rest (body:maybe needed (\j -> j:needed) end)
+                 ((i,Iteration body end):out)
+               Nothing -> plan rows add lt rest (a:b:needed) more
+         Iter _ -> Left UnsupportedIteration
+         _ -> plan rows add lt rest needed more
+
+instructions program = case program of
+  Program root rows -> case addition (reopen program) of
+    Nothing -> Left InvalidReport
+    Just (add,t) -> case lessThan t of
+      Nothing -> Left InvalidReport
+      Just (lt,table) -> case finish (lt,table) of
+        Program _ extended -> plan extended add lt (reverse (zip (indices (length rows)) rows)) [root] []
+
+paired (_,Ordinary (Pair _ _)) = True
+paired _ = False
+composed (_,Ordinary (Comp _ _)) = True
+composed (_,Add (Just _)) = True
+composed _ = False
+needsFirst (_,Ordinary Fst) = True
+needsFirst (_,Add _) = True
+needsFirst (_,Less) = True
+needsFirst _ = False
+needsSplit (_,Ordinary Snd) = True
+needsSplit _ = False
+
+branched (_,Choice _ _ _ _) = True
+branched (_,Iteration _ _) = True
+branched _ = False
+
+blocks rows =
+  let arms = any branched rows
+      pairs = if arms || any paired rows then pairBlocks else []
+      seqs = if arms || any composed rows then [(sequenceCode,sequenceReport)] else []
+      firsts = if arms || any needsFirst rows then [(firstCode,firstDesc)] else []
+      splits = if arms || any needsSplit rows then [(splitCode,splitDesc)] else []
+  in concat [common,pairs,seqs,firsts,splits]
+
+-- Keep calls to both children, even if they refer to the same input row.
+binary code path a b = Then (Both a here)
+  (Then (Both (Then path b) here) (Call code))
+
+pairRun = binary pairCode right
+sequenceRun = binary sequenceCode (fs left)
+pairEntry (f,a) (g,b) = (Split f g,pairRun a b)
+seqEntry (f,a) (g,b) = (Sequence f g,sequenceRun a b)
+zeroEntry = (Clear,report zeroDesc one (fcap here) z)
+
+arm entry = case pairEntry zeroEntry entry of
+  (flow,body) -> (Repeat flow,armReport flow body)
+
+secondEntry =
+  let r = Arg 1
+  in (TakeSecond,Closed (save (applyTo splitCode x)
+       (report (fs r) (hi one (sn r)) (hi (fcap x) (fcap (fs r))) (sn r))))
+
+-- Execution tests a nonzero flag first. The nonzero arm consumes
+-- the saved tag, then returns a zero tag to skip the other arm.
+payload (Pass,_) = secondEntry
+payload entry = seqEntry secondEntry entry
+alternatives no yes = seqEntry (arm (pairEntry zeroEntry (payload yes))) (arm no)
+
+children combine i j env = case lookupBy (==) i env of
+  Nothing -> Left InvalidReport
+  Just a -> case lookupBy (==) j env of
+    Nothing -> Left InvalidReport
+    Just b -> Right (combine a b)
+
+withSuffix Nothing _ entry = Right entry
+withSuffix (Just j) env entry = case lookupBy (==) j env of
+  Nothing -> Left InvalidReport
+  Just tailEntry -> Right (seqEntry entry tailEntry)
+
+translate (Add end) env = withSuffix end env (addFlow,addReport)
+translate Less _ = Right (lessFlow,lessReport)
+translate (Ordinary Id) _ = Right (Pass,report x z (fcap x) z)
+translate (Ordinary Zero) _ = Right zeroEntry
+translate (Ordinary Fst) _ = Right (TakeFirst,report (applyTo firstCode x) one (fcap x) z)
+translate (Ordinary Snd) _ = Right secondEntry
+translate (Ordinary (Pair i j)) env = children pairEntry i j env
+translate (Ordinary (Comp i j)) env = children seqEntry i j env
+translate (Ordinary (Iter _)) _ = Left UnsupportedIteration
+translate (Iteration i end) env = case lookupBy (==) i env of
+  Nothing -> Left InvalidReport
+  Just (flow,body) -> case inferGroup (replicate 4096 ()) flow of
+    Nothing -> Left NoFuel
+    Just group -> withSuffix end env (Repeat flow,loopReport group flow body)
+translate (Choice p saved no yes) env = case children pairEntry p saved env of
+  Left e -> Left e
+  Right start -> case children alternatives no yes env of
+    Left e -> Left e
+    Right arms -> Right (seqEntry start arms)
+
+-- Each row contributes a single report, represented by its reversed chain.
+rowsOf fuel lib root [] env table = case lookupBy (==) root env of
+  Nothing -> Left InvalidReport
+  Just (_,expr) -> case build fuel lib (standard expr) table of
+    Left e -> Left (failure e)
+    Right (result,next) -> Right (finish (seal result next))
+rowsOf fuel lib root ((i,node):rest) env table = case translate node env of
+  Left e -> Left e
+  Right (flow,expr) -> case build fuel lib expr table of
+    Left e -> Left (failure e)
+    Right (chain,next) -> rowsOf fuel lib root rest ((i,(flow,Ref chain)):env) next
+
+-- Source subterms use compiled chains. Allow additional visits for
+-- the two bounded trim trees in a conditional.
+predict :: Program -> Either ReportError Program
+predict program = case instructions program of
+  Left e -> Left e
+  Right rows -> case program of
+    Program root _ ->
+      let fuel = replicate 4096 ()
+      in case compileBlocks fuel (blocks rows) [] emptyTable of
+        Left e -> Left (failure e)
+        Right (lib,t) -> rowsOf fuel lib root rows [] t

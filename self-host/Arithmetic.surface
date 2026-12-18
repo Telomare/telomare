@@ -1,0 +1,79 @@
+export (addition, additionThen, lessThan, conditional, trueTerm, repeatLoop)
+import Core
+
+-- Build the library definitions and conditional in postorder.
+-- Each builder prepends its instructions to a pending suffix.
+data Instruction = Push Node | Ref Nat | MakePair | Compose | Loop
+
+pair left right rest = left (right (MakePair:rest))
+thenDo left right rest = left (right (Compose:rest))
+iterateTerm body rest = body (Loop:rest)
+ref i rest = Ref i:rest
+identity rest = Push Id:rest
+zero rest = Push Zero:rest
+firstTerm rest = Push Fst:rest
+secondTerm rest = Push Snd:rest
+one = pair zero zero
+successor = pair zero identity
+
+-- The zero arm runs on the payload of a tagged state. Its builder
+-- includes that initial snd, so an identity arm needs just snd.
+ifZero test onZero onNonzero =
+  let flag = thenDo (pair test one) (iterateTerm zero)
+      start = pair flag (pair one identity)
+      stop = iterateTerm (pair zero onZero)
+  in thenDo start (thenDo stop (iterateTerm onNonzero))
+
+-- Keep the continuation inside the builder to right-associate composition.
+repeatStep body end =
+  let initial = pair firstTerm (pair one secondTerm)
+      tick = ifZero firstTerm secondTerm (thenDo secondTerm body)
+  in thenDo initial (thenDo (iterateTerm tick) end)
+
+swap = pair secondTerm firstTerm
+add end = thenDo swap (repeatStep (pair one successor) end)
+
+-- lt = swap >>> monus >>> bool. Like rawAdd, this observes right spines.
+boolTerm = ifZero identity (thenDo secondTerm zero) one
+monusBool = thenDo swap (repeatStep (pair one secondTerm) (thenDo secondTerm boolTerm))
+less = thenDo swap monusBool
+
+execute (Push node) stack = Just (node,stack)
+execute MakePair (b:a:rest) = Just (Pair a b,rest)
+execute Compose (b:a:rest) = Just (Comp a b,rest)
+execute Loop (a:rest) = Just (Iter a,rest)
+execute _ _ = Nothing
+
+build [] [root] table = Just (root,table)
+build [] _ _ = Nothing
+build (Ref i:ops) stack table = build ops (i:stack) table
+build (op:ops) stack table = case execute op stack of
+  Nothing -> Nothing
+  Just (node,rest) -> case intern node table of
+    (i,next) -> build ops (i:rest) next
+
+addition :: Table -> Maybe (Nat,Table)
+addition = build (add secondTerm []) []
+
+-- Projecting from rawList (rawAdd a b) extends the library chain.
+additionThen suffix = build (add (thenDo secondTerm (ref suffix)) []) []
+
+lessThan :: Table -> Maybe (Nat,Table)
+lessThan = build (less []) []
+
+trueTerm = build (one []) []
+
+-- Source order is test, then, else. Core selects its first arm on zero.
+-- The initial state always needs Id, so reuse its index for this check.
+conditional test yes no table = case intern Id table of
+  (i,next) ->
+    let onZero rest = if i == no then secondTerm rest else thenDo secondTerm (ref no) rest
+    in build (ifZero (ref test) onZero (ref yes) []) [] next
+
+-- The entry is (fuel, initial arguments). A tagged step either returns
+-- the new arguments or stops with the final result.
+repeatLoop entry tick suffix =
+  let end rest = case suffix of
+        Nothing -> secondTerm rest
+        Just i -> thenDo secondTerm (ref i) rest
+  in build (thenDo (ref entry) (repeatStep (ref tick) end) []) []

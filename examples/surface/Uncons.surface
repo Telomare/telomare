@@ -1,0 +1,4 @@
+-- Save the head and return the tail. Empty input preserves the state.
+step (_, (s,i)) = case rawList i of
+  [] -> (s,RawZero)
+  x:xs -> (x,listRaw xs)

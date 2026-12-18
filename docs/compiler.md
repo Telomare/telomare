@@ -53,6 +53,8 @@ cases. If the row is exhaustive, a failed match represents an impossible
 encoding and produces no proof obligation. Otherwise the prover must
 still rule out failure. The same rule applies when more arguments await
 the result of the lambda. Only successful matches receive those arguments.
+The [bootstrap resolver](self-hosting.md#what-did-lambda-patterns-expose)
+exposed this distinction when passing tuple patterns to `foldr`.
 
 ### Applying a match result
 
@@ -66,7 +68,8 @@ For a data result, the specializer emits zero on the impossible path.
 For a function result, an empty impossible path leaves just one static
 function. The specializer retains its projections and checks, so a
 later call can use the captured fields. A partial match still carries
-its proof obligation.
+its proof obligation. The [bootstrap example](self-hosting.md#applying-the-result-of-a-match)
+exercises a helper with one argument left to supply.
 
 ### Matching numeric literals
 
@@ -322,6 +325,12 @@ tests written in newlang itself.
 | Cabal suite | What it checks |
 | --- | --- |
 | [newlang-test](../test/Main.hs) | Core evaluation, simplification, intrinsic definitions, serialization, cost bounds and [surface cases](../test/cases) |
+| [lexer-test](../self-host/Check.hs) | Token and layout agreement with the seed, Unicode classes and raw requests |
+| [parser-test](../self-host/ParserCheck.hs) | Bootstrap modules, list patterns, applications, nested cases and conditionals, positions and diagnostics |
+| [resolver-test](../self-host/ResolverCheck.hs) | Forward references, case arm scope, argument paths, duplicate and unbound names |
+| [typecheck-test](../self-host/TypeCheckTest.hs) | Step signatures, helper specialization, branch types, list traversal, diagnostics and work limits |
+| [coregen-test](../self-host/CoreGenTest.hs) | Bootstrap Core tables, sharing, file round trips, tail recursion and execution against the seed |
+| [report-test](../self-host/ReportTest.hs) | Bootstrap digits reports, step and predictor headers, agreement with seed translation and measured bounds |
 | [linear-test](../test/linear/LinearChecks.hs) | Solver feasibility against exhaustive search in bounded integer boxes |
 | [arena-test](../test/arena/Main.hs) | Collection, slot reuse, resource limits and rollback on read, write and flush failures |
 | [checked-test](../experiments/CheckedStudy.hs) | Admission, prediction and state recovery in checked sessions |
