@@ -1,5 +1,5 @@
 export (Node, Id, Zero, Fst, Snd, Comp, Pair, Iter,
-        Table, emptyTable, intern, reopen, Program, constructor Program, finish, row)
+        Table, emptyTable, intern, reopen, Program, constructor Program, finish, row, sameNode)
 
 -- References are zero-based row numbers. A node refers only to earlier
 -- rows, so equality needs just a tag and at most two numbers.

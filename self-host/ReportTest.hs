@@ -2,6 +2,7 @@ module Main (main) where
 
 import Control.Monad (forM_, unless)
 import Data.Either (isLeft)
+import System.Environment (getArgs)
 import Core.Cost (Model(Digits), Cost(..), measureFresh)
 import Core.Eval (evalWith, inheritedSpace)
 import Core.Opt (simplify)
@@ -10,22 +11,53 @@ import Core.Text (dagSize, printTerm)
 import Core.Value
 import CoreReply
 import StepChecks
-import Surface.Compile (cStep)
+import Surface.Compile (Compiled, cStep, cIR)
+import Surface.Interp (interp)
+import Surface.Syntax (noPos)
+
+-- Iter 0 and Comp 0 5 have the same hash. Revisit both after inserting
+-- other nodes, and check the exact indices and first-occurrence order.
+checkIndex :: IO ()
+checkIndex = do
+  client <- loadClient "self-host/ReportIndex.surface"
+    [ "import Core", "import ReportIndex"
+    , "add (ids,t) node = case recordNode node t of (i,u) -> (i:ids,u)"
+    , "step _ ="
+    , "  let nodes = [Id,Zero,Fst,Snd,Pair 2 3,Iter 0,Comp 0 5,Iter 1,Iter 0,Comp 0 5,Zero,Pair 2 3]"
+    , "  in case foldl add ([],reportTable) nodes of"
+    , "    (ids,t) -> case finishReport (6,t) of"
+    , "      Program root rows -> (0,(reverse ids,root,map row rows))" ]
+  let row k args = record noPos k (listV (map N args))
+      rows = [row 0 [],row 1 [],row 2 [],row 3 [],row 5 [2,3],row 6 [0],row 4 [0,5],row 6 [1]]
+      ids = listV (map N [0,1,2,3,4,5,6,7,5,6,1,4])
+  result <- runBoth client "report index" zeroV
+  unless (result == pairV ids (pairV (N 6) (listV rows))) (fail "report index changed row numbers")
 
 -- Compile each source through both newlang entry points. The step the
 -- bootstrap emits can differ from what the seed emits for the same source.
-compiler :: FilePath -> IO (String -> Val)
-compiler path = do
+type Runner = Compiled -> Val -> Either String Val
+
+compiler :: Runner -> FilePath -> IO (String -> IO Val)
+compiler execute path = do
   loaded <- loadStep path
-  let run = evalWith True (cStep loaded)
+  let run = execute loaded
   pure $ \src -> case run (boundary (N 3) (request src)) of
-    P (N 0) output -> output
-    _ -> error ("bad compiler state for " ++ src)
+    Right (P (N 0) output) -> pure output
+    Right _ -> fail ("bad compiler state for " ++ src)
+    Left err -> fail (path ++ " failed on " ++ src ++ "\n" ++ err)
 
 main :: IO ()
 main = do
-  stepFor <- compiler "self-host/CoreMain.surface"
-  reportFor <- compiler "self-host/ReportMain.surface"
+  args <- getArgs
+  -- Only the execution of the two bootstrap entry points changes. Both
+  -- modes run the emitted Core predictors against the measured steps.
+  execute <- case args of
+    [] -> pure (\c -> Right . evalWith True (cStep c))
+    ["--ir"] -> pure (interp . cIR)
+    _ -> fail "usage: report-test [--ir]"
+  checkIndex
+  stepFor <- compiler execute "self-host/CoreMain.surface"
+  reportFor <- compiler execute "self-host/ReportMain.surface"
   examples <- exampleSources
   let swapSource = "step (_, (s, i)) = (i, s)"
       values = [N 0,N 3,pairV (N 2) (N 1),listV [N 1,N 0,N 4]]
@@ -41,9 +73,9 @@ main = do
                   "step (_, (s,i)) = (rawLt s i, rawLt i s)",
                   "step (_, (s,i)) = if rawLt s i then (i,s) else (s,i)" ] ++ map snd examples
   forM_ programs $ \src -> do
-    let stepReply = stepFor src
-        reply = reportFor src
-        badReply stage err = fail (stage ++ " for " ++ src ++ "\n" ++ err)
+    stepReply <- stepFor src
+    reply <- reportFor src
+    let badReply stage err = fail (stage ++ " for " ++ src ++ "\n" ++ err)
     step <- either (badReply "step") pure (decodeStep stepReply)
     actual <- either (badReply "report") pure (decodeDigits reply)
     unless (isLeft (decodeStep reply) && isLeft (decodeDigits stepReply))
@@ -66,6 +98,8 @@ main = do
     unless (src /= swapSource || predict (boundary (N 2) (N 3)) == pairV (N 5) (N 12))
       (fail "swap report changed")
   forM_ ["step x = y","step x = ()","step x = let y = y in x",
-         "step x = let bad = rawList x in x","step x = (\\() -> x) x"] $ \src ->
-    unless (reportFor src == stepFor src) (fail ("diagnostic changed for " ++ src))
+         "step x = let bad = rawList x in x","step x = (\\() -> x) x"] $ \src -> do
+    stepReply <- stepFor src
+    reply <- reportFor src
+    unless (reply == stepReply) (fail ("diagnostic changed for " ++ src))
   putStrLn ("Matched " ++ show (length programs) ++ " reports on " ++ show (length values ^ (2 :: Int)) ++ " boundaries each")

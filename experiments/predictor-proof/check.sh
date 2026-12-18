@@ -4,7 +4,7 @@ set -eu
 bin=${NEWLANG:-$(cabal list-bin exe:newlang)}
 out=$(mktemp -d)
 echo "Compiler logs and isolated modules in $out"
-for module in Arithmetic Core ReportBlocks ReportBuild ReportDemand ReportGroup ReportLoop ReportOrigins TreeFold
+for module in Arithmetic Core ReportBlocks ReportBuild ReportDemand ReportGroup ReportIndex ReportLoop ReportOrigins TreeFold
 do
   cp "self-host/$module.surface" "$out/"
 done

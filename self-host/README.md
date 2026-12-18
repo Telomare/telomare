@@ -559,6 +559,12 @@ the order of the rows and cuts the largest template for
 [`LastPair`](../examples/surface/LastPair.surface) from 4,159 visits to
 2,879.
 
+[ReportIndex.surface](ReportIndex.surface) keeps the report rows in
+first-use order. To find duplicates it checks the four primitives without
+arguments in a short list and indexes other nodes by nine bits of a hash
+of their arguments. It allocates branches only as needed and compares
+the entire node within each bucket. A collision cannot change row numbers.
+
 A generated report uses the same row format as a step, with header tag 8. An
 inconsistent block or reference gives status 2, tag 39. Budget exhaustion
 gives status 4. The host checks the table and prints the unsimplified
@@ -588,13 +594,28 @@ without rescanning each body. The explicit signature
 of `predict` exercises the prover's handling of
 [unused symbolic inputs](../experiments/predictor-proof/README.md).
 
+For a faster check while editing the translator, run
+
+```sh
+cabal test report-test --test-options=--ir
+```
+
+This runs the two self-hosted compilers in the IR interpreter. Both modes
+compare all 16 reports with the seed, round-trip the predictors and run
+them as Core on all 16 boundaries. Run the default test to exercise the
+compilers' own lowering to Core as well.
+
+Only `report-test` uses a 64 MiB GHC allocation area to reduce garbage
+collection during generation. To use a smaller area on a memory-constrained
+machine, run `cabal test report-test --test-options='+RTS -A4m -RTS'`.
+
 ## What the lexer comparison checks
 
 [Check.hs](Check.hs) compiles the step once, supplies exact tree sizes and
 a nonzero saved state, and compares its state and output with the expected
 encoding of [Surface.Lexer](../src/Surface/Lexer.hs). It checks examples,
 library modules, test inputs and the bootstrap compiler, including
-malformed edits to each. The comparison matched 55,243 tokens across 193 files.
+malformed edits to each. The comparison matched 55,671 tokens across 194 files.
 It also tests the compiled classifier on both ends of every pinned run
 and on the remaining suffix, 5,566 checks in all.
 Small cases also run through the IR interpreter with obligations enabled.

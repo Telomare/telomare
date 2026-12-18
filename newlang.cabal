@@ -210,6 +210,8 @@ test-suite coregen-test
 test-suite report-test
     import:           shared
     type:             exitcode-stdio-1.0
+    -- Report generation creates many short-lived values.
+    ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host
     main-is:          ReportTest.hs
     other-modules:    StepChecks, CoreReply

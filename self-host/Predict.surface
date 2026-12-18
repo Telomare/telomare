@@ -2,6 +2,7 @@ export (predict, ReportError, UnsupportedIteration, InvalidReport, NoFuel)
 import Arithmetic
 import Core
 import ReportBuild
+import ReportIndex
 import ReportBlocks
 import ReportDemand
 import ReportLoop
@@ -186,7 +187,7 @@ rowsOf fuel lib root [] env table = case lookupBy (==) root env of
   Nothing -> Left InvalidReport
   Just (_,expr) -> case build fuel lib (standard expr) table of
     Left e -> Left (failure e)
-    Right (result,next) -> Right (finish (seal result next))
+    Right (result,next) -> Right (finishReport (seal result next))
 rowsOf fuel lib root ((i,node):rest) env table = case translate node env of
   Left e -> Left e
   Right (flow,expr) -> case build fuel lib expr table of
@@ -201,6 +202,6 @@ predict program = case instructions program of
   Right rows -> case program of
     Program root _ ->
       let fuel = replicate 4096 ()
-      in case compileBlocks fuel (blocks rows) [] emptyTable of
+      in case compileBlocks fuel (blocks rows) [] reportTable of
         Left e -> Left (failure e)
         Right (lib,t) -> rowsOf fuel lib root rows [] t
