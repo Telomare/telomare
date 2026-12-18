@@ -4,12 +4,14 @@ module Surface.Typed.Verify (Candidate, verifyInterfaces) where
 
 import Control.Monad (foldM)
 import Control.Monad.Except (MonadError, catchError, throwError)
+import Data.Graph (flattenSCCs, stronglyConnComp)
 import Data.List (isInfixOf, isPrefixOf, stripPrefix)
 import qualified Data.Map.Strict as M
+import Data.Maybe (catMaybes)
 import qualified Data.Set as S
 import Surface.Elab (specialize)
 import Surface.ProofCache (Checker, Goal(Promise), checkProgram)
-import Surface.Resolve (fvExpr, patVars, reachableDefs, resolveProgram, resRecursive)
+import Surface.Resolve (fvDef, fvExpr, patVars, reachableDefs, resolveProgram, resRecursive)
 import Surface.Syntax
 import Surface.Typed.Conditions (suggest)
 import Surface.Typed.Equation (Algebra, methods, methodType)
@@ -81,12 +83,20 @@ ranked d ty = case hdDecreasing hdr of
 verifyInterfaces :: MonadError String m => Checker m -> Module -> [Candidate]
                  -> M.Map String Module -> m (M.Map String Module)
 verifyInterfaces check prelude candidates modules = do
-  verified <- foldM verify modules candidates
+  verified <- foldM verify modules ordered
   -- A store evaluates all its nullary bindings on entry. Check those
   -- together once, including ones unused by any individual proof.
   mapM_ (checkStore verified) (M.toList verified)
   pure verified
   where
+    -- A caller's proof specializes its dependencies, so install their
+    -- inferred measures and preconditions first. Follow the same linked
+    -- references as checkProof, including contracts and generated helpers
+    -- that have no proof candidate of their own.
+    byName = M.fromList [(defName d,c) | c@(_,d,_,_,_) <- candidates]
+    ordered = catMaybes $ flattenSCCs $ stronglyConnComp
+      [(M.lookup (defName d) byName,defName d,S.toList (fvDef d))
+      | m <- M.elems modules, d <- modDefs m]
     recursive = resRecursive (resolveProgram prelude modules "")
     -- @universal is a special proof binder in the elaborator. Its name
     -- is impossible to spell as a source identifier.

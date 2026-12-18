@@ -62,6 +62,11 @@ encodings still use structural tests. See the
 
 ### Proof obligations
 
+The interface checker follows dependencies between linked definitions,
+including references in contracts. It checks callees before callers so
+that inferred termination measures and preconditions are available when
+checking a caller's signature. This order applies only to verification.
+
 Contracts, annotations, match coverage and measure decrease all
 become "this value is nonzero" obligations in the intermediate form. The
 prover runs each body symbolically, forking on tests of unknown values,

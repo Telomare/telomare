@@ -1037,6 +1037,26 @@ main = do
   check "local assertion preserves Core" (cStep plainCount == cStep checkedCount) ""
   checkResult checkedCount (listV (map N [1,0,1,1,1])) 3
 
+  section "termination inference before checking callers"
+  let caller = ["call :: Nat -> Nat", "call n = bridge n", "bridge n = count n",
+                "step ((_,n),_) = (0,call n)"]
+      counting = ["count 0 = 0", "count n = 1 + count (n - 1)"]
+      imported name body = do
+        provider <- parseTyped "Grow.surface" (unlines body)
+        client <- parseTyped (name ++ ".surface") (unlines ("import Grow" : caller))
+        (loaded,_) <- fromSources (M.fromList [("Grow",provider),(name,client)]) name
+        compileLoaded loaded
+  forM_ ["Client","ZClient"] $ \name -> do
+    c <- either fail pure (imported name counting)
+    checkResult c (N 4) 4
+    case imported name ["count 0 = 0", "count n = count n"] of
+      Left msg -> check "reject non-decreasing provider"
+        ("cannot bound the recursion of @Grow.count" `isInfixOf` msg) msg
+      Right _ -> check "reject non-decreasing provider" False name
+  forM_ [caller ++ counting,counting ++ caller] $ \src -> do
+    c <- either fail pure (compileInstance src)
+    checkResult c (N 4) 4
+
   section "arbitrary inputs in signature proofs"
   -- The recursive call to length keeps each match in the ordinary main
   -- proof. With no remaining checks the synthetic entry can skip them all.
