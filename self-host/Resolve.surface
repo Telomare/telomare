@@ -1,5 +1,5 @@
-export (Side, First, Second, Binding, constructor Binding, InPattern, InLet,
-        Resolved, Local, Self, Global, Projection, ListProjection, ListTest, Addition, RPair, RApp, RUnit,
+export (Side, First, Second, Binding, constructor Binding, InPattern, InLet, position,
+        Resolved, Local, Self, Global, Projection, ListProjection, CheckedProjection, ListTest, Addition, RPair, RApp, RUnit,
         Subtraction, RFlip, RFoldl, Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
         ResolveError, Duplicate, Unbound, Multiple, Exhausted, resolve)
 import TreeFold
@@ -18,6 +18,7 @@ data Resolved r = Local Pos Binding | Self Pos | Projection Pos Side
                 | RLet Pos (List (Pos,List Pos,r)) r
                 | RLambda Pos Nat (Fix Pattern) r
                 | Subtraction Pos | RFlip Pos | RFoldl Pos | ListProjection Pos Side | ListTest Pos Bool
+                | CheckedProjection Pos Side
 data ResolveError = Duplicate Pos Pos (List Nat) | Unbound Pos (List Nat)
                   | Multiple Pos Pos (List Nat) | Exhausted
 
@@ -86,6 +87,8 @@ primitive p name =
   else if sameText name "PackFix" then Right (Pack p)
   else if sameText name "firstOrLeaf" then Right (ListProjection p First)
   else if sameText name "tailOrEmpty" then Right (ListProjection p Second)
+  else if sameText name "head" then Right (CheckedProjection p First)
+  else if sameText name "tail" then Right (CheckedProjection p Second)
   else if sameText name "nonempty" then Right (ListTest p True)
   else if sameText name "null" then Right (ListTest p False)
   else if sameText name "flip" then Right (RFlip p)

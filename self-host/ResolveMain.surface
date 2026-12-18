@@ -33,6 +33,7 @@ emit (_:fuel) (ResolvedBody (PackFix node):rest) out = case node of
   Global (Pos l c) (Pos line col) name -> emit fuel rest ((l,c,12,line:col:name):out)
   Projection (Pos l c) which -> emit fuel rest ((l,c,9,[side which]):out)
   ListProjection (Pos l c) which -> emit fuel rest ((l,c,27,[side which]):out)
+  CheckedProjection (Pos l c) which -> emit fuel rest ((l,c,29,[side which]):out)
   ListTest (Pos l c) positive -> emit fuel rest ((l,c,28,[if positive then 1 else 0]):out)
   Addition (Pos l c) -> emit fuel rest ((l,c,10,[]):out)
   Subtraction (Pos l c) -> emit fuel rest ((l,c,24,[]):out)

@@ -7,7 +7,7 @@ import Tokens
 -- A two-argument tail loop. The empty arm supplies the result and the
 -- nonempty arm supplies the next pair of arguments. Keep the case and
 -- call positions for binding and diagnostics.
-data Traversal = Traverse Pos Side (Fix Pattern) (Fix Resolved) Pos (Fix Resolved)
+data Traversal = Traverse Pos Pos Side (Fix Pattern) (Fix Resolved) Pos (Fix Resolved)
 
 sameCase (Pos l c) (Pos a b) = l == a && c == b
 
@@ -18,17 +18,21 @@ scrutinee _ Second (Binding _ [Second]) = True
 scrutinee p _ (InPattern q _ []) = sameCase p q
 scrutinee _ _ _ = False
 
--- tailOrEmpty only witnesses strict descent under that nonempty test.
+-- Both projections witness strict descent only under that test.
+tailProjection (PackFix (ListProjection _ Second)) = True
+tailProjection (PackFix (CheckedProjection _ Second)) = True
+tailProjection _ = False
+
 tailOf p _ (PackFix (Local _ (InPattern q _ [Second]))) = sameCase p q
-tailOf p side (PackFix (RApp (PackFix (ListProjection _ Second)) (PackFix (Local _ ref)))) =
-  scrutinee p side ref
+tailOf p side (PackFix (RApp f (PackFix (Local _ ref)))) =
+  tailProjection f && scrutinee p side ref
 tailOf _ _ _ = False
 
 decreases p First a _ = tailOf p First a
 decreases p Second _ b = tailOf p Second b
 
-loop p side pat done (PackFix (RApp (PackFix (RApp (PackFix (Self call)) a)) b)) =
-  if decreases p side a b then Just (Traverse p side pat done call (embed (RPair a b)))
+loop p (site,side) pat done (PackFix (RApp (PackFix (RApp (PackFix (Self call)) a)) b)) =
+  if decreases p side a b then Just (Traverse p site side pat done call (embed (RPair a b)))
   else Nothing
 loop _ _ _ _ _ = Nothing
 
@@ -38,20 +42,20 @@ nonemptyArm afterEmpty (PackFix (PVar _ _)) = afterEmpty
 nonemptyArm afterEmpty (PackFix PWild) = afterEmpty
 nonemptyArm _ _ = False
 
-arms p side (PackFix (PNil _),done) (pat,next) =
-  if nonemptyArm True pat then loop p side pat done next else Nothing
-arms p side (pat,next) (PackFix (PNil _),done) =
-  if nonemptyArm False pat then loop p side pat done next else Nothing
+arms p param (PackFix (PNil _),done) (pat,next) =
+  if nonemptyArm True pat then loop p param pat done next else Nothing
+arms p param (pat,next) (PackFix (PNil _),done) =
+  if nonemptyArm False pat then loop p param pat done next else Nothing
 arms _ _ _ _ = Nothing
 
 traversal :: Nat -> Fix Resolved -> Maybe Traversal
-traversal 2 (PackFix (RCase p (PackFix (Local _ (Binding _ [side]))) [a,b])) =
-  arms p side a b
+traversal 2 (PackFix (RCase p (PackFix (Local _ (Binding site [side]))) [a,b])) =
+  arms p (site,side) a b
 -- A direct list test binds no fields. In the nonempty branch the
 -- same tail check and fuel bound apply as for an explicit list case.
 traversal 2 (PackFix (RIf _ (PackFix (RApp (PackFix (ListTest _ positive))
-                                         (PackFix (Local q (Binding _ [side]))))) yes no)) =
+                                         (PackFix (Local q (Binding site [side]))))) yes no)) =
   let done = if positive then no else yes
       next = if positive then yes else no
-  in loop q side (embed PWild) done next
+  in loop q (site,side) (embed PWild) done next
 traversal _ _ = Nothing

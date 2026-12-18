@@ -6,7 +6,7 @@ values, first-order lambdas, Boolean conditionals, single-arm cases,
 two-arm list cases and tail-recursive traversals. The primitives
 are `fst`, `snd`, `extendTree`, `trimTree`, `fewerChildren`, `emptyTree`,
 `forest`, `PackFix`, `firstOrLeaf`, `tailOrEmpty`, `nonempty` and `null`.
-The checker also specializes `flip` and `foldl`
+The checker supports guarded calls to `head` and `tail` and specializes `flip` and `foldl`
 for [tree operations](#list-traversal). The supported fixed point is `Fix List`. Programs
 using `import Boundary` still need the seed's module and type checkers.
 The first [cost generator](#generating-a-digits-report) handles
@@ -278,6 +278,7 @@ Tag 23 carries the lambda arity and precedes its body. Tag 24 denotes `trimTree`
 Tags 25 and 26 denote `flip` and `foldl`. Tag 27 carries the side of a
 list projection, 0 for `firstOrLeaf` and 1 for `tailOrEmpty`.
 Tag 28 carries the list test, 0 for `null` and 1 for `nonempty`.
+Tag 29 carries the partial list projection, 0 for `head` and 1 for `tail`.
 Each reference record starts at the use position.
 
 On a duplicate, status 2 with tag 13 points to the second binder and
@@ -380,6 +381,7 @@ partially applied tree folds. A lambda
 uses the backslash as its diagnostic name. Tag 36 covers patterns that require
 additional matching or proof rules, including partial list matches.
 Tag 41 points to a `let` whose local values depend on each other cyclically.
+Tag 42 points to a call to `head` or `tail` without a known nonempty argument.
 
 The checker spends one unit per pattern node, expression node,
 combination, local binding, guard check and helper return. Comparing the types of two
@@ -392,7 +394,7 @@ the result type allows seven type nodes per unit. Exhaustion returns
 status 4 with no partial output.
 
 [TypeCheckTest.hs](TypeCheckTest.hs) compares Core and IR with the seed
-on 142 signatures and 67 entry or type errors. It also checks error
+on result signatures and entry or type errors. It also checks error
 precedence, invalid paths and work limits. Before adding `trimTree`, the
 swap took 30,681 forecast arena instructions through type checking and
 result encoding.
@@ -462,6 +464,14 @@ list. Both compile directly to projections, which return zero on empty
 input. The resolver keeps them separate from tuple projections even
 when a [local binding shadows `fst` or `snd`](../docs/self-hosting.md#local-names-capturing-list-projections).
 
+The checker accepts `head xs` and `tail xs` in the nonempty branch of
+a direct `nonempty xs` or `null xs` test or a two-arm list case on `xs`.
+It records the binding site of `xs` and any variable matching the entire
+nonempty list. A new binding with the same spelling needs its own test.
+So does the remaining list bound by a cons pattern. With that evidence,
+the calls compile to the same projections as `firstOrLeaf` and `tailOrEmpty`.
+Other proofs of nonemptiness remain outside the bootstrap subset.
+
 `foldl` takes a binary tree operation, a `Fix List` accumulator and a
 `List (Fix List)`. The operation can be `extendTree`, `trimTree` or a
 choice between them. For example, the following step trims the current
@@ -486,7 +496,7 @@ The empty arm returns the result. The other arm must end in a direct
 self-call with the tail in the same argument position. The accumulator
 can be a tuple, and the result can have a different type.
 
-The checker accepts the tail bound by a cons pattern or `tailOrEmpty`
+The checker accepts the tail bound by a cons pattern, or `tail` or `tailOrEmpty`
 applied to the list just tested. It checks the resolved binding, so
 a variable matching the whole list works too. An unguarded projection,
 one on another parameter or a call to a shadowing definition cannot
@@ -497,8 +507,8 @@ A helper can also use `if nonempty xs then next else done` or
 `if null xs then done else next`. The resolver distinguishes the
 library predicates from shadowing definitions. For a direct test of
 the list parameter, the checker uses the [same traversal](../docs/self-hosting.md#boolean-guards-on-list-traversals)
-as a list case. The self-call must pass `tailOrEmpty xs` in the
-nonempty branch. Outside this loop rule, both tests produce ordinary
+as a list case. The self-call must pass `tailOrEmpty xs` or [`tail xs`](../docs/self-hosting.md#recursion-through-a-partial-list-helper)
+in the nonempty branch. Outside this loop rule, both tests produce ordinary
 Booleans, so a long list still yields just `True` for `nonempty`.
 
 The loop starts with the argument pair and a fuel value formed by
@@ -551,10 +561,11 @@ cabal test coregen-test --test-show-details=direct --test-options=--arena
 ```
 
 [CoreGenTest.hs](CoreGenTest.hs) checks sharing and Core file round trips,
-then executes 146 generated steps on 25 boundaries each against the seed's
+then executes the generated steps on 25 boundaries each against the seed's
 IR and Core. For the partial arithmetic call, it compares the generated
-Core with the seed's fully applied equivalent. For list projections under
-shadowing it uses the seed with the local renamed. Both compilers handle the
+Core with the seed's fully applied equivalent. For recursion on `tail xs`,
+it uses the seed's equivalent loop with total projections. Shadowed tuple
+projections use the same source in both compilers. Both compilers handle the
 same folds with twelve and thirteen flips. The test checks the exact terms
 for swap and all four counters and runs them across successive inputs.
 Uncons and sum match the seed's
@@ -649,7 +660,7 @@ Swap returns `(5, 12)`. Its report has 10,722 tree nodes and 845 distinct
 nodes before simplification. The local counter returns bounds of
 `(89, 20)` for time and total space, including both uses of `total`.
 [ReportTest.hs](ReportTest.hs) compares
-22 generated terms with the seed's translation of the emitted step and
+the generated terms with the seed's translation of the emitted step and
 checks bounds on 16 boundaries per program. The cases include one and
 two projections after a list traversal and both fields of a list obtained
 from `extendTree`. The translator's main expression nests nearly 40,000
@@ -665,7 +676,7 @@ cabal test report-test --test-options=--ir
 ```
 
 This runs the two self-hosted compilers in the IR interpreter. Both modes
-compare all 22 reports with the seed, round-trip the predictors and run
+compare all reports with the seed, round-trip the predictors and run
 them as Core on all 16 boundaries. Run the default test to exercise the
 compilers' own lowering to Core as well.
 

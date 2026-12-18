@@ -29,6 +29,7 @@ report (ExpectedList p t) = diagnostic p 35 [tag t]
 report (UnsupportedPattern (Pos l c)) = (3,[(l,c,36,[])])
 report (ArgumentMismatch p t u) = diagnostic p 37 [tag t,tag u]
 report (RecursiveBinding (Pos l c)) = (3,[(l,c,41,[])])
+report (NeedsNonempty (Pos l c)) = (3,[(l,c,42,[])])
 report NoFuel = (4,[])
 
 -- Encode the inferred result type in preorder. A single use of the

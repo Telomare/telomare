@@ -25,7 +25,7 @@ seed src = do
   let pre = Module [] [DataDecl noPos "Builtin" [(x,[]) | x <- ["Unit","True","False","PackFix"]]]
                       [Def x noPos [] Nothing Nothing | x <-
                         ["extendTree","trimTree","fewerChildren","forest","emptyTree","flip","foldl",
-                         "firstOrLeaf","tailOrEmpty","null","nonempty"]]
+                         "firstOrLeaf","tailOrEmpty","null","nonempty","head","tail"]]
   pure (modDefs m,resolveProgram pre (M.singleton "Input" m) "Input")
 
 -- Construct paths from the leaves up, independently of the resolver's stack.
@@ -84,6 +84,8 @@ reference src = do
             | x == "tailOrEmpty" = [record q 27 (listV [N 1])]
             | x == "null" = [record q 28 (listV [N 0])]
             | x == "nonempty" = [record q 28 (listV [N 1])]
+            | x == "head" = [record q 29 (listV [N 0])]
+            | x == "tail" = [record q 29 (listV [N 1])]
             | x == "forest" = [record q 18 zeroV]
             | x == "PackFix" = [record q 19 zeroV]
             | x == "True" = [record q 14 (listV [N 1])]
@@ -216,7 +218,7 @@ main = do
   compiled <- loadStep "self-host/ResolveMain.surface"
   examples <- exampleSources
   let check = verify compiled
-      programs = map snd examples ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails
+      programs = map snd examples ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails ++ map fst checkedTails
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ invalid $ \(src,p,name,previous) -> do
     (_,result) <- seed src

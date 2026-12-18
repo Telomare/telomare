@@ -1,5 +1,5 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
-module StepChecks (exampleSources, stagedArithmetic, flippedFold, shadowedProjections, projectedTails, guardedTails,
+module StepChecks (exampleSources, stagedArithmetic, flippedFold, shadowedProjections, projectedTails, guardedTails, checkedTails,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
 import Control.Monad (unless)
@@ -48,6 +48,15 @@ guardedTails =
       , ("step (_, (s,i)) = (s,f s (forest i))\nf a xs = ",
          "f (trimTree a (firstOrLeaf xs)) (tailOrEmpty xs)") ]
   , guard <- ["if nonempty xs then " ++ next ++ " else a","if null xs then a else " ++ next] ]
+
+-- The seed loses the structural descent through tail's own pattern.
+-- Compare with the same loop using total projections under the guard.
+checkedTails :: [(String,String)]
+checkedTails =
+  [ (walk "head" "tail",walk "firstOrLeaf" "tailOrEmpty")
+  | walk <- [ \h t -> "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if nonempty xs then f (" ++ t ++ " xs) (extendTree a (" ++ h ++ " xs)) else a"
+            , \h t -> "step (_, (s,i)) = (s,f s (forest i))\nf a xs = if null xs then a else f (trimTree a (" ++ h ++ " xs)) (" ++ t ++ " xs)"
+            , \h t -> "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; _ -> f (" ++ t ++ " xs) (extendTree a (" ++ h ++ " xs))" ] ]
 
 -- Run the same files through every pass, including the cost translator.
 exampleSources :: IO [(String,String)]

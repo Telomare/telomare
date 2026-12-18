@@ -649,6 +649,41 @@ nonempty. Only that arm gets the same child bindings as a list match.
 The [seed regressions](../test/Main.hs) compare generated Core with
 the explicit match and check that unsafe recursion still fails.
 
+### Recursion through a partial list helper
+
+Adding guarded `head` and `tail` to the [bootstrap](../self-host/README.md#list-traversal)
+exposed another termination issue in the seed at `de934a4`. Save this as
+`Guard.surface`.
+
+```haskell
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if nonempty xs then f (tail xs) (extendTree a (head xs)) else a
+```
+
+The seed reports that no argument gets structurally smaller. Changing
+only `tail xs` to `tailOrEmpty xs` makes it accept the loop. The same
+failure occurs with `dropOne (_:rest) = rest` in place of `tail`.
+A guarded call to `tail` outside recursion passes the nonempty check.
+
+The [prelude](../lib/Prelude.surface) defines `tail` by matching a cons.
+In the [specializer](../src/Surface/Elab.hs), a direct projection can
+reuse the children recorded by the guard. Matching the parameter again
+in `matchRows` emits another conditional. Its result loses the link to
+the smaller child. Binding the entire nonempty list in a case arm gives
+the helper an already matched pair and avoids the second test.
+
+```sh
+cabal run -v0 newlang -- check Guard.surface
+out=$(mktemp -d)
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < Guard.surface > "$out/Guard.core"
+printf '[]\n[3,4]\n[2,0,1]\n' | cabal run -v0 newlang -- stream "$out/Guard.core" --state 2
+```
+
+The bootstrap returns `2`, `9` and `5`. [CoreGenTest.hs](../self-host/CoreGenTest.hs)
+compares its Core with the seed's output using total projections under
+the same guard. The tests cover both Boolean guards and a list case.
+
 ### How should the compiler emit a primitive?
 
 The seed lowers `extendTree` through `prependLeaves` to Core addition. The [newlang implementation](../self-host/Arithmetic.surface)

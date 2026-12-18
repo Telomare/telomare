@@ -80,6 +80,12 @@ valid =
   , "step (_, (s,i)) = (s,firstOrLeaf (forest (if fewerChildren s i then i else s)))"
   , "step (_, (s,i)) = (firstOrLeaf (forest emptyTree),tailOrEmpty (forest emptyTree))"
   , "step (firstOrLeaf,tailOrEmpty) = (tailOrEmpty,firstOrLeaf)"
+  , "step (head,tail) = (tail,head)"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (head xs,PackFix (tail xs)) else (s,i)"
+  , "step (_, (s,i)) = let xs = forest s in if null xs then (i,s) else (head xs,PackFix (tail xs))"
+  , "step (_, (s,i)) = case forest i of [] -> (s,i); ys -> (head ys,PackFix (tail ys))"
+  , "step (_, (s,i)) = let xs = forest i in case xs of _:_ -> (head xs,PackFix (tail xs)); _ -> (i,s)"
+  , "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; ys -> f (tail ys) (extendTree a (head ys))"
   , "step (null,nonempty) = (nonempty,null)"
   , "step (_, (s,i)) = (nonempty (forest s),null (forest i))"
   , "step (_, (s,i)) = let xs = tailOrEmpty (forest i) in (null xs,nonempty xs)"
@@ -159,6 +165,7 @@ invalid =
   , ("step ((n,_),_) = (extendTree n n,())","Nat with Fix List",p 30,23,nat)
   , ("step (_, (s,i)) = (extendTree s (),s)","Unit with Fix List",p 33,23,listV [N 2])
   , ("step (_, (s,i)) = (s,firstOrLeaf i)","Fix List with List",p 34,35,tree)
+  , ("step (_, (s,i)) = (s,head i)","Fix List with NonEmpty",p 27,35,tree)
   , ("step (_, (s,i)) = (s,tailOrEmpty s)","Fix List with List",p 34,35,tree)
   , ("step (_, (s,i)) = (s,nonempty i)","Fix List with List",p 31,35,tree)
   , ("step (_, (s,i)) = (s,null s)","Fix List with List",p 27,35,tree)
@@ -217,6 +224,14 @@ invalid =
 unsupported :: [(String,Pos,Natural,Val)]
 unsupported =
   [ ("step x = step x",p 10,24,zeroV)
+  , ("step (_, (s,i)) = (s,head (forest i))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,tail xs) else (s,xs)",p 59,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty xs then let xs = forest s in (head xs,i) else (s,i)",p 82,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i; ys = forest s in if nonempty xs then (head ys,s) else (s,i)",p 76,42,zeroV)
+  , ("step (_, (s,i)) = case forest i of [] -> (s,i); _:ys -> (s,head ys)",p 60,42,zeroV)
+  , ("step (_, (s,i)) = case forest i of _:_ -> (s,i); ys -> (s,head ys)",p 59,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,head xs) else (s,i); nonempty x = True",p 63,42,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if nonempty xs then f (tail xs) a else head xs",Pos "" 2 49,42,zeroV)
   , ("step x = (h x,x); h x = h x",p 25,24,zeroV)
   , ("step x = h x; h y = g y; g y = h y",p 32,24,zeroV)
   , ("step x = x; step y = y",p 13,25,pairV (N 1) (pairV (N 1) (text "step")))
