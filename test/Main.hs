@@ -37,6 +37,7 @@ import Core.Term
 import Core.Text
 import Core.Value
 import Surface.Compile
+import Surface.Descent (analyzeDescent)
 import Surface.Elab (elaborate)
 import qualified Surface.EGraph as EG
 import qualified Surface.Traversal as Traversal
@@ -289,6 +290,36 @@ bindingChecks check = do
       depth = 40000 :: Int
   fast <- timeout 5000000 (evaluate (intact depth (B.optE (chain depth input))))
   check "eliminate a long chain of single-use bindings" (fast == Just True) (show fast)
+
+-- Check every Boolean function of the parameter and an independent
+-- flag, with the recursive call on either edge. The edge is safe iff
+-- neither row for an empty parameter can take it.
+descentChecks :: (String -> Bool -> String -> IO ()) -> IO ()
+descentChecks check = do
+  let bit b = IR.ANat (if b then 1 else 0)
+      result b = IR.Block [] (bit b)
+      row x a b = IR.Block [IR.SLet x (IR.RIf (IR.AVar "flag") (result a) (result b))] (IR.AVar x)
+      recur = IR.Block
+        [ IR.SLet "ys" (IR.RSnd (IR.AVar "xs"))
+        , IR.SLet "n" (IR.RCall 0 [IR.AVar "ys",IR.AVar "flag"] [Nothing,Nothing] Nothing)
+        , IR.SLet "next" (IR.RPair (bit False) (IR.AVar "n")) ] (IR.AVar "next")
+      start = IR.Block [IR.SLet "out" (IR.RCall 0 [IR.AVar "i",IR.AVar "s"] [Nothing,Nothing] Nothing)]
+                (IR.AVar "out")
+      bits = [False,True]
+  forM_ [(a,b,c,d,k) | a <- bits, b <- bits, c <- bits, d <- bits, k <- bits] $ \table@(a,b,c,d,k) -> do
+    let (t,f) = if k then (recur,result False) else (result False,recur)
+        body = IR.Block
+          [ IR.SLet "g" (IR.RIf (IR.AVar "xs") (row "full" a b) (row "empty" c d))
+          , IR.SLet "r" (IR.RIf (IR.AVar "g") t f) ] (IR.AVar "r")
+        inst = IR.Inst 0 "count" noPos ["xs","flag"] body Nothing False False False
+        raw = IR.Program (IM.singleton 0 inst) start ("ns","ni","s","i") noPos
+        (prog,failed) = analyzeDescent IS.empty raw
+        safe = c /= k && d /= k
+    check "guard truth table" (IS.null failed == safe) (show table)
+    when (safe && IS.null failed) $ forM_ bits $ \flag -> do
+      let input = pairV zeroV (pairV (if flag then N 1 else zeroV) (N 3))
+          expected = if (if flag then a else b) == k then N 3 else zeroV
+      check "guard normalization preserves the flag" (interp prog input == Right expected) (show (table,flag))
 
 stageChecks :: (String -> Bool -> String -> IO ()) -> IO ()
 stageChecks check = do
@@ -1312,6 +1343,7 @@ main = do
       check "project the input list" (evalWith True (cStep original) x == pairV zeroV want) (program name)
 
   section "structural descent through guarded projections"
+  descentChecks check
   let walk body = compileInstance ["step (_, (s,i)) = (s,f (forest i))", "f xs = " ++ body]
       countBy arg = walk ("case xs of [] -> 0; rest -> 1 + f (tailOrEmpty " ++ arg ++ ")")
   original <- either fail pure (countBy "xs")
@@ -1369,6 +1401,25 @@ main = do
   proofOnly <- either fail pure $ walk
     "let ys = tailOrEmpty xs in if nonempty xs then assert (\\_ -> if f ys == 0 then True else True) 1 else 0"
   checkResult proofOnly (N 3) 1
+  -- The true edge implies a pair. Replacing the test by nonempty xs
+  -- would incorrectly count lists of length two or more.
+  singletonOnly <- either fail pure $ walk
+    "let b = if nonempty xs then null (tailOrEmpty xs) else False in if b then 1 + f (tailOrEmpty xs) else 0"
+  checkResult singletonOnly zeroV 0
+  checkResult singletonOnly (N 1) 1
+  checkResult singletonOnly (N 3) 0
+  -- On the false edge both xs and its tail are pairs, even through a
+  -- stored guard, negation and a projection made before the test.
+  skipTwo <- either fail pure $ walk
+    "let ys = tailOrEmpty xs in let b = if null xs then True else null ys in if not b then 1 + f (tailOrEmpty ys) else 0"
+  checkResult skipTwo (N 1) 0
+  checkResult skipTwo (N 7) 3
+  -- Either true predecessor establishes a nonempty xs, but only one
+  -- establishes a nonempty tail.
+  merged <- either fail pure $ walk
+    "let ys = tailOrEmpty xs in if (if nonempty ys then True else nonempty xs) then 1 + f ys else 0"
+  checkResult merged (N 1) 1
+  checkResult merged (N 3) 3
   -- A projection is total even on zero. No evidence from another
   -- branch, a finished match or a caller can justify that step.
   forM_ [ "f (tailOrEmpty xs)"
@@ -1376,6 +1427,9 @@ main = do
         , "let ys = tailOrEmpty xs in if nonempty xs then 0 else f ys"
         , "let ys = tailOrEmpty xs in if nonempty xs then f (tailOrEmpty ys) else 0"
         , "let ys = tailOrEmpty xs in if nonempty xs then f (if nonempty ys then ys else xs) else 0"
+        , "let ys = tailOrEmpty xs in if (if nonempty ys then True else nonempty xs) then f (tailOrEmpty ys) else 0"
+        , "let b = if nonempty xs then null (tailOrEmpty xs) else False in if b then 0 else f (tailOrEmpty xs)"
+        , "if (if nonempty xs then True else null (tailOrEmpty xs)) then f (tailOrEmpty xs) else 0"
         , "if nonempty xs then 0 else f (tailOrEmpty xs)"
         , "if null xs then f (tailOrEmpty xs) else 0"
         , "if nonempty xs then f xs else 0"

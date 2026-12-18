@@ -6,10 +6,10 @@ fuel. In particular, exhaustion cannot return a partially evaluated stack.
 This is stronger than totality of core repeat, which would terminate even
 with too little fuel.
 
-The argument assumes correct pattern origins, valid proof obligations on
-all reachable paths, exact boundary annotations, semantics-preserving
-specialization and lowering, and arithmetic on unbounded naturals. It is
-a paper proof of the rules with an audit of the
+The argument assumes valid proof obligations on all reachable paths,
+exact boundary annotations, semantics-preserving specialization and
+lowering, and arithmetic on unbounded naturals. It is a paper proof
+of the rules with an audit of the [descent analysis](../src/Surface/Descent.hs),
 [recursion classifier](../src/Surface/Termination.hs) and
 [lowering pass](../src/Surface/Lower.hs).
 It does not establish the soundness of the general prover or termination
@@ -47,37 +47,55 @@ preserves the original paths and adds no edge for the repeated test.
 The specializer restores the previous bindings before the zero arm
 and starts each recursive instance with an empty table.
 
-When a nested match discovers zero, a later alternative can still bind
-that same subtree. Its path remains valid because each edge was taken
-from an actual pair. Testing for zero adds no edge. A constant captured
-by a specialized function loses the caller's path when the callee's
-parameters are rebuilt. The same constant can come from many callers
-and proves no descent within the callee.
+### Deriving the call origins
 
-When a group lacks a bound, [Descent](../src/Surface/Descent.hs) tracks
-projection paths independently of whether their edges are strict.
+[Descent](../src/Surface/Descent.hs) analyzes each specialized instance
+independently. A structured block is acyclic because a call consumes
+the current argument facts and gives back an unknown result. A forward
+traversal therefore visits each join after all its predecessors. Only
+the component check above needs to follow edges between instances.
+
+The analysis tracks paths independently of whether their edges are strict.
 Each parameter starts at its own root. An alias preserves its path
 and a projection appends one edge. Both projections of zero return
 zero. Thus a nonzero result proves every ancestor on the path was a
 pair. In particular, a nonempty path certifies a strict subtree at
 a call if the parent is known to be a pair there. This works even
 if the projection preceded the test. A zero result alone proves
-nothing about the parent.
+nothing about the parent. When a nested match discovers zero, a later
+alternative can still pass that child. The specializer retains the
+scrutinee for the call so the analysis can record the path before
+substituting zero. A constant captured by value has no parameter in
+the new instance and cannot carry the caller's path into it.
 
-A conditional returning nonzero on a pair and zero on a leaf tests
-exactly the original value. Swapping those outcomes negates the test.
-This correspondence composes through repeated negations. Branching
-on an in-scope representative with the corresponding arm order
-therefore selects the same code. The Boolean computation remains
-available for proof checks and data uses. If the outcome is already
-known, the pass keeps all statements and the result of the only
-reachable arm, just as for a repeated pattern match. This decision
-uses only control flow and known values, never contract assumptions.
+For a value v and outcome b (zero or nonzero), the dataflow invariant
+is that every execution producing b satisfies the recorded facts for b.
+An impossible outcome has no such executions. An unknown value permits
+both outcomes with no facts. A literal or constructed pair excludes
+one outcome. For a projection the nonzero facts include all prefixes
+of its path, and the zero fact names only the projection itself.
 
-Each arm adds facts only within that arm. At a join with two possible
-outcomes, a path or test survives only when both results agree on it.
-The pass also checks calls in proof blocks, without importing assumptions
-from them. Calls and constructed pairs produce no inferred path.
+Entering an arm conjoins the incoming facts with the facts for the
+selected outcome. Opposite facts for one path make the edge impossible.
+For each outcome of a conditional result, conjoin each arm's entry facts
+with its result facts for that outcome. Discard impossible alternatives
+and intersect the remaining fact sets. Every execution comes through
+one of these alternatives, so each retained fact holds. Exact projection
+identity requires agreement across all reachable arms, independent of
+which outcome the result takes. These rules establish the invariant by
+induction on the block. Calls in proof blocks are analyzed under the
+enclosing facts. No facts flow back out of a proof.
+
+The direct pass forgets conditional results and keeps both arms.
+For groups that need guard propagation, the full analysis can select
+the only feasible arm, retaining its statements and result. It can
+also branch on an in-scope projection when one outcome establishes
+a pair and the other zero. Those implications give equivalence up
+to swapping the arms. A single implication can prove descent but
+cannot justify that rewrite. The computation of the guard remains
+available for proof checks and data uses.
+
+### Retrying specialization
 
 If any groups still lack a bound, [Elab](../src/Surface/Elab.hs) can specialize
 the entry once more. It selects members by their specialization keys

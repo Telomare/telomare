@@ -20,9 +20,8 @@ import Numeric.Natural (Natural)
 
 import Core.Library (Prim (..), primVal)
 import Core.Value
-import Surface.Descent (recoverDescent)
+import Surface.Descent (analyzeDescent)
 import Surface.IR
-import Surface.Termination (unboundedInstances)
 import qualified Surface.ProofCache as Proof
 import Surface.Resolve
 import qualified Surface.Semantic as Sem
@@ -31,9 +30,10 @@ import Surface.Syntax
 -- Compile-time values --------------------------------------------------------
 
 data V
-  = VAtom Atom (Maybe Origin)
+  = VAtom Atom
+  | VEmpty Name  -- known zero, with its scrutinee still available for calls
   | VJoin Name Int V V  -- emitted conditional, number of leaves and arm results
-  | VPair V V (Maybe Name) (Maybe Origin)
+  | VPair V V (Maybe Name)
     -- ^ a pair whose parts are known; perhaps already built in a variable
   | VFun Code [V]                 -- ^ a function with some arguments applied
   | VUnreachable                  -- ^ no result on an impossible match
@@ -143,25 +143,20 @@ tryFun m alt = StateT $ \s -> case runStateT m s of
   r -> r
 
 natV' :: Natural -> V
-natV' n = VAtom (ANat n) Nothing
+natV' n = VAtom (ANat n)
 
 isFun :: V -> Bool
 isFun (VFun _ _) = True
 isFun _ = False
 
-originOf :: V -> Maybe Origin
-originOf v = case v of
-  VAtom _ o -> o
-  VPair _ _ _ o -> o
-  _ -> Nothing
-
 toAtom :: V -> M Atom
 toAtom v = case v of
-  VAtom a _ -> pure a
+  VAtom a -> pure a
+  VEmpty{} -> pure (ANat 0)
   VUnreachable -> pure (ANat 0)
   VJoin n _ _ _ -> pure (AVar n)
-  VPair _ _ (Just n) _ -> pure (AVar n)
-  VPair a b Nothing _ -> do
+  VPair _ _ (Just n) -> pure (AVar n)
+  VPair a b Nothing -> do
     a' <- toAtom a
     b' <- toAtom b
     case (a', b') of
@@ -174,7 +169,7 @@ toAtom v = case v of
 containsFun :: V -> Bool
 containsFun v = case v of
   VFun _ _ -> True
-  VPair a b _ _ -> containsFun a || containsFun b
+  VPair a b _ -> containsFun a || containsFun b
   _ -> False
 
 -- | Prepare a value for binding to a variable: build known pairs once, so
@@ -182,11 +177,11 @@ containsFun v = case v of
 bindVal :: V -> M V
 bindVal v = case v of
   VJoin{} -> pure (plain v)
-  VPair a b Nothing o | not (containsFun v) -> do
+  VPair a b Nothing | not (containsFun v) -> do
     at <- toAtom v
     pure (case at of
-      AVar n -> VPair a b (Just n) o
-      _ -> VAtom at o)
+      AVar n -> VPair a b (Just n)
+      _ -> VAtom at)
   _ -> pure v
 
 freshBinding :: V -> M Binding
@@ -214,7 +209,7 @@ arm m = do
 -- Only direct consumption may move a binding. Lose that permission at
 -- stores, captures and data fields. Ordinary atom uses are unchanged.
 plain :: V -> V
-plain (VJoin n _ _ _) = VAtom (AVar n) Nothing
+plain (VJoin n _ _ _) = VAtom (AVar n)
 plain v = v
 
 -- Bound copies of the consumer per match. Opaque leaves cannot expose
@@ -225,7 +220,8 @@ maxMatchLeaves = 16
 matchLeaves :: V -> Int
 matchLeaves (VJoin _ w _ _) = w
 matchLeaves VPair{} = 1
-matchLeaves (VAtom (ANat _) _) = 1
+matchLeaves VEmpty{} = 1
+matchLeaves (VAtom (ANat _)) = 1
 matchLeaves _ = maxMatchLeaves + 1
 
 -- | Branch on a runtime value: first computation if it is nonzero.
@@ -239,7 +235,7 @@ branchIf c mt me = do
     (Left (), _) | VUnreachable <- e, null se -> retain st t
     (_, Left ()) | VUnreachable <- t, null st -> retain se e
     (Right at, Right ae)
-      | null st && null se && at == ae -> pure (VAtom at Nothing)
+      | null st && null se && at == ae -> pure (VAtom at)
       | otherwise -> do
           a <- emitLet (RIf c (Block st at) (Block se ae))
           enabled <- gets esCanSplit
@@ -248,7 +244,7 @@ branchIf c mt me = do
               w = matchLeaves yes + matchLeaves no
           pure $ case a of
             AVar n | enabled && w <= maxMatchLeaves -> VJoin n w yes no
-            _ -> VAtom a Nothing
+            _ -> VAtom a
     _ -> lift (Left FunBranch)
   where
     -- The arm already charged these statements to the unfolding budget.
@@ -280,7 +276,7 @@ lookupVar env p x = case M.lookup x env of
 conValue :: Natural -> Bool -> [V] -> V
 conValue tag bare args
   | bare = natV' tag
-  | otherwise = VPair (natV' tag) (foldr (\a b -> VPair (plain a) b Nothing Nothing) (natV' 0) args) Nothing Nothing
+  | otherwise = VPair (natV' tag) (foldr (\a b -> VPair (plain a) b Nothing) (natV' 0) args) Nothing
 
 arity :: Code -> Int
 arity c = case c of
@@ -298,7 +294,7 @@ eval env e args = case e of
     unless proof (errAt p "symbolic input outside an interface proof")
     x <- freshName "arbitrary"
     emit (SUniversal x)
-    apply (VAtom (AVar x) Nothing) args
+    apply (VAtom (AVar x)) args
   EVar p x -> do
     modify (\s -> s { esPos = p })
     v <- lookupVar env p x
@@ -316,7 +312,7 @@ eval env e args = case e of
   EPair a b -> do
     av <- eval env a []
     bv <- eval env b []
-    apply (VPair (plain av) (plain bv) Nothing Nothing) args
+    apply (VPair (plain av) (plain bv) Nothing) args
   EAnn p x pr -> do
     v <- eval env x [] >>= bindVal
     condition True p "the value must satisfy its annotation" (eval env pr [v])
@@ -327,7 +323,8 @@ eval env e args = case e of
       VFun _ _ -> errAt p "the condition is a function"
       VUnset _ -> errAt p "cyclic definition"
       VPair {} -> eval env t args
-      VAtom (ANat n) _ -> eval env (if n > 0 then t else el) args
+      VEmpty{} -> eval env el args
+      VAtom (ANat n) -> eval env (if n > 0 then t else el) args
       _ -> do
         a <- toAtom cv
         let normal = branchIf a (eval env t args) (eval env el args)
@@ -373,7 +370,7 @@ reduce :: Code -> [V] -> [V] -> M V
 reduce code now later = case code of
   CLam p coverage env ps body -> deeper $
     -- An impossible encoding has no result to apply to later arguments.
-    -- Keep the normal matcher for binding fields and tracking origins.
+    -- Keep the normal matcher for binding fields.
     let failed = case coverage of
           Exhaustive -> pure VUnreachable
           NeedsProof -> do
@@ -388,9 +385,10 @@ reduce code now later = case code of
     apply r later
   CProj second -> do
     r <- case now of
-      [VPair a b _ _] -> pure (if second then b else a)
-      [VAtom (ANat n) _] -> pure (natV' (if second && n > 0 then n - 1 else 0))
-      [VAtom a@(AVar n) (Just _)] -> do
+      [VPair a b _] -> pure (if second then b else a)
+      [VEmpty{}] -> pure (natV' 0)
+      [VAtom (ANat n)] -> pure (natV' (if second && n > 0 then n - 1 else 0))
+      [VAtom a@(AVar n)] -> do
         matched <- gets (M.lookup n . esMatched)
         case matched of
           Just (l,r) -> pure (if second then r else l)
@@ -399,7 +397,7 @@ reduce code now later = case code of
       _ -> err "projection arity"
     apply r later
     where
-      project a = (\r -> VAtom r Nothing) <$> emitLet (if second then RSnd a else RFst a)
+      project a = VAtom <$> emitLet (if second then RSnd a else RFst a)
   CCon _ tag _ bare -> apply (conValue tag bare now) later
   CSusp _ env e -> eval env e (now ++ later)
 
@@ -409,18 +407,18 @@ binop op a b = do
   y <- toAtom b
   let prim p u w = case (u, w) of
         (ANat m, ANat n) -> pure (fromVal (primVal p (pairV (natV m) (natV n))))
-        _ -> (\r -> VAtom r Nothing) <$> emitLet (RPrim p u w)
+        _ -> VAtom <$> emitLet (RPrim p u w)
       fromVal val = case val of
         N n -> natV' n
-        P l r -> VPair (fromVal l) (fromVal r) Nothing Nothing
+        P l r -> VPair (fromVal l) (fromVal r) Nothing
       notV v = do
         u <- toAtom v
         prim PEq u (ANat 0)
       proj second v = case v of
-        VPair l r _ _ -> pure (if second then r else l)
+        VPair l r _ -> pure (if second then r else l)
         _ -> do
           u <- toAtom v
-          (\r -> VAtom r Nothing) <$> emitLet (if second then RSnd u else RFst u)
+          VAtom <$> emitLet (if second then RSnd u else RFst u)
   case op of
     "+" -> prim PAdd x y
     "-" -> prim PMonus x y
@@ -474,18 +472,13 @@ refutable p = case p of
 setAt :: Int -> a -> [a] -> [a]
 setAt i x xs = take i xs ++ [x] ++ drop (i + 1) xs
 
--- An alias of the scrutinee can project the same children as the
--- pattern. Only the nonzero arm owns these bindings and their origins.
--- On zero, both projections return zero and prove no strict descent.
-withChildren :: Name -> Maybe Origin -> (V -> V -> M a) -> M a
-withChildren n org action = do
-  x <- emitLet (RFst (AVar n))
-  y <- emitLet (RSnd (AVar n))
-  let child v side = VAtom v (fmap (\(i,path) -> (i,path ++ [side])) org)
-      l = child x False
-      r = child y True
+-- Aliases of the scrutinee can reuse the fields in the nonzero arm.
+withChildren :: Name -> (V -> V -> M a) -> M a
+withChildren n action = do
+  l <- VAtom <$> emitLet (RFst (AVar n))
+  r <- VAtom <$> emitLet (RSnd (AVar n))
   outer <- gets esMatched
-  when (isJust org) $ modify (\s -> s { esMatched = M.insert n (l,r) outer })
+  modify (\s -> s { esMatched = M.insert n (l,r) outer })
   result <- action l r
   modify (\s -> s { esMatched = outer })
   pure result
@@ -504,11 +497,10 @@ matchRows p vs rows failK args = case rows of
         VFun _ _ -> errAt p "a function cannot be matched against a pattern"
         VUnset _ -> errAt p "cyclic definition"
         v | PCheckedNat n <- pats !! c, all (numeric c) rows -> literal c n v
-        VAtom (ANat 0) _ -> do
-          rows' <- catMaybes <$> mapM (specZero c) rows
-          matchRows p vs rows' failK args
-        VAtom (ANat n) _ -> pairCase c (natV' 0) (natV' (n - 1))
-        VPair a b _ _ -> pairCase c a b
+        VAtom (ANat 0) -> emptyCase c
+        VEmpty{} -> emptyCase c
+        VAtom (ANat n) -> pairCase c (natV' 0) (natV' (n - 1))
+        VPair a b _ -> pairCase c a b
         v@VJoin{} -> do
           enabled <- gets esCanSplit
           let resume x = matchRows p (setAt c x vs) rows failK args
@@ -517,18 +509,16 @@ matchRows p vs rows failK args = case rows of
             result <- splitMatch resume v
             modify (\s -> s { esCanSplit = True })
             pure result
-        VAtom a@(AVar n) org -> do
+        VAtom a@(AVar n) -> do
           -- A helper such as tail may match a parameter already known
           -- to be a pair. Joining its result with the impossible zero
           -- arm would lose the child's origin. Still match both fields.
           let resume v = matchRows p (setAt c v vs) rows failK args
-              pair l r = resume (VPair l r (Just n) org)
+              pair l r = resume (VPair l r (Just n))
           matched <- gets (M.lookup n . esMatched)
           case matched of
             Just (l,r) -> pair l r
-            -- A later row may bind this same subtree after a deeper
-            -- pattern failed. Learning that it is empty preserves its origin.
-            Nothing -> branchIf a (withChildren n org pair) (resume (VAtom (ANat 0) org))
+            Nothing -> branchIf a (withChildren n pair) (resume (VEmpty n))
   where
     -- PEq compares spine lengths. Only checked Nat literals establish
     -- that this is exact. Constructor encodings and raw patterns still
@@ -553,6 +543,9 @@ matchRows p vs rows failK args = case rows of
           | otherwise -> do
               eq <- emitLet (RPrim PEq a (ANat n))
               branchIf eq (yes n) no
+    emptyCase c = do
+      rows' <- catMaybes <$> mapM (specZero c) rows
+      matchRows p vs rows' failK args
     pairCase c a b = do
       rows' <- catMaybes <$> mapM (specPair c) rows
       matchRows p (vs ++ [a, b]) rows' failK args
@@ -693,7 +686,7 @@ codeKey c = case c of
 
 data FS = FS
   { fsSeen :: IM.IntMap Int
-  , fsLeaves :: [(Atom, Maybe Origin)]
+  , fsLeaves :: [Atom]
   , fsDepth :: !Int
   , fsFunctions :: !Int
   }
@@ -718,10 +711,15 @@ flatV captured depth v = case v of
           modify (\s -> s { fsSeen = IM.insert i (IM.size seen) seen })
           flatV True (depth + 1) cv
     pure (SFun (codeKey code) as cs)
-  VAtom (ANat n) _ | captured -> pure (SConst n)
+  VAtom (ANat n) | captured -> pure (SConst n)
+  VEmpty _ | captured -> pure (SConst 0)
   _ -> do
-    a <- lift (toAtom v)
-    modify (\s -> s { fsLeaves = (a, originOf v) : fsLeaves s })
+    -- A later row can pass a child found to be empty. Pass the actual
+    -- variable so the IR still identifies which child that zero was.
+    a <- case v of
+      VEmpty n -> pure (AVar n)
+      _ -> lift (toAtom v)
+    modify (\s -> s { fsLeaves = a : fsLeaves s })
     pure SDyn
 
 data RB = RB { rbSeen :: IS.IntSet, rbParams :: [Name], rbOver :: IM.IntMap V }
@@ -739,14 +737,13 @@ rebV captured v = case v of
         cv' <- rebV True cv
         modify (\s -> s { rbOver = IM.insert i cv' (rbOver s) })
     pure (VFun code args')
-  -- SConst shares a specialization by value. An origin from the
-  -- enclosing caller would refer to the wrong parameters here.
-  VAtom (ANat n) _ | captured -> pure (natV' n)
+  -- Constants captured by value have no parameter in this instance.
+  VAtom (ANat n) | captured -> pure (natV' n)
+  VEmpty _ | captured -> pure (natV' 0)
   _ -> do
-    k <- gets (length . rbParams)
     p <- lift (freshName "p")
     modify (\s -> s { rbParams = rbParams s ++ [p] })
-    pure (VAtom (AVar p) (Just (k, [])))
+    pure (VAtom (AVar p))
 
 headerEnv :: DefRef -> [V] -> M Env
 headerEnv r args = case defHeader (drDef r) of
@@ -816,8 +813,9 @@ shortInput d args = case defClauses d of
   c:_ | Just j <- findIndex refutable (clPats c), v:_ <- drop j args -> known 8 v
   _ -> False
   where
-    known k (VAtom (ANat n) _) = n <= k
-    known k (VPair _ t _ _) = k > 0 && known (k - 1) t
+    known _ VEmpty{} = True
+    known k (VAtom (ANat n)) = n <= k
+    known k (VPair _ t _) = k > 0 && known (k - 1) t
     known _ _ = False
 
 callDef :: DefRef -> [V] -> [V] -> M V
@@ -870,8 +868,8 @@ callDef r args later
             (Just m', Just m0) -> emit (SDecr p caller iid m' m0)
             _ -> pure ()
         Nothing -> pure ()
-      res <- emitLet (RCall iid (map fst leaves) (map snd leaves) Nothing)
-      let resV = VAtom res Nothing
+      res <- emitLet (RCall iid leaves (map (const Nothing) leaves) Nothing)
+      let resV = VAtom res
       contractPost False p r args resV
       pure resV
 
@@ -903,7 +901,7 @@ createInst r args shape depth = do
             , esOverride = IM.union (rbOver rb) (esOverride saved)
             , esCur = Nothing, esPos = defPos d, esGrowth = M.insert (defPos d) growth active }
   -- the measure on its own, for fuel at calls from outside (11.3)
-  (mstmts, mres) <- inBlock (maybe (natV' 0) (\a -> VAtom a Nothing) <$> measureOf r args')
+  (mstmts, mres) <- inBlock (maybe (natV' 0) VAtom <$> measureOf r args')
   let measureBlock = case (defHeader d >>= hdDecreasing, mres) of
         (Just _, Right a) -> Just (Block mstmts a)
         _ -> Nothing
@@ -991,7 +989,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/12/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/13/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -1031,13 +1029,13 @@ elaborateEntry predicate proof test prelude mods mainName = do
       host env | Just name <- predicate = do
         f <- lookupVar env stepPos name
         modify (\s -> s { esPos = stepPos })
-        apply f [VAtom (AVar "in_s") Nothing] >>= toAtom
+        apply f [VAtom (AVar "in_s")] >>= toAtom
       host env = do
         stepV <- case M.lookup "step" env of
           Just _ -> lookupVar env noPos "step"
           Nothing -> lift (Left (Err (mainName ++ ": the program does not define step (spec 13.10)")))
-        let inp n = VAtom (AVar n) Nothing
-            pr a b = VPair a b Nothing Nothing
+        let inp n = VAtom (AVar n)
+            pr a b = VPair a b Nothing
             boundary = pr (pr (inp "in_ns") (inp "in_ni")) (pr (inp "in_s") (inp "in_i"))
         unless (isFun stepV) $ lift (Left (Err "step must be a function of the boundary value (spec 8.2)"))
         modify (\s -> s { esPos = stepPos })
@@ -1047,20 +1045,14 @@ elaborateEntry predicate proof test prelude mods mainName = do
         Left (Err e) -> Left e
         Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
         Right (a, st) ->
-          Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i") stepPos
-                , esKeys st )
-  (original,keys) <- attempt S.empty Nothing
-  -- Try the IR analysis before replaying specialization. On replay,
-  -- normalize guards in the retried bodies even if splitting a match
-  -- already exposed enough origins to prove termination.
-  let recover retried prog
-        | IS.null missing = (prog,missing)
-        | otherwise = (updated,unboundedInstances updated)
-        where
-          missing = IS.union retried (unboundedInstances prog)
-          updated = prog { progInsts = IS.foldr (IM.adjust recoverDescent) (progInsts prog) missing }
-      (first,failed) = recover IS.empty original
-      affected = M.filter (`IS.member` failed) keys
+          let raw = Program (esInsts st) (Block (reverse (esBlock st)) a)
+                      ("in_ns", "in_ni", "in_s", "in_i") stepPos
+              -- Fresh IDs can change between specialization attempts.
+              keys = esKeys st
+              retried = IS.fromList (M.elems (M.restrictKeys keys targets))
+          in Right (analyzeDescent retried raw,keys)
+  ((original,failed),keys) <- attempt S.empty Nothing
+  let affected = M.filter (`IS.member` failed) keys
       targets = M.keysSet affected
       -- Keep independent contract proofs and measure checks on the
       -- ordinary path, even when the actual arguments look convenient.
@@ -1073,12 +1065,9 @@ elaborateEntry predicate proof test prelude mods mainName = do
       helpers = M.keysSet (M.filterWithKey eligible affected)
       choose [] = original
       choose (budget:rest)
-        | Right (raw,replayKeys) <- attempt targets budget
-        -- Fresh IDs can change. Find the same specializations by key.
-        , let retried = IS.fromList (M.elems (M.restrictKeys replayKeys targets))
-              (candidate,remaining) = recover retried raw
+        | Right ((candidate,remaining),_) <- attempt targets budget
         , IS.null remaining = candidate
         | otherwise = choose rest
-      chosen | IS.null failed = first
+      chosen | IS.null failed = original
              | otherwise = choose (Nothing : [Just (Unfold helpers 32 1024 False) | not (S.null helpers)])
   pure (chosen, resWarnings res)

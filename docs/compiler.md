@@ -145,12 +145,13 @@ step (_, (s, i)) =
   in (s, assert (\r -> length r == length xs) (map (\x -> extendTree x (natTree 1)) xs))
 ```
 
-### Recovering structural descent through guards
+### Structural descent as dataflow
 
-When a recursive group lacks a bound, [Surface.Descent](../src/Surface/Descent.hs)
-walks its first-order IR before the elaborator retries specialization.
-It records how each projection relates to a parameter, then checks for
-strict descent at the call. This allows the projection to precede the guard.
+[Surface.Descent](../src/Surface/Descent.hs) derives call argument origins
+from the first-order IR of each specialized instance. A forward pass
+starts with one root per parameter and follows aliases and projections.
+It checks for strict descent at the call, so a projection can precede
+its guard.
 
 ```haskell
 f xs = let ys = tailOrEmpty xs in if nonempty xs then 1 + f ys else 0
@@ -158,11 +159,28 @@ f xs = let ys = tailOrEmpty xs in if nonempty xs then 1 + f ys else 0
 
 Here `ys` is always the second projection of `xs`. Only the true arm
 establishes that `xs` has children. The false arm of `null xs` would
-work too. The analysis follows the [values computed by the guard](self-hosting.md#boolean-guards-on-list-traversals),
-so a local definition with the same name confers no special privileges.
-At a join, both arms must agree on the path unless the current branch
-already determines the outcome. Each recursive instance starts with its
-own parameters and no assumptions.
+work too. The first pass checks direct matches without changing their
+control flow. For groups that still lack a bound, the analysis also
+propagates facts through [computed guards](self-hosting.md#boolean-guards-on-list-traversals).
+
+```haskell
+f xs = let one = if nonempty xs then null (tailOrEmpty xs) else False
+       in if one then 1 + f (tailOrEmpty xs) else 0
+```
+
+Each value carries separate facts for its nonzero and zero outcomes.
+At a conditional, the analysis keeps what all feasible ways of reaching
+each outcome have in common. Here `one` can be true only for a singleton,
+so the recursive call is safe. Its false outcome covers both empty and
+longer lists. Replacing `one` with `nonempty xs` would change the answer.
+The compiler simplifies a guard to a test of a projection only when
+the two outcomes establish opposite facts about that projection.
+
+A value returned from a conditional retains an exact path only if all
+reachable arms agree. Calls inside proofs use the surrounding facts,
+and proof assumptions stay local. [Surface.Termination](../src/Surface/Termination.hs)
+then checks for a consistent decreasing parameter across every call
+in each recursive group.
 
 ### Recovering structural descent through callbacks
 
