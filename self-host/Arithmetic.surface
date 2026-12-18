@@ -1,4 +1,4 @@
-export (addition, additionThen, lessThan, conditional, trueTerm, repeatLoop)
+export (addition, additionThen, subtraction, subtractionThen, lessThan, conditional, trueTerm, repeatLoop)
 import Core
 
 -- Build the library definitions and conditional in postorder.
@@ -35,8 +35,8 @@ add end = thenDo swap (repeatStep (pair one successor) end)
 
 -- lt = swap >>> monus >>> bool. Like extendTree, this observes right spines.
 boolTerm = ifZero identity (thenDo secondTerm zero) one
-monusBool = thenDo swap (repeatStep (pair one secondTerm) (thenDo secondTerm boolTerm))
-less = thenDo swap monusBool
+monus end = thenDo swap (repeatStep (pair one secondTerm) end)
+less = thenDo swap (monus (thenDo secondTerm boolTerm))
 
 execute (Push node) stack = Just (node,stack)
 execute MakePair (b:a:rest) = Just (Pair a b,rest)
@@ -57,6 +57,8 @@ addition = build (add secondTerm []) []
 
 -- Projecting from forest (extendTree a b) extends the library chain.
 additionThen suffix = build (add (thenDo secondTerm (ref suffix)) []) []
+subtraction = build (monus secondTerm []) []
+subtractionThen suffix = build (monus (thenDo secondTerm (ref suffix)) []) []
 
 lessThan :: Table -> Maybe (Nat,Table)
 lessThan = build (less []) []

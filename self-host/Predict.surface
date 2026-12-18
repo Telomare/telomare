@@ -9,7 +9,7 @@ import ReportLoop
 import ReportOrigins
 
 data ReportError = UnsupportedIteration | InvalidReport | NoFuel
-data Plan = Ordinary Node | Add (Maybe Nat) | Less
+data Plan = Ordinary Node | Add (Maybe Nat) | Monus (Maybe Nat) | Less
           | Choice Nat Nat Nat Nat | Iteration Nat (Maybe Nat)
 
 -- A projection following an intrinsic extends its right-associated
@@ -71,45 +71,55 @@ iteration rows a b = case (atMay a rows,atMay b rows) of
 failure NoWork = NoFuel
 failure InvalidExpression = InvalidReport
 
+arithmeticPrefix rows add sub i = case prefix rows rows add i of
+  Just end -> Just (end,Add (Just end))
+  Nothing -> fmapMaybe (\end -> (end,Monus (Just end))) (prefix rows rows sub i)
+
 -- Interning an identical library definition recovers its existing root.
 -- A missing definition gets a fresh index beyond the end of the input.
 -- Descend only through reachable instructions. The iterators inside
 -- intrinsics do not execute separately in the digits model.
-plan _ _ _ [] _ out = Right out
-plan rows add lt ((i,node):rest) needed out =
-  if not (elem i needed) then plan rows add lt rest needed out
-  else if i == add then plan rows add lt rest needed ((i,Add Nothing):out)
-  else if i == lt then plan rows add lt rest needed ((i,Less):out)
+plan _ _ [] _ out = Right out
+plan rows (add,sub,lt) ((i,node):rest) needed out =
+  let next = plan rows (add,sub,lt) rest
+  in if not (elem i needed) then next needed out
+  else if i == add then next needed ((i,Add Nothing):out)
+  else if i == sub then next needed ((i,Monus Nothing):out)
+  else if i == lt then next needed ((i,Less):out)
   else let more = (i,Ordinary node):out
        in case node of
-         Pair a b -> plan rows add lt rest (a:b:needed) more
-         Comp a b -> case prefix rows rows add i of
-           Just end -> plan rows add lt rest (end:needed) ((i,Add (Just end)):out)
+         Pair a b -> next (a:b:needed) more
+         Comp a b -> case arithmeticPrefix rows add sub i of
+           Just (end,op) -> next (end:needed) ((i,op):out)
            Nothing -> case choice rows a b of
              Just (Choice p saved no yes) ->
-               plan rows add lt rest (p:saved:no:yes:needed) ((i,Choice p saved no yes):out)
+               next (p:saved:no:yes:needed) ((i,Choice p saved no yes):out)
              _ -> case iteration rows a b of
-               Just (body,end) -> plan rows add lt rest (body:maybe needed (\j -> j:needed) end)
+               Just (body,end) -> next (body:maybe needed (\j -> j:needed) end)
                  ((i,Iteration body end):out)
-               Nothing -> plan rows add lt rest (a:b:needed) more
+               Nothing -> next (a:b:needed) more
          Iter _ -> Left UnsupportedIteration
-         _ -> plan rows add lt rest needed more
+         _ -> next needed more
 
 instructions program = case program of
   Program root rows -> case addition (reopen program) of
     Nothing -> Left InvalidReport
-    Just (add,t) -> case lessThan t of
+    Just (add,t) -> case subtraction t of
       Nothing -> Left InvalidReport
-      Just (lt,table) -> case finish (lt,table) of
-        Program _ extended -> plan extended add lt (reverse (zip (indices (length rows)) rows)) [root] []
+      Just (sub,u) -> case lessThan u of
+        Nothing -> Left InvalidReport
+        Just (lt,table) -> case finish (lt,table) of
+          Program _ extended -> plan extended (add,sub,lt) (reverse (zip (indices (length rows)) rows)) [root] []
 
 paired (_,Ordinary (Pair _ _)) = True
 paired _ = False
 composed (_,Ordinary (Comp _ _)) = True
 composed (_,Add (Just _)) = True
+composed (_,Monus (Just _)) = True
 composed _ = False
 needsFirst (_,Ordinary Fst) = True
 needsFirst (_,Add _) = True
+needsFirst (_,Monus _) = True
 needsFirst (_,Less) = True
 needsFirst _ = False
 needsSplit (_,Ordinary Snd) = True
@@ -163,6 +173,7 @@ withSuffix (Just j) env entry = case lookupBy (==) j env of
   Just tailEntry -> Right (seqEntry entry tailEntry)
 
 translate (Add end) env = withSuffix end env (addFlow,addReport)
+translate (Monus end) env = withSuffix end env (monusFlow,monusReport)
 translate Less _ = Right (lessFlow,lessReport)
 translate (Ordinary Id) _ = Right (Pass,report x z (fcap x) z)
 translate (Ordinary Zero) _ = Right zeroEntry

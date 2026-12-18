@@ -23,7 +23,9 @@ seed src = do
   m <- typedBody <$> either fail pure (parseTyped "Input.surface" src)
   -- Supply the builtins that typed elaboration would normally introduce.
   let pre = Module [] [DataDecl noPos "Builtin" [(x,[]) | x <- ["Unit","True","False","PackFix"]]]
-                      [Def x noPos [] Nothing Nothing | x <- ["extendTree","fewerChildren","forest","emptyTree"]]
+                      [Def x noPos [] Nothing Nothing | x <-
+                        ["extendTree","trimTree","fewerChildren","forest","emptyTree","flip","foldl",
+                         "firstOrLeaf","tailOrEmpty","null","nonempty"]]
   pure (modDefs m,resolveProgram pre (M.singleton "Input" m) "Input")
 
 -- Construct paths from the leaves up, independently of the resolver's stack.
@@ -74,7 +76,14 @@ reference src = do
             | x == "fst" = [record q 9 (listV [N 0])]
             | x == "snd" = [record q 9 (listV [N 1])]
             | x == "extendTree" = [record q 10 zeroV]
+            | x == "trimTree" = [record q 24 zeroV]
             | x == "fewerChildren" = [record q 13 zeroV]
+            | x == "flip" = [record q 25 zeroV]
+            | x == "foldl" = [record q 26 zeroV]
+            | x == "firstOrLeaf" = [record q 27 (listV [N 0])]
+            | x == "tailOrEmpty" = [record q 27 (listV [N 1])]
+            | x == "null" = [record q 28 (listV [N 0])]
+            | x == "nonempty" = [record q 28 (listV [N 1])]
             | x == "forest" = [record q 18 zeroV]
             | x == "PackFix" = [record q 19 zeroV]
             | x == "True" = [record q 14 (listV [N 1])]
@@ -88,6 +97,12 @@ reference src = do
 valid :: [String]
 valid =
   [ "step (_, (s, i)) = (i, s)"
+  , "step (firstOrLeaf,tailOrEmpty) = (tailOrEmpty,firstOrLeaf)"
+  , "step (null,nonempty) = (nonempty,null)"
+  , stagedArithmetic
+  , flippedFold 12
+  , "step (flip,foldl) = (foldl,flip)"
+  , "step (trimTree,x) = (trimTree,x)"
   , "step x = x"
   , "step x = case x of [] -> x; x:xs -> (x,xs)"
   , "step x = case x of x:_ -> x; [] -> x"
@@ -201,7 +216,7 @@ main = do
   compiled <- loadStep "self-host/ResolveMain.surface"
   examples <- exampleSources
   let check = verify compiled
-      programs = map snd examples ++ valid
+      programs = map snd examples ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ invalid $ \(src,p,name,previous) -> do
     (_,result) <- seed src

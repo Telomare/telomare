@@ -123,7 +123,7 @@ emits the standard report before simplification. Loop analysis uses
 an explicit work list to bound all visits to nested loops. The seed can
 [unfold short, known folds](../experiments/recursive-callbacks/README.md),
 but the number of visits here depends on runtime data. Projections
-after a loop or addition now contribute their own reports. The seed
+after a loop, addition or subtraction now contribute their own reports. The seed
 [eliminates bindings](../experiments/let-optimization/README.md) without
 rescanning the translator's main expression for each local name.
 
@@ -236,7 +236,7 @@ to 1,018,548 Core nodes. A trial using the original token list as a
 structural bound and explicit stacks for pending children produced
 479,301 nodes for the same fragment. The swap forecast fell from
 34,215 to 22,008 arena instructions. The current version also recognizes
-the two kernel projections, `extendTree`, `fewerChildren` and constants, and shares one budget across
+the two kernel projections, `extendTree`, `trimTree`, `fewerChildren` and constants, and shares one budget across
 the pattern and body of each definition.
 
 The resolver keeps the pattern for type checking. A local reference carries the
@@ -357,6 +357,11 @@ closes that group once. The next line starts a new binding at column 7,
 and the last `in` closes the outer group. Run
 `cabal run -v0 newlang -- check Inner.surface` to check the example.
 
+[The shared regression](../test/cases/ok_nested_let.surface) puts a list
+case inside the inner binding. Its `in` closes both the case and the inner
+group. The tests compare syntax, binding sites, types and execution on
+the same source in both compilers.
+
 ### What did lambda patterns expose?
 
 When resolving local definitions, [Resolve.surface](../self-host/Resolve.surface)
@@ -413,6 +418,58 @@ The seed and bootstrap now agree on the example in `History.surface`.
 Run `cabal test cli-test typecheck-test coregen-test` to check the
 application, the inferred result and the state across successive calls.
 
+### Partially applying a conditional
+
+While adding [local arithmetic operators](../self-host/README.md#local-values)
+we found that the seed at `25ea61c` rejected a partially applied conditional. The following
+example uses the current tree operations.
+
+```haskell
+step (_, (s,i)) =
+  let adjust = (if fewerChildren s i then extendTree else trimTree) s
+  in (s,adjust i)
+```
+
+Save the example as `Adjust.surface` and run these commands from the repository root.
+
+```sh
+cabal run -v0 newlang -- types Adjust.surface
+cabal run -v0 newlang -- check Adjust.surface
+```
+
+The seed's `types` command infers
+`((Nat, Nat), (Fix List, Fix List)) -> (Fix List, Fix List)`. Its `check` command fails with
+“a conditional chooses between functions where a runtime value is needed”.
+Both operations are known and the local function never escapes. Section 10
+of the [specification](../spec.txt) allows partial application and requires
+the compiler to eliminate functions before execution.
+
+The [specializer](../src/Surface/Elab.hs) pushes pending arguments into
+both arms. It can suspend a choice between functions when there are no
+arguments yet. With just `s` pending, both arms still return a function,
+but the `null args` guard skips that fallback. Supplying both arguments
+at once works. So does moving `s` inside both arms.
+
+```haskell
+step (_, (s,i)) = (s,(if fewerChildren s i then extendTree else trimTree) s i)
+```
+
+The bootstrap emits the same Core file for the first program as the
+seed emits for the second. To run the first program through the bootstrap,
+use the following commands.
+
+```sh
+out=$(mktemp -d)
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < Adjust.surface > "$out/Adjust.core"
+printf '3\n1\n2\n0\n' | cabal run -v0 newlang -- stream "$out/Adjust.core" --state 2
+```
+
+The output is `5`, `1`, `0`, `2`. [CoreGenTest.hs](../self-host/CoreGenTest.hs) gives the bootstrap the
+partially applied version and compares its execution with a seed program
+that applies both arguments inside each arm. [ReportTest.hs](../self-host/ReportTest.hs)
+checks the cost of the actual bootstrap output.
+
 ### Fixed callbacks at the specialization depth limit
 
 While adding [tree folds](../self-host/README.md#list-traversal), we found
@@ -457,6 +514,21 @@ A finite sequence that takes that many increases to settle can also
 reach this limit. Separately, the compiler visits at most 65,536 function
 nodes per specialization key. A small expression can duplicate a callback
 exponentially even before recursion begins.
+
+The bootstrap cancels pairs of flips as it checks the callback. Run it
+with a starting tree of size 5 to get `5`, `2`, `2`, `0`.
+
+```sh
+out=$(mktemp -d)
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < Fold.surface > "$out/Fold.core"
+printf '[]\n[3]\n[1,2]\n[2,0,4]\n' | cabal run -v0 newlang -- stream "$out/Fold.core" --state 5
+```
+
+[CoreGenTest.hs](../self-host/CoreGenTest.hs) compares the two compilers
+on the same sources with twelve and thirteen flips. The [seed tests](../test/Main.hs)
+check that zero through sixteen flips produce the same Core as cancelling
+each pair. They also cover a callback that grows once and then stabilizes.
 
 ### What does a branch add?
 
@@ -549,13 +621,23 @@ of the same helper.
 f xs a = case xs of [] -> a; _ -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))
 ```
 
+The [bootstrap](../self-host/Traversal.surface) recognizes a direct
+test of the list parameter. In the nonempty arm the tail is a strict
+child. The opposite arm must finish the traversal. Run the original
+source through both compilers with these commands.
+
 ```sh
 out=$(mktemp -d)
 cabal run -v0 newlang -- build Guard.surface -o "$out"
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < Guard.surface > "$out/Bootstrap.core"
+cmp "$out/Guard.core" "$out/Bootstrap.core"
 printf '[]\n[3,4]\n[2,0,1]\n' | cabal run -v0 newlang -- stream "$out/Guard.core" --state 2
 ```
 
-The outputs are `2`, `9` and `5`.
+The outputs are `2`, `9` and `5`. Both compilers now agree on the same
+source. [CoreGenTest.hs](../self-host/CoreGenTest.hs) compares the
+emitted Core and execution for both predicates and both parameter orders.
 
 The seed could already use either test to justify calling a partial
 helper such as `pick (x:_) = x`. Structural descent also needs a record

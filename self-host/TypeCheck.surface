@@ -1,4 +1,4 @@
-export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VLess, VBool, VZero, VIf, VProject, VLoop,
+export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VSub, VLess, VBool, VZero, VIf, VProject, VLoop,
         CheckedStep, checkedBody, resultType,
         TypeError, WrongEntry, ExpectedPair, ExpectedUnit, ExpectedResult,
         FunctionValue, InvalidPath, NotFunction, ExpectedTree, RecursiveCall, EntryArity, Unused, HigherOrder,
@@ -24,7 +24,7 @@ data TypeError = WrongEntry Pos (List Nat) | ExpectedPair Pos Type
 
 -- Only saturated operations survive into the first-order body.
 data Value r = Load (List Side) | VUnit | VPair r r | VAdd r r
-             | VLess r r | VBool Bool | VZero | VIf r r r | VProject Side r | VLoop r r
+             | VLess r r | VBool Bool | VZero | VIf r r r | VProject Side r | VLoop r r | VSub r r
 data CheckedStep = CheckedStep (Fix Value) Type
 checkedBody (CheckedStep body _) = body
 resultType (CheckedStep _ t) = t
@@ -34,26 +34,43 @@ boundary = TPair (TPair TNat TNat) (TPair (TFix ListF) (TFix ListF))
 -- Each call is specialized at its actual argument types. Keep the
 -- corresponding checked values to substitute without capturing names.
 data Argument = Arg Type (Fix Value)
-data Scope = Scope Argument (List (List Nat)) (List (Pos,Argument))
+-- Keep the operation and argument order as first-order tests. A flip
+-- toggles the order even when the callback is still missing both inputs.
+data TreeOp = Arithmetic (Fix Value) (List Nat) | LessThan
+data TreeCall = Binary TreeOp (Fix Value) | Partial TreeOp (Fix Value) (Fix Value)
+              | Folding (Fix Value) (Fix Value) (Maybe (Fix Value))
+data Captured = Stored Argument | Static TreeCall
+data Scope = Scope Argument (List (List Nat)) (List (Pos,Captured))
 data Closure = Closure Scope (Fix Pattern) (Fix Resolved)
-data TreeOp = Plus | LessThan
-data Function = Select Side | Binary TreeOp | Partial TreeOp (Fix Value)
-              | ToList | FromList
+data Function = Select Side | SelectList Side | TestList Bool | Operator TreeCall
+              | ToList | FromList | Flip | FoldLeft
               | Helper (List Nat) Nat (Maybe Argument)
               | Lambda Closure Nat (Maybe Argument)
 data Inferred = Data Pos Argument | Function Pos Function
 
-opName Plus = "extendTree"
+opName (Arithmetic _ name) = name
 opName LessThan = "fewerChildren"
-binary Plus a b = Arg (TFix ListF) (embed (VAdd a b))
-binary LessThan a b = Arg TBool (embed (VLess a b))
+ordered swapped a b = (branchValue swapped b a,branchValue swapped a b)
+arithmeticValue test swapped x y = case ordered swapped x y of
+  (a,b) -> branchValue test (embed (VAdd a b)) (embed (VSub a b))
+
+binary (Arithmetic test _) swapped a b = Arg (TFix ListF) (arithmeticValue test swapped a b)
+binary LessThan swapped x y = case ordered swapped x y of
+  (a,b) -> Arg TBool (embed (VLess a b))
 
 functionName ToList = "forest"
 functionName FromList = "PackFix"
 functionName (Select First) = "fst"
 functionName (Select Second) = "snd"
-functionName (Binary op) = opName op
-functionName (Partial op _) = opName op
+functionName (SelectList First) = "firstOrLeaf"
+functionName (SelectList Second) = "tailOrEmpty"
+functionName (TestList True) = "nonempty"
+functionName (TestList False) = "null"
+functionName Flip = "flip"
+functionName FoldLeft = "foldl"
+functionName (Operator (Binary op _)) = opName op
+functionName (Operator (Partial op _ _)) = opName op
+functionName (Operator (Folding _ _ _)) = "foldl"
 functionName (Helper name _ _) = name
 functionName (Lambda _ _ _) = "\\"
 
@@ -95,9 +112,23 @@ data Job = Match (Fix Pattern) Type | Visit Scope (Fix Resolved)
          | CloseLoop Pos Type (Fix Value) (Fix Value)
 data Action = Yield Inferred | Enter Pos (List Nat) Argument | Apply Pos Closure Argument
 
+-- On the empty list both Core projections return zero, representing
+-- the leaf or the empty tail. No source-level name lookup is needed.
+listField side item xs = Arg (choose side item (TList item)) (embed (VProject side xs))
+
 call p ToList _ (Arg (TFix ListF) x) = Right (Yield (Data p (Arg (TList (TFix ListF)) x)))
 call p FromList _ (Arg (TList (TFix ListF)) x) = Right (Yield (Data p (Arg (TFix ListF) x)))
 call _ FromList q (Arg t _) = Left (ExpectedList q t)
+call p (SelectList First) _ (Arg (TList (TFix ListF)) xs) =
+  Right (Yield (Data p (listField First (TFix ListF) xs)))
+call p (SelectList Second) _ (Arg (TList item) xs) =
+  Right (Yield (Data p (listField Second item xs)))
+call _ (SelectList _) q (Arg t _) = Left (ExpectedList q t)
+-- A list can drive a branch directly, but a stored Bool must be 0 or 1.
+call p (TestList positive) _ (Arg (TList _) xs) =
+  let result = selectValue positive xs (embed (VBool True)) (embed (VBool False))
+  in Right (Yield (Data p (Arg TBool result)))
+call _ (TestList _) q (Arg t _) = Left (ExpectedList q t)
 call p (Select side) q arg = mapRight (compose Yield (Data p)) (selectField q side arg)
 call p (Helper name n args) _ x =
   let packed = pack args x
@@ -107,8 +138,16 @@ call p (Lambda closure n args) _ x =
   let packed = pack args x
   in if n == 1 then Right (Apply p closure packed)
      else Right (Yield (Function p (Lambda closure (n - 1) (Just packed))))
-call p (Binary op) _ (Arg (TFix ListF) x) = Right (Yield (Function p (Partial op x)))
-call p (Partial op a) _ (Arg (TFix ListF) x) = Right (Yield (Data p (binary op a x)))
+call _ Flip q (Arg t _) = Left (NotFunction q t)
+call _ FoldLeft q (Arg t _) = Left (NotFunction q t)
+call p (Operator (Binary op swapped)) _ (Arg (TFix ListF) x) =
+  Right (Yield (Function p (Operator (Partial op swapped x))))
+call p (Operator (Partial op swapped a)) _ (Arg (TFix ListF) x) = Right (Yield (Data p (binary op swapped a x)))
+call p (Operator (Folding test swapped Nothing)) _ (Arg (TFix ListF) x) =
+  Right (Yield (Function p (Operator (Folding test swapped (Just x)))))
+call p (Operator (Folding test swapped (Just acc))) _ (Arg (TList (TFix ListF)) xs) =
+  Right (Yield (Data p (Arg (TFix ListF) (foldTrees test swapped acc xs))))
+call _ (Operator (Folding _ _ (Just _))) q (Arg t _) = Left (ExpectedList q t)
 call _ _ q (Arg t _) = Left (ExpectedTree q t)
 
 infer Tuple (Function p f) _ = Left (FunctionValue p (functionName f))
@@ -119,6 +158,16 @@ infer Call (Data p (Arg t _)) _ = Left (NotFunction p t)
 infer Call (Function p f) arg = case arg of
   Data q x -> call p f q x
   Function q g -> case f of
+    Flip -> case g of
+      Operator (Binary op swapped) ->
+        let reversed = branchValue swapped (embed (VBool False)) (embed (VBool True))
+        in Right (Yield (Function p (Operator (Binary op reversed))))
+      _ -> Left (HigherOrder q (functionName g))
+    FoldLeft -> case g of
+      Operator (Binary (Arithmetic test _) swapped) ->
+        Right (Yield (Function p (Operator (Folding test swapped Nothing))))
+      Operator (Binary LessThan _) -> Left (ArgumentMismatch q (TFix ListF) TBool)
+      _ -> Left (HigherOrder q (functionName g))
     Helper _ _ _ -> Left (HigherOrder q (functionName g))
     Lambda _ _ _ -> Left (HigherOrder q (functionName g))
     _ -> Left (FunctionValue q (functionName g))
@@ -129,17 +178,21 @@ helper defs p name = case lookupBy sameText name defs of
 
 samePos (Pos l c) (Pos a b) = l == a && c == b
 
+operator p op = Right (Function p (Operator (Binary op (embed (VBool False)))))
+arithmetic p add name = operator p (Arithmetic (embed (VBool add)) name)
+
 leaf defs (Scope arg active matches) node = case node of
   RLambda p n pat body ->
     let closure = Closure (Scope arg active matches) pat body
     in Right (Function p (Lambda closure n Nothing))
   Local p (Binding _ path) -> mapRight (Data p) (atPath p arg path)
   Local p (InPattern q _ path) -> case lookupBy samePos q matches of
-    Nothing -> Left (InvalidPath p)
-    Just value -> mapRight (Data p) (atPath p value path)
+    Just (Stored value) -> mapRight (Data p) (atPath p value path)
+    _ -> Left (InvalidPath p)
   Local p (InLet q) -> case lookupBy samePos q matches of
     Nothing -> Left (InvalidPath p)
-    Just value -> Right (Data p value)
+    Just (Stored value) -> Right (Data p value)
+    Just (Static op) -> Right (Function p (Operator op))
   Forest p -> Right (Function p ToList)
   Pack p -> Right (Function p FromList)
   Self p -> case active of
@@ -147,8 +200,13 @@ leaf defs (Scope arg active matches) node = case node of
     [] -> Left (InvalidPath p)
   Global p _ name -> helper defs p name
   Projection p side -> Right (Function p (Select side))
-  Addition p -> Right (Function p (Binary Plus))
-  Less p -> Right (Function p (Binary LessThan))
+  ListProjection p side -> Right (Function p (SelectList side))
+  ListTest p positive -> Right (Function p (TestList positive))
+  Addition p -> arithmetic p True "extendTree"
+  Subtraction p -> arithmetic p False "trimTree"
+  Less p -> operator p LessThan
+  RFlip p -> Right (Function p Flip)
+  RFoldl p -> Right (Function p FoldLeft)
   Truth p b -> Right (Data p (Arg TBool (embed (VBool b))))
   EmptyTree p -> Right (Data p (Arg (TFix ListF) (embed VZero)))
   RUnit p -> Right (Data p (Arg TUnit (embed VUnit)))
@@ -223,11 +281,11 @@ shape (PackFix node) = case node of
 -- A catch-all receives the scrutinee itself. The cons pattern matches
 -- a product of projections only in the nonempty arm.
 arm p (Scope arg active matches) t value pattern body rest =
-  let inside x = Scope arg active ((p,x):matches)
+  let inside x = Scope arg active ((p,Stored x):matches)
   in case pattern of
     Full h tl ->
-      let headArg = Arg t (embed (VProject First value))
-          tailArg = Arg (TList t) (embed (VProject Second value))
+      let headArg = listField First t value
+          tailArg = listField Second t value
           scope = inside (pair headArg tailArg)
       in Match h t:Match tl (TList t):Visit scope body:rest
     _ -> Visit (inside (Arg (TList t) value)) body:rest
@@ -241,7 +299,7 @@ order _ _ = Nothing
 -- One total pattern binds the scrutinee directly. There is no run-time
 -- choice of arm, so its body can supply the callee of an enclosing call.
 alternatives p (Scope arg active matches) [(pat,body)] (Data q (Arg t value)) stack rest =
-  let inner = Scope arg active ((p,Arg t value):matches)
+  let inner = Scope arg active ((p,Stored (Arg t value)):matches)
       partial = case t of
         TList _ -> Left (UnsupportedPattern p)
         _ -> Left (ExpectedList q t)
@@ -267,23 +325,82 @@ alternatives _ _ _ (Function q f) _ _ = Left (FunctionValue q (functionName f))
 branchValue (PackFix (VBool b)) yes no = if b then yes else no
 branchValue test yes no = embed (VIf test yes no)
 
+-- Preserve source order for diagnostics, including an empty-list first arm.
+selectValue True test a b = branchValue test a b
+selectValue False test a b = branchValue test b a
+
+-- The flag is only consumed as a guard. Reuse the test itself when the
+-- nonzero arm adds and the zero arm subtracts.
+isTrue (PackFix (VBool True)) = True
+isTrue _ = False
+isFalse (PackFix (VBool False)) = True
+isFalse _ = False
+flag test a b =
+  if isTrue a && isFalse b then test
+  else if (isFalse a && isFalse b) || (isTrue a && isTrue b) then a
+  else branchValue test a b
+selectFlag True test a b = flag test a b
+selectFlag False test a b = flag test b a
+
+selectOp _ positive test (Arithmetic a _) (Arithmetic b _) =
+  Right (Arithmetic (selectFlag positive test a b) "extendTree/trimTree")
+selectOp _ _ _ LessThan LessThan = Right LessThan
+selectOp p _ _ LessThan _ = Left (BranchMismatch p TBool (TFix ListF))
+selectOp p _ _ _ _ = Left (BranchMismatch p (TFix ListF) TBool)
+
+selectOperator p positive test (Binary a u) (Binary b v) =
+  mapRight (\op -> Binary op (selectFlag positive test u v)) (selectOp p positive test a b)
+selectOperator p positive test (Partial a u x) (Partial b v y) =
+  mapRight (\op -> Partial op (selectFlag positive test u v) (selectValue positive test x y)) (selectOp p positive test a b)
+selectOperator p _ _ op _ = Left (HigherOrder p (functionName (Operator op)))
+
 branch p positive (Arg _ test) (Data _ (Arg t yes)) (Data _ (Arg u no)) rest =
-  let result = if positive then branchValue test yes no else branchValue test no yes
+  let result = selectValue positive test yes no
   in Right (Data p (Arg t result),Compare (AtBranch p) t u:rest)
+branch p positive (Arg _ test) (Function _ (Operator a)) (Function _ (Operator b)) rest =
+  mapRight (\op -> (Function p (Operator op),rest)) (selectOperator p positive test a b)
 branch _ _ _ (Function p f) _ _ = Left (HigherOrder p (functionName f))
 branch _ _ _ _ (Function p f) _ = Left (HigherOrder p (functionName f))
+
+loopEntry xs args = embed (VPair (embed (VPair (embed VZero) xs)) args)
+loopValue entry current done next =
+  let go = embed (VPair (embed (VBool True)) next)
+      stop = embed (VPair (embed VZero) done)
+  in embed (VLoop entry (embed (VIf current go stop)))
+
+-- foldl visits the same spine as a tail-recursive list helper. A static
+-- callback needs only (xs,acc). Dynamic choices are made in the caller,
+-- then carried unchanged beside the accumulator as ordinary data.
+foldTrees test swapped initial xs =
+  let current = embed (Load [First])
+      item = embed (Load [First,First])
+      tailList = embed (Load [First,Second])
+      loop start acc result =
+        loopValue (loopEntry xs (embed (VPair xs start))) current acc (embed (VPair tailList result))
+  in case (test,swapped) of
+    (PackFix (VBool _),PackFix (VBool _)) ->
+      let acc = embed (Load [Second])
+      in loop initial acc (arithmeticValue test swapped acc item)
+    _ ->
+      let start = embed (VPair initial (embed (VPair test swapped)))
+          acc = embed (Load [Second,First])
+          flags = embed (Load [Second,Second])
+          add = embed (Load [Second,Second,First])
+          swap = embed (Load [Second,Second,Second])
+          result = arithmeticValue add swap acc item
+      in loop start acc (embed (VPair result flags))
 
 -- A recursive body loads from the current argument pair. Its initial
 -- values are evaluated in the caller. The extra fuel cell pays for the
 -- final empty-list call, including when the input is already empty.
-loopJobs (Traverse p side h tl done call next) active (Arg t args) rest =
+loopJobs (Traverse p side pat done call next) active (Arg t args) rest =
   case selectField p side (Arg t args) of
     Right (Arg (TList item) xs) ->
-      let entry = embed (VPair (embed (VPair (embed VZero) xs)) args)
+      let entry = loopEntry xs args
           scope = Scope (Arg t (embed (Load []))) active []
           current = embed (Load [side])
           finishLoop = CloseLoop call t entry current
-      in Right (Visit scope done:arm p scope item current (Full h tl) next (finishLoop:rest))
+      in Right (Visit scope done:arm p scope item current (shape pat) next (finishLoop:rest))
     Right (Arg other _) -> Left (ExpectedList p other)
     Left e -> Left e
 
@@ -294,10 +411,7 @@ enter n (Arg t value) active body rest = case traversal n body of
 -- The loop can return any data type, but each iteration must preserve
 -- the types of both parameters. Use the same bounded comparison as if.
 closeLoop call t entry current (Data p (Arg result done)) (Data _ (Arg u next)) rest =
-  let go = embed (VPair (embed (VBool True)) next)
-      stop = embed (VPair (embed VZero) done)
-      tick = embed (VIf current go stop)
-  in Right (Data p (Arg result (embed (VLoop entry tick))),Compare (AtCall call) t u:rest)
+  Right (Data p (Arg result (loopValue entry current done next)),Compare (AtCall call) t u:rest)
 closeLoop _ _ _ _ (Function p f) _ _ = Left (HigherOrder p (functionName f))
 closeLoop _ _ _ _ _ (Function p f) _ = Left (HigherOrder p (functionName f))
 
@@ -324,7 +438,7 @@ run (_:fuel) defs unused (job:rest) values = case job of
       Left e -> Left e
       Right (Yield result) -> run fuel defs unused rest (result:stack)
       Right (Apply p (Closure (Scope arg names captures) pat body) (Arg t value)) ->
-        let inner = Scope arg names ((p,Arg t value):captures)
+        let inner = Scope arg names ((p,Stored (Arg t value)):captures)
         in run fuel defs unused (Match pat t:Visit inner body:Return p:rest) stack
       Right (Enter p name (Arg t value)) ->
         if elemBy sameText name active then Left (RecursiveCall p)
@@ -338,12 +452,13 @@ run (_:fuel) defs unused (job:rest) values = case job of
     Data _ x:stack -> run fuel defs unused rest (Data p x:stack)
     Function q f:_ -> Left (HigherOrder q (functionName f))
     _ -> Left NoFuel
-  BindLocal p (Scope arg active matches) pending body -> case values of
-    Data _ x:stack ->
-      let inner = Scope arg active ((p,x):matches)
-      in run fuel defs unused (localJobs inner pending body rest) stack
-    Function q f:_ -> Left (HigherOrder q (functionName f))
-    _ -> Left NoFuel
+  BindLocal p (Scope arg active matches) pending body ->
+    let bind x = localJobs (Scope arg active ((p,x):matches)) pending body rest
+    in case values of
+      Data _ x:stack -> run fuel defs unused (bind (Stored x)) stack
+      Function _ (Operator op):stack -> run fuel defs unused (bind (Static op)) stack
+      Function q f:_ -> Left (HigherOrder q (functionName f))
+      _ -> Left NoFuel
   Guard -> case values of
     Data _ (Arg TBool _):_ -> run fuel defs unused rest values
     Data p (Arg t _):_ -> Left (ExpectedBool p t)

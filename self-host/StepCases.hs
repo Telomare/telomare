@@ -2,7 +2,7 @@ module StepCases (valid, invalid, unsupported, unchanged) where
 
 import Numeric.Natural (Natural)
 import Core.Value
-import StepChecks (text)
+import StepChecks (flippedFold, text)
 import Surface.Syntax (Pos(..))
 
 valid :: [String]
@@ -22,6 +22,23 @@ valid =
   , "step x = snd ((),fst (x,()))"
   , "step (extendTree,x) = (x,extendTree)"
   , "step (_, (s,i)) = ((extendTree i) s,extendTree s (extendTree i s))"
+  , "step (_, (s,i)) = (trimTree s i,trimTree i s)"
+  , "step (flip,foldl) = (foldl,flip)"
+  , "step (_, (s,i)) = (flip fewerChildren s i,flip extendTree s i)"
+  , "step (_, (s,i)) = let f = flip trimTree s in (f i, f s)"
+  , "step (_, (s,i)) = (s,foldl extendTree s (forest i))"
+  , "step (_, (s,i)) = let f = foldl (flip trimTree) s in (f (forest i),f (forest s))"
+  , "step (_, (s,i)) = (s,foldl (if fewerChildren s i then flip trimTree else extendTree) s (forest i))"
+  , flippedFold 0
+  , flippedFold 11
+  , flippedFold 12
+  , flippedFold 13
+  , "step (_, (s,i)) = let f = trimTree s in (f i,f s)"
+  , "step (_, (s,i)) = let f = op i; op = fewerChildren in (f i,f s)"
+  , "step (_, (s,i)) = let op = if fewerChildren s i then extendTree else trimTree in (op s i,op i s)"
+  , "step (_, (s,i)) = let f = case forest i of [] -> extendTree s; x:_ -> trimTree x in (f s,f i)"
+  , "step (_, (s,i)) = let f = trimTree s in (\\s -> (s,f s)) i"
+  , "step (_, (s,i)) = case forest (trimTree s i) of [] -> (i,s); x:xs -> (x,PackFix xs)"
   , "step (_, (s,i)) = (extendTree (extendTree s s) i,extendTree i i)"
   , "step x = ((),extendTree (fst (snd x)) (snd (snd x)))"
   , "step (_, (s,i)) = fst ((s,i),extendTree s i)"
@@ -58,6 +75,17 @@ valid =
   , "f a b c = (a,(c,b)); step (a,b) = f a b ()"
   , "pick () (_,x) = x; step x = pick () x"
   , "step (_, (s,i)) = (s,forest i)"
+  , "step (_, (s,i)) = (firstOrLeaf (forest i),tailOrEmpty (forest s))"
+  , "step (_, (s,i)) = let xs = tailOrEmpty (forest i) in (firstOrLeaf xs,PackFix (tailOrEmpty xs))"
+  , "step (_, (s,i)) = (s,firstOrLeaf (forest (if fewerChildren s i then i else s)))"
+  , "step (_, (s,i)) = (firstOrLeaf (forest emptyTree),tailOrEmpty (forest emptyTree))"
+  , "step (firstOrLeaf,tailOrEmpty) = (tailOrEmpty,firstOrLeaf)"
+  , "step (null,nonempty) = (nonempty,null)"
+  , "step (_, (s,i)) = (nonempty (forest s),null (forest i))"
+  , "step (_, (s,i)) = let xs = tailOrEmpty (forest i) in (null xs,nonempty xs)"
+  , "step (_, (s,i)) = if null (forest i) then (s,i) else (i,s)"
+  , "step (_, (s,i)) = if nonempty (forest s) then (i,s) else (s,i)"
+  , "step (_, (s,i)) = (s,nonempty i); nonempty x = x"
   , "step (_, (s,i)) = (PackFix (forest s),PackFix (forest i))"
   , "step (_, (s,i)) = case forest i of [] -> (s,forest s); x:xs -> (x,xs)"
   , "step x = case x of ((_,n),s,i) -> (i,(s,n))"
@@ -80,6 +108,8 @@ valid =
   , "step (_, (s,i)) = first s (forest i)\nfirst d ys = case ys of [] -> (d,d); x:_ -> (d,x)"
   , "tail xs = case xs of [] -> xs; _:ys -> ys\nstep (_, (s,i)) = (s,tail (forest i))"
   , "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of x:xs -> f xs (extendTree a x); [] -> a"
+  , "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; rest -> f (tailOrEmpty rest) (extendTree a (firstOrLeaf rest))"
+  , "step (_, (s,i)) = (s,f s (forest i))\nf a xs = case xs of [] -> a; xs -> f (firstOrLeaf xs) (tailOrEmpty xs)"
   , "step (_, (s,i)) = (s,f s (forest i))\nf a xs = case xs of [] -> a; x:ys -> f x ys"
   , "step (_, (s,i)) = f (forest i) (s,i)\nf xs (a,b) = case xs of [] -> (a,b); x:ys -> f ys (b,x)"
   , "step (_, (s,i)) = (i,snd (f (forest i) s))\nf xs a = case xs of [] -> (a,a); x:ys -> f ys (extendTree a x)"
@@ -128,6 +158,21 @@ invalid =
   , ("step (extendTree,x) = extendTree x","(Nat, Nat) with a -> b",p 23,22,listV [N 3])
   , ("step ((n,_),_) = (extendTree n n,())","Nat with Fix List",p 30,23,nat)
   , ("step (_, (s,i)) = (extendTree s (),s)","Unit with Fix List",p 33,23,listV [N 2])
+  , ("step (_, (s,i)) = (s,firstOrLeaf i)","Fix List with List",p 34,35,tree)
+  , ("step (_, (s,i)) = (s,tailOrEmpty s)","Fix List with List",p 34,35,tree)
+  , ("step (_, (s,i)) = (s,nonempty i)","Fix List with List",p 31,35,tree)
+  , ("step (_, (s,i)) = (s,null s)","Fix List with List",p 27,35,tree)
+  , ("step (_, (s,i)) = (s,nonempty)","cannot store",p 22,19,text "nonempty")
+  , ("step (_, (s,i)) = (s,firstOrLeaf)","cannot store",p 22,19,text "firstOrLeaf")
+  , ("step (_, (s,i)) = (s,tailOrEmpty)","cannot store",p 22,19,text "tailOrEmpty")
+  , ("step (_, (s,i)) = (s,flip () s i)","Unit with a -> b",p 27,22,listV [N 2])
+  , ("step (_, (s,i)) = (s,foldl fewerChildren s (forest i))","Bool with Fix List",p 28,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,foldl trimTree () (forest i))","Unit with Fix List",p 37,23,listV [N 2])
+  , ("step (_, (s,i)) = (s,foldl trimTree s i)","Fix List with List",p 39,35,tree)
+  , ("step (_, (s,i)) = let f = trimTree s in (f, i)","cannot store",p 42,19,text "trimTree")
+  , ("step (_, (s,i)) = let f = trimTree s in (s, f ())","Unit with Fix List",p 47,23,listV [N 2])
+  , ("step (_, (s,i)) = let f = trimTree () in (s,i)","Unit with Fix List",p 36,23,listV [N 2])
+  , ("step (_, (s,i)) = let f = if True then extendTree else fewerChildren in (s,i)","Fix List with Bool",p 27,32,listV [N 1,N 4])
   , ("step x = (fst (),x)","Unit with (a, b)",p 15,16,listV [N 2])
   , ("step x = (\\() -> x) x","with Unit",p 12,17,listV [N 3])
   , ("step x = (\\(a,b) -> x) ()","Unit with (a, b)",p 14,16,listV [N 2])
@@ -177,6 +222,7 @@ unsupported =
   , ("step x = x; step y = y",p 13,25,pairV (N 1) (pairV (N 1) (text "step")))
   , ("step x = let y = x; y = () in y",p 21,25,pairV (N 1) (pairV (N 14) (text "y")))
   , ("step x = let y = fst in y x",p 18,28,text "fst")
+  , ("step (_, (s,i)) = let f = if True then trimTree s else extendTree in (s,i)",p 27,28,text "trimTree")
   , ("step x = (\\f -> f x) fst",p 22,28,text "fst")
   , ("step x = (\\a -> fst) x",p 17,28,text "fst")
   , ("step x = (\\(a:_) -> x) (forest (snd (snd x)))",p 13,36,zeroV)
@@ -185,8 +231,18 @@ unsupported =
   , ("step x = let a = let c = b in c; b = a in x",p 10,41,zeroV)
   , ("step x = (x,()); foo y = y",p 18,27,text "foo")
   , ("step x = (x,()); foo y = y y",p 18,27,text "foo")
+  , ("step (_, (s,i)) = (s,foldl (\\a b -> a) s (forest i))",p 29,28,text "\\")
   , ("step x = use fst x; use f a = f a",p 14,28,text "fst")
   , (unchanged,Pos "" 2 38,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if nonempty xs then a else f (tailOrEmpty xs) a",Pos "" 2 37,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if null xs then f (tailOrEmpty xs) a else a",Pos "" 2 26,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) (forest s))\nf xs a = if nonempty xs then f (tailOrEmpty a) a else a",Pos "" 2 30,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if nonempty xs then f xs a else a",Pos "" 2 30,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if nonempty xs then f (tailOrEmpty xs) a else a\nnonempty x = True",Pos "" 2 30,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = f (tailOrEmpty xs) a",Pos "" 2 10,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) (forest s))\nf xs a = case xs of [] -> a; _ -> f (tailOrEmpty a) a",Pos "" 2 35,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; _ -> f (tailOrEmpty xs) a\ntailOrEmpty x = x",Pos "" 2 35,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of _ -> f (tailOrEmpty xs) a; [] -> a",Pos "" 2 10,36,zeroV)
   , ("step (_, (s,i)) = case forest i of x:xs -> (x,x)",p 19,36,zeroV)
   , ("step (_, (s,i)) = case forest i of [] -> (s,i)",p 19,36,zeroV)
   , ("step x = case (forest (snd (snd x)),x) of ([],a) -> a",p 44,36,zeroV)

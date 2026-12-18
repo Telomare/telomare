@@ -73,7 +73,7 @@ walk (_:fuel) (job:rest) x = case job of
   Run TakeFirst -> walk fuel rest (first x)
   Run TakeSecond -> walk fuel rest (second x)
   Run (LessDigits _) -> walk fuel rest (Opaque (Cells [0] [] Unknown))
-  Run (AddDigits _) ->
+  Run (SpineDigits _) ->
     let a = first x
     in case shape (second x) of
       Empty -> walk fuel rest a

@@ -195,17 +195,17 @@ primitive name answer =
             applyTo spineCode (sn (val x)),applyTo spineCode (val (Arg 2))]
            answer
 
-finishPrimitive w retained cells work =
+finishPrimitive level w retained cells work =
   let result = Arg 1
-      size = Arg 6
-      live = Arg 7
+      size = Arg level
+      live = Arg (level + 1)
       desc = node result w live live live live z
   in bindings [cells,choose result z (plus retained size)]
        (report desc (inc (plus work size)) (hi (fcap x) live) size)
 
 numeral work =
   let w = Arg 5
-  in save (applyTo widthCode (Arg 1)) (finishPrimitive w z (fs (sn w)) work)
+  in save (applyTo widthCode (Arg 1)) (finishPrimitive 6 w z (fs (sn w)) work)
 
 addReport =
   let a = Arg 2
@@ -213,8 +213,21 @@ addReport =
       work = sn (sn (Arg 3))
       pairs = fs (sn (Arg 4))
       prefix = save (applyTo widthCode (plus (magnitude a) len))
-                 (finishPrimitive (Arg 5) (fcap a) len work)
+                 (finishPrimitive 6 (Arg 5) (fcap a) len work)
   in primitive addCode (choose len (report a one (fcap x) z)
                            (choose pairs (numeral work) prefix))
+
+-- Dropping through the ordinary prefix reuses the tail. Only a drop
+-- strictly beyond that prefix can allocate a new compressed numeral.
+monusReport =
+  let a = Arg 2
+      len = fs (Arg 3)
+      work = sn (sn (Arg 3))
+      pairs = fs (sn (Arg 4))
+      past = less pairs len
+      remaining = applyTo monusCode (Both (fs (Arg 4)) len)
+      cells = choose past z (fs (sn (applyTo widthCode remaining)))
+  in primitive monusCode (finishPrimitive 5 (width x) (choose past (fcap a) z)
+       (plus z cells) (plus work (lo pairs len)))
 
 lessReport = primitive lessCode (numeral (lo (sn (sn (Arg 4))) (sn (sn (Arg 3)))))

@@ -24,14 +24,14 @@ merge (Fork _ a b) (Fork _ c d) = case merge a c of
 -- zero and one trip. The loop itself refines the mask at its back edge.
 data Flow = Pass | Clear | TakeFirst | TakeSecond
           | Split Flow Flow | Sequence Flow Flow | Repeat Flow
-          | AddDigits Flow | LessDigits Flow
+          | SpineDigits Flow | LessDigits Flow
 
 pull :: Flow -> Mask -> Maybe Mask
 pull Pass m = Just m
 pull Clear _ = Just Tip
 pull TakeFirst m = fork m Tip
 pull TakeSecond m = fork Tip m
-pull (AddDigits body) m = pull body m
+pull (SpineDigits body) m = pull body m
 pull (LessDigits body) m = pull body m
 pull (Sequence a b) m = case pull b m of
   Nothing -> Nothing
@@ -53,10 +53,11 @@ pull (Repeat body) m = case fork Tip m of
 -- Demand follows the defining terms even when execution uses an intrinsic.
 swapFlow = Split TakeSecond TakeFirst
 oneFlow = Split Clear Clear
-addFlow = AddDigits (Sequence swapFlow (Repeat (Split oneFlow (Split Clear Pass))))
+addFlow = SpineDigits (Sequence swapFlow (Repeat (Split oneFlow (Split Clear Pass))))
+subtract = Sequence swapFlow (Repeat (Split oneFlow TakeSecond))
+monusFlow = SpineDigits subtract
 lessFlow =
-  let subtract = Sequence swapFlow (Repeat (Split oneFlow TakeSecond))
-      start = Split Pass (Split oneFlow Pass)
+  let start = Split Pass (Split oneFlow Pass)
       onZero = Repeat (Split Clear (Split Clear (Sequence TakeSecond oneFlow)))
       onNonzero = Repeat (Split Clear Clear)
   in LessDigits (Sequence swapFlow (Sequence subtract (Sequence start (Sequence onZero onNonzero))))

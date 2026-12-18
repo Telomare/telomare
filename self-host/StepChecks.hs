@@ -1,5 +1,6 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
-module StepChecks (exampleSources, loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
+module StepChecks (exampleSources, stagedArithmetic, flippedFold, shadowedProjections, projectedTails, guardedTails,
+                   loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
 import Control.Monad (unless)
 import Data.Char (ord)
@@ -13,6 +14,41 @@ import Surface.Interp (interp)
 import Surface.Parser (parseTyped)
 import Surface.Syntax (Pos(..))
 
+-- The seed infers this type but fails during specialization. Exercise the
+-- original source in the bootstrap, including its digits translator.
+stagedArithmetic :: String
+stagedArithmetic = "step (_, (s,i)) = let adjust = (if fewerChildren s i then extendTree else trimTree) s in (s,adjust i)"
+
+-- The callback is fixed before the traversal starts. Every two flips
+-- cancel, even at depths the seed once mistook for recursive growth.
+flippedFold :: Int -> String
+flippedFold n = "step (_, (s,i)) = (s,foldl " ++ concat (replicate n "(flip ") ++
+                "trimTree" ++ replicate n ')' ++ " s (forest i))"
+
+-- The local operation must not capture the list projection.
+shadowedProjections :: [String]
+shadowedProjections =
+  [ "step (_, (s,i)) = let fst = trimTree s in (fst i,firstOrLeaf (forest i))"
+  , "step (_, (s,i)) = let snd = trimTree s in (snd i,PackFix (tailOrEmpty (forest i)))" ]
+
+-- Exercise descent through the original list in both parameter positions.
+projectedTails :: [String]
+projectedTails =
+  [ "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; rest -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf rest))"
+  , "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; _ -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))"
+  , "step (_, (s,i)) = (s,f s (forest i))\nf a xs = case xs of x:_ -> f (trimTree a x) (tailOrEmpty xs); [] -> a" ]
+
+-- Vary both the polarity of the test and the position of the list.
+guardedTails :: [String]
+guardedTails =
+  [ prefix ++ guard
+  | (prefix,next) <-
+      [ ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = ",
+         "f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))")
+      , ("step (_, (s,i)) = (s,f s (forest i))\nf a xs = ",
+         "f (trimTree a (firstOrLeaf xs)) (tailOrEmpty xs)") ]
+  , guard <- ["if nonempty xs then " ++ next ++ " else a","if null xs then a else " ++ next] ]
+
 -- Run the same files through every pass, including the cost translator.
 exampleSources :: IO [(String,String)]
 exampleSources = mapM (\(label,path) -> (label,) <$> readFile path)
@@ -24,6 +60,7 @@ exampleSources = mapM (\(label,path) -> (label,) <$> readFile path)
   , ("sum","examples/surface/SumList.surface")
   , ("lastPair","examples/surface/LastPair.surface")
   , ("history","examples/surface/History.surface")
+  , ("nestedLet","test/cases/ok_nested_let.surface")
   ]
 
 loadStep :: FilePath -> IO Compiled

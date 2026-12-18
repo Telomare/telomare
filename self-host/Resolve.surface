@@ -1,6 +1,6 @@
 export (Side, First, Second, Binding, constructor Binding, InPattern, InLet,
-        Resolved, Local, Self, Global, Projection, Addition, RPair, RApp, RUnit,
-        Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
+        Resolved, Local, Self, Global, Projection, ListProjection, ListTest, Addition, RPair, RApp, RUnit,
+        Subtraction, RFlip, RFoldl, Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
         ResolveError, Duplicate, Unbound, Multiple, Exhausted, resolve)
 import TreeFold
 import Recursion
@@ -17,6 +17,7 @@ data Resolved r = Local Pos Binding | Self Pos | Projection Pos Side
                 | Forest Pos | Pack Pos | RCase Pos r (List (Fix Pattern,r))
                 | RLet Pos (List (Pos,List Pos,r)) r
                 | RLambda Pos Nat (Fix Pattern) r
+                | Subtraction Pos | RFlip Pos | RFoldl Pos | ListProjection Pos Side | ListTest Pos Bool
 data ResolveError = Duplicate Pos Pos (List Nat) | Unbound Pos (List Nat)
                   | Multiple Pos Pos (List Nat) | Exhausted
 
@@ -76,12 +77,19 @@ primitive p name =
   if sameText name "fst" then Right (Projection p First)
   else if sameText name "snd" then Right (Projection p Second)
   else if sameText name "extendTree" then Right (Addition p)
+  else if sameText name "trimTree" then Right (Subtraction p)
   else if sameText name "fewerChildren" then Right (Less p)
   else if sameText name "True" then Right (Truth p True)
   else if sameText name "False" then Right (Truth p False)
   else if sameText name "emptyTree" then Right (EmptyTree p)
   else if sameText name "forest" then Right (Forest p)
   else if sameText name "PackFix" then Right (Pack p)
+  else if sameText name "firstOrLeaf" then Right (ListProjection p First)
+  else if sameText name "tailOrEmpty" then Right (ListProjection p Second)
+  else if sameText name "nonempty" then Right (ListTest p True)
+  else if sameText name "null" then Right (ListTest p False)
+  else if sameText name "flip" then Right (RFlip p)
+  else if sameText name "foldl" then Right (RFoldl p)
   else Left (Unbound p name)
 
 reference names top env p name = case lookupBy sameKey (key name) env of

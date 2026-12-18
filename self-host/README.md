@@ -4,8 +4,10 @@ The compiler reads one module containing `step` and first-order helpers.
 It supports variables, wildcards in patterns, unit, tuples, local
 values, first-order lambdas, Boolean conditionals, single-arm cases,
 two-arm list cases and tail-recursive traversals. The primitives
-are `fst`, `snd`, `extendTree`, `fewerChildren`, `emptyTree`,
-`forest` and `PackFix`. The supported fixed point is `Fix List`. Programs
+are `fst`, `snd`, `extendTree`, `trimTree`, `fewerChildren`, `emptyTree`,
+`forest`, `PackFix`, `firstOrLeaf`, `tailOrEmpty`, `nonempty` and `null`.
+The checker also specializes `flip` and `foldl`
+for [tree operations](#list-traversal). The supported fixed point is `Fix List`. Programs
 using `import Boundary` still need the seed's module and type checkers.
 The first [cost generator](#generating-a-digits-report) handles
 straight-line steps, conditionals, list cases and list traversals such
@@ -170,7 +172,9 @@ allow variable references including qualified names, unit, grouping,
 tuples, application, lambdas with one or more patterns, `True`, `False`,
 `PackFix`, `if … then … else …`,
 `let … in …` with a block of named values and `case … of` with a block
-of alternatives.
+of alternatives. In [nested blocks](../docs/self-hosting.md#nested-let-layout),
+an `in` aligned with its `let` closes that binding group and leaves
+the enclosing group open.
 Both trees use `Fix`. As in the seed, `(a,b,c)`
 means `(a,(b,c))` and `f x y` means `(f x) y`. Parentheses can group a
 callee or an argument. Infix `mod` and `div` remain unsupported.
@@ -224,7 +228,7 @@ validity of the rest of the source. Status 4 with no records would
 indicate that the adapter exhausted its tree traversal bound.
 
 [ParserCheck.hs](ParserCheck.hs) compares both Core and the IR
-interpreter with the typed seed parser on 83 modules, including 128
+interpreter with the typed seed parser on 84 modules, including 128
 nested pairs, a 128-field tuple, a chain of 128 names and 32 nested
 conditionals or lambdas. It checks 43 diagnostics and four malformed requests.
 The arena forecast for the swap above is
@@ -270,7 +274,10 @@ projection path for a name introduced by that pattern. Tags 18 and
 Tag 20 carries the arm count and precedes the scrutinee and arm bodies.
 Tag 21 carries the local binding count and precedes the right-hand
 sides and body. Tag 22 carries the line and column of a local definition.
-Tag 23 carries the lambda arity and precedes its body.
+Tag 23 carries the lambda arity and precedes its body. Tag 24 denotes `trimTree`.
+Tags 25 and 26 denote `flip` and `foldl`. Tag 27 carries the side of a
+list projection, 0 for `firstOrLeaf` and 1 for `tailOrEmpty`.
+Tag 28 carries the list test, 0 for `null` and 1 for `nonempty`.
 Each reference record starts at the use position.
 
 On a duplicate, status 2 with tag 13 points to the second binder and
@@ -285,8 +292,9 @@ applications. A short budget returns status 4 and no partial records.
 
 [ResolverCheck.hs](ResolverCheck.hs) checks scope against the seed and
 derives paths independently from the parsed pattern. Both Core and the
-IR interpreter matched 61 modules and 21 name errors. The optional arena
-probe also checks the output. The swap took 26,195 forecast instructions.
+IR interpreter matched 69 modules and 21 name errors. The optional arena
+probe also checks the output. Before adding `trimTree`, the swap took
+26,195 forecast instructions.
 For a pattern `(x1,x2,...,xn)`, the following counts include lexing,
 parsing and writing the result.
 
@@ -317,8 +325,9 @@ input type. Unit expressions have type `Unit`, and a pair combines its
 children's types. The result of `step` must be a pair, which can come directly
 from a local. For example, `step (sizes,_) = sizes` returns `(Nat,Nat)`.
 
-The checker accepts `fst` and `snd` on pairs. Both `extendTree` and `fewerChildren`
-take two `Fix List` arguments and return `Fix List` and `Bool` respectively. An `if` requires
+The checker accepts `fst` and `snd` on pairs. Both `extendTree` and `trimTree`
+take two `Fix List` arguments and return `Fix List`. The comparison `fewerChildren` takes
+the same arguments and returns `Bool`. An `if` requires
 a `Bool` guard. Both arms must have the same type down to the last tuple
 field, even when the guard is a literal.
 The partial call `extendTree s` can be the callee in
@@ -355,18 +364,19 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 | 18 | Non-pair result | Outer type code |
 | 19 | Function used as data | Name |
 | 20 | Local with an invalid projection path | Empty, indicates an inconsistent resolved tree |
-| 22 | Data value used as a function | Outer type code |
-| 23 | Argument to `extendTree`, `fewerChildren` or `forest` with a type other than `Fix List` | Outer type code |
+| 22 | Data value used or supplied as a function | Outer type code |
+| 23 | Argument to `extendTree`, `trimTree`, `fewerChildren` or `forest`, or initial `foldl` accumulator with a type other than `Fix List` | Outer type code |
 | 26 | Wrong number of `step` parameters | Arity |
 | 31 | Non-Boolean guard | Outer type code |
 | 32 | `if` or `case` whose arms differ in type | First incompatible type codes in source order |
-| 35 | List case or `PackFix` applied to a non-list | Outer type code |
-| 37 | Tail call changing a parameter type | Initial and recursive type codes at the first mismatch |
+| 35 | List case, list projection, list test, `PackFix` or final `foldl` argument requiring a list | Outer type code |
+| 37 | Tail call or fold changing a parameter type | Initial and recursive type codes at the first mismatch |
 
 Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
-the callee), unreachable helpers (27 with the name) and functions
-bound as local values, passed to or returned from helpers or lambdas,
-or selected by a conditional (28 with the function name). A lambda
+the callee), unreachable helpers (27 with the name) and unsupported
+function uses (28 with the function name). These include passing callbacks to user-defined helpers and
+returning functions from them. Locals can bind tree operations and
+partially applied tree folds. A lambda
 uses the backslash as its diagnostic name. Tag 36 covers patterns that require
 additional matching or proof rules, including partial list matches.
 Tag 41 points to a `let` whose local values depend on each other cyclically.
@@ -382,9 +392,10 @@ the result type allows seven type nodes per unit. Exhaustion returns
 status 4 with no partial output.
 
 [TypeCheckTest.hs](TypeCheckTest.hs) compares Core and IR with the seed
-on 116 signatures and 55 entry or type errors. It also checks error
-precedence, invalid paths and work limits. The swap took 30,681
-forecast arena instructions through type checking and result encoding.
+on 142 signatures and 67 entry or type errors. It also checks error
+precedence, invalid paths and work limits. Before adding `trimTree`, the
+swap took 30,681 forecast arena instructions through type checking and
+result encoding.
 
 ### First-order lambdas
 
@@ -429,6 +440,15 @@ The Core table shares identical code, but evaluating two uses can still
 cost twice as much. Lowering keeps its work limit because repeated
 pairing can expand a small block into an exponential tree.
 
+A local can name `extendTree`, `trimTree` or `fewerChildren` with zero or one argument
+supplied. A conditional or list case can select operations with the same
+result type and remaining arity. The checker retains the test and any
+first operand until the last argument arrives. It then emits first-order
+arithmetic and conditional expressions. Storing a function in a tuple or
+returning it as state or output remains an error. The [conditional
+example](../docs/self-hosting.md#partially-applying-a-conditional)
+exposed a seed specialization failure.
+
 ### List traversal
 
 `forest` exposes the children of a `Fix List` as a list along its right
@@ -436,14 +456,50 @@ spine. This subset supports `PackFix` on that list type. Both erase to identity.
 The checker accepts an empty and a cons arm in either order. A final
 wildcard or variable may cover the remaining shape.
 
+`firstOrLeaf` returns the first tree in a forest, or `emptyTree` for
+an empty forest. `tailOrEmpty` returns the remaining list, or the empty
+list. Both compile directly to projections, which return zero on empty
+input. The resolver keeps them separate from tuple projections even
+when a [local binding shadows `fst` or `snd`](../docs/self-hosting.md#local-names-capturing-list-projections).
+
+`foldl` takes a binary tree operation, a `Fix List` accumulator and a
+`List (Fix List)`. The operation can be `extendTree`, `trimTree` or a
+choice between them. For example, the following step trims the current
+accumulator by each child in turn.
+
+```haskell
+step (_, (s,i)) = (s,foldl trimTree s (forest i))
+```
+
+`flip` reverses the arguments of either operation or of `fewerChildren`.
+The checker tracks argument order while specializing a call. For a
+fixed operation the loop carries just the remaining list and accumulator.
+If the operation or order depends on the caller, the loop also carries
+the two tests as data. This supports [deeply nested flips](../docs/self-hosting.md#fixed-callbacks-at-the-specialization-depth-limit)
+without building a chain of closures. Other callbacks, including lambdas,
+remain unsupported in folds.
+
 [Traversal.surface](Traversal.surface) recognizes two-argument helpers
-whose body matches one parameter against `[]` and `x:xs`. The empty arm
-returns the result. The cons arm must end in a direct self-call with
-the matched tail in the same argument position. The checker compares
-the resolved case and field path, so reusing the parameter name for
-the tail works. Passing the unchanged parameter returns status 3, tag 24.
-The other argument can be a tuple, and the loop can return a different
-type from the accumulator.
+whose body matches one parameter against `[]` and `x:xs` in either order.
+After `[]`, a variable or wildcard can also handle the nonempty list.
+The empty arm returns the result. The other arm must end in a direct
+self-call with the tail in the same argument position. The accumulator
+can be a tuple, and the result can have a different type.
+
+The checker accepts the tail bound by a cons pattern or `tailOrEmpty`
+applied to the list just tested. It checks the resolved binding, so
+a variable matching the whole list works too. An unguarded projection,
+one on another parameter or a call to a shadowing definition cannot
+establish descent. The distinction exposed a [seed termination
+issue](../docs/self-hosting.md#projecting-the-tail-of-a-nonempty-list).
+
+A helper can also use `if nonempty xs then next else done` or
+`if null xs then done else next`. The resolver distinguishes the
+library predicates from shadowing definitions. For a direct test of
+the list parameter, the checker uses the [same traversal](../docs/self-hosting.md#boolean-guards-on-list-traversals)
+as a list case. The self-call must pass `tailOrEmpty xs` in the
+nonempty branch. Outside this loop rule, both tests produce ordinary
+Booleans, so a long list still yields just `True` for `nonempty`.
 
 The loop starts with the argument pair and a fuel value formed by
 prefixing a zero to the list. Each nonempty step returns a continue
@@ -462,7 +518,8 @@ in source order before adding their parent.
 [Arithmetic.surface](Arithmetic.surface) builds the Core definition of
 `add` from Appendix A. `extendTree s i` prefixes one zero to `s` for each
 pair on the right spine of `i`. This gives addition on numerals and
-preserves the original tail on other trees. `fewerChildren s i` compares the
+preserves the original tail on other trees. `trimTree s i` drops that many
+pairs from the right spine of `s`, stopping at zero. `fewerChildren s i` compares the
 lengths of the two right spines. The first use of each primitive emits
 its definition. Later uses share its root within the same table.
 The conditional builder passes the `else` arm to Core's zero branch
@@ -494,13 +551,18 @@ cabal test coregen-test --test-show-details=direct --test-options=--arena
 ```
 
 [CoreGenTest.hs](CoreGenTest.hs) checks sharing and Core file round trips,
-then executes 120 generated steps on 25 boundaries each against the seed's
-IR and Core. It checks the exact terms for swap and all four counters
-and runs them across successive inputs. Uncons and sum match the seed's
+then executes 146 generated steps on 25 boundaries each against the seed's
+IR and Core. For the partial arithmetic call, it compares the generated
+Core with the seed's fully applied equivalent. For list projections under
+shadowing it uses the seed with the local renamed. Both compilers handle the
+same folds with twelve and thirteen flips. The test checks the exact terms
+for swap and all four counters and runs them across successive inputs.
+Uncons and sum match the seed's
 Core exactly. The sum test also checks a list of 128 ones. The last
 pair and history tests check state and output across four successive inputs.
 
-The default arena ran the compiler at 31,673 forecast instructions for
+Before adding `trimTree`, the default arena ran the compiler at 31,673
+forecast instructions for
 swap, 113,630 for counter, 142,635 for the helper version, 422,251 for
 reset, 546,258 for the local version, 113,589 for uncons, 320,729 for
 sum, 610,809 for the last pair, 670,523 for history and 237,593 for
@@ -521,7 +583,7 @@ each selected row once in forward order. Reusing a report still charges
 both calls when two children share a row.
 
 The translator supports identity, zero, projections, pairs, composition,
-and the exact library roots for addition and less-than. It recognizes
+and the exact library roots for addition, subtraction and less-than. It recognizes
 these roots by interning the definitions in the input table. It matches
 the complete Core encoding of a conditional before examining individual
 iterators. [ReportLoop.surface](ReportLoop.surface) accounts for each arm
@@ -541,9 +603,9 @@ limit at entry and refines the storage bounds after each trip. For
 `SumList` the seed and bootstrap both select three fields and keep the
 whole second field. The resulting report has 1,678 distinct nodes.
 
-Projections after a traversal or `extendTree` extend the right-associated
+Projections after a traversal, `extendTree` or `trimTree` extend the right-associated
 Core chain. For a loop, the first `snd` after the iterator belongs to
-the loop. For addition, the planner matches the factors of the interned
+the loop. For arithmetic, the planner matches the factors of the interned
 definition in order. In either case it translates the remaining projections
 as a separate sequence, preserving their time and storage costs. The
 planner visits only the original rows even when matching against library
@@ -587,7 +649,7 @@ Swap returns `(5, 12)`. Its report has 10,722 tree nodes and 845 distinct
 nodes before simplification. The local counter returns bounds of
 `(89, 20)` for time and total space, including both uses of `total`.
 [ReportTest.hs](ReportTest.hs) compares
-16 generated terms with the seed's translation of the emitted step and
+22 generated terms with the seed's translation of the emitted step and
 checks bounds on 16 boundaries per program. The cases include one and
 two projections after a list traversal and both fields of a list obtained
 from `extendTree`. The translator's main expression nests nearly 40,000
@@ -603,7 +665,7 @@ cabal test report-test --test-options=--ir
 ```
 
 This runs the two self-hosted compilers in the IR interpreter. Both modes
-compare all 16 reports with the seed, round-trip the predictors and run
+compare all 22 reports with the seed, round-trip the predictors and run
 them as Core on all 16 boundaries. Run the default test to exercise the
 compilers' own lowering to Core as well.
 
@@ -617,12 +679,15 @@ machine, run `cabal test report-test --test-options='+RTS -A4m -RTS'`.
 a nonzero saved state, and compares its state and output with the expected
 encoding of [Surface.Lexer](../src/Surface/Lexer.hs). It checks examples,
 library modules, test inputs and the bootstrap compiler, including
-malformed edits to each. The comparison matched 55,671 tokens across 194 files.
+malformed edits to each. The comparison matched 58,619 tokens across 200 files.
 It also tests the compiled classifier on both ends of every pinned run
 and on the remaining suffix, 5,566 checks in all.
 Small cases also run through the IR interpreter with obligations enabled.
 They cover ambiguous comment starts, qualification, string escapes,
 Unicode, layout inside brackets, diagnostics and malformed raw requests.
+For nested lets, the lexer test checks the position of each token with
+the inner `in` before, at and after the binding column. Both compilers
+also run the [same nested example](../test/cases/ok_nested_let.surface).
 For well-formed requests a separate client calls `lexSource` directly
 and compares both tokens and source diagnostics with the step.
 
