@@ -37,6 +37,7 @@ freeExpr :: Bool -> Expr -> S.Set String
 freeExpr predicates e = case e of
   EVar _ x -> S.singleton x
   ENat _ -> S.empty
+  EUnreachable -> S.empty
   EApp a b -> S.union (fvExpr a) (fvExpr b)
   ELam _ ps b -> fvExpr b `S.difference` S.fromList (map snd (concatMap patVars ps))
   ELet _ ds b -> S.unions (fvExpr b : map (freeDef predicates) ds) `S.difference` S.fromList (map defName ds)
@@ -177,6 +178,7 @@ expr me sc e = case e of
     Just (Just dp) -> edge me dp
     Just Nothing -> pure ()
   ENat _ -> pure ()
+  EUnreachable -> pure ()
   EApp a b -> expr me sc a >> expr me sc b
   ELam _ ps b -> do
     sc' <- bindVars sc ps

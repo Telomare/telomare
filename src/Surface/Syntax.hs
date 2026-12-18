@@ -30,13 +30,14 @@ data Expr
   | ECase Pos Expr [(Pat, Expr)]
   | EPair Expr Expr
   | EAnn Pos Expr Expr            -- ^ Refinement obligation (spec 9.1).
+  | EUnreachable                 -- ^ A typed match excludes this encoding.
   deriving (Show,Generic,Binary)
 
 -- Source and synthetic lambdas start without coverage evidence.
 pattern ELam :: Pos -> [Pat] -> Expr -> Expr
 pattern ELam p ps b <- ELambda p _ ps b
   where ELam p ps b = ELambda p NeedsProof ps b
-{-# COMPLETE EVar, ENat, EApp, ELam, ELet, EIf, ECase, EPair, EAnn #-}
+{-# COMPLETE EVar, ENat, EApp, ELam, ELet, EIf, ECase, EPair, EAnn, EUnreachable #-}
 
 data Pat
   = PVar Pos String

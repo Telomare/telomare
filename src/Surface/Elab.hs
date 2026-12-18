@@ -35,6 +35,7 @@ data V
   | VPair V V (Maybe Name) (Maybe Origin)
     -- ^ a pair whose parts are known; perhaps already built in a variable
   | VFun Code [V]                 -- ^ a function with some arguments applied
+  | VUnreachable                  -- ^ no result on an impossible match
   | VUnset String                 -- ^ a definition not evaluated yet
 
 data Code
@@ -150,6 +151,7 @@ originOf v = case v of
 toAtom :: V -> M Atom
 toAtom v = case v of
   VAtom a _ -> pure a
+  VUnreachable -> pure (ANat 0)
   VJoin n _ _ _ -> pure (AVar n)
   VPair _ _ (Just n) _ -> pure (AVar n)
   VPair a b Nothing _ -> do
@@ -225,16 +227,30 @@ branchIf c mt me = do
   (st, vt, t) <- arm mt
   (se, ve, e) <- arm me
   case (vt, ve) of
+    -- A typed fallback cannot compete with a static function. Keep
+    -- the projections and checks that produced its captured values.
+    (Left (), _) | VUnreachable <- e, null se -> retain st t
+    (_, Left ()) | VUnreachable <- t, null st -> retain se e
     (Right at, Right ae)
       | null st && null se && at == ae -> pure (VAtom at Nothing)
       | otherwise -> do
           a <- emitLet (RIf c (Block st at) (Block se ae))
           enabled <- gets esCanSplit
-          let w = matchLeaves t + matchLeaves e
+          let yes = runtime t
+              no = runtime e
+              w = matchLeaves yes + matchLeaves no
           pure $ case a of
-            AVar n | enabled && w <= maxMatchLeaves -> VJoin n w t e
+            AVar n | enabled && w <= maxMatchLeaves -> VJoin n w yes no
             _ -> VAtom a Nothing
     _ -> lift (Left FunBranch)
+  where
+    -- The arm already charged these statements to the unfolding budget.
+    retain stmts v = do
+      modify (\s -> s { esBlock = reverse stmts ++ esBlock s })
+      pure v
+    -- A data join must describe the actual atoms emitted into the IR.
+    runtime VUnreachable = natV' 0
+    runtime v = v
 
 -- Evaluation -----------------------------------------------------------------
 
@@ -281,6 +297,8 @@ eval env e args = case e of
     v <- lookupVar env p x
     apply v args
   ENat n -> apply (natV' n) args
+  -- Only real branches can receive outstanding arguments.
+  EUnreachable -> pure VUnreachable
   EApp f a -> do
     av <- eval env a []
     eval env f (av : args)
@@ -350,7 +368,7 @@ reduce code now later = case code of
     -- An impossible encoding has no result to apply to later arguments.
     -- Keep the normal matcher for binding fields and tracking origins.
     let failed = case coverage of
-          Exhaustive -> pure (natV' 0)
+          Exhaustive -> pure VUnreachable
           NeedsProof -> do
             emit (SFail (Oblig p "the argument does not match the lambda's pattern"))
             pure (natV' 0)
@@ -455,6 +473,7 @@ matchRows p vs rows failK args = case rows of
         env' <- foldM bindPat env (zip pats' vs)
         body env' args
       Just c -> case vs !! c of
+        VUnreachable -> pure VUnreachable
         VFun _ _ -> errAt p "a function cannot be matched against a pattern"
         VUnset _ -> errAt p "cyclic definition"
         v | PCheckedNat n <- pats !! c, all (numeric c) rows -> literal c n v
@@ -922,7 +941,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/6/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/7/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)

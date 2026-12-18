@@ -592,6 +592,28 @@ typedTests dir = do
     "the argument does not match the lambda's pattern"
   reject "LambdaBody" ["step (_,(_,i)) = (0,(\\(x,_) -> assert (\\_ -> False) x) (i,i))"]
     "the value must satisfy its annotation"
+  -- Applying a match result must pass remaining arguments only to real
+  -- arms, even when specialization cannot see the shape of the product.
+  program (example "History") "[]\n[5]\n[3,1,4]\n[]\n" "1\n1\n(5, 1)\n(4, 4)\n"
+  let zipped = "step (_,(_,i)) = (0,map use (zip (rawList i) (rawList i)))"
+  forM_ [ ("CaseCall", ["use p = (case p of (x,_) -> rawAdd x) (snd p)"])
+        , ("ClauseCall", ["use p = pick p (snd p)", "pick (x,_) = rawAdd x"])
+        , ("CaseBoth", ["use p = (case p of (_,_) -> rawAdd) (fst p) (snd p)"])
+        , ("CaseLet", ["use p = let f = case p of (x,_) -> rawAdd x in f (snd p)"])
+        , ("CasePartial", ["use p = let f = (case p of (_,_) -> rawAdd) (fst p) in f (snd p)"])
+        , ("ClauseLet", ["use p = let f = pick p in f (snd p)", "pick (x,_) = rawAdd x"])
+        , ("LambdaLet", ["use p = let f = (\\(x,_) -> rawAdd x) p in f (snd p)"])
+        ] $ \(name,body) -> do
+    fixture name (zipped:body)
+    program (scratch name) "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
+  reject "PartialCall" ["step (_, (s,i)) = (0,(case rawList i of x:_ -> rawAdd x) s)"]
+    "no alternative of this case matches"
+  reject "LiteralCall" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> 0) s)"]
+    "cannot unify Nat with"
+  reject "CaseBody" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> rawAdd (assert (\\_ -> False) a)) i)"]
+    "the value must satisfy its annotation"
+  reject "CapturedCheck" [zipped,"use p = let f = pick p in f (snd p)",
+    "pick (x,_) = rawAdd (assert (\\_ -> False) x)"] "the value must satisfy its annotation"
   reject "Impossible" ["bad x = x % 0"] "expected Positive"
   reject "Uncalled" ["bad :: Nat -> Nat","bad x = 12 % (x - 1)","step (_, (s,_)) = (s,bad 2)"] "cannot prove"
   reject "Callback" ["use :: (Nat -> Bool) -> Nat -> Nat",

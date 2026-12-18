@@ -73,6 +73,7 @@ descent env s visit = do
 
 expression :: Env -> Expr -> Infer Checked
 expression env expr = case expr of
+  EUnreachable -> reject "unexpected coverage fallback before type checking"
   ENat _ -> pure (nat,expr)
   EApp (EVar _ "@literal") e@(ENat _) -> pure (nat,e)
   EVar p n -> do
@@ -162,7 +163,7 @@ expression env expr = case expr of
       unify ty out
       pure (head ps,e)
     let complete = covers env [[pat] | (pat,_) <- branches]
-    pure (out,ECase p s' (alts ++ [(PWild,ENat 0) | complete]))
+    pure (out,ECase p s' (alts ++ [(PWild,EUnreachable) | complete]))
   EAnn p e ty -> at p "in annotation" $ do
     want <- signature (domains env) [ty] >>= open
     e' <- argument env p want e
@@ -306,7 +307,7 @@ checkDef method recursiveGroup env outer ty d = at (defPos d) ("in definition " 
             PCon _ "Cons" [x,xs] | i `elem` nonempty -> PPair x xs
             _ -> pat
           complete = covers env [zipWith eliminate [0..] ps | Clause _ ps _ <- clauses]
-          fallback = [Clause (defPos d) (replicate n PWild) (ENat 0) |
+          fallback = [Clause (defPos d) (replicate n PWild) EUnreachable |
                       n > 0,complete,any (any refutable . clPats) clauses]
       when (not complete && hasPromise sig && not (hasPre header))
         (reject "non-exhaustive patterns would narrow the declared signature")
@@ -464,7 +465,7 @@ cachedGroup checker context (owner,main) promises env ds check raw = StateT $ \s
       -- Only the closed schemes and generated definitions escape. Private
       -- unification solutions cannot be reached by subsequent groups.
       replay = do
-        ((bindings,bodies),size) <- Proof.memo checker label "infer/7/" input compute
+        ((bindings,bodies),size) <- Proof.memo checker label "infer/8/" input compute
         let symbols = M.fromList ([(key n,"@" ++ owner ++ "." ++ n) | n <- names,global n] ++
                                   [(k,symbol e) | (k,e) <- imports])
             name n | Just suffix <- stripPrefix "@@view." n, Just i <- readMaybe suffix =

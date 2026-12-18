@@ -1,0 +1,10 @@
+-- Remember the last item. Report the previous state and the item
+-- before the last one, filling missing items with the previous state.
+step (_, (s,i)) = (case lastPair (rawList i) (s,s) of
+  (a,b) -> remember b a) s
+
+remember next previous saved = (next,(saved,previous))
+
+lastPair xs (a,b) = case xs of
+  [] -> (a,b)
+  x:ys -> lastPair ys (b,x)

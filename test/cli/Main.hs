@@ -580,6 +580,11 @@ proofStore dir = do
     check scoped "[2,3]\n" ExitSuccess "[2, 3]\n" ["specialize step " ++ status]
   writeFile scope (pairs "(RawPair x _)" "RawPair y y")
   check scoped "[0]\n" (ExitFailure 1) "" ["the argument does not match the lambda's pattern"]
+  -- Reuse the typed match and its specialization with a pending argument.
+  copyFile "examples/surface/History.surface" scope
+  forM_ ["[miss]","[cached]"] $ \status ->
+    check scoped "[5]\n[3,1,4]\n" ExitSuccess "1\n(5, 1)\n"
+      ["infer Scope.step " ++ status,"specialize step " ++ status]
   -- The TotalOrder argument needs a generated adapter for le. Give the
   -- adapter a different fresh ID and rename both type and term variables.
   let adapters = dir </> "Adapters.surface"

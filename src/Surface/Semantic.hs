@@ -138,6 +138,7 @@ walk typed pos local external = definition M.empty
     expr sc e = case e of
       EVar p n -> EVar <$> pos p <*> use sc n
       ENat{} -> pure e
+      EUnreachable -> pure e
       EApp a b -> EApp <$> go a <*> go b
       ELambda p coverage ps b -> do
         (inner,ps') <- patterns sc ps

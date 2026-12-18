@@ -54,6 +54,20 @@ encoding and produces no proof obligation. Otherwise the prover must
 still rule out failure. The same rule applies when more arguments await
 the result of the lambda. Only successful matches receive those arguments.
 
+### Applying a match result
+
+An exhaustive `case` or named function may still need a fallback for
+encodings outside its input type. The type checker marks that fallback
+with `EUnreachable`. In `(case p of (x,_) -> rawAdd x) y`, only the
+real arm receives `y`. Applying an ordinary zero there would fail
+during specialization whenever the compiler could not see the pair.
+
+For a data result, the specializer emits zero on the impossible path.
+For a function result, an empty impossible path leaves just one static
+function. The specializer retains its projections and checks, so a
+later call can use the captured fields. A partial match still carries
+its proof obligation.
+
 ### Matching numeric literals
 
 [Type checking](../src/Surface/Typed/Environment.hs) marks a literal

@@ -94,6 +94,7 @@ published owner public d = case defHeader d of
     short = reverse . takeWhile (/='.') . reverse
     render (EVar _ x) = short x
     render (ENat n) = show n
+    render EUnreachable = "<unreachable>"
     render (EPair a b) = "(" ++ render a ++ ", " ++ render b ++ ")"
     render (EAnn _ e _) = render e
     render (EIf _ c (ENat 1) (ENat 0)) = render c
@@ -101,7 +102,7 @@ published owner public d = case defHeader d of
     render (EIf _ c a b) = "(if " ++ render c ++ " then " ++ render a ++ " else " ++ render b ++ ")"
     render (ELam _ ps e) = "\\" ++ unwords (map pat ps) ++ " -> " ++ render e
     render (ECase _ e arms) = "case " ++ render e ++ " of " ++
-      intercalate " | " [pat p ++ " -> " ++ render b | (p,b) <- arms]
+      intercalate " | " [pat p ++ " -> " ++ render b | (p,b) <- arms, visible b]
     render (ELet _ ds e) = "let " ++ intercalate ", " (map defName ds) ++ " in " ++ render e
     render expr@EApp{} = case spine expr of
       (EVar _ n,[v]) | "@@view." `isPrefixOf` n -> render v
@@ -110,6 +111,8 @@ published owner public d = case defHeader d of
       (EVar _ op,[a,b]) | op `elem` ["+","-","*","/","%","<","<=",">",">=","==","/="] ->
         "(" ++ render a ++ " " ++ op ++ " " ++ render b ++ ")"
       (f,args) -> "(" ++ unwords (map render (f:args)) ++ ")"
+    visible EUnreachable = False
+    visible _ = True
 
 pat :: Pat -> String
 pat (PVar _ x) = x
