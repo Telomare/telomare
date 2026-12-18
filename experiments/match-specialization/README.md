@@ -130,10 +130,11 @@ The retry build passed all seven suites in a separate project copy.
 
 The [current elaborator](../../src/Surface/Elab.hs) uses the
 [termination classifier](../../src/Surface/Lower.hs) to find all unbounded
-groups, including proof-only calls. It replays elaboration once, enabling
+groups, including proof-only calls. It replays elaboration, enabling
 the transformation only for those groups' specialization keys. It
-reclassifies the entire candidate and keeps the original IR if the retry
-fails to elaborate or still lacks a bound. All proof checks still apply.
+reclassifies the entire candidate. If that fails, it can also try
+[bounded callback unfolding](../recursive-callbacks/README.md) before
+falling back to the original IR. All proof checks still apply.
 The specialization cache version changed to prevent reuse of older IR.
 
 In [the callback regression](../../test/cases/ok_match_retry.surface)

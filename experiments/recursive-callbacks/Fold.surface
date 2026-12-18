@@ -1,0 +1,3 @@
+walk [] n = n + 1
+walk (_:ys) n = foldl (\r _ -> walk ys r) n [()]
+step (_, (s,i)) = (s,walk (rawList i) 0)

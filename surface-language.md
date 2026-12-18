@@ -466,6 +466,20 @@ reports `gcd decreasing argument 2`. A computed measure can be written
 explicitly, as in the [measured driver](examples/surface/Measured.surface).
 The compiler verifies decreases and retains the rank for fuel analysis.
 
+A callback can also recurse on a subtree through a short, known fold.
+For example, the compiler can unfold this singleton fold to expose
+`walk ys n` directly.
+
+```haskell
+walk [] n = n + 1
+walk (_:ys) n = foldl (\r _ -> walk ys r) n [()]
+```
+
+This [bounded retry](docs/compiler.md#recovering-structural-descent-through-callbacks)
+requires a statically known list spine. If the number of callback
+invocations depends on runtime data, consider passing a shared work
+budget through an explicit work list.
+
 A recursive `structure Tree` describes one layer. Supply the child
 operation last. The [tree example](examples/surface/Tree.surface) uses
 the ordinary comparison and transformation libraries for both comparison

@@ -64,11 +64,21 @@ data CodeKey = KDef Pos | KLam Pos | KOp String | KProj Bool | KCon String | KSu
 
 data Err = Err String | FunBranch
 
+-- Shared by every helper and branch of the final retry. Only statements
+-- emitted while expanding a helper count against the size limit.
+data Unfold = Unfold
+  { unfoldTargets :: S.Set Shape
+  , callsLeft :: !Int
+  , stmtsLeft :: !Int
+  , expanding :: Bool
+  }
+
 data ES = ES
   { esProof :: Bool
   , esNext :: !Int
   , esBlock :: [Stmt]                    -- ^ current block, reversed
   , esRetry :: S.Set Shape              -- ^ members of unbounded groups in the first pass
+  , esUnfold :: Maybe Unfold
   , esCanSplit :: Bool                  -- ^ in a retried body, outside another split
   , esInsts :: IM.IntMap Inst
   , esKeys :: M.Map Shape Int
@@ -102,7 +112,14 @@ freshName base = do
   pure (base ++ "_" ++ show n)
 
 emit :: Stmt -> M ()
-emit s = modify (\st -> st { esBlock = s : esBlock st })
+emit s = do
+  st <- get
+  let push = st { esBlock = s : esBlock st }
+  case esUnfold st of
+    Just u | expanding u -> do
+      when (stmtsLeft u == 0) (err "callback expansion too large")
+      put push { esUnfold = Just u { stmtsLeft = stmtsLeft u - 1 } }
+    _ -> put push
 
 emitLet :: Rhs -> M Atom
 emitLet rhs = do
@@ -734,9 +751,40 @@ measureOf r args = case defHeader (drDef r) >>= hdDecreasing of
     v <- eval env m []
     Just <$> toAtom v
 
+-- Inspect only the column scrutinized first. Elements may be dynamic.
+-- A literal numeral represents a whole right spine of zero heads.
+shortInput :: Def -> [V] -> Bool
+shortInput d args = case defClauses d of
+  c:_ | Just j <- findIndex refutable (clPats c), v:_ <- drop j args -> known 8 v
+  _ -> False
+  where
+    known k (VAtom (ANat n) _) = n <= k
+    known k (VPair _ t _ _) = k > 0 && known (k - 1) t
+    known _ _ = False
+
 callDef :: DefRef -> [V] -> [V] -> M V
 callDef r args later
-  | not (drRec r) = deeper $ do
+  | not (drRec r) = inline
+  | otherwise = do
+      p <- gets esPos
+      unless (null later) $
+        errAt p ("the recursive function " ++ defName d ++ " is applied to too many arguments \
+                 \(recursive functions cannot return functions)")
+      saved <- get
+      (shape, fs) <- runStateT (flatV False 0 (VFun (CDef r) args)) (FS IM.empty [])
+      case esUnfold saved of
+        Just u | esCanSplit saved, S.member shape (unfoldTargets u), shortInput d args -> do
+          when (callsLeft u == 0) (err "callback expansion limit reached")
+          -- Arguments have already run. Discard only flatV's temporary
+          -- packing so the callback retains the caller's child origins.
+          put saved { esUnfold = Just u { callsLeft = callsLeft u - 1, expanding = True } }
+          res <- inline
+          modify (\s -> s { esUnfold = fmap (\v -> v { expanding = expanding u }) (esUnfold s) })
+          pure res
+        _ -> emitInstance p shape (reverse (fsLeaves fs))
+  where
+    d = drDef r
+    inline = deeper $ do
       p <- gets esPos
       contractPre True p r args
       res <- matchRows (defPos d) args (clauseRows r)
@@ -746,13 +794,7 @@ callDef r args later
       unless (isFun res) $
         contractPost True (defPos d) r (take (defArity d) args) res
       pure res
-  | otherwise = do
-      p <- gets esPos
-      unless (null later) $
-        errAt p ("the recursive function " ++ defName d ++ " is applied to too many arguments \
-                 \(recursive functions cannot return functions)")
-      (shape, fs) <- runStateT (flatV False 0 (VFun (CDef r) args)) (FS IM.empty [])
-      let leaves = reverse (fsLeaves fs)
+    emitInstance p shape leaves = do
       keys <- gets esKeys
       iid <- case M.lookup shape keys of
         Just i -> pure i
@@ -773,7 +815,6 @@ callDef r args later
       let resV = VAtom res Nothing
       contractPost False p r args resV
       pure resV
-  where d = drDef r
 
 createInst :: DefRef -> [V] -> Shape -> M Int
 createInst r args shape = do
@@ -877,7 +918,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/4/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/5/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -905,7 +946,7 @@ elaborateEntry predicate proof test prelude mods mainName = do
       stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
         p : _ -> p
         [] -> noPos
-      st0 targets = ES proof 0 [] targets False IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
+      st0 targets budget = ES proof 0 [] targets budget False IM.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
                mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)
@@ -929,20 +970,33 @@ elaborateEntry predicate proof test prelude mods mainName = do
         modify (\s -> s { esPos = stepPos })
         r <- apply stepV [boundary]
         toAtom r
-      attempt targets = case runStateT run (st0 targets) of
+      attempt targets budget = case runStateT run (st0 targets budget) of
         Left (Err e) -> Left e
         Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
         Right (a, st) ->
           Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i") stepPos
                 , esKeys st )
-  (original,keys) <- attempt S.empty
+  (original,keys) <- attempt S.empty Nothing
   -- Replaying can change fresh IDs. Select by the same specialization
   -- keys that distinguish different callbacks to a single definition.
-  -- Retry once, then send the chosen IR through normal verification.
+  -- Prefer the existing match retry. Keep normal verification for both.
   let failed = unboundedInstances original
-      targets = M.keysSet (M.filter (`IS.member` failed) keys)
-      chosen | not (IS.null failed)
-             , Right (candidate,_) <- attempt targets
-             , Right () <- checkTermination IS.empty candidate = candidate
-             | otherwise = original
+      affected = M.filter (`IS.member` failed) keys
+      targets = M.keysSet affected
+      -- Keep independent contract proofs and measure checks on the
+      -- ordinary path, even when the actual arguments look convenient.
+      eligible (SFun _ args _) i =
+        let inst = progInsts original IM.! i
+        in any callback args && not (instContract inst) && not (isJust (instMeasure inst))
+      eligible _ _ = False
+      callback SFun{} = True
+      callback _ = False
+      helpers = M.keysSet (M.filterWithKey eligible affected)
+      choose [] = original
+      choose (budget:rest)
+        | Right (candidate,_) <- attempt targets budget
+        , Right () <- checkTermination IS.empty candidate = candidate
+        | otherwise = choose rest
+      chosen | IS.null failed = original
+             | otherwise = choose (Nothing : [Just (Unfold helpers 32 1024 False) | not (S.null helpers)])
   pure (chosen, resWarnings res)

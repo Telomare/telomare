@@ -114,6 +114,25 @@ step (_, (s, i)) =
   in (s, assert (\r -> length r == length xs) (map (\x -> rawAdd x (rawNat 1)) xs))
 ```
 
+### Recovering structural descent through callbacks
+
+When a recursive group lacks a bound, the elaborator first tries
+[moving an immediate match into its producer](../experiments/match-specialization/README.md).
+If that fails, it can also [unfold a recursive helper](../experiments/recursive-callbacks/README.md)
+at the call site. This lets a callback use a child of the caller's
+argument directly. Both retries target the original unbounded
+specializations, including proof-only calls.
+
+The helper must take a function argument and have no contract or
+termination measure. Its first pattern test must inspect a known right
+spine of at most eight pairs. The heads may be dynamic. The final retry
+allows 32 expansions including base cases and 1,024 IR statements emitted
+during expansion, shared across the entire elaboration. It uses the
+ordinary clause matcher and preserves checks in the arguments and body.
+If neither retry produces a program that passes termination checking,
+verification sees the original program. All ordinary proof and fuel
+checks apply to the selected program.
+
 ### Lowering recursion
 
 The seven Core forms are `id`, `zero`, `fst`, `snd`, pairing, composition

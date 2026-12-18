@@ -1195,6 +1195,51 @@ main = do
     , "step (_, (s,i)) = (s,para binOps score (sample (readNat 0 i)))" ]
   checkResult inlinePara (N 9) 20
 
+  section "bounded unfolding of recursive callbacks"
+  let walkWith helpers body = compileInstance (helpers ++
+        [ "walk [] n = n + 1", "walk (y:ys) n = " ++ body
+        , "step (_, (s,i)) = (s,walk (rawList i) 0)" ])
+      walk = walkWith []
+      foldOn xs = "foldl (\\r _ -> walk ys r) n " ++ xs
+      units k = "[" ++ intercalate "," (replicate k "()") ++ "]"
+      unbounded = rejectedFor "cannot bound the recursion"
+  directWalk <- either fail pure (walk "walk ys n")
+  forM_ [foldOn "[()]", "foldr (\\_ r -> walk ys r) n [()]"] $ \body -> do
+    folded <- either fail pure (walk body)
+    check "singleton fold recovers direct Core" (cStep folded == cStep directWalk) body
+    checkResult folded (N 3) 1
+  emptyFold <- either fail pure (walk (foldOn "[]"))
+  checkResult emptyFold (N 3) 0
+  twoCalls <- either fail pure (walk (foldOn (units 2)))
+  checkResult twoCalls (N 4) 16
+  check "overlapping callbacks retain fuel warning" (any (isInfixOf "exponential") (cWarnings twoCalls)) ""
+  let each header = walkWith (header ++
+        ["each f a [] = a", "each f a (x:xs) = each f (f a x) xs"])
+        "each (\\r x -> walk ys (r + spine x)) n [y]"
+  dynamicHead <- either fail pure (each [])
+  checkResult dynamicHead (listV [N 2,N 0,N 4]) 7
+  unbounded "helper with independent contract" (each ["each f a xs requires True"])
+  unbounded "helper with its own measure" (each ["each f a xs decreasing length xs"])
+  unbounded "unknown fold length" (walk (foldOn "ys"))
+  unbounded "unchanged argument in discarded callback result"
+    (walk "foldl (\\r _ -> let v = walk (y:ys) r in 0) n [()]")
+  rejected "assertion in callback" (walk "foldl (\\r _ -> assert (\\_ -> False) (walk ys r)) n [()]")
+  rejected "ignored fold element" (walk (foldOn "[assert (\\_ -> False) ()]"))
+  rejected "initial value of empty fold" (walk "foldl (\\r _ -> walk ys r) (assert (\\_ -> False) n) []")
+  -- Each singleton costs two expansions, including the empty case.
+  let manyFolds k = walk (intercalate " + " (replicate k (foldOn "[()]")))
+  _ <- either fail pure (walk (foldOn (units 8)))
+  unbounded "spine limit" (walk (foldOn (units 9)))
+  _ <- either fail pure (manyFolds 16)
+  unbounded "shared expansion limit" (manyFolds 17)
+  -- Five copies of 256 additions exceed the statement limit alone.
+  let bump k = "b" ++ show (k :: Int)
+      double k = bump (k+1) ++ " x = " ++ bump k ++ " (" ++ bump k ++ " x)"
+      largeBody k = walkWith ("b0 x = x + 1" : map double [0..7])
+        ("foldl (\\r _ -> walk ys (" ++ bump k ++ " r)) n " ++ units 5)
+  _ <- either fail pure (largeBody 3)
+  unbounded "callback statement limit" (largeBody 8)
+
   section "numeric pattern matching"
   -- Use Core identity instead of a machine-dependent compilation timeout.
   let expectComparison name patternTest directTest = do
