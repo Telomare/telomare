@@ -140,6 +140,21 @@ main = do
   check "version and dependency separation"
     (key "test/1" [a] /= key "test/2" [a] &&
      key "test/1" [a,termId Fst] /= key "test/1" [termId Fst,a]) ""
+  section "shared Core and predictor serialization"
+  let twice t = Pair t t
+      deep = iterate twice Zero !! 70
+      tree = iterate twice (Snd >>> Snd) !! 12
+      treeCost = R.predictor Reference R.Standard (Pair (Snd >>> Snd) tree)
+      treeReport = R.predictionTerm treeCost
+  restored <- either fail pure (parseTerm (printTerm "step" deep))
+  check "shared children count twice even beyond machine integers"
+    (termSize restored == 2 ^ (71 :: Int) - 1 && dagSize restored == 71 &&
+     termId restored == termId deep) ""
+  -- The original printer expanded this predictor to more than 3 GiB.
+  check "Tree12 predictor retains its tree size and exact serialization"
+    (termSize treeReport == 28263432 && dagSize treeReport == 877 &&
+     sha (R.printPredictor treeCost) ==
+       "9cd1ff68abfdbebcdf9b449b76408129580a115e3a627da629d0d672196bde75") ""
   section "weighted input paths"
   let summary t = (\b -> (G.maxWeight (G.weights b), G.gain b)) <$> G.analyze t
       duplicate = Pair Id Id
@@ -799,6 +814,21 @@ main = do
       Left _ -> False
       Right report -> maybe False (>= digits (huge-1)) (R.lookupBound "time" report)))
     check "logical width retained" (wide == Just True) (show (model,schema,wide))
+  section "finite loop demand (B.6)"
+  let wideBody = go (comps (replicate 16 (Iter Fst)))
+      wideLoop = Repeat wideBody
+      x = boundaryOf (N 2) (N 3)
+  check "excessive direct demand keeps fuel and state caps"
+    (D.codeMask (compile True wideBody) == D.Fork D.Leaf D.Leaf) ""
+  forM_ [Reference,Digits] $ \model -> do
+    let Cost work fresh = snd (measureFresh model wideLoop x)
+        forecast = preparePredictor (R.predictor model R.WithAllocation wideLoop)
+    result <- either fail pure (R.decodeReport R.WithAllocation (forecast x))
+    check "aggregate caps cover multiple loop trips"
+      (R.lookupBound "time" result >= Just work &&
+       R.lookupBound "space" result >= Just (initial x + fresh) &&
+       R.lookupBound "allocation" result >= Just (measureAllocation model wideLoop x))
+      (show (model,result))
   section "collective storage in digits loops (B.7)"
   let headOfSource = Fst >>> Fst
       moveHead = Pair headOfSource Snd
@@ -815,6 +845,10 @@ main = do
       groupInput = boundaryOf (listV (replicate 128 (N 1))) (N 1)
   check "one-shot skips group setup"
     (D.inferGroup True oneShot == Nothing && D.inferGroup False oneShot /= Nothing) ""
+  let padded n = KPair KZero (KSeq (replicate n (KSeq []) ++ [compile True move]))
+  check "reference skips group proof for a large one-shot body"
+    (D.inferGroup False (padded 1) == D.inferGroup False oneShot &&
+     D.inferGroup False (padded 4096) == Nothing) ""
   forM_ allPrims $ \op -> do
     let newHead = Pair Fst one >>> primTerm op
         insert = compile True (go (Pair (Pair newHead Fst) Snd))

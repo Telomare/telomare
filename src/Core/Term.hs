@@ -2,12 +2,14 @@
 -- | The core term grammar (spec item 3) and the derived forms of Appendix A.1.
 module Core.Term
   ( Term (.., Repeat, IfZero)
-  , (>>>), comps, canon, chain, termSize
+  , (>>>), comps, canon, canonShared, chain, termSize
   , one, suc, swap, cond, go, stop, bool
   , natT
   ) where
 
+import Data.Functor.Identity (Identity(..))
 import Numeric.Natural (Natural)
+import Core.Sharing (foldShared)
 
 -- | Core terms. Every term denotes a total function from values to values.
 data Term
@@ -32,11 +34,19 @@ f >>> g = Comp f g
 -- | Canonical form: compositions nested to the right, identities dropped.
 -- By 6.6a this changes neither meaning nor cost.
 canon :: Term -> Term
-canon t = case t of
-  Comp a b -> canon a >>> canon b
-  Pair a b -> Pair (canon a) (canon b)
-  Iter h -> Iter (canon h)
-  _        -> t
+canon = runIdentity . normalize (Identity . canon)
+
+-- Whole-term consumers can afford a strict traversal to preserve sharing.
+-- Keep ordinary normalization lazy so the interpreter can skip unused arms.
+canonShared :: Term -> Term
+canonShared = foldShared normalize
+
+normalize :: Applicative m => (Term -> m Term) -> Term -> m Term
+normalize go t = case t of
+  Comp a b -> (>>>) <$> go a <*> go b
+  Pair a b -> Pair <$> go a <*> go b
+  Iter h -> Iter <$> go h
+  _ -> pure t
 
 -- | Keep derived control forms together even in a reassociated chain.
 -- Match three factors at a time before simplification can erase the encoding.
@@ -53,11 +63,11 @@ comps :: [Term] -> Term
 comps = foldr (>>>) Id
 
 termSize :: Term -> Integer
-termSize t = case t of
-  Comp a b -> 1 + termSize a + termSize b
-  Pair a b -> 1 + termSize a + termSize b
-  Iter h -> 1 + termSize h
-  _        -> 1
+termSize = foldShared $ \go t -> case t of
+  Comp a b -> (\x y -> 1 + x + y) <$> go a <*> go b
+  Pair a b -> (\x y -> 1 + x + y) <$> go a <*> go b
+  Iter h -> (1 +) <$> go h
+  _ -> pure 1
 
 one, suc, swap, bool :: Term
 one  = Pair Zero Zero

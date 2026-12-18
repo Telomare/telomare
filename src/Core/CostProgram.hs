@@ -4,9 +4,12 @@ module Core.CostProgram
   , make, firstD, splitD, pairReport, sequenceReport, sndReport, repeatBlocks
   ) where
 
+import Control.Monad.State.Strict (evalState, get, put)
+import qualified Data.Map.Strict as M
 import qualified Core.Demand as D
 import qualified Data.Set as Set
 import Core.Build
+import Core.Dag (shareTerm)
 import Core.Cost (Model(..))
 import Core.Library
 import Core.Term
@@ -97,12 +100,12 @@ splitD = lam $ \x -> do
                       (hi k (backbone r)) (kids r)
     pure (IfZ k r update :& k)
 
-trimD :: D.Mask -> Term
-trimD mask = lam $ \x -> do
-  let children = case mask of
-        D.Leaf -> Z
-        D.Fork a b -> IfZ (kids x) Z
-          (Ap (trimD a) (Fs (kids x)) :& Ap (trimD b) (Sn (kids x)))
+trimD :: Maybe (Term,Term) -> Term
+trimD fields = lam $ \x -> do
+  let children = case fields of
+        Nothing -> Z
+        Just (a,b) -> IfZ (kids x) Z
+          (Ap a (Fs (kids x)) :& Ap b (Sn (kids x)))
   pure (val x :& (width x :& (caps x :& children)))
 
 -- Compile a static provenance plan. Splits here are queries on the
@@ -231,8 +234,8 @@ sequenceReport = lam $ \env -> do
                (plus (alloc a) (alloc b)))
 
 -- Accounting for one trip, including the empty fuel and early exit paths.
-repeatStep :: Term -> Maybe D.Plan -> D.Mask -> Term
-repeatStep bodyTerm plan mask = lam $ \arg -> do
+repeatStep :: Term -> Maybe D.Plan -> Term -> Term
+repeatStep bodyTerm plan trimState = lam $ \arg -> do
   let prev = Fs arg; cur = Fs prev
   n <- share (Ap firstD cur)
   s <- share (Ap splitD cur)
@@ -255,7 +258,7 @@ repeatStep bodyTerm plan mask = lam $ \arg -> do
       t'' <- share (plus t' (plus (hi oneE (Sn b)) (Sn z)))
       a'' <- share (plus a' (plus (Sn b) (Sn z)))
       p'' <- share (hi p' (hi (plus (fcap (Fs b)) (fcap u)) (fcap (Fs z))))
-      pure (oneE :& report (Ap (trimD mask) (Fs z)) t'' p'' a'')
+      pure (oneE :& report (Ap trimState (Fs z)) t'' p'' a'')
 
 sndReport :: Term
 sndReport = lam $ \x -> do
@@ -267,14 +270,14 @@ sndReport = lam $ \x -> do
 -- before using it, so a different layout simply misses the shortcut.
 repeatBlocks :: [Term]
 repeatBlocks =
-  let (entry,afterTest) = bindings (repeatStep Id Nothing D.Leaf)
+  let (entry,afterTest) = bindings (repeatStep Id Nothing (trimD Nothing))
       (active,afterFlag) = bindings afterTest
       (rebuild,_) = bindings afterFlag
       -- Two spines with a shared element budget are common in maps.
       -- For any other refinement, match only the common accounting
       -- after the body, result split and refinement bindings.
       twoSpines = Just (D.Plan 2 Set.empty)
-      (_,afterTest') = bindings (repeatStep Id twoSpines D.Leaf)
+      (_,afterTest') = bindings (repeatStep Id twoSpines (trimD Nothing))
       (refined,_) = bindings afterTest'
   in map comps [entry,drop 1 active,drop 1 refined,drop 3 active,rebuild]
   where
@@ -284,25 +287,56 @@ repeatBlocks =
     binding (Pair _ Id) = True
     binding _ = False
 
+-- Intern execution plans bottom up. Equal plans share their *syntax*,
+-- including the loop analysis, while each call still charges its cost.
+-- Key on child IDs so lookup never compares whole subtrees.
+data PlanKey = Primitive Prim | Sequence [Int] | Constant | First | Second
+             | Both Int Int | Trip Int | TrimLeaf | TrimFork Int Int
+  deriving (Eq,Ord)
+
 translate :: Model -> Term -> Term
-translate model = tr . compile (model == Digits)
+translate model t = shareTerm $ snd (evalState (tr (compile (model == Digits) t)) M.empty)
   where
-    -- Predict exactly the plan used by evaluation, including loop fusion.
-    tr (KPrim p) = intrinsic p
-    tr (KSeq (c:cs)) = foldr1 sequenceD (map tr (c:cs))
-    tr (KSeq []) = lam $ \x -> pure (report x Z (fcap x) Z)
-    tr KZero = lam $ \x -> pure (report empty oneE (fcap x) Z)
-    tr KFst = lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z)
-    tr KSnd = sndReport
-    tr (KPair f g) = Pair (tr f) Id >>> Pair (Snd >>> tr g) Id >>> pairReport
-    tr (KRepeat h) = lam $ \x -> do
+    sharePlan key = build key . pure
+    build key action = do
+      table <- get
+      case M.lookup key table of
+        Just cached -> pure cached
+        Nothing -> do
+          term <- action
+          table' <- get
+          let entry = (M.size table',term)
+          put $! M.insert key entry table'
+          pure entry
+    tr (KPrim p) = sharePlan (Primitive p) (intrinsic p)
+    tr (KSeq []) = sharePlan (Sequence []) (lam $ \x -> pure (report x Z (fcap x) Z))
+    tr (KSeq cs) = do
+      parts <- mapM tr cs
+      sharePlan (Sequence (map fst parts)) (foldr1 sequenceD (map snd parts))
+    tr KZero = sharePlan Constant (lam $ \x -> pure (report empty oneE (fcap x) Z))
+    tr KFst = sharePlan First (lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z))
+    tr KSnd = sharePlan Second sndReport
+    tr (KPair f g) = do
+      (i,a) <- tr f
+      (j,b) <- tr g
+      sharePlan (Both i j) (Pair a Id >>> Pair (Snd >>> b) Id >>> pairReport)
+    tr (KRepeat h) = do
+      (i,body) <- tr h
+      build (Trip i) $ do
+        (_,trimState) <- trim (D.codeMask h)
+        pure (loop h body trimState)
+    trim D.Leaf = sharePlan TrimLeaf (trimD Nothing)
+    trim (D.Fork l r) = do
+      (i,a) <- trim l
+      (j,b) <- trim r
+      sharePlan (TrimFork i j) (trimD (Just (a,b)))
+    loop h body trimState = lam $ \x -> do
       let plan = D.inferGroup (model == Digits) h
-          mask = D.codeMask h
           limit = case plan of
             Nothing -> Z
             Just p -> Ap (groupCap p) (Fs (Ap splitD x))
           -- One extra fuel node accounts for the final test.
-          step = repeatStep (tr h) plan mask
+          step = repeatStep body plan trimState
       c <- share limit
       pure (Loop (sucE (Fs (val x))) (report x Z (fcap x) Z)
                  ("prev",Ap step (V "prev" :& c)))

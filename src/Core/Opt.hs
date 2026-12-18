@@ -5,30 +5,30 @@ module Core.Opt (simplify) where
 
 import Core.Library (matchPrim)
 import Core.Term
+import Core.Sharing (foldShared)
 
+-- Three passes as before. Testing for a fixed point by structural
+-- equality would expand all shared subterms in the common stable case.
 simplify :: Term -> Term
-simplify = fixpoint (3 :: Int) . canon
-  where
-    fixpoint 0 t = t
-    fixpoint n t = let t' = pass t in if t' == t then t else fixpoint (n - 1) t'
+simplify = pass . pass . pass . canonShared
 
 -- Subterms are already canonical. Rebuild compositions with (>>>)
 -- or comps so subsequent passes need no further normalization.
 pass :: Term -> Term
-pass t = comps (goChain (subs (chain t)))
+pass = foldShared $ \rec t -> comps . goChain <$> subs rec (chain t)
   where
     -- the library's defining terms are left exactly as they are, so that
     -- backends can still recognize them (7.1)
-    subs ts = case ts of
-      [] -> []
-      _ | Just (_, n) <- matchPrim ts -> take n ts ++ subs (drop n ts)
-      u : rest -> sub u : subs rest
-    sub u = case u of
-      Pair a b -> Pair (pass a) (pass b)
-      Repeat h -> Repeat (pass h)
-      IfZero p f g -> cond (pass p) (pass f) (pass g)
-      Iter f -> Iter (pass f)
-      _        -> u
+    subs rec ts = case ts of
+      [] -> pure []
+      _ | Just (_, n) <- matchPrim ts -> (take n ts ++) <$> subs rec (drop n ts)
+      u : rest -> (:) <$> sub rec u <*> subs rec rest
+    sub rec u = case u of
+      Pair a b -> Pair <$> rec a <*> rec b
+      Repeat h -> Repeat <$> rec h
+      IfZero p f g -> cond <$> rec p <*> rec f <*> rec g
+      Iter f -> Iter <$> rec f
+      _        -> pure u
 
 goChain :: [Term] -> [Term]
 goChain ts = case ts of

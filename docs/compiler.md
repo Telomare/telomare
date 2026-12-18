@@ -185,6 +185,20 @@ for large numerals. See [the experiment](../experiments/NumeralScans.md).
 See [prediction performance](../experiments/PredictionPerformance.md) for host CPU,
 heap and bound comparisons against direct execution.
 
+### Generating large predictors
+
+The compiler shares equal execution plans and the code that trims loop
+descriptions. Whole-term passes preserve shared subterms. The printer
+counts each use along every path from the root, including both edges of
+a pair with identical children. Sharing the syntax leaves the charge for
+each execution in place. See the [bootstrap measurements](../experiments/predictor-sharing/README.md).
+
+Field demand can grow exponentially while moving backwards through nested
+loops. The compiler permits up to 4,096 field splits in an intermediate
+demand. If a refinement exceeds this limit, the last complete mask stands.
+If the first pass exceeds it, the predictor retains the aggregate caps for
+fuel and state. This can loosen the space bound (Appendix B.6).
+
 ### Collective storage in loops
 
 Both predictors can bound a collection of elements once while a loop
@@ -197,7 +211,9 @@ The `digits` predictor uses the Recurrent policy. It skips group setup
 for repeats whose body always returns a literal zero flag, including the
 one-shot branches used to implement conditionals. Those branches still
 contribute to the proof for any enclosing loop. The reference predictor
-continues to consider every repeat. See the [policy comparison](../experiments/DigitsGroups.md).
+also considers one-shot bodies with fewer than 4,096 instruction nodes.
+Beyond that size it skips the optional group proof for those bodies,
+which can also loosen the space bound. See the [policy comparison](../experiments/DigitsGroups.md).
 
 ## Module guide
 

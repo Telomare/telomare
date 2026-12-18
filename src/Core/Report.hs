@@ -82,7 +82,7 @@ stepPrediction (PredictedStep t p) = (t,p)
 cachedPredictor :: FilePath -> Model -> Schema -> Term -> IO (PredictedStep,Bool)
 cachedPredictor dir model layout step = do
   source <- storeTerm dir step
-  let tag = "predictor/1/" ++ modelName model ++ "/" ++ schemaName layout
+  let tag = "predictor/2/" ++ modelName model ++ "/" ++ schemaName layout
       key = artifactKey (B.pack tag) [source]
   record <- loadArtifact dir key
   found <- case record >>= parseDigest . B.unpack of

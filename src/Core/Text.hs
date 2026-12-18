@@ -24,50 +24,54 @@ import Core.Term
 
 -- | Number of distinct subterms.
 dagSize :: Term -> Int
-dagSize t = M.size (dIds (execState (intern (canon t)) emptyDag))
+dagSize t = M.size (dIds (execState (intern (canonShared t)) emptyDag))
 
 -- | Print a term as a file whose last definition is @name@.
 printTerm :: String -> Term -> String
-printTerm name t0 = unlines (defs ++ [name ++ " = " ++ body root])
+printTerm name t0 = unlines (defs ++ [name ++ " = " ++ body root ""])
   where
-    t = canon t0
+    t = canonShared t0
     ((root, primIds), dag) = flip runState emptyDag $ do
       ps <- forM allPrims $ \p -> do
         i <- intern (canon (primTerm p))
         pure (i, primName p)
-      modify (\d -> d { dUses = IM.map (const 0) (dUses d) })
       r <- intern t
       pure (r, ps)
     nodes = dNodes dag
-    -- uses as a child of some printed parent (a shared node's own children
-    -- are interned once per occurrence, so counts are occurrence counts)
-    uses i = IM.findWithDefault 0 i (dUses dag)
-    weight :: IM.IntMap Int
+    -- Count uses in the unfolded term even when the traversal skips duplicates.
+    counts = occurrences root dag
+    uses i = IM.findWithDefault 0 i counts
+    weight :: IM.IntMap Integer
     weight = IM.map w nodes
       where w n = case n of
               NComp a b -> 1 + weight IM.! a + weight IM.! b
               NPair a b -> 1 + weight IM.! a + weight IM.! b
               NIter h -> 1 + weight IM.! h
-              _ -> 1 :: Int
+              _ -> 1 :: Integer
     primNames = IM.fromList [ (i, n) | (i, n) <- primIds, uses i > 0, i /= root ]
     names = IM.union primNames $ IM.fromList
       [ (i, "t" ++ show i)
       | (i, _) <- IM.toList nodes, i /= root
-      , uses i >= 2, min 60 (weight IM.! i) >= (6 :: Int) ]
-    defs = [ n ++ " = " ++ body i | (i, n) <- IM.toList names ]
-    ref i = maybe (body i) id (IM.lookup i names)
+      , uses i >= 2, weight IM.! i >= 6 ]
+    defs = [ n ++ " = " ++ body i "" | (i, n) <- IM.toList names ]
+    -- A single definition can contain hundreds of thousands of unique
+    -- nodes. Append to the output tail once, even for deeply nested pairs.
+    ref i = maybe (body i) showString (IM.lookup i names)
     body i = case nodes IM.! i of
-      NComp a b -> atomL a ++ " ; " ++ ref b
+      NComp a b -> atomL a . showString " ; " . ref b
       n -> atom n
     atomL a = case IM.lookup a names of
-      Just n -> n
+      Just n -> showString n
       Nothing -> case nodes IM.! a of
-        NComp _ _ -> "(" ++ body a ++ ")"
+        NComp _ _ -> showChar '(' . body a . showChar ')'
         n -> atom n
     atom n = case n of
-      NId -> "id"; NZero -> "zero"; NFst -> "fst"; NSnd -> "snd"
-      NPair a b -> "<" ++ ref a ++ ", " ++ ref b ++ ">"
-      NIter h -> "iter(" ++ ref h ++ ")"
+      NId -> showString "id"
+      NZero -> showString "zero"
+      NFst -> showString "fst"
+      NSnd -> showString "snd"
+      NPair a b -> showChar '<' . ref a . showString ", " . ref b . showChar '>'
+      NIter h -> showString "iter(" . ref h . showChar ')'
       NComp _ _ -> error "atom"
 
 -- Parsing -------------------------------------------------------------------
@@ -107,7 +111,7 @@ parseTermAt path src = do
   toks <- lexer path src
   (defs, rest) <- runStateT (file M.empty Nothing) toks
   case (defs, rest) of
-    (Just t, End _ _) -> Right (canon t)
+    (Just t, End _ _) -> Right (canonShared t)
     (Nothing, End _ _) -> at rest "no definitions"
     _ -> unexpected rest
   where
