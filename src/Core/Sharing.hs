@@ -14,7 +14,7 @@ import System.Mem.StableName
 -- for equality so a collision or eviction only costs a visit. Neither
 -- names nor the mutable table escape the import. The interner must be
 -- idempotent. Subsequent passes memoize by structural ID without eviction.
-importShared :: Traversable f => (a -> f a) -> (f Int -> State st Int) -> a -> State st Int
+importShared :: Traversable f => (a -> f a) -> (f b -> State st b) -> a -> State st b
 importShared view insert root = state $ \initial -> runST $ do
   table <- newSTRef IM.empty
   let go !x = do

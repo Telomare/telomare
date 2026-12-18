@@ -292,7 +292,7 @@ repeatBlocks =
 translate :: Model -> Term -> Term
 translate model t = shareTerm (evalState translateStep M.empty)
   where
-    translateStep = foldCompiled (model == Digits) tr (canonical t)
+    translateStep = foldPlans (model == Digits) tr (canonical t)
     tr (Primitive p) = pure (intrinsic p)
     tr (Sequence []) = pure (lam $ \x -> pure (report x Z (fcap x) Z))
     tr (Sequence cs) = pure (foldr1 sequenceD (map snd cs))
@@ -301,8 +301,8 @@ translate model t = shareTerm (evalState translateStep M.empty)
     tr Second = pure sndReport
     tr (Both (_,a) (_,b)) = pure (Pair a Id >>> Pair (Snd >>> b) Id >>> pairReport)
     tr (Trip (h,body)) = do
-      (_,trimState) <- trim (D.codeMask h)
-      pure (loop h body trimState)
+      (_,trimState) <- trim (D.planMask h)
+      pure (loop (planCode h) body trimState)
 
     -- Several loop bodies can require the same mask or share parts of
     -- it. Give the leaf ID zero and intern each fork by its two IDs.

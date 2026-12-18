@@ -117,6 +117,58 @@ revT = walkList (Pair (Fst >>> Fst) Snd)
 walkList :: Term -> Term
 walkList update = Pair Fst Id >>> Repeat (go (Pair (Fst >>> Snd) update)) >>> Snd
 
+-- Tree reference for small bodies well below the split limit. Recompute
+-- every occurrence and stop on structural equality.
+treeMask :: Code -> D.Mask
+treeMask body = D.Fork D.Leaf (grow direct)
+  where
+    step m = pull body (D.Fork D.Leaf m)
+    direct = step D.Leaf
+    grow m
+      | next == m || size next > 2 * size direct = m
+      | otherwise = grow next
+      where next = merge m (step m)
+    size D.Leaf = 0 :: Int
+    size (D.Fork a b) = 1 + size a + size b
+    merge D.Leaf m = m
+    merge m D.Leaf = m
+    merge (D.Fork a b) (D.Fork c d) = D.Fork (merge a c) (merge b d)
+    pull KZero _ = D.Leaf
+    pull KFst m = D.Fork m D.Leaf
+    pull KSnd m = D.Fork D.Leaf m
+    pull (KSeq cs) m = foldr pull m cs
+    pull (KPrim p) m = pull (compile False (primTerm p)) m
+    pull (KRepeat h) m = D.Fork D.Leaf (merge m (pull h (D.Fork D.Leaf m)))
+    pull (KPair a b) m = case m of
+      D.Leaf -> merge (pull a D.Leaf) (pull b D.Leaf)
+      D.Fork l r -> merge (pull a l) (pull b r)
+
+demandChecks :: (String -> Bool -> String -> IO ()) -> IO ()
+demandChecks check = do
+  let small = [KZero, KFst, KSnd, KSeq [], KRepeat KSnd] ++ map KPrim allPrims
+  forM_ small $ \a -> forM_ small $ \b -> do
+    let body = KSeq [KPair a a, KPair b (KRepeat a)]
+    check "shared demand agrees with tree traversal"
+      (D.codeMask body == treeMask body) (show body)
+  -- Both uses of identity receive two splits, on opposite sides.
+  let select k = KSeq [k,k,k,KZero]
+      ident = KSeq []
+      asymmetric = KSeq [KPair ident ident, KPair (select KFst) (select KSnd)]
+      split = D.Fork D.Leaf D.Leaf
+  check "demand keys distinguish equally sized shapes"
+    (D.codeMask asymmetric == D.Fork D.Leaf (D.Fork split split)) ""
+  let sharedBody = KPair KZero (iterate (\c -> KPair c c) KSnd !! 70)
+      sharedLoop = Repeat (stop (iterate (\t -> Pair t t) Snd !! 70))
+  shared <- timeout 5000000 $ evaluate $
+    D.codeMask sharedBody == D.Fork D.Leaf split &&
+    dagSize (R.predictionTerm (R.predictor Digits R.Standard sharedLoop)) == 1409
+  check "shared loop demand and prediction avoid expanding 2^70 occurrences"
+    (shared == Just True) ""
+  let fstMask n = D.codeMask (KSeq (replicate n KFst))
+      lastComplete = iterate (\m -> D.Fork m D.Leaf) split !! 4095
+  check "retain last complete refinement at the split limit"
+    (fstMask 4095 == D.Fork D.Leaf lastComplete && fstMask 4096 == split) ""
+
 bindingChecks :: (String -> Bool -> String -> IO ()) -> IO ()
 bindingChecks check = do
   let binding label expr expected = do
@@ -911,6 +963,7 @@ main = do
       Right report -> maybe False (>= digits (huge-1)) (R.lookupBound "time" report)))
     check "logical width retained" (wide == Just True) (show (model,schema,wide))
   section "finite loop demand (B.6)"
+  demandChecks check
   let wideBody = go (comps (replicate 16 (Iter Fst)))
       wideLoop = Repeat wideBody
       x = boundaryOf (N 2) (N 3)

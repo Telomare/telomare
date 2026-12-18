@@ -1,18 +1,22 @@
 {-# LANGUAGE PatternSynonyms #-}
 module Core.Demand
-  ( Mask(Leaf,Fork), codeMask
+  ( Mask(Leaf,Fork), codeMask, planMask
   , Plan(..), inferGroup
   ) where
 
 import Control.Monad (foldM)
+import Control.Monad.Trans.Maybe (MaybeT(..))
+import Data.Functor.Identity (runIdentity)
 import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
-import Core.Library (Code(..), Prim(..), allPrims, compile, primTerm)
+import Core.Dag (memoContexts)
+import Core.Library (Code(..), CodeF(..), CodePlan, Prim(..), allPrims,
+                     compile, indexCode, planId, planOp, primTerm)
 
 -- A leaf retains a single cap. A fork additionally describes both fields.
 -- Cache the number of field splits so even an intermediate demand can
 -- be checked in constant time, before passing it further backwards.
-data Mask = Leaf | Branch !Int !Mask !Mask deriving (Eq, Show)
+data Mask = Leaf | Branch !Int !Mask !Mask deriving (Eq, Ord, Show)
 
 pattern Fork :: Mask -> Mask -> Mask
 pattern Fork a b <- Branch _ a b where
@@ -38,42 +42,63 @@ merge (Fork a b) (Fork c d) = do
   r <- merge b d
   fork l r
 
-pullCode :: Code -> Mask -> Maybe Mask
-pullCode KZero _ = Just Leaf
-pullCode KFst out = fork out Leaf
-pullCode KSnd out = fork Leaf out
-pullCode (KSeq cs) out = foldM (flip pullCode) out (reverse cs)
-pullCode (KPrim p) out = pullCode (library !! fromEnum p) out
-pullCode (KPair f g) out = do
-  let (l,r) = case out of
-        Leaf -> (Leaf,Leaf)
-        Fork a b -> (a,b)
-  a <- pullCode f l
-  b <- pullCode g r
-  merge a b
--- Include zero and one trip for nested loops. This covers derived conditionals
--- exactly for control flow. Longer loops use their own back-edge masks.
-pullCode (KRepeat h) out = do
-  more <- fork Leaf out >>= pullCode h
-  merge out more >>= fork Leaf
+-- Each defining term has its own ID space. Cache the primitive's answer
+-- in the caller, but traverse its definition with a separate table.
+library :: [CodePlan]
+library = map (indexCode . compile False . primTerm) allPrims
 
-library :: [Code]
-library = map (compile False . primTerm) allPrims
+-- Both the instruction and the complete output shape determine demand.
+-- Cache failed pulls too, keeping the original short circuit on overflow.
+pull :: Monad m => (CodePlan -> Mask -> m (Maybe Mask))
+     -> CodePlan -> Mask -> m (Maybe Mask)
+pull query plan out = runMaybeT $ case planOp plan of
+  Constant -> pure Leaf
+  First -> bounded (fork out Leaf)
+  Second -> bounded (fork Leaf out)
+  Sequence cs -> foldM (flip go) out (reverse cs)
+  Primitive p -> bounded $ runIdentity $
+    memoContexts planId pull (\visit -> visit (library !! fromEnum p) out)
+  Both f g -> do
+    let (l,r) = case out of
+          Leaf -> (Leaf,Leaf)
+          Fork a b -> (a,b)
+    a <- go f l
+    b <- go g r
+    bounded (merge a b)
+  -- Include zero and one trip for nested loops. This covers derived
+  -- conditionals exactly. Longer loops use their own back-edge masks.
+  Trip h -> do
+    more <- bounded (fork Leaf out) >>= go h
+    bounded (merge out more >>= fork Leaf)
+  where
+    bounded = MaybeT . pure
+    go i m = MaybeT (query i m)
 
 codeMask :: Code -> Mask
-codeMask h = Fork Leaf stateMask
+codeMask = planMask . indexCode
+
+-- | Reuse the instruction IDs allocated during predictor translation.
+-- All refinements of this loop share one table.
+planMask :: CodePlan -> Mask
+planMask h = Fork Leaf (runIdentity (memoContexts planId pull stateMask))
   where
     -- The body returns (flag, next state). The loop input is (fuel, state).
-    pull m = fork Leaf m >>= pullCode h
+    step query m = case fork Leaf m of
+      Nothing -> pure Nothing
+      Just out -> query h out
     -- Retain the last complete refinement, or aggregate caps if even
     -- direct demand is too large. Merge only adds splits, so an unchanged
     -- count is a fixed point. Allow twice the direct number of splits.
-    stateMask = case pull Leaf of
-      Nothing -> Leaf
-      Just direct -> grow (2 * splits direct) direct
-    grow budget m = case pull m >>= merge m of
-      Just next | splits next > splits m && splits next <= budget -> grow budget next
-      _ -> m
+    stateMask query = do
+      initial <- step query Leaf
+      case initial of
+        Nothing -> pure Leaf
+        Just direct -> grow query (2 * splits direct) direct
+    grow query budget m = do
+      result <- step query m
+      case result >>= merge m of
+        Just next | splits next > splits m && splits next <= budget -> grow query budget next
+        _ -> pure m
 
 -- One loop-invariant element budget shared between source and destination.
 -- Finite may-origins. New means "possibly outside the initial group".

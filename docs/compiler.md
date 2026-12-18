@@ -270,10 +270,17 @@ import. Only structural equality determines which nodes are shared.
 
 Use `foldNodes` for a result determined by a node and its children, such
 as a content hash or a logical tree size. Use `memoNodes` for a rewrite
-that inspects a chain and interns its result. A memo table is valid
-only for a fixed context. For example, each projection rewrite in
-[Core.Opt](../src/Core/Opt.hs) has its own pair of operands. Canonicalization
-keys a composition by both its node and the suffix to append.
+that inspects a chain and interns its result. Each projection rewrite in
+[Core.Opt](../src/Core/Opt.hs) can use this simpler cache because it
+works with a fixed pair of operands.
+
+Use `memoContexts` when the same node can receive different inputs.
+Canonicalization, for example, keys a composition by both its node ID
+and the suffix to append. The driver can make several queries and the
+visitor can query children with new inputs. They share a cache for the
+duration of the call. Keep the ID table and any parameters omitted from
+the key fixed throughout that call. Effects in the visitor run only
+on the first visit to a given key.
 
 The optimizer keeps its IDs through up to three passes. An unchanged
 root ends the pass sequence early. The printer numbers reachable nodes
@@ -342,6 +349,13 @@ If a pair uses the same child twice, both operands refer to that report
 and both executions still contribute to the cost. The printer likewise
 counts both edges. The CLI reuses the printer's counts for the logical
 size and number of distinct nodes. See the [bootstrap measurements](../experiments/predictor-sharing/README.md).
+
+`foldPlans` keeps the instruction IDs available to
+[Core.Demand](../src/Core/Demand.hs). For each loop, the backward pass
+caches the input demand by instruction ID and the full output mask.
+Two masks with the same number of splits can demand different fields.
+All refinements of the loop share these results, including failures.
+Primitive definitions use separate tables because their IDs are local.
 
 Field demand can grow exponentially while moving backwards through nested
 loops. The compiler permits up to 4,096 field splits in an intermediate

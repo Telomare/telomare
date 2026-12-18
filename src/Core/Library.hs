@@ -5,13 +5,16 @@ module Core.Library
   , addT, monusT, mulT, ltT, eqT, divmodT
   , Code (..), compile, primChains, matchPrim, matchBranch
   , CodeF(..), foldCompiled, primitiveFactors, matchPrefix
+  , CodePlan, planId, planOp, planCode, indexCode, foldPlans
   , primVal
   ) where
 
-import Control.Monad.State.Strict (gets, runState, evalStateT, get, put, lift)
+import Control.Monad.State.Strict (StateT, gets, runState, evalState, evalStateT, get, put, lift)
+import Data.Bifunctor (first)
 import qualified Data.Map.Strict as M
 import qualified Data.IntMap as IM
 import qualified Core.Dag as D
+import Core.Sharing (importShared)
 import Core.Syntax (Node(..), Factor(..), factors, view, conditional)
 import Data.Binary (Binary)
 import GHC.Generics (Generic)
@@ -78,6 +81,49 @@ code op = case op of
   Sequence cs -> KSeq cs
   Primitive p -> KPrim p
 
+-- | A structural instruction ID is local to one plan table. Keep the
+-- ordinary Code view for consumers that don't need node identities.
+data CodePlan = CodePlan !Int (CodeF CodePlan) Code
+
+planId :: CodePlan -> Int
+planId (CodePlan i _ _) = i
+
+planOp :: CodePlan -> CodeF CodePlan
+planOp (CodePlan _ op _) = op
+
+planCode :: CodePlan -> Code
+planCode (CodePlan _ _ c) = c
+
+type Plans a = M.Map (CodeF Int) (CodePlan,a)
+
+internPlan :: Monad m => (CodeF (CodePlan,a) -> m a) -> CodeF (CodePlan,a)
+           -> StateT (Plans a) m (CodePlan,a)
+internPlan analyze inputs = do
+  plans <- get
+  let op = fmap fst inputs
+      key = fmap planId op
+  case M.lookup key plans of
+    Just result -> pure result
+    Nothing -> do
+      a <- lift (analyze inputs)
+      let !plan = CodePlan (M.size plans) op (code (fmap planCode op))
+          result = (plan,a)
+      put $! M.insert key result plans
+      pure result
+
+-- | Import standalone Code with the same interner used by the compiler.
+indexCode :: Code -> CodePlan
+indexCode root = fst (evalState (importShared layer (internPlan (const (pure ()))) root) M.empty)
+  where
+    layer c = case c of
+      KZero -> Constant
+      KFst -> First
+      KSnd -> Second
+      KPair a b -> Both a b
+      KRepeat h -> Trip h
+      KSeq cs -> Sequence cs
+      KPrim p -> Primitive p
+
 -- The interpreter keeps its lazy input. Only whole-program passes build
 -- a DAG. They use the same lowering rules, including the flat branch
 -- sequence recognized by the arena backend.
@@ -101,8 +147,12 @@ primitiveFactors = mapM entry primChains
 -- chains. Intern those by child IDs before running the analysis, especially
 -- for loops whose body needs demand and provenance proofs.
 foldCompiled :: Monad m => Bool -> (CodeF (Code,a) -> m a) -> D.Graph -> m a
-foldCompiled intr analyze (D.Graph root d) =
-  snd . snd <$> evalStateT (D.memoNodes visit root) M.empty
+foldCompiled intr analyze = foldPlans intr (analyze . fmap (first planCode))
+
+-- | Like 'foldCompiled', retaining child IDs for further analyses.
+foldPlans :: Monad m => Bool -> (CodeF (CodePlan,a) -> m a) -> D.Graph -> m a
+foldPlans intr analyze (D.Graph root d) =
+  snd <$> evalStateT (D.memoNodes visit root) M.empty
   where
     (library,table) = if intr then runState primitiveFactors d else ([],d)
     nodes = D.dNodes table
@@ -110,19 +160,7 @@ foldCompiled intr analyze (D.Graph root d) =
       where
         build = lower intr (nodes IM.!) library emit child
         child j = (fst (build j),rec j)
-    emit actions = do
-      parts <- sequenceA actions
-      let key = fmap fst parts
-          inputs = fmap snd parts
-      lift $ do
-        plans <- get
-        case M.lookup key plans of
-          Just result -> pure result
-          Nothing -> do
-            a <- lift (analyze inputs)
-            let result = (M.size plans,(code (fmap fst inputs),a))
-            put $! M.insert key result plans
-            pure result
+    emit actions = sequenceA actions >>= lift . internPlan analyze
 
 lower :: Eq a => Bool -> (a -> Node a) -> [(Prim,[Factor a])]
       -> (CodeF b -> b) -> (a -> ([b],b)) -> a -> ([b],b)

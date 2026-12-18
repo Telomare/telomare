@@ -3,7 +3,7 @@
 module Core.Dag
   ( Node(..), Dag(..), Graph(..), Build, emptyDag, insertNode, intern
   , fromTerm, canonical, internCanonical, toTerm, shareTerm, compose
-  , foldNodes, memoNodes, occurrences, weights, treeSize
+  , foldNodes, memoNodes, memoContexts, occurrences, weights, treeSize
   ) where
 
 import Control.Monad.State.Strict
@@ -63,6 +63,30 @@ memoNodes visit root = evalStateT (go root) IM.empty
           modify' (Strict.insert i x)
           pure x
 
+type Query node ctx m a = node -> ctx -> StateT (M.Map (Int,ctx) a) m a
+
+-- | A node may be visited with different inputs, for example an output
+-- demand or a composition suffix. Share one cache across all queries in
+-- the driver, scoped to a single graph and its fixed analysis parameters.
+-- The visitor can cache failure by returning it as a value. Its effects
+-- run only on cache misses, so they must be safe to skip on repeated visits.
+memoContexts :: (Monad m, Ord ctx)
+             => (node -> Int)
+             -> (Query node ctx m a -> Query node ctx m a)
+             -> (Query node ctx m a -> StateT (M.Map (Int,ctx) a) m b)
+             -> m b
+memoContexts nodeId visit driver = evalStateT (driver go) M.empty
+  where
+    go node ctx = do
+      let key = (nodeId node,ctx)
+      hit <- gets (M.lookup key)
+      case hit of
+        Just x -> pure x
+        Nothing -> do
+          x <- visit go node ctx
+          modify' (M.insert key x)
+          pure x
+
 -- Reindex reachable nodes in left-to-right postorder. Printing seeds
 -- the destination with the library so abbreviation numbers stay stable.
 copy :: Graph -> Build Int
@@ -109,20 +133,13 @@ internCanonical t = do
 normalize :: IM.IntMap (Node Int) -> Int -> Build Int
 normalize nodes root = do
   ident <- insertNode NId
-  let visit i suffix = do
-        hit <- gets (M.lookup (i,suffix))
-        case hit of
-          Just result -> pure result
-          Nothing -> do
-            result <- case nodes IM.! i of
-              NId -> pure suffix
-              NComp a b -> visit b suffix >>= visit a
-              n -> do
-                headId <- traverse (`visit` ident) n >>= lift . insertNode
-                if suffix == ident then pure headId else lift (insertNode (NComp headId suffix))
-            modify' (M.insert (i,suffix) result)
-            pure result
-  evalStateT (visit root ident) M.empty
+  let visit go i suffix = case nodes IM.! i of
+        NId -> pure suffix
+        NComp a b -> go b suffix >>= go a
+        n -> do
+          headId <- traverse (`go` ident) n >>= lift . insertNode
+          if suffix == ident then pure headId else lift (insertNode (NComp headId suffix))
+  memoContexts id visit (\go -> go root ident)
 
 toTerm :: Graph -> Term
 toTerm (Graph root d) = foldNodes rebuild d IM.! root
