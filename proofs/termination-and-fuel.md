@@ -28,7 +28,8 @@ its parameters in turn. At a call from f to g, suppose g's selected
 parameter is j. Argument j must have a recorded origin (i, P) with a
 nonempty set P of nonempty projection paths. Every path in P starts
 at parameter i of f, so f's selected parameter is forced even if the
-actual path depends on the input. Follow incoming calls, rejecting
+actual path depends on the input. The actual path may extend its
+recorded prefix by zero or more right edges. Follow incoming calls, rejecting
 missing evidence or conflicting choices for a member. Process every
 incoming call when first assigning a member, including self calls and
 repeated calls from the same caller.
@@ -118,11 +119,49 @@ If the call returns that outcome, each retained path has the stated
 shape on the corresponding actual argument. Project the actual value
 along the path and conjoin its facts for that shape. Every execution
 of the call witnesses all these facts, even for constructed arguments
-or several formals bound to the same value. The result itself remains
-opaque to projection. For arithmetic tests, spine length is zero
+or several formals bound to the same value. These implications alone
+provide no projection identity. For arithmetic tests, spine length is zero
 exactly on the empty tree. Hence comparison with zero can preserve or
 negate a truth outcome, and a sum is zero exactly when both operands
 are zero. These transfers likewise give no projection identity.
+
+### Proving that a helper returns a suffix
+
+Write “suffix of x” for x or any value reached by following its right
+spine. Zero is a suffix of every finite tree. A right projection
+preserves containment and is strict when applied to a nonzero value.
+Suffix containment is transitive. If the two ends of a chain are equal
+and nonzero, every intermediate value equals them, since every strict
+step decreases spine length.
+
+Only after obtaining a bound for the whole component, consider the
+finite set of claims “member f returns a suffix of its parameter i”.
+Check each body assuming the current claims for calls within the
+component. Assume only containment, allowing both truth outcomes and
+equality. Remove unsupported claims and repeat. Each change removes at
+least one claim. At stability, simultaneous induction on the finite
+call tree proves every retained claim. The inferred call origins from
+these trials are discarded, so the hypotheses cannot establish the
+bound used for induction.
+
+For each alternative capable of a nonzero result, record the projections
+of which it is a suffix. An exact projection qualifies for itself and
+for each ancestor reached by stripping trailing right edges. A pair
+rebuilt from both exact fields of a known pair has the same value.
+The pair test is essential since pairing the projections of zero gives
+a nonzero value. Keep only projections common to every such alternative.
+Zero alternatives impose no constraint on containment.
+
+For each retained projection, also join the necessary facts for returning
+it unchanged and nonzero. Strict alternatives contribute no such executions.
+At a call, translate these facts onto the actual arguments as above,
+conjoining them along suffix chains. If a base is known nonempty and
+the equality facts contradict the current facts, the result must lie
+in its right child. Otherwise a suffix of an already strict child
+remains inside that child. Either argument gives a strict path prefix
+whose remaining edges all go right. Thus the spine test is sound and
+the whole subtree mask at that prefix covers every possible result.
+Containment alone never licenses substitution of the base for the result.
 
 ### Following constructed fields
 
@@ -132,7 +171,8 @@ the actual value. A constructed pair stores the lists for its two
 fields. It acquires no origin of its own. Projection selects a field
 and conjoins its facts with those of the pair. For a literal numeral
 the left projection is zero and the right is the truncated predecessor.
-Projecting an opaque value gives an unknown result.
+Projecting an opaque value loses its truth implications. A right
+projection can still preserve the suffix containment described above.
 
 Each alternative returned by a conditional gets an index local to the
 fresh name of that conditional. An execution witnesses one such index.
@@ -153,7 +193,7 @@ At a call, filter out alternatives incompatible with the current facts.
 For each remaining alternative, combine its required facts with those
 at the call. The parent of its path must be a pair under these facts.
 Thus every actual execution supplies a strict subtree, even if different
-alternatives use different guards. If any alternative has no projection,
+alternatives use different guards. If any alternative has no path witness,
 has an empty path, lacks a parent proof or uses a different parameter,
 this argument provides no descent evidence. Otherwise collect the
 distinct paths into P. Removing duplicate paths within a call is sound

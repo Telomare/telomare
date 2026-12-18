@@ -3,7 +3,7 @@
 -- Across instances we can use the results of bounded dependencies.
 module Surface.Descent (Descent(..), analyzeDescent) where
 
-import Data.Graph (flattenSCC)
+import Data.Graph (SCC(..), flattenSCC)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
@@ -51,7 +51,7 @@ withSummaries failed raw prog = prog { progInsts = insts }
     visit prior@(known,done) component
       | not (all (`IM.member` known) (IS.toList dependencies)) = prior
       | not (IM.null retries) && not (IS.null (unboundedInstances candidate)) = prior
-      | otherwise = (IM.union (IM.map snd checked) known, IM.union retries done)
+      | otherwise = (IM.union published known, IM.union retries done)
       where
         members = IS.fromList (flattenSCC component)
         group = IM.restrictKeys raw members
@@ -59,6 +59,28 @@ withSummaries failed raw prog = prog { progInsts = insts }
         checked = IM.map (analyze (Guards known)) group
         retries = IM.map fst (IM.restrictKeys checked failed)
         candidate = prog { progInsts = IM.union retries (IM.restrictKeys done members) }
+        published = case component of
+          AcyclicSCC _ -> IM.map snd checked
+          CyclicSCC _ -> inductiveSummaries known group
+
+-- Only after establishing the bound, prove suffix relationships by
+-- simultaneous induction. Start with every formal of each member and
+-- discard unsupported claims until all remaining hypotheses hold. Use
+-- only the results of this analysis, never its tentative call origins.
+inductiveSummaries :: IM.IntMap Summary -> IM.IntMap Inst -> IM.IntMap Summary
+inductiveSummaries known group = IM.mapWithKey (\i _ -> proven IM.! i) group
+  where
+    -- Keep the fixed point lazy. A failed caller can trigger the
+    -- summary pass in a program with many unrelated recursive groups.
+    proven = solve (IM.map positions group)
+    positions f = IS.fromDistinctAscList [0 .. length (instParams f) - 1]
+    solve candidates
+      | next == candidates = inferred
+      | otherwise = solve next
+      where
+        assumptions = IM.union (IM.map hypothesis candidates) known
+        inferred = IM.map (snd . analyze (Guards assumptions)) group
+        next = IM.intersectionWith IS.intersection candidates (IM.map suffixParams inferred)
 
 data Scope = Scope
   { mode :: Mode

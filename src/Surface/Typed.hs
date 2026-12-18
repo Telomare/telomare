@@ -133,7 +133,7 @@ inferModules checker source mainName = run $ do
     else do
       -- The bundled prelude is a single closed, verified provider.
       -- Its version covers the primitive environment and proof rules too.
-      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/21/"
+      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/22/"
         (kernelSource,extraPrelude,preludeSource) (liftEither library)
       put state
       pure (env,runtime,rules)

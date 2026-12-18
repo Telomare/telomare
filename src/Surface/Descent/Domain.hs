@@ -4,7 +4,7 @@ module Surface.Descent.Domain
   ( Facts, shapes, empty, refine
   , Value, Shape(Projection, Literal, Pair), one, unknown, feasible
   , path, origin, outcome, merge, field, primitive
-  , Summary, summarize, instantiate
+  , Summary, summarize, instantiate, hypothesis, suffixParams
   ) where
 
 import Control.Monad (foldM)
@@ -12,7 +12,7 @@ import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import Data.List (inits)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Numeric.Natural (Natural)
 
 import Core.Library (Prim(..))
@@ -39,6 +39,12 @@ refine (Facts a xs) (Facts b ys)
   | or (M.intersectionWith IS.disjoint xs ys) = Nothing
   | otherwise = Just (Facts (M.union a b) (M.unionWith IS.intersection xs ys))
 
+meet :: Edge -> Edge -> Edge
+meet x y = do
+  a <- x
+  b <- y
+  refine a b
+
 -- At a join keep only facts that hold on every feasible incoming edge.
 -- An alternative possible on either edge is still possible afterwards.
 join :: Edge -> Edge -> Edge
@@ -56,13 +62,16 @@ data Shape
   = Projection Origin
   | Literal Natural
   | Pair Value Value
-  | Opaque Edge Edge  -- only implications for nonzero and zero remain
+  | Opaque Edge Edge Suffixes  -- truth implications and right-spine containment
 
 one :: Shape -> Value
 one v = [(empty,v)]
 
 unknown :: Value
-unknown = one (Opaque (Just empty) (Just empty))
+unknown = opaque (Just empty) (Just empty)
+
+opaque :: Edge -> Edge -> Value
+opaque t f = one (Opaque t f M.empty)
 
 -- Substituting one value for another still requires a single exact path.
 path :: Value -> Maybe Origin
@@ -80,7 +89,7 @@ outcome yes = foldl' join Nothing . map possible
       where
         known | yes = M.fromDistinctAscList [((i,q),True) | q <- inits p]
               | otherwise = M.singleton o False
-    evidence (Opaque t f) = if yes then t else f
+    evidence (Opaque t f _) = if yes then t else f
     evidence (Literal n) | (n /= 0) == yes = Just empty
     evidence Pair{} | yes = Just empty
     evidence _ = Nothing
@@ -95,7 +104,7 @@ bounded :: Value -> Value
 bounded vs
   | null (drop 32 vs) = vs
   | Just o <- path vs = one (Projection o)
-  | otherwise = one (Opaque (outcome True vs) (outcome False vs))
+  | otherwise = opaque (outcome True vs) (outcome False vs)
 
 -- The fresh SSA name identifies this choice, even when the condition
 -- itself is opaque. Projections inherit its index, so testing a tag
@@ -111,6 +120,10 @@ field side vs = bounded [r | (given,v) <- vs, r <- under given (child v)]
     child (Projection (i,p)) = one (Projection (i,p ++ [side]))
     child (Pair l r) = if side then r else l
     child (Literal n) = one (Literal (if side && n > 0 then n - 1 else 0))
+    -- The tail of any suffix omits at least the original first cell
+    -- when one exists. The head has no such relationship.
+    child (Opaque _ _ bases) | side =
+      one (Opaque (Just empty) (Just empty) (M.map (const Nothing) bases))
     child Opaque{} = unknown
 
 feasible :: Facts -> Value -> Value
@@ -125,31 +138,78 @@ origin env vs = traverse strict vs >>= callOrigin
     strict (given,Projection o@(i,p@(_:_)))
       | let parent = (i,init p)
       , any (\fs -> M.lookup parent (shapes fs) == Just True) [env,given] = Just o
+    strict (given,Opaque _ _ bases) = do
+      here <- refine env given
+      let pair o = M.lookup o (shapes here) == Just True
+          -- Prefer the most specific enclosing subtree on a spine.
+          witness (o@(i,p),same)
+            | pair o, Nothing <- same >>= refine here = Just (i,p ++ [True])
+            | not (null p), pair (i,init p) = Just o
+            | otherwise = Nothing
+      listToMaybe (mapMaybe witness (M.toDescList bases))
     strict _ = Nothing
 
 -- Spine length is zero exactly for the empty tree. Comparisons transmit
 -- truth, never a projection. A sum is zero iff both operands are zero.
 primitive :: Prim -> Value -> Value -> Value
-primitive PLt [(_,Literal 0)] v = one (Opaque (outcome True v) (outcome False v))
-primitive PEq [(_,Literal 0)] v = one (Opaque (outcome False v) (outcome True v))
-primitive PEq v [(_,Literal 0)] = one (Opaque (outcome False v) (outcome True v))
-primitive PAdd a b = one (Opaque positive zero)
+primitive PLt [(_,Literal 0)] v = opaque (outcome True v) (outcome False v)
+primitive PEq [(_,Literal 0)] v = opaque (outcome False v) (outcome True v)
+primitive PEq v [(_,Literal 0)] = opaque (outcome False v) (outcome True v)
+primitive PAdd a b = opaque positive zero
   where
     positive = join (outcome True a) (outcome True b)
-    zero = do
-      x <- outcome False a
-      y <- outcome False b
-      refine x y
+    zero = meet (outcome False a) (outcome False b)
 primitive _ _ _ = unknown
 
 -- Keep impossible outcomes distinct from outcomes without implications.
 -- In particular, never export a callee's local choice identifiers.
 type Implication = Maybe (M.Map Origin Bool)
-data Summary = Summary Implication Implication
+data Summary = Summary Implication Implication (IM.IntMap Implication)
+
+-- A key says the result is a suffix of that projection, possibly the
+-- entire value. The edge is necessary for returning it unchanged AND
+-- nonempty. Nothing therefore guarantees progress on a nonempty base.
+type Suffixes = M.Map Origin Edge
+
+-- Zero is a suffix of every tree. Only alternatives that can return a
+-- pair constrain the choice of base. If none can, claim no particular base.
+suffixes :: Value -> Suffixes
+suffixes vs = case mapMaybe bases vs of
+  [] -> M.empty
+  m:ms -> foldl' (M.intersectionWith join) m ms
+  where
+    bases alt@(_,v) = do
+      fs <- outcome True [alt]
+      pure (M.map (meet (Just fs)) (ofShape fs v))
+    ofShape _ (Projection o) = spine o
+    ofShape _ (Opaque _ _ known) = known
+    -- A helper can return the matched cons by rebuilding its two
+    -- fields. Without the pair guard, rebuilding zero produces (0,0).
+    ofShape fs (Pair l r)
+      | Just (i,p) <- path l, not (null p), not (last p)
+      , let q = init p
+      , path r == Just (i,q ++ [True])
+      , M.lookup (i,q) (shapes fs) == Just True = spine (i,q)
+    ofShape _ _ = M.empty
+    spine o@(i,p) = M.insert o (Just empty) (parents p)
+      where
+        parents q | not (null q), last q = M.insert (i,init q) Nothing (parents (init q))
+                  | otherwise = M.empty
+
+-- For induction over an already bounded component assume only weak
+-- suffix containment. Never assume progress or a particular truth value.
+hypothesis :: IS.IntSet -> Summary
+hypothesis positions = Summary anyShape anyShape (IM.fromSet (const anyShape) positions)
+  where anyShape = Just M.empty
+
+suffixParams :: Summary -> IS.IntSet
+suffixParams (Summary _ _ bases) = IM.keysSet bases
 
 summarize :: Value -> Summary
-summarize v = Summary (edge True) (edge False)
+summarize v = Summary (edge True) (edge False) roots
   where
+    roots = IM.fromList [ (i,compact . shapes <$> same)
+                        | ((i,[]),same) <- M.toList (suffixes v) ]
     edge b = compact . shapes <$> outcome b v
     -- Calling the same helper on both children can double the number
     -- of paths at each dependency level. On overflow, weaken the
@@ -160,11 +220,15 @@ summarize v = Summary (edge True) (edge False)
 
 -- Interpret each formal path using the caller's actual values. This also
 -- works for constructed arguments and for arguments with several origins.
--- The result itself has no known path, even when both outcomes are precise.
+-- A returned suffix never identifies an exact projection for substitution.
 instantiate :: Summary -> [Value] -> Value
-instantiate (Summary yes no) args = one (Opaque (apply yes) (apply no))
+instantiate (Summary yes no bases) args = one (Opaque (apply yes) (apply no) inherited)
   where
     actuals = IM.fromDistinctAscList (zip [0..] args)
+    -- A suffix of a suffix is a suffix. If both ends are equal and
+    -- nonempty, every intermediate suffix must be equal and nonempty.
+    inherited = M.unionsWith meet (IM.elems (IM.intersectionWith inherit bases actuals))
+    inherit same v = M.map (meet (apply same)) (suffixes v)
     apply edge = edge >>= foldM require empty . M.toList
     require fs ((i,p),b) = do
       let actual = IM.findWithDefault unknown i actuals

@@ -34,7 +34,9 @@ type Origin = (Int, Path)
 type ChildPath = NonEmpty Bool
 
 -- | Structural descent evidence for one argument (11.2). Every alternative
--- is a strict child path under the same parameter of the caller.
+-- is a strict child path under the same parameter of the caller. The
+-- argument lies there or further down its right spine. Never substitute
+-- a call origin for an exact projection.
 data CallOrigin = CallOrigin Int (NonEmpty ChildPath)
   deriving (Eq, Ord, Show, Generic, Binary)
 

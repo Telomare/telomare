@@ -199,10 +199,32 @@ The same analysis infers that a false `all p xs`, a nonempty
 `filter p xs`, and a positive `length xs` require a nonempty input.
 It uses the specialized bodies, so user-defined helpers work too.
 Every member of a recursive group must obtain a bound before the
-group can supply summaries to its callers. Calls within the group
-have unknown results. A summary conveys no subtree identity for the
-returned value, so calling `count (filter isPair xs)` still needs a
-separate argument for termination.
+group can supply summaries to its callers. While establishing that
+bound, the analysis treats calls within the group as unknown.
+
+### Recursing on a returned suffix
+
+```haskell
+f n xs = if nonempty xs then 1 + f n (drop n (tailOrEmpty xs)) else 0
+```
+
+The first step into the tail is strict. The call to `drop` can only
+move further along that tail or leave it unchanged. This justifies
+right-spine fuel for `f`, even when `n` is zero.
+
+For a bounded group, the compiler checks which parameters always
+contain the returned value on their right spine. It tries these claims
+together for mutually recursive helpers and discards any that their
+bodies fail to establish. It also records what must hold for a helper
+to return a nonempty input unchanged. For `drop n xs` that requires
+`n == 0`. A caller that knows `xs` is nonempty can therefore recurse
+on `drop 1 xs`, or on `drop n xs` after testing `n > 0`. Without the
+test the latter call may repeat forever.
+
+The analysis recognizes a matched pair rebuilt from its original
+fields, as in `dropWhile`. A helper such as `filter` can retain the
+first element and remove later ones, so its result need not be a
+suffix. A length bound alone cannot justify this structural rule.
 
 ### Choosing among children
 
@@ -231,12 +253,14 @@ possible subtrees for one call and adds the contributions of separate
 calls. A second visit to `l` could overlap the first call, so it would
 require the conservative exponential bound.
 
-In the Haskell IR, `RCall` now carries `[Maybe CallOrigin]`. An `Origin`
-still denotes one exact projection. After proving each projection's
-parent is a pair, use `callOrigin` to combine them into evidence for one
-argument. It rejects an empty list, an empty path or mixed parameters,
-and removes duplicates. The specialization and proof caches use new
-versions for this representation.
+In the Haskell IR, `RCall` carries `[Maybe CallOrigin]`. An `Origin`
+denotes one exact projection. A path in a `CallOrigin` identifies a
+strict subtree containing the argument on its right spine, possibly
+at the root of that subtree. The overlap check reserves the whole
+subtree. Only exact projections can be substituted into code.
+After proving each path's parent is a pair, use `callOrigin` to combine
+them into evidence for one argument. It rejects an empty list, an
+empty path or mixed parameters, and removes duplicates.
 
 ### Following fields through a view
 

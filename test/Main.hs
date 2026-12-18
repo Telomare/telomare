@@ -1565,6 +1565,71 @@ main = do
     Left msg -> check "guard assertion" (isInfixOf "must satisfy its annotation" msg) msg
     Right _ -> check "guard assertion" False "discarded a failing check"
 
+  section "structural descent through returned suffixes"
+  let stride body = compileInstance
+        [ "step (_, (s,i)) = (s,f (spine s) (forest i))", "f n xs = " ++ body ]
+      rejectSuffix label program = case program of
+        Left msg -> check label ("cannot bound the recursion" `isInfixOf` msg) msg
+        Right _ -> check label False "unexpected descent evidence"
+      -- Compare the machine (including its inferred fuel) with the IR
+      -- and a closed form, including zero and a stride past the end.
+      strides body count = do
+        c <- either fail pure (stride body)
+        (groups,_) <- either fail pure (runtimeGroups IS.empty (cErased c))
+        let kinds = [(spine,disjoint) | Group _ (KStruct _ spine disjoint) <- IM.elems groups]
+        check "suffix uses spine fuel" (kinds == replicate 2 (True,True)) (show kinds)
+        forM_ [0,1,2,7] $ \n -> forM_ [0,1,2,5,8] $ \len -> do
+          let input = pairV (pairV (N n) (N len)) (pairV (N n) (N len))
+              expected = pairV (N n) (N (count n len))
+          check "suffix stride execution"
+            (interp (cIR c) input == Right expected && evalWith True (cStep c) input == expected)
+            (show (body,n,len))
+  forM_ ["drop n (tailOrEmpty xs)", "drop n (drop 1 xs)", "tailOrEmpty (drop n xs)"] $ \arg ->
+    strides ("if nonempty xs then 1 + f n (" ++ arg ++ ") else 0")
+      (\n len -> (len+n) `div` (n+1))
+  strides "let ys = drop n xs in if nonempty xs then (if n > 0 then 1 + f n ys else 0) else 0"
+    (\n len -> if n == 0 then 0 else (len+n-1) `div` n)
+  rejectSuffix "stride may be zero" (stride "if nonempty xs then 1 + f n (drop n xs) else 0")
+  forM_ [ "if nonempty xs then f (drop 0 xs) else 0"
+        , "f (drop 1 xs)"
+        , "if nonempty xs then f (dropWhile isPair xs) else 0"
+        , "if nonempty xs then f (drop 1 (firstOrLeaf xs : xs)) else 0"
+        , "if nonempty xs then f (drop 1 xs) else 0; drop n ys = ys"
+        , "if nonempty xs then f (filter isPair (tailOrEmpty xs)) else 0"
+        ] $ \body -> rejectSuffix body (walk body)
+  let skipping helper = walk ("if nonempty xs then 1 + f (skip (tailOrEmpty xs)) else 0; " ++ helper)
+      mutual end = skipping ("skip [] = []; skip (x:ys) = hop ys; hop [] = []; " ++
+        "hop (x:ys) = if isPair x then skip ys else " ++ end)
+  forM_ [ walk "if nonempty xs then 1 + f (dropWhile isPair (tailOrEmpty xs)) else 0"
+        , skipping "skip [] = []; skip (x:ys) = if isPair x then skip ys else x:ys"
+        ] $ \program -> do
+    c <- either fail pure program
+    checkResult c (listV [N 0,N 1,N 2,N 0,N 1]) 2
+    checkResult c (N 5) 5
+  both <- either fail pure (mutual "x:ys")
+  -- On leaves the outer walk consumes one cell and skip consumes
+  -- another if present. An odd length requires one final iteration.
+  checkResult both (N 6) 3
+  checkResult both (N 7) 4
+  rejectSuffix "invalid mutual hypothesis" (mutual "x:x:ys")
+  rejectSuffix "rebuilt fields differ" $
+    skipping "skip [] = []; skip (x:ys) = if isPair x then skip ys else firstOrLeaf ys:ys"
+  rejectSuffix "rebuilding an unguarded zero creates a pair" $
+    skipping "skip [] = []; skip (x:ys) = if isPair x then skip ys else firstOrLeaf ys:tailOrEmpty ys"
+  prefix <- either fail pure $ walk "if isPair (firstOrLeaf xs) then 1 + f (dropWhile isPair xs) else 0"
+  checkResult prefix (listV [N 1,N 2,N 0,N 1]) 1
+  checkResult prefix (N 3) 0
+  -- A suffix can be anywhere inside the child. Preserve left turns
+  -- for tree fuel and reserve the entire child for overlap checks.
+  separateSuffix <- either fail pure $ walk
+    "if nonempty xs then f (drop 0 (forest (firstOrLeaf xs))) + f (drop 0 (tailOrEmpty xs)) else 1"
+  checkResult separateSuffix (pairV (N 7) zeroV) 9
+  check "separate suffixes are disjoint" (not (any (isInfixOf "exponential") (cWarnings separateSuffix))) ""
+  overlapping <- either fail pure $ walk
+    "if nonempty xs then f (drop 1 xs) + f (tailOrEmpty xs) else 1"
+  checkResult overlapping (N 4) 16
+  check "suffix can overlap a tail" (any (isInfixOf "exponential") (cWarnings overlapping)) ""
+
   section "recursive callback specialization"
   -- Each fold passes its callback unchanged. Increasing depths across
   -- sibling calls must not count as growth along a recursive path.
