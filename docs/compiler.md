@@ -199,8 +199,8 @@ The same analysis infers that a false `all p xs`, a nonempty
 `filter p xs`, and a positive `length xs` require a nonempty input.
 It uses the specialized bodies, so user-defined helpers work too.
 Every member of a recursive group must obtain a bound before the
-group can supply summaries to its callers. While establishing that
-bound, the analysis treats calls within the group as unknown.
+group can supply summaries to its callers. The guard analysis treats
+calls within the group as unknown.
 
 ### Recursing on a returned suffix
 
@@ -225,6 +225,44 @@ The analysis recognizes a matched pair rebuilt from its original
 fields, as in `dropWhile`. A helper such as `filter` can retain the
 first element and remove later ones, so its result need not be a
 suffix. A length bound alone cannot justify this structural rule.
+
+### Recursive descent parsers
+
+The [prefix parser](../examples/surface/PrefixTree.surface) reads two
+subtrees after a zero token.
+
+```haskell
+tree (0:xs) = bindParse tree (\a -> mapParse (PairOf a) tree) xs
+tree (x:xs) = Parsed (Leaf x) xs
+tree [] = Rejected 0
+```
+
+[Surface.Descent.Returns](../src/Surface/Descent/Returns.hs) tracks
+suffixes in fields of constructed results. For `Parsed a rest`, the
+constructor tests establish that `rest` is a suffix of the input.
+The error payload of `Rejected` has no such requirement. The analysis
+derives the relationship from the specialized bodies and works with
+user-defined result types too.
+
+The first call is safe because the parser has already consumed the
+zero. By induction its successful result leaves a suffix of `xs`.
+That suffices for the second call to descend from the original input.
+The checker uses only earlier calls and tests available at each call
+site. Left recursion that passes the original input straight back to
+the same parser still fails.
+
+After proof erasure, fuel planning checks whether each child starts on
+the preceding child's remainder or a suffix of it. The returned remainder
+must account for the last child too. This lets the compiler charge each
+invocation with children to a distinct token and reserve at most
+`2*n + 1` calls for this grammar. Continuation dispatch adds a fixed
+multiplier. Replaying an earlier input can still terminate, but may
+need exponential fuel. The linear bound covers calls into the recursive
+group. Other work, including calls to separate helpers, has its own cost.
+
+This analysis has finite search limits. Large branching bodies or deep
+result layouts may still need an explicit contract. An inconclusive
+consumption check retains the ordinary fuel plan.
 
 ### Choosing among children
 

@@ -179,19 +179,15 @@ last working compiler and the matching sources for each such transition.
 
 ### Can a parser use the suffix returned by another parser?
 
-Yes, for straight-line sequencing. [Parsing](../lib/Parsing.surface)
-passes the unconsumed tokens to the next parser. Recursive descent needs
-additional evidence. In this small prefix grammar zero starts a pair
-and any other number is a leaf.
+Yes. [Parsing](../lib/Parsing.surface) passes the unconsumed tokens to
+the next parser. The compiler can infer termination and linear fuel
+for the [prefix grammar](../examples/surface/PrefixTree.surface) below.
+Zero starts a pair and any other number is a leaf.
 
 ```haskell
 import Parsing
 data Tree = Leaf Nat | PairOf Tree Tree
 
-shorter xs (Parsed _ rest) = length rest < length xs
-shorter xs (Rejected _) = True
-
-tree xs ensures shorter xs decreasing length xs
 tree (0:xs) = bindParse tree (\a -> mapParse (PairOf a) tree) xs
 tree (x:xs) = Parsed (Leaf x) xs
 tree [] = Rejected 0
@@ -199,11 +195,13 @@ tree [] = Rejected 0
 step (_,(_,i)) = (0,tree (map spine (forest i)))
 ```
 
-Without the contract the second call lacks a structural path from the
-input. The contract proves termination, but the first child receives
-the entire remaining stream. Adding both child input lengths can exceed
-the parent length, so the compiler gives this tree parser exponential
-fuel. The [bootstrap parser](../self-host/Parser.surface) uses a
+The first child receives the tail after the zero token. On success
+the second child receives a suffix of that tail. Each pair consumes
+its own zero, so a stream of n tokens gives at most 2n+1 invocations,
+including attempts on empty input. See [sequential consumption](compiler.md#recursive-descent-parsers)
+for the conditions and the fallback when a parser backtracks.
+
+The [bootstrap parser](../self-host/Parser.surface) uses a
 single `parseLoop` over the module. Its state records the current
 definition, pending arguments, earlier tuple fields and open conditionals. No recursive
 call needs a bound on a suffix returned by another parser. A trial

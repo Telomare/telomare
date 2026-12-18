@@ -7,14 +7,15 @@ module Surface.Termination
   , Kind(..), Group(..), runtimeGroups, groupCalls
   ) where
 
-import Control.Monad (forM, guard)
-import Data.Graph (SCC (..), stronglyConnComp)
+import Control.Monad (foldM, forM, guard)
+import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (mapMaybe)
 
 import qualified Core.Growth as G
+import qualified Surface.Descent.Returns as Returns
 import Surface.IR
 
 -- | How a recursive group's number of calls is bounded.
@@ -26,6 +27,8 @@ data Kind
   | KMeasure Bool
     -- ^ stated measure (11.3); whether the calls' measures provably sum to
     -- at most the caller's (11.3a)
+  | KConsume (IM.IntMap Int)
+    -- ^ sequential calls sharing a spine through returned suffixes
 
 data Group = Group
   { grMembers :: [Int]
@@ -42,13 +45,36 @@ runtimeGroups linear prog0 = do
   let reach = reachable prog0
       insts0 = IM.restrictKeys (progInsts prog0) reach
       sccs = dependencyGroups insts0
-      cyclic = [ ms | CyclicSCC ms <- sccs ]
-            ++ [ [i] | AcyclicSCC i <- sccs, i `IS.member` instCalls (insts0 IM.! i) ]
-  groups <- forM cyclic $ \ms -> do
-    k <- classify linear insts0 ms
-    pure (Group ms k)
-  let groupOf = IM.fromList [ (i, g) | g <- groups, i <- grMembers g ]
+      -- Recompute on erased bodies. A helper between two recursive
+      -- children may advance the remainder further (e.g. a delimiter).
+      visit (known,groups) component = do
+        let ms = flattenSCC component
+            group = IM.restrictKeys insts0 (IS.fromList ms)
+            (claims,_) = Returns.infer known group
+        groups' <- case component of
+          AcyclicSCC i | i `IS.notMember` instCalls (insts0 IM.! i) -> pure groups
+          _ -> do
+            k <- classify linear insts0 ms
+            let g = Group ms (planConsumption known group k)
+            pure (IM.union (IM.map (const g) group) groups)
+        pure (IM.union claims known,groups')
+  (_,groupOf) <- foldM visit (IM.empty,IM.empty) sccs
   pure (groupOf, prog0 { progInsts = insts0 })
+
+-- Overlapping input suffixes may consume disjoint tokens. Prefer the
+-- existing direct bounds. For a measured group with no structural
+-- positions, try a bounded number of parameter assignments.
+planConsumption :: Returns.Summaries -> IM.IntMap Inst -> Kind -> Kind
+planConsumption known group kind = case kind of
+  KStruct pos True False -> try [pos]
+  KMeasure False | any branching group ->
+    try (take 32 (traverse (\f -> [0 .. length (instParams f)-1]) group))
+  _ -> kind
+  where
+    branching = (> 1) . length . groupCalls (IM.keysSet group) . instBody
+    try positions = case filter (Returns.consuming known group) positions of
+      pos : _ -> KConsume pos
+      [] -> kind
 
 -- Fuel must be computable before entering the machine. A measure edge
 -- inside a component would also change the groups used by the prover.

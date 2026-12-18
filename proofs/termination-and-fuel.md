@@ -54,9 +54,9 @@ and starts each recursive instance with an empty table.
 
 [Descent](../src/Surface/Descent.hs) first analyzes each specialized
 instance with all call results unknown. If a group still needs a bound,
-it can also use summaries from earlier components, as described below.
-In either case a structured block is acyclic. A forward traversal visits
-each join after all its predecessors.
+it can also use summaries from earlier components and conditional
+suffix induction, as described below. A structured block is acyclic.
+A forward traversal visits each join after all its predecessors.
 
 The analysis tracks paths independently of whether their edges are strict.
 Each parameter starts at its own root. An alias preserves its path
@@ -101,8 +101,8 @@ available for proof checks and data uses.
 ### Using results of earlier components
 
 Take the dependency order of the original graph, including calls in
-proofs and measures. Each member of a component sees only summaries
-from its dependencies outside that component. Publish the component's
+proofs and measures. The guard analysis uses summaries only from
+dependencies outside the component. Publish the component's
 summaries together after its dependencies and its own recursion have
 bounds. This permits induction in dependency order. In particular, no
 member can use a claim about its own result to eliminate a recursive
@@ -134,8 +134,8 @@ Suffix containment is transitive. If the two ends of a chain are equal
 and nonzero, every intermediate value equals them, since every strict
 step decreases spine length.
 
-Only after obtaining a bound for the whole component, consider the
-finite set of claims “member f returns a suffix of its parameter i”.
+For an independently bounded component, the abstract value analysis
+considers the finite set of claims “member f returns a suffix of its parameter i”.
 Check each body assuming the current claims for calls within the
 component. Assume only containment, allowing both truth outcomes and
 equality. Remove unsupported claims and repeat. Each change removes at
@@ -162,6 +162,58 @@ remains inside that child. Either argument gives a strict path prefix
 whose remaining edges all go right. Thus the spine test is sound and
 the whole subtree mask at that prefix covers every possible result.
 Containment alone never licenses substitution of the base for the result.
+
+### Induction through returned fields
+
+[Returns](../src/Surface/Descent/Returns.hs) checks conditional claims
+of the following form. If tests on a result hold, the field at path p
+is a suffix of parameter i, possibly a strict suffix. The empty path
+denotes the entire result. Tests describe zero or nonzero projections
+and can distinguish constructor tags. The proposed paths and tests
+come from return expressions, including forwarded results. A proposal
+from one arm must be checked against **every** return.
+
+Enumerate control paths through the single-assignment body. References
+identify a parameter or a particular call result and a projection path.
+Keep constructed pairs and literals, splitting on unknown tests. A
+nonzero projection establishes its nonzero prefixes. Only exact shape
+contradictions can remove a path. The claims themselves never eliminate
+paths. At a return, conjoin the proposed tests with the path facts. On
+each compatible path prove the claimed suffix relation by projection,
+reconstruction of a known pair, or composition with earlier results
+whose tests hold. Zero is always a suffix and is strict only for a
+nonempty input. A nonempty right path is strict if its base is nonzero.
+Composition is strict if any step is strict.
+
+Start with strict claims for the proposed fields and parameters of all
+members. Weaken strict to weak or drop an unsupported claim, repeating
+until stable. This process terminates because the set is finite and
+claims only weaken. At stability, the bodies establish the remaining
+claims under those same hypotheses. To use one for descent, the call
+that produced the field must precede the call being justified. Check
+the latter's argument using only facts **at that site**. Intersect
+possible parameter choices across incoming paths. A strict suffix
+supplies the right child as a path prefix. The ordinary classifier
+must still find a consistent assignment for all recursive edges,
+including calls in proofs. Proof-only code supplies no new hypotheses.
+
+Prove termination and the retained claims together by induction on
+the selected rank. Within one invocation, proceed in evaluation order.
+Before the first recursive call, there is no in-group result to use.
+At each subsequent call the earlier ones have already been justified
+at strictly smaller ranks. By induction they have returned and their
+conditional claims hold. Thus the site's evidence gives a strict
+decrease for this call as well. Once all calls on the path have
+returned, the checked return implications hold. This argument also
+covers mutual recursion. It cannot justify a call using facts first
+learned from that call or its continuation.
+
+The search limits affect completeness. The implementation budgets
+4,096 block visits per component, 64 calls per path, 128 field
+proposals and 512 initial claims. It proposes local paths up to six
+edges deep and literal sibling tags through eight. Exhausting a
+traversal budget discards the analysis for that component. Omitting
+a proposal never asserts a property of the omitted field.
 
 ### Following constructed fields
 
@@ -275,10 +327,40 @@ which have their own fuel. Let m be the initial rank or an upper bound.
   positive invocation. Counting edges plus the root gives at most
   1 + B max(0,2m−1) ≤ 1 + 2Bm. This covers arbitrarily many zero
   siblings up to the branching limit, even when the sum is tight.
+* The sequential consumption rule below gives Bm+1 calls when m is
+  the entry spine length and the child inputs follow returned remainders.
 * Otherwise, for B ≥ 2, depth is at most m edges. Summing B^j from
   j = 0 through m gives (B^(m+1)−1)/(B−1) ≤ B^(m+1).
   This includes overlapping structural calls. The exponential expression
   would fail for B = 1, which is handled by the chain rule.
+
+### Sequential consumption
+
+After erasure, check a selected input position per member. The
+consumption proof uses a fresh set of conditional field claims.
+For an invocation on n tokens, let I count invocations with children
+in its entire call tree. Prove I ≤ n and, for **each** available
+remainder of length r, prove I ≤ n − r. A leaf satisfies both by
+suffix containment. A path exposing no remainder still owes I ≤ n.
+
+For an internal invocation, write n₁,…,nₖ for the child input lengths.
+The first must be a strict suffix, so n₁ ≤ n − 1. Each subsequent
+input must be a suffix of an available remainder of the immediately
+preceding child. This includes further advances by a separately
+verified helper. Thus nⱼ₊₁ ≤ rⱼ. An exposed parent remainder must
+be a suffix of an available final child remainder, giving r ≤ rₖ.
+Use r = 0 when there is no exposed remainder and take rₖ = 0 if the
+last child supplies none. A known zero field also needs no final
+child remainder. By induction on the children,
+
+    I = 1 + Σ Iⱼ ≤ 1 + Σ (nⱼ − rⱼ) ≤ 1 + n₁ − r ≤ n − r.
+
+Each internal invocation has at most B children. Counting edges plus
+the root gives at most Bm+1 invocations, including failures on empty
+input. This is the bound used by `KConsume`. A second call on the
+original tail or a return of the first child's remainder after a
+second child can violate these premises. If the proof fails, the
+previously justified fuel plan remains in effect.
 
 ## 3. Threading a safe size
 
@@ -389,5 +471,9 @@ The independently bounded instance retains its body. `ok_match_mutual.surface`
 needs specialization in both members. `bad_match_parent.surface` and
 `bad_match_obligation.surface` exercise rejection after a retry.
 
+[ParserDescent](../test/ParserDescent.hs) compares the interpreter and
+the lowered prefix parser against an independent reference, checks
+the emitted linear fuel expression, and exercises failed parses,
+mutual recursion, reused input and stale remainders.
 Tests compare observable results and do not trace every stop flag.
 Exponential fuel can still be impractical to construct.

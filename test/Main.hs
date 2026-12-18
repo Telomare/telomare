@@ -22,6 +22,7 @@ import Core.Cost
 import Core.Content
 import Core.SHA256 (sha256)
 import Literal (plain)
+import ParserDescent (parserChecks)
 import Core.CostProgram
 import qualified Core.Dag as Dag
 import qualified Core.Demand as D
@@ -1629,6 +1630,9 @@ main = do
     "if nonempty xs then f (drop 1 xs) + f (tailOrEmpty xs) else 1"
   checkResult overlapping (N 4) 16
   check "suffix can overlap a tail" (any (isInfixOf "exponential") (cWarnings overlapping)) ""
+
+  section "recursive descent parsers"
+  parserChecks check
 
   section "recursive callback specialization"
   -- Each fold passes its callback unchanged. Increasing depths across

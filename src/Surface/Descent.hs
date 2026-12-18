@@ -10,6 +10,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, listToMaybe)
 
 import Surface.Descent.Domain
+import qualified Surface.Descent.Returns as Returns
 import Surface.IR
 import Surface.Termination (dependencyGroups, instCalls, unboundedInstances)
 
@@ -42,23 +43,29 @@ analyzeDescent retried prog
 
 -- Keep existing bounds and code for groups that succeeded locally.
 -- Check the remaining groups in dependency order on the original graph.
--- All members see the same incoming table, so a group cannot use its own
--- results to obtain a bound. A failed dependency blocks publication too.
+-- Try independent summaries first. Conditional suffix induction can
+-- justify later calls using results of earlier calls. Publish only if
+-- the classifier validates every edge, including the first call.
 withSummaries :: IS.IntSet -> IM.IntMap Inst -> Program -> Program
 withSummaries failed raw prog = prog { progInsts = insts }
   where
-    (_,insts) = foldl' visit (IM.empty,progInsts prog) (dependencyGroups raw)
-    visit prior@(known,done) component
+    (_,_,insts) = foldl' visit (IM.empty,IM.empty,progInsts prog) (dependencyGroups raw)
+    visit prior@(known,returns,done) component
       | not (all (`IM.member` known) (IS.toList dependencies)) = prior
-      | not (IM.null retries) && not (IS.null (unboundedInstances candidate)) = prior
-      | otherwise = (IM.union published known, IM.union retries done)
+      | needsInduction && lacksBound enriched = prior
+      | otherwise = (IM.union published known, IM.union claims returns, IM.union replacements done)
       where
         members = IS.fromList (flattenSCC component)
         group = IM.restrictKeys raw members
         dependencies = IS.difference (IS.unions (map instCalls (IM.elems group))) members
         checked = IM.map (analyze (Guards known)) group
         retries = IM.map fst (IM.restrictKeys checked failed)
-        candidate = prog { progInsts = IM.union retries (IM.restrictKeys done members) }
+        local = IM.union retries (IM.restrictKeys done members)
+        lacksBound fs = not (IS.null (unboundedInstances (prog { progInsts = fs })))
+        needsInduction = not (IM.null retries) && lacksBound local
+        (claims,enriched) = Returns.infer returns local
+        replacements | needsInduction = enriched
+                     | otherwise = retries
         published = case component of
           AcyclicSCC _ -> IM.map snd checked
           CyclicSCC _ -> inductiveSummaries known group

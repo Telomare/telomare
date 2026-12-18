@@ -739,6 +739,20 @@ explicit promises independently of current callers.
      Overlapping recursive calls can require 11.3b with node count as
      measure. Allow enough transitions for both calls and returns.
 
+     A result field can carry a suffix of an input along its right
+     spine, possibly conditional on a constructor test. Once a call
+     has been justified by strict descent, its suffix relationship
+     may be used by induction to justify subsequent calls. Every
+     return under the stated condition must establish the relationship.
+
+     For sequential consumption, let m be the entry spine length and
+     B bound the direct calls per invocation. Require strict progress
+     before the first child. Each further child must start on a suffix
+     of the previous child's unconsumed remainder. Any remainder used
+     by a caller must also be a suffix of the final child's remainder
+     when there are children. Then B*m+1 calls suffice, including
+     unsuccessful attempts and calls on empty input.
+
 11.3 Measured descent. A natural-valued expression can supply the rank.
 
          gcd a b decreasing b

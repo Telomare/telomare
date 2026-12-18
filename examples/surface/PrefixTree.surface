@@ -1,0 +1,10 @@
+import Parsing
+
+-- Zero introduces two subtrees. A nonzero token is a leaf.
+data Tree = Leaf Nat | PairOf Tree Tree
+
+tree (0:xs) = bindParse tree (\a -> mapParse (PairOf a) tree) xs
+tree (x:xs) = Parsed (Leaf x) xs
+tree [] = Rejected 0
+
+step (_,(_,i)) = (0,tree (map spine (forest i)))

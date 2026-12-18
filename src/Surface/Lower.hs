@@ -472,6 +472,9 @@ codegen groupOf prog = do
               : cgWarn s })
             pure (scale c (Ap (powT b) (sucE d)))
       case grKind grp of
+        -- Each invocation with children accounts for a distinct token.
+        -- At most b children per such invocation, plus the root.
+        KConsume pos -> pure (linearIn b (atomE (as !! (pos IM.! g))))
         KStruct pos spine disjoint -> do
           d <- if spine then pure (atomE (as !! (pos IM.! g)))
                else maybe (lift (Left ("internal: missing fuel bound for " ++ instName inst)))
