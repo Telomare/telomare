@@ -494,6 +494,43 @@ with one fuel cell per list element and one for the empty case. This
 works in either parameter order and permits nested traversals. General
 termination checking and non-tail calls remain open.
 
+### Projecting the tail of a nonempty list
+
+While extending [traversal checking](../self-host/Traversal.surface),
+we found that the seed at `cf9865c` lost evidence of structural descent
+depending on which name referred to the same list. Save this as `Tail.surface`.
+
+```haskell
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of
+  [] -> a
+  rest -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf rest))
+```
+
+```sh
+out=$(mktemp -d)
+cabal run -v0 newlang -- build Tail.surface -o "$out"
+sed 's/tailOrEmpty xs/tailOrEmpty rest/' Tail.surface > "$out/Alias.surface"
+cabal run -v0 newlang -- build "$out/Alias.surface" -o "$out"
+cmp "$out/Tail.core" "$out/Alias.core"
+cmp "$out/Tail.cost.core" "$out/Alias.cost.core"
+printf '[]\n[3,4]\n[2,0,1]\n' | cabal run -v0 newlang -- stream "$out/Tail.core" --state 2
+```
+
+The old seed rejected the original with “cannot bound the recursion”
+and accepted the edit. In the second arm `rest` and `xs` denote the
+same nonempty list. Either way, taking the tail removes one cell.
+Both programs now produce identical Core and cost reports. The
+outputs are `2`, `9` and `5`.
+
+The [specializer](../src/Surface/Elab.hs) bound `rest` to a known
+pair but projected `xs` separately, losing the [origin](../proofs/termination-and-fuel.md)
+of the tail. It now records the two children under the matched
+variable's IR name while processing the nonempty arm. A projection
+through either name reuses the same child. Outside the arm,
+`tailOrEmpty` alone cannot justify recursion because it leaves the
+empty list unchanged.
+
 ### How should the compiler emit a primitive?
 
 The seed lowers `extendTree` through `prependLeaves` to Core addition. The [newlang implementation](../self-host/Arithmetic.surface)

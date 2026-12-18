@@ -89,6 +89,7 @@ data ES = ES
   , esKeys :: M.Map Shape Int
   , esGrowth :: M.Map Pos Growth
   , esOverride :: IM.IntMap V
+  , esMatched :: M.Map Name (V,V)       -- ^ children in the current nonzero match arms
   , esCur :: Maybe (Int, Maybe Atom)     -- ^ instance being built, its measure
   , esDepth :: !Int
   , esPos :: Pos
@@ -388,12 +389,16 @@ reduce code now later = case code of
     r <- case now of
       [VPair a b _ _] -> pure (if second then b else a)
       [VAtom (ANat n) _] -> pure (natV' (if second && n > 0 then n - 1 else 0))
-      [x] -> do
-        a <- toAtom x
-        r <- emitLet (if second then RSnd a else RFst a)
-        pure (VAtom r Nothing)
+      [VAtom a@(AVar n) (Just _)] -> do
+        matched <- gets (M.lookup n . esMatched)
+        case matched of
+          Just (l,r) -> pure (if second then r else l)
+          Nothing -> project a
+      [x] -> toAtom x >>= project
       _ -> err "projection arity"
     apply r later
+    where
+      project a = (\r -> VAtom r Nothing) <$> emitLet (if second then RSnd a else RFst a)
   CCon _ tag _ bare -> apply (conValue tag bare now) later
   CSusp _ env e -> eval env e (now ++ later)
 
@@ -468,6 +473,17 @@ refutable p = case p of
 setAt :: Int -> a -> [a] -> [a]
 setAt i x xs = take i xs ++ [x] ++ drop (i + 1) xs
 
+-- An alias of the scrutinee can project the same children as the
+-- pattern. Only the nonzero arm owns these bindings and their origins.
+-- On zero, both projections return zero and prove no strict descent.
+withMatched :: Name -> V -> V -> M a -> M a
+withMatched n a b action = do
+  outer <- gets esMatched
+  modify (\s -> s { esMatched = M.insert n (a,b) outer })
+  result <- action
+  modify (\s -> s { esMatched = outer })
+  pure result
+
 matchRows :: Pos -> [V] -> [Row] -> M V -> [V] -> M V
 matchRows p vs rows failK args = case rows of
   [] -> failK
@@ -495,15 +511,16 @@ matchRows p vs rows failK args = case rows of
             result <- splitMatch resume v
             modify (\s -> s { esCanSplit = True })
             pure result
-        VAtom a org -> do
-          let whole = case a of
-                AVar n -> Just n
-              ext b = fmap (\(i, path) -> (i, path ++ [b])) org
+        VAtom a@(AVar n) org -> do
+          let ext b = fmap (\(i, path) -> (i, path ++ [b])) org
           branchIf a
             (do x1 <- emitLet (RFst a)
                 x2 <- emitLet (RSnd a)
-                let v' = VPair (VAtom x1 (ext False)) (VAtom x2 (ext True)) whole org
-                matchRows p (setAt c v' vs) rows failK args)
+                let l = VAtom x1 (ext False)
+                    r = VAtom x2 (ext True)
+                    v' = VPair l r (Just n) org
+                    resume = matchRows p (setAt c v' vs) rows failK args
+                if isJust org then withMatched n l r resume else resume)
             -- A later row may bind this same subtree after a deeper
             -- pattern failed. Learning that it is empty preserves its origin.
             (matchRows p (setAt c (VAtom (ANat 0) org) vs) rows failK args)
@@ -877,7 +894,8 @@ createInst r args shape depth = do
     VFun _ as -> pure as
     _ -> err "internal: rebuild"
   saved <- get
-  put saved { esBlock = [], esCanSplit = False, esOverride = IM.union (rbOver rb) (esOverride saved)
+  put saved { esBlock = [], esCanSplit = False, esMatched = M.empty
+            , esOverride = IM.union (rbOver rb) (esOverride saved)
             , esCur = Nothing, esPos = defPos d, esGrowth = M.insert (defPos d) growth active }
   -- the measure on its own, for fuel at calls from outside (11.3)
   (mstmts, mres) <- inBlock (maybe (natV' 0) (\a -> VAtom a Nothing) <$> measureOf r args')
@@ -903,7 +921,7 @@ createInst r args shape depth = do
                (defName d == "same" && posFile (defPos d) == "<prelude>")
                (isJust (defSig d) || isJust (defHeader d >>= hdRequires) || isJust (defHeader d >>= hdEnsures))
   modify (\s -> s { esBlock = esBlock saved, esCanSplit = esCanSplit saved, esOverride = esOverride saved
-                  , esCur = esCur saved, esPos = esPos saved, esGrowth = esGrowth saved
+                  , esMatched = esMatched saved, esCur = esCur saved, esPos = esPos saved, esGrowth = esGrowth saved
                   , esInsts = IM.insert iid inst (esInsts s) })
   pure iid
 
@@ -967,7 +985,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/8/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/9/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -995,7 +1013,7 @@ elaborateEntry predicate proof test prelude mods mainName = do
       stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
         p : _ -> p
         [] -> noPos
-      st0 targets budget = ES proof 0 [] targets budget False IM.empty M.empty M.empty IM.empty Nothing 0 noPos M.empty (resRecursive res)
+      st0 targets budget = ES proof 0 [] targets budget False IM.empty M.empty M.empty IM.empty M.empty Nothing 0 noPos M.empty (resRecursive res)
                mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)

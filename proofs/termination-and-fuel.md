@@ -36,6 +36,13 @@ assignment forces exactly that assignment. Thus the number of attempts
 is bounded by the initial member's arity. Completeness here is relative
 to the recorded origins and the rule of one fixed parameter per member.
 
+In the nonzero arm of a match, the two projections of the tested
+variable are its actual children. The specializer reuses these children
+for projections through aliases of the same IR variable. It restores the
+previous bindings before the zero arm and starts each recursive instance
+with an empty table. Projecting an untested variable adds no origin.
+Both projections of zero return zero, so neither proves strict descent.
+
 When a nested match discovers zero, a later alternative can still bind
 that same subtree. Its path remains valid because each edge was taken
 from an actual pair. Testing for zero adds no edge. A constant captured

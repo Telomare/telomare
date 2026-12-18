@@ -1095,6 +1095,28 @@ main = do
       check "renaming preserves projection Core" (cStep original == cStep renamed) (program name)
       check "project the input list" (evalWith True (cStep original) x == pairV zeroV want) (program name)
 
+  section "structural descent through guarded projections"
+  let walk body = compileInstance ["step (_, (s,i)) = (s,f (forest i))", "f xs = " ++ body]
+      countBy arg = walk ("case xs of [] -> 0; rest -> 1 + f (tailOrEmpty " ++ arg ++ ")")
+  original <- either fail pure (countBy "xs")
+  alias <- either fail pure (countBy "rest")
+  check "projecting the matched parameter reuses the same child" (cStep original == cStep alias) ""
+  checkResult original (listV [N 4,N 0,N 1]) 3
+  nested <- either fail pure $ walk
+    "case xs of [] -> 0; _ -> case tailOrEmpty xs of [] -> 0; _ -> 1 + f (tailOrEmpty (tailOrEmpty xs))"
+  checkResult nested (N 7) 3
+  left <- either fail pure $ walk "case xs of [] -> 0; _ -> 1 + f (forest (firstOrLeaf xs))"
+  checkResult left (listV [listV [N 1],N 4]) 3
+  -- A projection is total even on zero. No evidence from another
+  -- branch, a finished match or a caller can justify that step.
+  forM_ [ "f (tailOrEmpty xs)"
+        , "case xs of [] -> f (tailOrEmpty xs); _ -> 0"
+        , "let n = case xs of [] -> 0; _ -> 1 in n + f (tailOrEmpty xs)"
+        , "case xs of [] -> 0; _ -> let g ys = g (tailOrEmpty xs) in g xs"
+        ] $ \body -> case walk body of
+    Left msg -> check "reject unguarded descent" (isInfixOf "cannot bound the recursion" msg) msg
+    Right _ -> check "reject unguarded descent" False body
+
   section "recursive callback specialization"
   -- Each fold passes its callback unchanged. Increasing depths across
   -- sibling calls must not count as growth along a recursive path.
