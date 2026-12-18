@@ -45,9 +45,7 @@ on that variable can take the pair alternative directly because the
 outer test excludes zero. Matching the fields proceeds as usual. This
 preserves the original paths and adds no edge for the repeated test.
 The specializer restores the previous bindings before the zero arm
-and starts each recursive instance with an empty table. Projecting
-an untested variable adds no origin.
-Both projections of zero return zero, so neither proves strict descent.
+and starts each recursive instance with an empty table.
 
 When a nested match discovers zero, a later alternative can still bind
 that same subtree. Its path remains valid because each edge was taken
@@ -56,7 +54,32 @@ by a specialized function loses the caller's path when the callee's
 parameters are rebuilt. The same constant can come from many callers
 and proves no descent within the callee.
 
-If any groups lack a bound, [Elab](../src/Surface/Elab.hs) can specialize
+When a group lacks a bound, [Descent](../src/Surface/Descent.hs) tracks
+projection paths independently of whether their edges are strict.
+Each parameter starts at its own root. An alias preserves its path
+and a projection appends one edge. Both projections of zero return
+zero. Thus a nonzero result proves every ancestor on the path was a
+pair. In particular, a nonempty path certifies a strict subtree at
+a call if the parent is known to be a pair there. This works even
+if the projection preceded the test. A zero result alone proves
+nothing about the parent.
+
+A conditional returning nonzero on a pair and zero on a leaf tests
+exactly the original value. Swapping those outcomes negates the test.
+This correspondence composes through repeated negations. Branching
+on an in-scope representative with the corresponding arm order
+therefore selects the same code. The Boolean computation remains
+available for proof checks and data uses. If the outcome is already
+known, the pass keeps all statements and the result of the only
+reachable arm, just as for a repeated pattern match. This decision
+uses only control flow and known values, never contract assumptions.
+
+Each arm adds facts only within that arm. At a join with two possible
+outcomes, a path or test survives only when both results agree on it.
+The pass also checks calls in proof blocks, without importing assumptions
+from them. Calls and constructed pairs produce no inferred path.
+
+If any groups still lack a bound, [Elab](../src/Surface/Elab.hs) can specialize
 the entry once more. It selects members by their specialization keys
 because fresh instance numbers can change. Only the selected bodies may
 move an immediate match into the branches that produced its scrutinee.
@@ -64,15 +87,6 @@ The conditional must still be the final statement. Each arm retains
 its original statements followed by the match on that arm's result.
 An execution still evaluates the condition once, selects one arm and
 uses that arm's fields. Shared bindings keep their original result.
-
-A retry can also trace a Boolean guard back to a parameter or one
-of its children. When a conditional returns 1 on a pair and 0 on zero,
-the result tests exactly that value. Swapping the constants negates
-the test. This correspondence composes through repeated negations.
-Branching on the original value with the corresponding arm order
-therefore selects the same code. Only its pair arm gains child origins.
-The Boolean computation remains available for proof checks and data
-uses. Each recursive instance establishes its own correspondences.
 
 This exposes separate call sites with their own pattern origins. A
 constructed parent gains no path to the original input. The compiler

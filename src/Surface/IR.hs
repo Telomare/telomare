@@ -25,8 +25,8 @@ type Name = String
 -- | A projection path: False is fst, True is snd.
 type Path = [Bool]
 
--- | Where an argument came from: a parameter of the enclosing instance and
--- the path to a part bound strictly inside its pattern (11.2).
+-- | A parameter of the enclosing instance and a projection path. At a
+-- call every edge must be justified by a match or a nonzero guard (11.2).
 type Origin = (Int, Path)
 
 data Atom = AVar Name | ANat Natural

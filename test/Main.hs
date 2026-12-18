@@ -1159,9 +1159,39 @@ main = do
   checkResult left (listV [listV [N 1],N 4]) 3
   partialLeft <- either fail pure $ walk "if nonempty xs then 1 + f (forest (head xs)) else 0"
   check "head preserves the first child" (cStep partialLeft == cStep left) ""
+  -- The projection can precede its guard, or arrive through different
+  -- variables on the two arms of a join. Check the path at the call.
+  forM_ [ "let ys = tailOrEmpty xs in if nonempty xs then 1 + f ys else 0"
+        , "let ys = tailOrEmpty xs in if null xs then 0 else 1 + f ys"
+        , "let ys = tailOrEmpty xs in case xs of [] -> 0; _ -> 1 + f ys"
+        , "if nonempty xs then (case xs of [] -> f xs; _:ys -> 1 + f ys) else 0"
+        , "if nonempty xs then 1 + f (if nonempty (tailOrEmpty xs) then tailOrEmpty xs else tailOrEmpty xs) else 0"
+        ] $ \body -> do
+    early <- either fail pure (walk body)
+    checkResult early zeroV 0
+    checkResult early (listV [N 4,N 0,N 1]) 3
+  -- A nonempty tail proves both the tail and its parent are pairs.
+  earlyNested <- either fail pure $ walk
+    "let ys = tailOrEmpty xs in let zs = tailOrEmpty ys in if nonempty ys then 1 + f zs else 0"
+  checkResult earlyNested (N 1) 0
+  checkResult earlyNested (N 7) 3
+  earlyMutual <- either fail pure $ walk
+    "let ys = tailOrEmpty xs in if nonempty xs then g ys else 0; g xs = let zs = tailOrEmpty xs in if null xs then 0 else 1 + f zs"
+  checkResult earlyMutual (N 7) 3
+  directTail <- either fail pure $ walk "case xs of [] -> 0; _:ys -> f ys"
+  repeatedTail <- either fail pure $ walk
+    "if nonempty xs then (case xs of [] -> f xs; _:ys -> f ys) else 0"
+  check "a repeated match preserves tail calls" (cStep repeatedTail == cStep directTail) ""
+  proofOnly <- either fail pure $ walk
+    "let ys = tailOrEmpty xs in if nonempty xs then assert (\\_ -> if f ys == 0 then True else True) 1 else 0"
+  checkResult proofOnly (N 3) 1
   -- A projection is total even on zero. No evidence from another
   -- branch, a finished match or a caller can justify that step.
   forM_ [ "f (tailOrEmpty xs)"
+        , "let ys = tailOrEmpty xs in assert (\\_ -> if f ys == 0 then True else True) 1"
+        , "let ys = tailOrEmpty xs in if nonempty xs then 0 else f ys"
+        , "let ys = tailOrEmpty xs in if nonempty xs then f (tailOrEmpty ys) else 0"
+        , "let ys = tailOrEmpty xs in if nonempty xs then f (if nonempty ys then ys else xs) else 0"
         , "if nonempty xs then 0 else f (tailOrEmpty xs)"
         , "if null xs then f (tailOrEmpty xs) else 0"
         , "if nonempty xs then f xs else 0"
@@ -1182,7 +1212,10 @@ main = do
     case walk ("if nonempty xs then 1 + f (dropOne xs) else 0; " ++ helper) of
       Left msg -> check "guarded helper obligation" (isInfixOf reason msg) msg
       Right _ -> check "guarded helper obligation" False helper
-  -- Reusing the input as a guard must preserve checks on the Boolean.
+  -- Recovering an origin must preserve checks on the projection and guard.
+  case walk "let ys = assert (\\_ -> False) (tailOrEmpty xs) in if nonempty xs then f ys else 0" of
+    Left msg -> check "projection assertion" (isInfixOf "must satisfy its annotation" msg) msg
+    Right _ -> check "projection assertion" False "discarded a failing check"
   case compileInstance
     [ "step (_, (s,i)) = (s,f (forest i))"
     , "f :: List (Fix List) -> Nat"

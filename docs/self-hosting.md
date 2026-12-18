@@ -643,9 +643,10 @@ The seed could already use either test to justify calling a partial
 helper such as `pick (x:_) = x`. Structural descent also needs a record
 of where the child came from. The [kernel](../src/Surface/Typed/Environment.hs)
 turns the list into a Boolean and [`null`](../lib/Prelude.surface)
-negates it. During a termination retry the [specializer](../src/Surface/Elab.hs)
-now tracks the tested value and which Boolean result means it was
-nonempty. Only that arm gets the same child bindings as a list match.
+negates it. The seed's [descent analysis](../src/Surface/Descent.hs)
+tracks the tested value and which Boolean result means it was
+nonempty. Only that arm can use the projections as strict children,
+even if they were computed before the guard.
 The [seed regressions](../test/Main.hs) compare generated Core with
 the explicit match and check that unsafe recursion still fails.
 
@@ -671,8 +672,10 @@ recorded by the guard for a direct projection. Matching the parameter
 again in `matchRows` emitted a second conditional. Combining the smaller
 child with the impossible empty alternative lost its origin.
 
-Now `matchRows` reuses the known pair for the same variable. It still
-checks patterns on the children, so a single nonempty test cannot
+For repeated matches, `matchRows` reuses the known pair for the same
+variable. For Boolean guards, the descent analysis recognizes the repeated
+test in the helper and uses the result of its reachable arm. Both paths
+preserve checks on the children, so a single nonempty test cannot
 justify a helper that requires two elements. The [seed tests](../test/Main.hs)
 also check that assertions in the helper still run.
 

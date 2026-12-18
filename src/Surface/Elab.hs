@@ -20,8 +20,9 @@ import Numeric.Natural (Natural)
 
 import Core.Library (Prim (..), primVal)
 import Core.Value
+import Surface.Descent (recoverDescent)
 import Surface.IR
-import Surface.Termination (checkTermination, unboundedInstances)
+import Surface.Termination (unboundedInstances)
 import qualified Surface.ProofCache as Proof
 import Surface.Resolve
 import qualified Surface.Semantic as Sem
@@ -65,10 +66,6 @@ data CodeKey = KDef Pos | KLam Pos | KOp String | KProj Bool | KCon String | KSu
 -- specializations of one recursive definition.
 data Growth = Growth !Int !Int
 
--- A Boolean computed from a parameter or one of its children. True
--- polarity means the Boolean is true precisely when that value is a pair.
-data Test = Test Name Origin Bool
-
 -- Monad ----------------------------------------------------------------------
 
 data Err = Err String | FunBranch
@@ -94,7 +91,6 @@ data ES = ES
   , esGrowth :: M.Map Pos Growth
   , esOverride :: IM.IntMap V
   , esMatched :: M.Map Name (V,V)       -- ^ children in the current nonzero match arms
-  , esTests :: M.Map Name Test          -- ^ normalized tests in the current instance
   , esCur :: Maybe (Int, Maybe Atom)     -- ^ instance being built, its measure
   , esDepth :: !Int
   , esPos :: Pos
@@ -263,33 +259,6 @@ branchIf c mt me = do
     runtime VUnreachable = natV' 0
     runtime v = v
 
--- On a termination retry, follow the value tested by a Boolean through
--- normalization (hasHead) and negation (not). Inspect the actual results,
--- so shadowing a library function cannot manufacture a descent proof.
-branchOn :: V -> Atom -> M V -> M V -> M V
-branchOn cv a@(AVar n) yes no = do
-  enabled <- gets esCanSplit
-  if not enabled then branchIf a yes no else do
-    known <- gets (M.lookup n . esTests)
-    case known of
-      Nothing -> do
-        result <- branchIf a yes no
-        forM_ (originOf cv) $ \org -> remember n org result
-        pure result
-      Just (Test source org positive) -> do
-        let (full,empty) = if positive then (yes,no) else (no,yes)
-        result <- branchIf (AVar source) (withChildren source (Just org) (\_ _ -> full)) empty
-        remember source org result
-        pure result
-  where
-    -- The original computation stays in the IR for proof obligations
-    -- and any uses of the Boolean as data.
-    remember source org (VJoin key _ (VAtom (ANat t) _) (VAtom (ANat f) _))
-      | (t,f) == (1,0) || (t,f) == (0,1) =
-          modify (\s -> s { esTests = M.insert key (Test source org (t == 1)) (esTests s) })
-    remember _ _ _ = pure ()
-branchOn _ a yes no = branchIf a yes no
-
 -- Evaluation -----------------------------------------------------------------
 
 lookupVar :: Env -> Pos -> String -> M V
@@ -361,7 +330,7 @@ eval env e args = case e of
       VAtom (ANat n) _ -> eval env (if n > 0 then t else el) args
       _ -> do
         a <- toAtom cv
-        let normal = branchOn cv a (eval env t args) (eval env el args)
+        let normal = branchIf a (eval env t args) (eval env el args)
             suspended = do
               i <- freshInt
               pure (VFun (CSusp p (M.insert "%c" (BVal i (plain cv)) env) (EIf p (EVar p "%c") t el)) [])
@@ -930,7 +899,7 @@ createInst r args shape depth = do
     VFun _ as -> pure as
     _ -> err "internal: rebuild"
   saved <- get
-  put saved { esBlock = [], esCanSplit = False, esMatched = M.empty, esTests = M.empty
+  put saved { esBlock = [], esCanSplit = False, esMatched = M.empty
             , esOverride = IM.union (rbOver rb) (esOverride saved)
             , esCur = Nothing, esPos = defPos d, esGrowth = M.insert (defPos d) growth active }
   -- the measure on its own, for fuel at calls from outside (11.3)
@@ -957,7 +926,7 @@ createInst r args shape depth = do
                (defName d == "same" && posFile (defPos d) == "<prelude>")
                (isJust (defSig d) || isJust (defHeader d >>= hdRequires) || isJust (defHeader d >>= hdEnsures))
   modify (\s -> s { esBlock = esBlock saved, esCanSplit = esCanSplit saved, esOverride = esOverride saved
-                  , esMatched = esMatched saved, esTests = esTests saved
+                  , esMatched = esMatched saved
                   , esCur = esCur saved, esPos = esPos saved, esGrowth = esGrowth saved
                   , esInsts = IM.insert iid inst (esInsts s) })
   pure iid
@@ -1022,7 +991,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/11/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/12/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -1051,7 +1020,7 @@ elaborateEntry predicate proof test prelude mods mainName = do
         p : _ -> p
         [] -> noPos
       st0 targets budget = ES proof 0 [] targets budget False IM.empty M.empty M.empty IM.empty
-               M.empty M.empty Nothing 0 noPos M.empty (resRecursive res) mods M.empty M.empty
+               M.empty Nothing 0 noPos M.empty (resRecursive res) mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)
         modify (\s -> s { esPrelude = penv })
@@ -1081,10 +1050,16 @@ elaborateEntry predicate proof test prelude mods mainName = do
           Right ( Program (esInsts st) (Block (reverse (esBlock st)) a) ("in_ns", "in_ni", "in_s", "in_i") stepPos
                 , esKeys st )
   (original,keys) <- attempt S.empty Nothing
-  -- Replaying can change fresh IDs. Select by the same specialization
-  -- keys that distinguish different callbacks to a single definition.
-  -- Prefer the existing match retry. Keep normal verification for both.
-  let failed = unboundedInstances original
+  -- Try the IR analysis before replaying specialization. On replay,
+  -- normalize guards in the retried bodies even if splitting a match
+  -- already exposed enough origins to prove termination.
+  let recover retried prog
+        | IS.null missing = (prog,missing)
+        | otherwise = (updated,unboundedInstances updated)
+        where
+          missing = IS.union retried (unboundedInstances prog)
+          updated = prog { progInsts = IS.foldr (IM.adjust recoverDescent) (progInsts prog) missing }
+      (first,failed) = recover IS.empty original
       affected = M.filter (`IS.member` failed) keys
       targets = M.keysSet affected
       -- Keep independent contract proofs and measure checks on the
@@ -1098,9 +1073,12 @@ elaborateEntry predicate proof test prelude mods mainName = do
       helpers = M.keysSet (M.filterWithKey eligible affected)
       choose [] = original
       choose (budget:rest)
-        | Right (candidate,_) <- attempt targets budget
-        , Right () <- checkTermination candidate = candidate
+        | Right (raw,replayKeys) <- attempt targets budget
+        -- Fresh IDs can change. Find the same specializations by key.
+        , let retried = IS.fromList (M.elems (M.restrictKeys replayKeys targets))
+              (candidate,remaining) = recover retried raw
+        , IS.null remaining = candidate
         | otherwise = choose rest
-      chosen | IS.null failed = original
+      chosen | IS.null failed = first
              | otherwise = choose (Nothing : [Just (Unfold helpers 32 1024 False) | not (S.null helpers)])
   pure (chosen, resWarnings res)

@@ -109,6 +109,7 @@ library internal
                       Surface.EGraph
                       Surface.Lower
                       Surface.Termination
+                      Surface.Descent
                       Surface.Prove
                       Surface.ProofCache
                       Surface.Linear

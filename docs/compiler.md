@@ -145,22 +145,34 @@ step (_, (s, i)) =
   in (s, assert (\r -> length r == length xs) (map (\x -> extendTree x (natTree 1)) xs))
 ```
 
+### Recovering structural descent through guards
+
+When a recursive group lacks a bound, [Surface.Descent](../src/Surface/Descent.hs)
+walks its first-order IR before the elaborator retries specialization.
+It records how each projection relates to a parameter, then checks for
+strict descent at the call. This allows the projection to precede the guard.
+
+```haskell
+f xs = let ys = tailOrEmpty xs in if nonempty xs then 1 + f ys else 0
+```
+
+Here `ys` is always the second projection of `xs`. Only the true arm
+establishes that `xs` has children. The false arm of `null xs` would
+work too. The analysis follows the [values computed by the guard](self-hosting.md#boolean-guards-on-list-traversals),
+so a local definition with the same name confers no special privileges.
+At a join, both arms must agree on the path unless the current branch
+already determines the outcome. Each recursive instance starts with its
+own parameters and no assumptions.
+
 ### Recovering structural descent through callbacks
 
-When a recursive group lacks a bound, the elaborator first tries
+For groups that still lack a bound, the elaborator first tries
 [moving an immediate match into its producer](../experiments/match-specialization/README.md).
-During that retry it also tracks [Boolean guards on list traversals](self-hosting.md#boolean-guards-on-list-traversals).
-For example, `nonempty xs` in the true arm and `null xs` in the false arm
-both justify treating `tailOrEmpty xs` as a strict child of `xs`.
-When an inlined helper such as [`tail`](self-hosting.md#recursion-through-a-partial-list-helper)
-matches `xs` again, it gets the same children and their projection paths.
-The specializer follows the values returned by the predicate, so a local
-definition with the same name confers no special privileges.
-
 If that fails, it can also [unfold a recursive helper](../experiments/recursive-callbacks/README.md)
 at the call site. This lets a callback use a child of the caller's
-argument directly. Both retries target the original unbounded
-specializations, including proof-only calls.
+argument directly. Both retries target the remaining unbounded
+specializations, including proof-only calls. The compiler checks each
+candidate for guarded descent again before accepting it.
 
 The helper must take a function argument and have no contract or
 termination measure. Its first pattern test must inspect a known right
@@ -354,6 +366,7 @@ modules check the source and lower it to [Core](../src/Core). The
 | `Surface.Elab` | 9, 10, 13 | specialization by partial evaluation, match compilation, contracts as obligations |
 | `Surface.Prove` | 12 | symbolic execution with linear arithmetic, the six floor rules |
 | `Surface.Linear` | 12.2 rule 5 | exact feasibility of linear inequalities over naturals |
+| `Surface.Descent` | 11.2 | track projection paths and branch facts at recursive calls |
 | `Surface.Termination` | 11 | measure dependencies, recursive groups and structural descent |
 | `Surface.Lower` | 11 | recursion to `repeat` with fuel, explicit stacks, threaded size bounds |
 | `Surface.Interp` | | direct interpreter of the intermediate form, for testing |
