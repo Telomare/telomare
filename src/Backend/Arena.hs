@@ -19,7 +19,6 @@ import qualified Backend.Arena.ScalarMap as Map
 import Backend.Arena.Session (Session, Step(..), advance, advanceVal)
 import qualified Backend.Arena.Session as S
 import Control.Applicative ((<|>))
-import Core.Library (compile)
 import Core.Term (Term)
 import Core.Value (Val)
 import qualified Data.IntSet as IS
@@ -46,7 +45,7 @@ prepareForecast = prepareWith . Left
 prepareWith :: Either Term Compiled -> Either Failure (Program, Val -> Val -> Forecast)
 prepareWith source = do
   let term = either id cStep source
-      graph = G.lower (compile True term)
+      graph = G.lowerTerm term
   (plan,scheduled) <- M.prepareScheduled graph
   let tape = M.flatten plan
       scalar p steps heap state input = B.vm (Map.execute p steps heap state input)

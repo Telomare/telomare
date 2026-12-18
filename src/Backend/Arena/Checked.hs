@@ -24,7 +24,6 @@ import Control.Monad (when)
 import Control.Monad.ST
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except
-import Core.Library (compile)
 import Core.Term (Term)
 import Numeric.Natural (Natural)
 
@@ -84,7 +83,7 @@ data Result
 -- | Compile a core step for checked execution.
 prepare :: Term -> Either OpenError Program
 prepare step = do
-  let graph = G.lower (compile True step)
+  let graph = G.lowerTerm step
   plan <- either (Left . PlanError . show) Right (M.prepare graph)
   let flat = M.flatten plan
   pure (Program flat (W.fixed plan flat))

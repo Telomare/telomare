@@ -21,7 +21,6 @@ import ProofHost (buildStep, interpreterHost)
 import StoreHost (storeCommand, showCommand, testCommand)
 import TerminalHost (terminalHost)
 
-import Core.Library (compile)
 import Core.Report
 import Core.Eval
 import Core.Term
@@ -172,7 +171,7 @@ main = do
             then do
               c <- orDie (compileLoaded loaded)
               mapM_ (hPutStrLn stderr) (cWarnings c)
-              let graph = G.lower (compile True (cStep c))
+              let graph = G.lowerTerm (cStep c)
               plan <- either (die . show) pure (M.prepare graph)
               pure (Just (M.flatten plan))
             else pure Nothing

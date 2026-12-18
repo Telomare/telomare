@@ -9,7 +9,7 @@ import Control.Monad (unless)
 import Language.Haskell.TH
 
 import qualified Backend.Arena.Graph as G
-import Core.Library (Prim(..), compile, primVal)
+import Core.Library (Prim(..), primVal)
 import Core.Term (Term)
 import Core.Value
 
@@ -18,7 +18,7 @@ helpersFor = listE . map helper
 
 helper :: Term -> Q Exp
 helper term = do
-  let graph = G.lower (compile True term)
+  let graph = G.lowerTerm term
   unless (G.valid graph) (fail "invalid predictor helper graph")
   lamE [varP (name 0)] (block graph)
   where

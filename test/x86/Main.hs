@@ -9,7 +9,7 @@ import Backend.X86.Opt (optimize)
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
 import Core.Eval (evalWith)
-import Core.Library (addT, compile, divmodT, eqT, ltT, monusT, mulT)
+import Core.Library (addT, divmodT, eqT, ltT, monusT, mulT)
 import Core.Term (Term(..), cond, go, suc)
 import Core.Text (printTerm)
 import Core.Value (Val(..), nodeCount, pairV, showVal, sndV, zeroV, fstV)
@@ -154,7 +154,7 @@ fixtureTests env dir = do
           then pure (0 :: Int, 0 :: Int)
           else do
             term <- cStep <$> (compileFile path >>= either fail pure)
-            let rawG = G.lower (compile True term)
+            let rawG = G.lowerTerm term
                 optG = optimize rawG
             unless (validXGraph optG) (fail (path ++ ": invalid optimized XGraph"))
             art <- either (fail . show) pure (X86.compileTerm "nl_main" term)

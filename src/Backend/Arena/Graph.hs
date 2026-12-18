@@ -1,6 +1,6 @@
 -- Structured SSA for the arena backend. Each block may read dominating definitions.
 module Backend.Arena.Graph
-  ( Graph, lower, counts, valid, frameSize, lastUse
+  ( Graph, lower, lowerTerm, counts, valid, frameSize, lastUse
   , Block(..), Instr(..), Op(..), uses
   ) where
 
@@ -8,7 +8,9 @@ import Control.Monad.State.Strict
 import qualified Data.IntMap.Strict as I
 import qualified Data.IntSet as S
 import qualified Data.Map.Strict as M
-import Core.Library (Code(..), Prim, matchBranch)
+import Core.Library (Code, CodeF(..), CodePlan, Prim, compilePlan, indexCode,
+                     matchPlanBranch, memoPlan)
+import Core.Term (Term)
 
 type Ref = Int
 data Op = Const | LeftOf !Ref | RightOf !Ref | Cons !Ref !Ref | Apply !Prim !Ref
@@ -19,7 +21,7 @@ data Instr = Simple !Op
 data Block a = Block [(Ref, Instr)] !a
 type Graph = Block Ref
 
-data Build = Build { next :: !Int, available :: !(M.Map Op Ref),
+data Build = Build { next :: !Int, segment :: !Ref, available :: !(M.Map Op Ref),
                      known :: !(I.IntMap Op), pending :: [(Ref, Instr)] }
 type Gen = State Build
 
@@ -32,7 +34,11 @@ fresh = do
 emit :: Instr -> Gen Ref
 emit op = do
   r <- fresh
-  modify' (\s -> s { pending = (r, op) : pending s })
+  -- The last control result identifies the current straight-line segment.
+  -- A query that emitted a loop or choice finishes in a different segment
+  -- from the one it started in, so it can never suppress a later dispatch.
+  modify' (\s -> s { pending = (r, op) : pending s,
+                    segment = case op of Simple _ -> segment s; _ -> r })
   pure r
 
 intern :: Op -> Gen Ref
@@ -64,35 +70,53 @@ block action = do
   pure (Block (pending inner) out)
 
 lower :: Code -> Graph
-lower code = fst (prune (:[]) raw)
+lower = lowerPlan . indexCode
+
+-- | Preserve sharing from Core through intrinsic selection and lowering.
+lowerTerm :: Term -> Graph
+lowerTerm = lowerPlan . compilePlan True
+
+lowerPlan :: CodePlan -> Graph
+lowerPlan root = fst (prune (:[]) raw)
   where
-    raw = evalState (block (build 0 code)) (Build 1 M.empty I.empty [])
-    build _ KZero = intern Const
-    build x KFst = project True x
-    build x KSnd = project False x
-    build x (KPrim p) = intern (Apply p x)
-    build x (KPair a b) = do
-      l <- build x a
-      r <- build x b
-      intern (Cons l r)
-    build x (KSeq cs) = pipeline x cs
-    build x (KRepeat h) = do
-      n <- project True x
-      s <- project False x
-      param <- fresh
-      body <- block $ do
-        y <- build param h
-        (,) <$> project True y <*> project False y
-      emit (Loop n s param body)
-    pipeline x [] = pure x
-    pipeline x cs
-      | Just (p,f,no,rest) <- matchBranch cs = do
-          c <- build x p
-          l <- block (build x f)
-          r <- block (build x no)
-          y <- emit (Choose c l r)
-          pipeline y rest
-    pipeline x (c:cs) = build x c >>= flip pipeline cs
+    raw = evalState (lowerBlock 0 [root] pure) (Build 1 0 M.empty I.empty [])
+
+-- Each block inherits dominating simple operations through 'block', but
+-- has a private table of lowered subprograms. A sibling cannot read its
+-- definitions, even if the same plan runs on the same input reference.
+lowerBlock :: Ref -> [CodePlan] -> (Ref -> Gen a) -> Gen (Block a)
+lowerBlock start cs finish = block $ do
+  out <- memoPlan visit (\query -> pipeline query start cs)
+  finish out
+  where
+    build query x plan = do
+      here <- lift (gets segment)
+      query plan (here,x)
+    visit query op (_,x) = case op of
+      Constant -> lift (intern Const)
+      First -> lift (project True x)
+      Second -> lift (project False x)
+      Primitive p -> lift (intern (Apply p x))
+      Both a b -> do
+        l <- build query x a
+        r <- build query x b
+        lift (intern (Cons l r))
+      Sequence steps -> pipeline query x steps
+      Trip h -> lift $ do
+        n <- project True x
+        s <- project False x
+        param <- fresh
+        body <- lowerBlock param [h] (\y -> (,) <$> project True y <*> project False y)
+        emit (Loop n s param body)
+    pipeline _ x [] = pure x
+    pipeline query x steps
+      | Just (p,f,no,rest) <- matchPlanBranch steps = do
+          c <- build query x p
+          l <- lift (lowerBlock x [f] pure)
+          r <- lift (lowerBlock x no pure)
+          y <- lift (emit (Choose c l r))
+          pipeline query y rest
+    pipeline query x (c:rest) = build query x c >>= \y -> pipeline query y rest
 
 uses :: Op -> [Ref]
 uses Const = []

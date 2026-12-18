@@ -1,8 +1,8 @@
 {-# LANGUAGE ViewPatterns #-}
 -- | The same one-layer view works on lazy terms and on graph node IDs.
 module Core.Syntax
-  ( Term(..), Node(..), view, rebuild
-  , Factor(..), factors, conditional, repeated, assemble
+  ( Term(..), Node(..), view, rebuild, PathStep(..), simplePath
+  , Factor(..), factors, splitComp, conditional, repeated, assemble
   ) where
 
 -- | Core terms. Every term denotes a total function from values to values.
@@ -39,6 +39,22 @@ rebuild n = case n of
   NPair a b -> Pair a b
   NIter h -> Iter h
 
+-- A right-associated path has no branching subprograms to share, and
+-- cannot contain a derived control or intrinsic. Never flatten a Comp
+-- on the left here: both sides could point at the same large prefix.
+data PathStep = TakeLeft | TakeRight | Clear
+
+simplePath :: Term -> Maybe [PathStep]
+simplePath = walk
+  where
+    walk (Comp a b) = step a (walk b)
+    walk a = step a (Just [])
+    step Id rest = rest
+    step Fst rest = (TakeLeft :) <$> rest
+    step Snd rest = (TakeRight :) <$> rest
+    step Zero rest = (Clear :) <$> rest
+    step _ _ = Nothing
+
 -- Keep the three factors of a derived control together, even in the
 -- middle of a chain. The saved identity supplies the empty suffix of snd.
 data Factor a = Plain a | Loop a | Branch a a a deriving Eq
@@ -72,23 +88,30 @@ repeated at a b c
   , Just (at -> NFst, ident@(at -> NId), h) <- conditional at x y z = afterSnd at ident h
   | otherwise = Nothing
 
+-- | Take the first factor of a canonical composition, retaining the
+-- original suffix so a graph traversal can memoize it by ID.
+splitComp :: (a -> Node a) -> a -> a -> (Factor a, Maybe a)
+splitComp at a r
+  | NComp b s <- at r
+  , let (c,rest) = case at s of
+          NComp h tail' -> (h,Just tail')
+          _ -> (s,Nothing)
+  , Just part <- control b c = (part,rest)
+  | otherwise = (Plain a,Just r)
+  where
+    control b c
+      | Just h <- repeated at a b c = Just (Loop h)
+      | Just (p,f,g) <- conditional at a b c = Just (Branch p f g)
+      | otherwise = Nothing
+
 factors :: (a -> Node a) -> a -> [Factor a]
 factors at = walk
   where
     walk t = case at t of
       NId -> []
-      NComp a r
-        | NComp b s <- at r
-        , let (c,rest) = case at s of
-                NComp h tail' -> (h,walk tail')
-                _ -> (s,[])
-        , Just part <- control a b c -> part : rest
-        | otherwise -> Plain a : walk r
+      NComp a r -> case splitComp at a r of
+        (part,rest) -> part : maybe [] walk rest
       _ -> [Plain t]
-    control a b c
-      | Just h <- repeated at a b c = Just (Loop h)
-      | Just (p,f,g) <- conditional at a b c = Just (Branch p f g)
-      | otherwise = Nothing
 
 -- Rebuild controls with the same encoding on lazy terms and node IDs.
 assemble :: Monad m => (Node a -> m a) -> (a -> a -> m a) -> Factor a -> m a

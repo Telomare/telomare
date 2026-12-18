@@ -1,5 +1,6 @@
 module MachineChecks (build, tests) where
 
+import Control.Exception (evaluate)
 import Control.Monad (forM_, unless)
 import Core.Eval
 import Core.Library
@@ -9,6 +10,7 @@ import qualified Backend.Arena.Graph as G
 import Backend.Arena.Machine
 import Numeric.Natural (Natural)
 import System.IO
+import System.Timeout (timeout)
 
 build :: Code -> Plan
 build = either (error . show) id . prepare . G.lower
@@ -21,8 +23,8 @@ verified m n plan = \x ->
         depth = fuelSlots flat
         bounded = executeFlat m n (defaultWords n) depth flat
 
-smallCases :: (Term -> Code -> [Val] -> IO ()) -> IO Int
-smallCases compareCode = do
+smallCases :: IO Int
+smallCases = do
   let values = map N [0..7] ++ [pairV (N a) (N b) | a <- [1..3], b <- [0..3]]
       atoms = [Zero, Id, Fst, Snd, one, swap, Pair Fst Snd, Repeat Id]
       terms = atoms ++ [op a b | a <- atoms, b <- atoms,
@@ -31,7 +33,9 @@ smallCases compareCode = do
                \p q -> Pair (cond Fst p q) (Pair Id Snd),
                \p q -> Pair (Repeat (go (cond Id p q))) Id]]
         ++ map primTerm allPrims
-  forM_ terms $ \t -> forM_ [True, False] $ \fast -> compareCode t (compile fast t) values
+  forM_ terms $ \t -> do
+    checkGraph (G.lowerTerm t) (compile True t) values
+    check (compile False t) values
   pure (length terms * length values * 2)
 
 -- Temporarily expand a numeral to an ordinary spine ending in (1,0).
@@ -52,17 +56,46 @@ stress size name = case name of
   where branch = cond Fst (Snd >>> roundTrip) Snd >>> roundTrip
 
 check :: Code -> [Val] -> IO ()
-check c xs = do
-  let g = G.lower c
-      plan = either (error . show) id (prepare g)
+check c = checkGraph (G.lower c) c
+
+checkGraph :: G.Graph -> Code -> [Val] -> IO ()
+checkGraph g c xs = do
+  let plan = either (error . show) id (prepare g)
   unless (G.valid g) (fail (show c))
   forM_ xs $ \v -> do
     let got = fst (verified EveryAllocation 512 plan v)
     unless (got == Right (run c v)) (fail (show (c, v, got)))
 
+sharedGraphs :: IO ()
+sharedGraphs = do
+  -- The graph has one pair per level even though its logical tree has
+  -- more occurrences than a machine integer can count.
+  let deep = iterate (\x -> Pair x x) Snd !! 70
+      code = iterate (\x -> KPair x x) KSnd !! 70
+      compact g = G.valid g && G.counts g == [71,70,1,0,0] &&
+        (instructionCount . flatten <$> prepare g) == Right 72
+  fast <- timeout 5000000 $ evaluate $
+    compact (G.lowerTerm deep) && compact (G.lower code)
+  unless (fast == Just True) (fail "arena expanded a shared pair tree")
+  let leaf = Pair Snd one
+      choice = cond Fst leaf leaf
+      control = Pair choice (Repeat (stop leaf))
+      repeated = Pair control control
+      inherited = Pair leaf choice
+      distinct = Pair (Fst >>> leaf) (Snd >>> leaf)
+      inputs = [pairV (N n) (N 8) | n <- [0,3]]
+  -- Both arms may read a dominating definition, never each other's.
+  -- Repeating a control still emits both dispatches.
+  unless (G.counts (G.lowerTerm inherited) == [7,3,2,0,1] &&
+          drop 3 (G.counts (G.lowerTerm repeated)) == [2,2])
+    (fail "arena changed control sites or dominating definitions")
+  forM_ [choice,repeated,inherited,distinct] $ \t ->
+    checkGraph (G.lowerTerm t) (compile True t) inputs
+
 tests :: IO ()
 tests = do
-  n <- smallCases (const check)
+  sharedGraphs
+  n <- smallCases
   hPutStrLn stderr (show n ++ " forced collection comparisons passed")
   let big = 2^(128::Int)
       boundary = 2^(63::Int)

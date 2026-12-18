@@ -9,7 +9,7 @@ import qualified Data.Map.Strict as M
 import qualified Core.Demand as D
 import qualified Data.Set as Set
 import Core.Build
-import Core.Dag (canonical, shareTerm)
+import Core.Dag (shareTerm)
 import Core.Cost (Model(..))
 import Core.Library
 import Core.Term
@@ -292,7 +292,7 @@ repeatBlocks =
 translate :: Model -> Term -> Term
 translate model t = shareTerm (evalState translateStep M.empty)
   where
-    translateStep = foldPlans (model == Digits) tr (canonical t)
+    translateStep = foldTermPlans (model == Digits) tr t
     tr (Primitive p) = pure (intrinsic p)
     tr (Sequence []) = pure (lam $ \x -> pure (report x Z (fcap x) Z))
     tr (Sequence cs) = pure (foldr1 sequenceD (map snd cs))

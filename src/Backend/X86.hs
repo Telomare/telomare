@@ -1,7 +1,7 @@
 -- | Optimizing AOT x86-64 machine code backend for newlang.
 --
 -- Pipeline:
---   Core.Term -> Core.Library.compile True -> Backend.Arena.Graph.lower
+--   Core.Term -> Backend.Arena.Graph.lowerTerm
 --   -> Backend.X86.Opt.optimize -> Backend.X86.RegAlloc.preparePlan
 --   -> Backend.X86.Codegen.generateCode -> Backend.X86.Encode.encode
 --   -> Backend.X86.ELF.buildElfObject
@@ -21,7 +21,6 @@ import Backend.X86.Opt (optimize)
 import Backend.X86.RegAlloc (CompiledPlan(..), FuelLoc(..), Loc(..), preparePlan)
 import Backend.X86.Runtime (arenaHeaderSource, arenaRuntimeSource, hostDriverSource)
 import Control.Exception (bracket)
-import Core.Library (compile)
 import Core.Term (Term)
 import qualified Data.ByteString as BS
 import Data.Char (isAlphaNum, isDigit, toLower)
@@ -71,7 +70,7 @@ defaultSymbolPrefix s =
 -- | Compile a Core.Term to an optimized x86-64 ELF64 relocatable object artifact.
 compileTerm :: String -> Term -> Either Failure Artifact
 compileTerm prefix term = do
-  let rawGraph = G.lower (compile True term)
+  let rawGraph = G.lowerTerm term
       optGraph = optimize rawGraph
       (nSimple, nCons, nPrim2, nLoops, nChoices) = countXOps optGraph
   plan <- preparePlan optGraph

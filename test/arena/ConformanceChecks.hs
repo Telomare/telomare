@@ -8,13 +8,13 @@ import qualified Backend.Arena.Machine as M
 import qualified Backend.Arena.Session as S
 import BoundaryChecks (sourceFor)
 import Control.Monad (unless)
-import Core.Library (compile, mulT)
+import Core.Library (mulT)
 import Core.Term
 import Core.Value
 import SessionChecks (accept, call, inputT, stateT)
 
 plan :: Term -> M.Flat
-plan = M.flatten . either (error . show) id . M.prepare . G.lower . compile True
+plan = M.flatten . either (error . show) id . M.prepare . G.lowerTerm
 
 open :: M.Flat -> Int -> Int -> Int -> Maybe Val -> IO S.Session
 open flat cells width steps initial = do

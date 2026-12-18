@@ -1,8 +1,9 @@
+{-# LANGUAGE ViewPatterns #-}
 -- | Prove that moving a node between two spines preserves their total
 -- length. Inspect the actual loop entry, continuation and exit code.
-module Core.Potential (Side(..), Destination(..), Transfer(..), transfer) where
+module Core.Potential (Side(..), Destination(..), Transfer(..), transfer, transferPlan) where
 
-import Core.Library (Code(..))
+import Core.Library (Code(..), CodeF(..), CodePlan, indexCode, planId, planOp)
 
 data Side = OnLeft | OnRight deriving (Eq,Show)
 data Destination = Whole | InField Side deriving (Eq,Show)
@@ -39,16 +40,19 @@ moves side body = case run body (payload side (Cons Unknown Rest) Acc) of
 -- back edge shortens its source and fuel together. One extra fuel node
 -- in the guarded case guarantees a final call on the empty source.
 transfer :: Code -> Code -> Maybe Transfer
-transfer (KPair fuel (KSeq [])) body
-  | fuel == KFst, moves OnLeft body = Just (Counted OnLeft)
-  | fuel == KSnd, moves OnRight body = Just (Counted OnRight)
-transfer (KPair (KPair _ src) (KPair a b)) body
-  | src == a, moves OnLeft body = exit OnLeft
-  | src == b, moves OnRight body = exit OnRight
+transfer = transferPlan . indexCode
+
+transferPlan :: CodePlan -> Code -> Maybe Transfer
+transferPlan (planOp -> Both fuel (planOp -> Sequence [])) body
+  | First <- planOp fuel, moves OnLeft body = Just (Counted OnLeft)
+  | Second <- planOp fuel, moves OnRight body = Just (Counted OnRight)
+transferPlan (planOp -> Both (planOp -> Both _ src) (planOp -> Both a b)) body
+  | planId src == planId a, moves OnLeft body = exit OnLeft
+  | planId src == planId b, moves OnRight body = exit OnRight
   where
     exit side = case run body (payload side Nil Acc) of
       Cons Nil Acc -> Just (Guarded side Whole)
       Cons Nil (Cons Acc Nil) -> Just (Guarded side (InField OnLeft))
       Cons Nil (Cons Nil Acc) -> Just (Guarded side (InField OnRight))
       _ -> Nothing
-transfer _ _ = Nothing
+transferPlan _ _ = Nothing

@@ -2,7 +2,8 @@ module Main (main) where
 
 import Control.Exception (evaluate)
 import System.Timeout (timeout)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM_, replicateM, unless, when)
+import Control.Monad.State.Strict (liftIO)
 import Data.Bits (finiteBitSize)
 import qualified Data.ByteString.Char8 as Bytes
 import qualified Data.IntMap as IM
@@ -21,6 +22,7 @@ import Core.Content
 import Core.SHA256 (sha256)
 import Literal (plain)
 import Core.CostProgram
+import qualified Core.Dag as Dag
 import qualified Core.Demand as D
 import Core.Eval
 import qualified Core.Growth as G
@@ -143,6 +145,48 @@ treeMask body = D.Fork D.Leaf (grow direct)
       D.Leaf -> merge (pull a D.Leaf) (pull b D.Leaf)
       D.Fork l r -> merge (pull a l) (pull b r)
 
+analysisChecks :: (String -> Bool -> String -> IO ()) -> IO ()
+analysisChecks check = do
+  -- A left-associated prefix sends the same path through the general
+  -- graph traversal. Compare all short paths including explicit Ids.
+  forM_ [0..5] $ \n -> forM_ (replicateM n [Id,Zero,Fst,Snd]) $ \steps -> do
+    let path = foldr Comp Id steps
+        general = Comp (Comp Id path) Id
+    check "path weights agree with the graph"
+      (G.analyze path == G.analyze general &&
+       G.successorBound 7 3 path == G.successorBound 7 3 general) (show steps)
+    forM_ [False,True] $ \intr -> do
+      let plan = compilePlan intr path
+      check "path preserves instruction order and packing"
+        (planCode plan == compile intr path && plan == compilePlan intr general) (show steps)
+  -- The primitive table is seeded before importing the term. Importing
+  -- it afterwards into an existing graph must give the same instructions.
+  let children op = pure (fmap fst op)
+  forM_ allPrims $ \p -> forM_ [False,True] $ \intr -> do
+    let t = Pair (primTerm p) (Fst >>> primTerm p >>> Snd)
+    fresh <- foldTermPlans intr children t
+    existing <- foldPlans intr children (Dag.canonical t)
+    check "primitive matching agrees in fresh and existing graphs"
+      (fresh == existing && planCode (compilePlan intr t) == compile intr t) (show (p,intr))
+  -- One composite per context, including failures. Leaves can be
+  -- evaluated directly and still contribute at every occurrence.
+  visits <- newIORef (0 :: Int)
+  let plan = compilePlan True (Pair Fst Fst)
+      visit go op flag = case op of
+        Both a b -> do
+          liftIO (modifyIORef' visits (+1))
+          x <- go a flag
+          y <- go b flag
+          pure ((+) <$> x <*> y)
+        First -> pure (if flag then Just (1 :: Int) else Nothing)
+        _ -> fail "unexpected plan"
+      run = memoPlan visit (\go -> mapM (go plan) [False,True,True,False])
+  results <- run
+  _ <- run
+  count <- readIORef visits
+  check "plan caches distinguish inputs, cache failures and expire per run"
+    (results == [Nothing,Just 2,Just 2,Nothing] && count == 4) (show (count,results))
+
 demandChecks :: (String -> Bool -> String -> IO ()) -> IO ()
 demandChecks check = do
   let small = [KZero, KFst, KSnd, KSeq [], KRepeat KSnd] ++ map KPrim allPrims
@@ -168,6 +212,43 @@ demandChecks check = do
       lastComplete = iterate (\m -> D.Fork m D.Leaf) split !! 4095
   check "retain last complete refinement at the split limit"
     (fstMask 4095 == D.Fork D.Leaf lastComplete && fstMask 4096 == split) ""
+
+recurrenceChecks :: (String -> Bool -> String -> IO ()) -> IO ()
+recurrenceChecks check = do
+  let estimate = Rec.extractionEstimate Digits []
+      prices time cells = Right [(R.Time,time),(R.Space,cells),(R.Allocation,cells)]
+  -- The projection restores the same logical value each time, but the
+  -- inherited descriptor grows by one on every pass.
+  check "recurrence distinguishes inherited magnitudes"
+    (estimate (comps (replicate 4 (suc >>> Snd))) ==
+      prices (Rec.Formula 20 8 0 0) (Rec.Formula 16 8 0 0)) ""
+  -- With the same descriptor, Snd can be free of allocation on one
+  -- side of the pair and require a numeral split on the other.
+  let shaped = Pair (Pair one Zero) Zero >>> Pair (Fst >>> Snd) (Snd >>> Snd)
+  check "recurrence distinguishes logical shapes"
+    (estimate shaped == prices (Rec.Formula 12 3 0 0) (Rec.Formula 5 3 0 0)) ""
+  let shared = iterate (\t -> Pair t t) Snd !! 70
+      leaves = 2 ^ (70 :: Int)
+      -- Each leaf and its parent pay a wide charge. Higher pairs cost
+      -- one tick each. The extra width at depth 70 is five digits.
+      wide = leaves + leaves `div` 2
+      total = Rec.Formula (leaves `div` 2 - 1 + 5*wide) wide 0 0
+      usage = R.Usage (2*leaves-1) (leaves-1) (leaves-1)
+  fast <- timeout 5000000 $ evaluate $
+    estimate shared == prices total total &&
+    fmap (\price -> price 10 5) (Rec.upperUsage Digits shared) == Just usage
+  check "shared recurrence charges every occurrence under both pricing rules"
+    (fast == Just True) ""
+  -- Match across different ID tables, then count both uses of the same
+  -- call. Both its argument and the contract suffix have deep sharing.
+  let caller arg = Pair (Pair Zero arg) arg >>> Repeat (go Id) >>> shared
+      call = caller shared
+  contract <- either fail pure (Rec.inferContract Digits (caller Id))
+  matched <- timeout 5000000 $ evaluate $
+    case Rec.boundsWith Digits [("deep",contract)] (Pair call call) of
+      Right (_,names) -> names == ["deep","deep"]
+      Left _ -> False
+  check "structural contract matching retains repeated uses" (matched == Just True) ""
 
 bindingChecks :: (String -> Bool -> String -> IO ()) -> IO ()
 bindingChecks check = do
@@ -264,6 +345,7 @@ main = do
     (key "test/1" [a] /= key "test/2" [a] &&
      key "test/1" [a,termId Fst] /= key "test/1" [termId Fst,a]) ""
   section "shared Core and predictor serialization"
+  analysisChecks check
   let twice t = Pair t t
       deep = iterate twice Zero !! 70
       tree = iterate twice (Snd >>> Snd) !! 12
@@ -321,6 +403,22 @@ main = do
     && G.analyze (Repeat (go duplicate)) == Nothing) ""
   check "projected multiplicity" (fmap (\b -> G.nodeBound b (pairV (N 7) (N 23)))
     (G.analyze (Pair Fst Fst)) == Just 15) ""
+  -- Demand opposite fields of the same node in one analysis. Compare
+  -- with two independent analyses, each with a fresh cache.
+  let pairGrowth (G.Growth a g) (G.Growth b h) = G.Growth (G.together a b) (1+g+h)
+      selectBoth = Pair (Fst >>> Fst) (Snd >>> Snd)
+  forM_ [1..250] $ \seed -> do
+    let t = fst (genTerm 3 (Gen seed))
+        separate = pairGrowth <$> G.analyze (t >>> Fst) <*> G.analyze (t >>> Snd)
+    check "shared growth distinguishes output weights"
+      (G.analyze (Pair t t >>> selectBoth) == separate) (show t)
+  check "discarded control factors need no growth certificate"
+    (G.analyze (Repeat (go duplicate) >>> Zero) == G.analyze Zero &&
+     G.analyze (cond Id (Iter duplicate) Id >>> Zero) == G.analyze Zero) ""
+  -- Every use of the same projection has a different output mask.
+  longPath <- timeout 5000000 $ evaluate $
+    summary (comps (replicate 16000 Snd)) == Just (1,0)
+  check "long projection chains avoid repeated mask scans" (longPath == Just True) ""
 
   section "inductive stream contracts"
   let state = Snd >>> Fst
@@ -337,6 +435,16 @@ main = do
      && G.successorBound 7 3 history == Just 11 && G.successorBound 7 3 choose == Just 7
      && G.successorBound 7 3 (Pair state (Iter duplicate)) == Just 7
      && G.successorBound 7 3 (Pair (Iter duplicate) state) == Nothing) ""
+  let copies = iterate twice state !! 70
+      choices = iterate (\t -> cond Id t t) (cond Id state input) !! 70
+      count = 2 ^ (70 :: Int)
+  fastGrowth <- timeout 5000000 $ evaluate $
+    summary copies == Just (count,count-1) &&
+    G.successorBound 7 3 (Pair copies Zero) == Just (8*count-1) &&
+    G.analyze choices == G.analyze (cond Id state input) &&
+    G.successorBound 7 3 (Pair choices Zero) == Just 7
+  check "deep shared pairs add both uses and branches take the maximum"
+    (fastGrowth == Just True) ""
   forM_ [Reference,Digits] $ \model -> do
     let certify = Select.certifyStream model R.WithAllocation 7 3 []
     check "reject an unclosed stream" (case certify history of Left _ -> True; _ -> False) ""
@@ -673,6 +781,7 @@ main = do
             (maybe False (<= limit) (R.lookupBound (R.fieldName field) actual))
             (show (model,term,x,field,formula,limit,actual))
   section "recurrence bounds for input-sized loops"
+  recurrenceChecks check
   (source,rewrites,_) <- compilePlans 7 "examples/surface/Projections.surface" >>= either fail pure
   let plans = cStep source : map (cStep . fst) rewrites
       traversal f = Pair (Snd >>> Snd) (Snd >>> Fst) >>> Repeat (go f)

@@ -8,7 +8,6 @@ import Bindgen.Haskell (generateHaskell)
 import Bindgen.Schema
 import Control.Exception (bracket)
 import Control.Monad (unless)
-import Core.Library (compile)
 import Core.Value (Val(..), listV, pairV)
 import Data.Char (isSpace)
 import Data.List (isInfixOf, isPrefixOf)
@@ -195,7 +194,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)
   comp <- either fail pure (compileLoaded loaded)
-  plan <- either (fail . show) pure (M.prepare (G.lower (compile True (cStep comp))))
+  plan <- either (fail . show) pure (M.prepare (G.lowerTerm (cStep comp)))
   let (wantH, wantC) = generateC (defaultPrefix "tictactoe") "tictactoe.h" sc (Just (M.flatten plan))
   gotH <- readFile "examples/tictactoe-c/tictactoe.h"
   gotC <- readFile "examples/tictactoe-c/tictactoe.c"
@@ -232,7 +231,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   richLoaded <- loadProgram "test/bindgen/Rich.surface" >>= either fail pure
   richSc <- either fail pure (extractSchema richLoaded)
   richComp <- either fail pure (compileLoaded richLoaded)
-  richPlan <- either (fail . show) pure (M.prepare (G.lower (compile True (cStep richComp))))
+  richPlan <- either (fail . show) pure (M.prepare (G.lowerTerm (cStep richComp)))
   let (richH, richC) = generateC "rich" "rich.h" richSc (Just (M.flatten richPlan))
   writeFile (dir </> "rich.h") richH
   writeFile (dir </> "rich.c") richC

@@ -3,7 +3,7 @@
 module Core.Dag
   ( Node(..), Dag(..), Graph(..), Build, emptyDag, insertNode, intern
   , fromTerm, canonical, internCanonical, toTerm, shareTerm, compose
-  , foldNodes, memoNodes, memoContexts, occurrences, weights, treeSize
+  , foldNodes, memoNodes, Query, Memo, memoContexts, memoWhen, occurrences, weights, treeSize
   ) where
 
 import Control.Monad.State.Strict
@@ -63,7 +63,8 @@ memoNodes visit root = evalStateT (go root) IM.empty
           modify' (Strict.insert i x)
           pure x
 
-type Query node ctx m a = node -> ctx -> StateT (M.Map (Int,ctx) a) m a
+type Memo ctx a m = StateT (M.Map (Int,ctx) a) m
+type Query node ctx m a = node -> ctx -> Memo ctx a m a
 
 -- | A node may be visited with different inputs, for example an output
 -- demand or a composition suffix. Share one cache across all queries in
@@ -73,10 +74,21 @@ type Query node ctx m a = node -> ctx -> StateT (M.Map (Int,ctx) a) m a
 memoContexts :: (Monad m, Ord ctx)
              => (node -> Int)
              -> (Query node ctx m a -> Query node ctx m a)
-             -> (Query node ctx m a -> StateT (M.Map (Int,ctx) a) m b)
+             -> (Query node ctx m a -> Memo ctx a m b)
              -> m b
-memoContexts nodeId visit driver = evalStateT (driver go) M.empty
+memoContexts = memoWhen (const True)
+
+-- | Cheap leaves can be faster to evaluate than to look up, especially
+-- when their context is large. Bypassed visits still use the same query
+-- for their children.
+memoWhen :: (Monad m, Ord ctx)
+         => (node -> Bool) -> (node -> Int)
+         -> (Query node ctx m a -> Query node ctx m a)
+         -> (Query node ctx m a -> Memo ctx a m b)
+         -> m b
+memoWhen cache nodeId visit driver = evalStateT (driver go) M.empty
   where
+    go node ctx | not (cache node) = visit go node ctx
     go node ctx = do
       let key = (nodeId node,ctx)
       hit <- gets (M.lookup key)

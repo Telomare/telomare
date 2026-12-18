@@ -282,6 +282,55 @@ duration of the call. Keep the ID table and any parameters omitted from
 the key fixed throughout that call. Effects in the visitor run only
 on the first visit to a given key.
 
+For compiled instructions, use `memoPlan`. It supplies the instruction
+to the visitor and keeps the IDs local to the traversal. It uses
+`memoWhen` to skip lookups for zero, projections and the empty sequence.
+These operations can run on every visit. Pairs, loops, primitives and
+nonempty sequences share results for equal inputs.
+
+When a term contains only projections, zero and identities along a
+right-associated chain, `simplePath` reads it directly. Growth analysis
+pulls weights backwards along the path. Instruction lowering drops
+identities and preserves the order of all other steps, including
+projections after zero. A composition on the left can be a shared
+prefix, so it goes through the general graph traversal.
+
+[Core.Growth](../src/Core/Growth.hs) keys each certificate by node ID
+and output weights. A pair adds the contributions of both children even
+when the second lookup returns the same certificate. Stream analysis
+keeps a separate cache of successor bounds so it can take the maximum
+of the two branch bounds before combining them with other results.
+See [weighted input paths](../proofs/weighted-paths.md).
+
+When walking a composition backwards, use `splitComp` to keep a derived
+conditional or loop together and retain the ID of the remaining chain.
+This lets the analysis reuse a shared suffix across different prefixes.
+
+[Core.Recurrence](../src/Core/Recurrence.hs) uses `compilePlan` to run
+forwards on the same instructions as the predictor. Each summary depends
+on the instruction ID, the input's logical shape and the magnitude bound
+inherited from its parent. Admission and universal pricing use separate
+caches. Each execution contributes its charges and contract uses, even
+when two executions reuse the same summary.
+
+An entry can prove a transfer for the loop that follows it. That proof
+stays with the sequence, as does the second test of a conditional. Loop
+bodies can still share summaries. Within one compiled plan, compare IDs
+to check that two expressions agree. Across a caller and a separately
+compiled contract, compare the instructions structurally with `CodePlan`
+equality because the two plans assign IDs independently.
+
+Use [`Backend.Arena.Graph.lowerTerm`](../src/Backend/Arena/Graph.hs) to
+lower a Core step for execution. It preserves sharing through intrinsic
+selection. Within each block, lowering looks up an instruction by its
+plan ID, input reference and the most recent loop or choice result.
+This lets a pair reuse a straight-line operand without walking it twice.
+Each loop or choice starts a new segment, so a repeated control still
+gets its own dispatch and allocation sites. Branch arms and loop bodies
+inherit dominating simple operations but keep their own lookup tables.
+The ordinary arena, checked arena, C bindings, x86 backend and compiled
+predictor helpers all use this path.
+
 The optimizer keeps its IDs through up to three passes. An unchanged
 root ends the pass sequence early. The printer numbers reachable nodes
 in postorder with library definitions preloaded. The content store hashes
@@ -350,7 +399,10 @@ and both executions still contribute to the cost. The printer likewise
 counts both edges. The CLI reuses the printer's counts for the logical
 size and number of distinct nodes. See the [bootstrap measurements](../experiments/predictor-sharing/README.md).
 
-`foldPlans` keeps the instruction IDs available to
+`foldTermPlans` and `compilePlan` start fresh intrinsic-enabled builds
+from the same immutable table of primitive definitions. When a caller
+already has a graph, `foldPlans` adds the definitions to that graph's
+ID space. Both approaches keep the instruction IDs available to
 [Core.Demand](../src/Core/Demand.hs). For each loop, the backward pass
 caches the input demand by instruction ID and the full output mask.
 Two masks with the same number of splits can demand different fields.

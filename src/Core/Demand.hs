@@ -9,9 +9,8 @@ import Control.Monad.Trans.Maybe (MaybeT(..))
 import Data.Functor.Identity (runIdentity)
 import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
-import Core.Dag (memoContexts)
 import Core.Library (Code(..), CodeF(..), CodePlan, Prim(..), allPrims,
-                     compile, indexCode, planId, planOp, primTerm)
+                     compilePlan, indexCode, memoPlan, primTerm)
 
 -- A leaf retains a single cap. A fork additionally describes both fields.
 -- Cache the number of field splits so even an intermediate demand can
@@ -45,19 +44,19 @@ merge (Fork a b) (Fork c d) = do
 -- Each defining term has its own ID space. Cache the primitive's answer
 -- in the caller, but traverse its definition with a separate table.
 library :: [CodePlan]
-library = map (indexCode . compile False . primTerm) allPrims
+library = map (compilePlan False . primTerm) allPrims
 
 -- Both the instruction and the complete output shape determine demand.
 -- Cache failed pulls too, keeping the original short circuit on overflow.
 pull :: Monad m => (CodePlan -> Mask -> m (Maybe Mask))
-     -> CodePlan -> Mask -> m (Maybe Mask)
-pull query plan out = runMaybeT $ case planOp plan of
+     -> CodeF CodePlan -> Mask -> m (Maybe Mask)
+pull query op out = runMaybeT $ case op of
   Constant -> pure Leaf
   First -> bounded (fork out Leaf)
   Second -> bounded (fork Leaf out)
   Sequence cs -> foldM (flip go) out (reverse cs)
   Primitive p -> bounded $ runIdentity $
-    memoContexts planId pull (\visit -> visit (library !! fromEnum p) out)
+    memoPlan pull (\visit -> visit (library !! fromEnum p) out)
   Both f g -> do
     let (l,r) = case out of
           Leaf -> (Leaf,Leaf)
@@ -80,7 +79,7 @@ codeMask = planMask . indexCode
 -- | Reuse the instruction IDs allocated during predictor translation.
 -- All refinements of this loop share one table.
 planMask :: CodePlan -> Mask
-planMask h = Fork Leaf (runIdentity (memoContexts planId pull stateMask))
+planMask h = Fork Leaf (runIdentity (memoPlan pull stateMask))
   where
     -- The body returns (flag, next state). The loop input is (fuel, state).
     step query m = case fork Leaf m of
