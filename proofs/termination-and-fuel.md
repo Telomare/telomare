@@ -59,6 +59,15 @@ its original statements followed by the match on that arm's result.
 An execution still evaluates the condition once, selects one arm and
 uses that arm's fields. Shared bindings keep their original result.
 
+A retry can also trace a Boolean guard back to a parameter or one
+of its children. When a conditional returns 1 on a pair and 0 on zero,
+the result tests exactly that value. Swapping the constants negates
+the test. This correspondence composes through repeated negations.
+Branching on the original value with the corresponding arm order
+therefore selects the same code. Only its pair arm gains child origins.
+The Boolean computation remains available for proof checks and data
+uses. Each recursive instance establishes its own correspondences.
+
 This exposes separate call sites with their own pattern origins. A
 constructed parent gains no path to the original input. The compiler
 discards a retry that still has unbounded groups. It checks the selected

@@ -531,6 +531,42 @@ through either name reuses the same child. Outside the arm,
 `tailOrEmpty` alone cannot justify recursion because it leaves the
 empty list unchanged.
 
+### Boolean guards on list traversals
+
+While adding `nonempty` and `null` to the bootstrap, we found a limit
+in the seed at `0a76ab2`. Save this program as `Guard.surface`.
+
+```haskell
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if nonempty xs then f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs)) else a
+```
+
+The seed reported “cannot bound the recursion”. It also rejected the
+equivalent `if null xs then a else …`. It accepted this definition
+of the same helper.
+
+```haskell
+f xs a = case xs of [] -> a; _ -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))
+```
+
+```sh
+out=$(mktemp -d)
+cabal run -v0 newlang -- build Guard.surface -o "$out"
+printf '[]\n[3,4]\n[2,0,1]\n' | cabal run -v0 newlang -- stream "$out/Guard.core" --state 2
+```
+
+The outputs are `2`, `9` and `5`.
+
+The seed could already use either test to justify calling a partial
+helper such as `pick (x:_) = x`. Structural descent also needs a record
+of where the child came from. The [kernel](../src/Surface/Typed/Environment.hs)
+turns the list into a Boolean and [`null`](../lib/Prelude.surface)
+negates it. During a termination retry the [specializer](../src/Surface/Elab.hs)
+now tracks the tested value and which Boolean result means it was
+nonempty. Only that arm gets the same child bindings as a list match.
+The [seed regressions](../test/Main.hs) compare generated Core with
+the explicit match and check that unsafe recursion still fails.
+
 ### How should the compiler emit a primitive?
 
 The seed lowers `extendTree` through `prependLeaves` to Core addition. The [newlang implementation](../self-host/Arithmetic.surface)

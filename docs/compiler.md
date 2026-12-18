@@ -149,6 +149,12 @@ step (_, (s, i)) =
 
 When a recursive group lacks a bound, the elaborator first tries
 [moving an immediate match into its producer](../experiments/match-specialization/README.md).
+During that retry it also tracks [Boolean guards on list traversals](self-hosting.md#boolean-guards-on-list-traversals).
+For example, `nonempty xs` in the true arm and `null xs` in the false arm
+both justify treating `tailOrEmpty xs` as a strict child of `xs`.
+The specializer follows the values returned by the predicate, so a local
+definition with the same name confers no special privileges.
+
 If that fails, it can also [unfold a recursive helper](../experiments/recursive-callbacks/README.md)
 at the call site. This lets a callback use a child of the caller's
 argument directly. Both retries target the original unbounded

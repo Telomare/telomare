@@ -1102,20 +1102,43 @@ main = do
   alias <- either fail pure (countBy "rest")
   check "projecting the matched parameter reuses the same child" (cStep original == cStep alias) ""
   checkResult original (listV [N 4,N 0,N 1]) 3
+  forM_ [ "if nonempty xs then 1 + f (tailOrEmpty xs) else 0"
+        , "if null xs then 0 else 1 + f (tailOrEmpty xs)"
+        , "let b = not (null xs) in if b then 1 + f (tailOrEmpty xs) else 0"
+        ] $ \body -> do
+    guarded <- either fail pure (walk body)
+    check "Boolean guard agrees with list match" (cStep guarded == cStep original) body
+    checkResult guarded zeroV 0
+    checkResult guarded (listV [N 4,N 0,N 1]) 3
   nested <- either fail pure $ walk
     "case xs of [] -> 0; _ -> case tailOrEmpty xs of [] -> 0; _ -> 1 + f (tailOrEmpty (tailOrEmpty xs))"
   checkResult nested (N 7) 3
+  guardedNested <- either fail pure $ walk
+    "if nonempty xs then (if null (tailOrEmpty xs) then 0 else 1 + f (tailOrEmpty (tailOrEmpty xs))) else 0"
+  check "nested tests preserve both paths" (cStep guardedNested == cStep nested) ""
   left <- either fail pure $ walk "case xs of [] -> 0; _ -> 1 + f (forest (firstOrLeaf xs))"
   checkResult left (listV [listV [N 1],N 4]) 3
   -- A projection is total even on zero. No evidence from another
   -- branch, a finished match or a caller can justify that step.
   forM_ [ "f (tailOrEmpty xs)"
+        , "if nonempty xs then 0 else f (tailOrEmpty xs)"
+        , "if null xs then f (tailOrEmpty xs) else 0"
+        , "if nonempty xs then f xs else 0"
+        , "if nonempty xs then f (tailOrEmpty xs) else 0; nonempty x = True"
+        , "if nonempty xs then let g ys = g (tailOrEmpty xs) in g xs else 0"
         , "case xs of [] -> f (tailOrEmpty xs); _ -> 0"
         , "let n = case xs of [] -> 0; _ -> 1 in n + f (tailOrEmpty xs)"
         , "case xs of [] -> 0; _ -> let g ys = g (tailOrEmpty xs) in g xs"
         ] $ \body -> case walk body of
     Left msg -> check "reject unguarded descent" (isInfixOf "cannot bound the recursion" msg) msg
     Right _ -> check "reject unguarded descent" False body
+  -- Reusing the input as a guard must preserve checks on the Boolean.
+  case compileInstance
+    [ "step (_, (s,i)) = (s,f (forest i))"
+    , "f :: List (Fix List) -> Nat"
+    , "f xs = if assert (\\_ -> False) (nonempty xs) then 1 + f (tailOrEmpty xs) else 0" ] of
+    Left msg -> check "guard assertion" (isInfixOf "must satisfy its annotation" msg) msg
+    Right _ -> check "guard assertion" False "discarded a failing check"
 
   section "recursive callback specialization"
   -- Each fold passes its callback unchanged. Increasing depths across
