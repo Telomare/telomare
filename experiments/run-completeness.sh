@@ -7,7 +7,7 @@ cp src/Surface/Prove.hs "$out/Surface/"
 cp experiments/LegacyLinear.hs "$out/Surface/Linear.hs"
 run_checks() {
   for probe in Completeness ObligationChecks; do
-    cabal exec --offline -- runghc -Wno-x-partial -i"$out" -iexperiments "experiments/$probe.hs"
+    cabal exec --offline -- runghc -XGHC2021 -Wno-x-partial -i"$out" -isrc -iexperiments "experiments/$probe.hs"
   done
 }
 echo "Original arithmetic solver"

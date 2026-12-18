@@ -25,7 +25,6 @@ import Core.Value (Val)
 import qualified Data.IntSet as IS
 import Numeric.Natural (Natural)
 import Surface.Compile (Compiled, cStep, cRecursion)
-import Surface.Recursion (Link)
 
 -- | Immutable code and root maps. A program can serve multiple sessions.
 data Program = Program !M.Flat !Bool !(Maybe S.Specialization) | Invalid !Failure
@@ -36,22 +35,23 @@ prepare = either Invalid fst . prepareForecast
 
 -- | Also consider sharing recursive calls using surface compiler metadata.
 prepareCompiled :: Compiled -> Program
-prepareCompiled c = either Invalid fst (prepareWith (cRecursion c) (cStep c))
+prepareCompiled = either Invalid fst . prepareWith . Right
 
 -- | Compile once for execution and forecasting. The function accepts
 -- canonical previous state and input, in that order. It follows the full
 -- logical path without session limits and may itself be expensive.
 prepareForecast :: Term -> Either Failure (Program, Val -> Val -> Forecast)
-prepareForecast = prepareWith Nothing
+prepareForecast = prepareWith . Left
 
-prepareWith :: Maybe Link -> Term -> Either Failure (Program, Val -> Val -> Forecast)
-prepareWith link term = do
-  let graph = G.lower (compile True term)
+prepareWith :: Either Term Compiled -> Either Failure (Program, Val -> Val -> Forecast)
+prepareWith source = do
+  let term = either id cStep source
+      graph = G.lower (compile True term)
   (plan,scheduled) <- M.prepareScheduled graph
   let tape = M.flatten plan
       scalar p steps heap state input = B.vm (Map.execute p steps heap state input)
       specialized = (scalar <$> Map.recognize graph tape) <|>
-                    (link >>= \p -> Recursive.prepare term p scheduled)
+                    (either (const Nothing) cRecursion source >>= \p -> Recursive.prepare p scheduled)
   pure (Program tape (unchanged graph) specialized, forecast scheduled)
 
 -- | Conservative value-cell peak during dispatch, allowing no reclamation.

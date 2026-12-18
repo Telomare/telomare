@@ -10,7 +10,7 @@ import Core.Eval (evalWith)
 import Core.Value
 import qualified Main as Oracle
 import Study (buckets, checkIndex, groups, measure, trees)
-import Surface.Compile (Compiled(..), compileFile)
+import Surface.Compile (cIR, cStep, compileFile)
 import Surface.Interp (interp)
 
 -- Compare the global size check with structural validation on each field.

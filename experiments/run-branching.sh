@@ -34,7 +34,7 @@ for name in baseline demand product join production; do
   cat "$d/results.csv"
   if [ "$name" != baseline ]; then
     for probe in Completeness ObligationChecks; do
-      cabal exec --offline -- runghc -Wno-x-partial -i"$d" -iexperiments "experiments/$probe.hs"
+      cabal exec --offline -- runghc -XGHC2021 -Wno-x-partial -i"$d" -isrc -iexperiments "experiments/$probe.hs"
     done
   fi
 done

@@ -10,7 +10,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes)
 import qualified Data.Set as S
 import Surface.Elab (specialize)
-import Surface.ProofCache (Checker, Goal(Promise), checkProgram)
+import Surface.ProofCache (Checker, Goal(Promise), checkPromise)
 import Surface.Resolve (fvDef, fvExpr, patVars, reachableDefs, resolveProgram, resRecursive)
 import Surface.Syntax
 import Surface.Typed.Conditions (suggest)
@@ -118,8 +118,7 @@ verifyInterfaces check prelude candidates modules = do
           used = reachableDefs index ("step":roots)
           keep m = m {modDefs = filter ((`S.member` used) . defName) (modDefs m)}
       (ir,_) <- specialize check (Promise label) Nothing (keep proofPrelude) (M.map keep linked) owner
-      _ <- checkProgram check (Promise label) ir
-      pure ()
+      checkPromise check label ir
     verify mods (owner,d,t,promised,algebras)
       | defName d == "step" = pure mods
       | null (inputs t), not (("@" ++ owner ++ ".@impl.") `isPrefixOf` defName d) = pure mods

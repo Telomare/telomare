@@ -9,7 +9,9 @@ with too little fuel.
 The argument assumes correct pattern origins, valid proof obligations on
 all reachable paths, exact boundary annotations, semantics-preserving
 specialization and lowering, and arithmetic on unbounded naturals. It is
-a paper proof of the rules with an audit of [Lower](../src/Surface/Lower.hs).
+a paper proof of the rules with an audit of the
+[recursion classifier](../src/Surface/Termination.hs) and
+[lowering pass](../src/Surface/Lower.hs).
 It does not establish the soundness of the general prover or termination
 of all compiler analyses.
 

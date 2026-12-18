@@ -40,11 +40,13 @@ import qualified Surface.EGraph as EG
 import qualified Surface.Traversal as Traversal
 import Surface.Interp
 import qualified Surface.IR as IR
+import qualified Surface.Lower as Lower
 import Surface.Parser (parseModule, parseTyped)
 import Surface.Prelude (kernelSource)
+import qualified Surface.ProofCache as Proof
 import Surface.Prove (prove)
 import Surface.Resolve (fvDef)
-import Surface.Syntax (modDefs)
+import Surface.Syntax (modDefs, noPos)
 
 -- A tiny deterministic generator (no dependencies).
 newtype Gen = Gen Integer
@@ -154,6 +156,33 @@ bindingChecks check = do
       depth = 40000 :: Int
   fast <- timeout 5000000 (evaluate (intact depth (B.optE (chain depth input))))
   check "eliminate a long chain of single-use bindings" (fast == Just True) (show fast)
+
+stageChecks :: (String -> Bool -> String -> IO ()) -> IO ()
+stageChecks check = do
+  -- A proof host is meaningful to the verifier only. Its symbolic input
+  -- would be left unbound if it were erased and lowered as a step.
+  let entry body = IR.Program IM.empty body ("ns","ni","s","i") noPos
+      host = entry (IR.Block [IR.SUniversal "x"] (IR.AVar "x"))
+      rejected reason prog = case Lower.verifyProgram prog of
+        Left err -> check reason (reason `isInfixOf` err) err
+        Right _ -> check reason False "unexpected executable verification"
+  either fail pure (Proof.checkPromise Proof.verify "synthetic" host)
+  rejected "cannot execute an interface proof" host
+  let failing = IR.SFail (IR.Oblig noPos "must check before erasure")
+  rejected "must check before erasure" (entry (IR.Block [failing] (IR.ANat 0)))
+
+  -- Re-enter the public pipeline with the obligations intact. These cases
+  -- use measured linear, measured exponential and structural size bounds.
+  forM_ ["ok_split", "ok_fib", "ok_tree"] $ \name -> do
+    c <- compileFile ("test/cases/" ++ name ++ ".surface") >>= either fail pure
+    verified <- either fail pure (Lower.verifyProgram (cIR c))
+    let erased = Lower.eraseVerified verified
+    check (name ++ " erasure") (IR.ppProgram (Lower.erasedIR erased) == IR.ppProgram (cErased c)) ""
+    result <- either fail pure (Lower.planFuel erased >>= Lower.lower)
+    check (name ++ " lowering") (Lower.loweredStep result == cStep c) ""
+    check (name ++ " fuel evidence")
+      (any ("exponential" `isInfixOf`) (Lower.loweredWarnings result) == (name == "ok_fib"))
+      (show (Lower.loweredWarnings result))
 
 main :: IO ()
 main = do
@@ -1037,6 +1066,9 @@ main = do
   putStrLn ("   as a DAG: " ++ show (dagSize (costTerm Reference sumT)) ++ " distinct subterms; simplified: "
             ++ show (termSize (simplify (costTerm Reference sumT))) ++ " nodes")
   check "cost program text round trip" (parseTerm (printTerm "cost" cp) == Right (canon cp)) ""
+
+  section "typed compilation stages"
+  stageChecks check
 
   section "main proof demand, intervals and exact retry"
   let compileStep expr = do

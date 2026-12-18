@@ -20,7 +20,7 @@ import Core.Cost (Model,modelName)
 import qualified Core.Recurrence as R
 import Core.Report (Field)
 import Core.Term (Term(Id))
-import Surface.Compile (Compiled(..), compilePlansWith)
+import Surface.Compile (Compiled, cStep, cFunctions, cBody, compilePlansWith)
 import qualified Surface.EGraph as G
 import qualified Surface.Traversal as T
 

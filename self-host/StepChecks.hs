@@ -9,7 +9,7 @@ import Numeric.Natural (Natural)
 
 import Core.Eval (evalWith)
 import Core.Value
-import Surface.Compile (Compiled(..), compileFile, compileLoaded, fromSources, ldSources, loadTyped)
+import Surface.Compile (Compiled, cIR, cStep, cWarnings, compileFile, compileLoaded, fromSources, ldSources, loadTyped)
 import Surface.Interp (interp)
 import Surface.Parser (parseTyped)
 import Surface.Syntax (Pos(..))

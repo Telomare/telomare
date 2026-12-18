@@ -1,7 +1,8 @@
 -- | The compiler driver: source files in, core terms out.
 module Surface.Compile
   ( Loaded (..), loadProgram, loadTyped, fromSources, checkFile, compileTests
-  , Compiled (..), compileFile, compileLoaded, compileAlternatives, compilePlans
+  , Compiled, cStep, cPredictor, cWarnings, cIR, cErased, cRecursion, cFunctions, cBody, cStatePredicate
+  , compileFile, compileLoaded, compileAlternatives, compilePlans
   , checkFileWith, compileFileWith, compileTestsWith, compilePlansWith, checkStateInvariant
   ) where
 
@@ -93,19 +94,40 @@ checkFileWith store path = fmap (fmap (\(c,notes) -> (cWarnings c,notes))) (comp
              | otherwise = m {modDefs = dummy : modDefs m}
     dummy = Def "step" noPos [Clause noPos [PWild] (EPair (ENat 0) (ENat 0))] Nothing Nothing
 
--- | The two artifacts of compilation (spec 1.1), and what was learned on
--- the way.
+-- | A checked source and its derived artifacts. Export ordinary functions
+-- so record updates cannot replace a step underneath its metadata.
 data Compiled = Compiled
-  { cStep :: Term             -- ^ the program (8.1)
-  , cPredictor :: Predictor             -- ^ its cost program (item 14)
-  , cWarnings :: [String]
-  , cIR :: Program            -- ^ with proof obligations
-  , cErased :: Program        -- ^ without
-  , cRecursion :: Maybe P.Link -- ^ Optional metadata tied to this step.
-  , cFunctions :: [(String,Term)] -- ^ Standalone unary traversals for contract inference.
-  , cBody :: T.Body -- ^ Lowered main expression before local binding elimination.
-  , cStatePredicate :: String -> Either String Program -- ^ Checked on arbitrary raw states.
+  { output :: LoweredProgram
+  , prediction :: Predictor
+  , warnings :: [String]
+  , statePredicate :: String -> Either String ErasedProgram
   }
+
+cStep :: Compiled -> Term
+cStep = loweredStep . output
+
+cPredictor :: Compiled -> Predictor
+cPredictor = prediction
+
+cWarnings :: Compiled -> [String]
+cWarnings = warnings
+
+-- | Inspection views. Neither can be passed directly to lowering.
+cIR, cErased :: Compiled -> Program
+cIR = originalIR . loweredSource . output
+cErased = erasedIR . loweredSource . output
+
+cRecursion :: Compiled -> Maybe P.Plan
+cRecursion = loweredRecursion . output
+
+cFunctions :: Compiled -> [(String,Term)]
+cFunctions = loweredFunctions . output
+
+cBody :: Compiled -> T.Body
+cBody = loweredBody . output
+
+cStatePredicate :: Compiled -> String -> Either String Program
+cStatePredicate compiled name = erasedIR <$> statePredicate compiled name
 
 compileLoaded :: Loaded -> Either String Compiled
 compileLoaded = compileUsing Proof.verify "step"
@@ -116,8 +138,7 @@ compileUsing checker label l = do
   let predicate name = do
         key <- ldStatePredicate l name
         prog <- elaboratePredicate key (ldPrelude l) (ldModules l) (ldMain l)
-        _ <- Proof.checkProgram Proof.verify (Proof.Entry name) prog
-        pure (eraseProgram prog)
+        eraseVerified <$> Proof.checkProgram Proof.verify name prog
   compileIR checker label predicate ir
 
 compileTests :: FilePath -> IO (Either String [(String,Term)])
@@ -135,14 +156,17 @@ compileTestsWith store path = Proof.runChecks $ do
         pure (name,cStep c)
   mapM oneTest tests
 
-compileIR :: MonadError String m => Proof.Checker m -> String -> (String -> Either String Program)
+compileIR :: MonadError String m => Proof.Checker m -> String -> (String -> Either String ErasedProgram)
           -> (Program,[String]) -> m Compiled
 compileIR checker name predicate (prog,warns) = do
-  linear <- Proof.checkProgram checker (Proof.Entry name) prog
-  let erased = eraseProgram prog
-  (step, warns', plan, functions, body) <- liftEither (lowerWithBody linear erased)
-  pure (Compiled step (predictor Reference Standard step) (warns ++ warns') prog erased
-                 (P.Link step <$> plan) functions body predicate)
+  checked <- Proof.checkProgram checker name prog
+  lowered <- liftEither (planFuel (eraseVerified checked) >>= lower)
+  pure Compiled
+    { output = lowered
+    , prediction = predictor Reference Standard (loweredStep lowered)
+    , warnings = warns ++ loweredWarnings lowered
+    , statePredicate = predicate
+    }
 
 compileFile :: FilePath -> IO (Either String Compiled)
 compileFile path = fmap (fmap fst) (compileFileWith Nothing path)
@@ -151,8 +175,8 @@ compileFile path = fmap (fmap fst) (compileFileWith Nothing path)
 -- induction itself is specific to this step and these two limits.
 checkStateInvariant :: String -> Natural -> Natural -> Compiled -> Either String ()
 checkStateInvariant name s i original = do
-  predicate <- cStatePredicate original name
-  proveInvariant s i predicate (cErased original)
+  predicate <- statePredicate original name
+  proveInvariant s i (erasedIR predicate) (cErased original)
 
 surfaceSources :: FilePath -> IO (Either String (M.Map String TypedModule))
 surfaceSources path | takeExtension path /= ".surface" = pure (Left "expected a .surface source file")

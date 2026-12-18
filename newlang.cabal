@@ -108,6 +108,7 @@ library internal
                       Surface.Traversal
                       Surface.EGraph
                       Surface.Lower
+                      Surface.Termination
                       Surface.Prove
                       Surface.ProofCache
                       Surface.Linear

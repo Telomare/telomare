@@ -14,7 +14,7 @@ import Core.Value
 import CoreReply (decodeStep)
 import StepCases (valid, invalid, unsupported)
 import StepChecks
-import Surface.Compile (Compiled(..), compileLoaded, fromSources)
+import Surface.Compile (Compiled, cIR, cStep, compileLoaded, fromSources)
 import Surface.Interp (interp)
 import Surface.Parser (parseTyped)
 import Surface.Syntax (Pos(..), noPos)

@@ -14,7 +14,7 @@ import qualified Backend.Arena as Arena
 import Core.Eval (evalWith)
 import Core.Term (termSize)
 import Core.Value
-import Surface.Compile (Compiled(..), Loaded(..), compileFile, compileLoaded, fromSources, loadTyped)
+import Surface.Compile (Compiled, cIR, cStep, Loaded(..), compileFile, compileLoaded, fromSources, loadTyped)
 import Surface.Interp (interp)
 import qualified Surface.Lexer as L
 import Surface.Parser (parseTyped)

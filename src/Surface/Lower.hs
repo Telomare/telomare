@@ -6,17 +6,22 @@
 -- site can use a separate counted loop for unwinding. Entry fuel comes from
 -- the rule that accepted the recursion (11.2, 11.3); where that rule needs
 -- a node count, bounds are threaded alongside the values (11.7).
-module Surface.Lower (lower, lowerWithFunctions, lowerWithBody, checkTermination,
-                      checkMeasureDependencies, unboundedInstances) where
+module Surface.Lower
+  ( VerifiedProgram, verifyProgram, verifiedIR
+  , ErasedProgram, eraseVerified, originalIR, erasedIR
+  , FueledProgram, planFuel
+  , LoweredProgram, lower, loweredSource, loweredStep, loweredWarnings, loweredRecursion
+  , loweredFunctions, loweredBody
+  , checkTermination, checkMeasureDependencies, unboundedInstances
+  ) where
 
-import Control.Monad (forM, guard, unless)
+import Control.Monad (guard, unless)
 import Control.Monad.State.Strict
-import Data.Graph (SCC (..), stronglyConnComp)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import Data.List (elemIndex)
 import qualified Data.Map as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
@@ -26,168 +31,62 @@ import Core.Library
 import Core.Opt (simplify)
 import Core.Term
 import Surface.IR
+import Surface.ProofCache (VerifiedProgram, verifiedIR)
+import qualified Surface.ProofCache as Proof
+import Surface.Termination
 import qualified Surface.Recursion as P
 import qualified Surface.Traversal as T
 
--- | How a recursive group's number of calls is bounded.
-data Kind
-  = KStruct (IM.IntMap Int) Bool Bool
-    -- ^ structural (11.2): the argument position per member; whether the
-    -- recursion follows only the right spine; whether calls made by one
-    -- invocation go to disjoint parts
-  | KMeasure Bool
-    -- ^ stated measure (11.3); whether the calls' measures provably sum to
-    -- at most the caller's (11.3a)
+-- | Verify a specialized entry without a store.
+verifyProgram :: Program -> Either String VerifiedProgram
+verifyProgram = Proof.checkProgram Proof.verify "step"
 
-data Group = Group
-  { grMembers :: [Int]
-  , grKind :: Kind
-  }
+-- Keep the verification result with the exact erasure it authorizes.
+data ErasedProgram = ErasedProgram VerifiedProgram Program
 
--- | @lower linear program@: @linear@ holds the instances for which the
--- prover established 11.3a. The program must already be erased.
-lower :: IS.IntSet -> Program -> Either String (Term, [String], Maybe P.Plan)
-lower linear prog = do
-  (step,warnings,plan,_) <- lowerWithFunctions linear prog
-  pure (step,warnings,plan)
+eraseVerified :: VerifiedProgram -> ErasedProgram
+eraseVerified checked = ErasedProgram checked (eraseProgram (verifiedIR checked))
 
--- Keep standalone specializations for resource analysis. The executable
--- still goes through the ordinary whole-step simplifier.
-lowerWithFunctions :: IS.IntSet -> Program
-                   -> Either String (Term, [String], Maybe P.Plan, [(Name,Term)])
-lowerWithFunctions linear prog = do
-  (step,warnings,plan,functions,_) <- lowerWithBody linear prog
-  pure (step,warnings,plan,functions)
+originalIR :: ErasedProgram -> Program
+originalIR (ErasedProgram checked _) = verifiedIR checked
 
-lowerWithBody :: IS.IntSet -> Program
-              -> Either String (Term, [String], Maybe P.Plan, [(Name,Term)], T.Body)
-lowerWithBody linear prog0 = do
-  let reach = reachable prog0
-      insts0 = IM.restrictKeys (progInsts prog0) reach
-      sccs = stronglyConnComp
-               [ (i, i, IS.toList (instCalls inst)) | (i, inst) <- IM.toList insts0 ]
-      cyclic = [ ms | CyclicSCC ms <- sccs ]
-            ++ [ [i] | AcyclicSCC i <- sccs, i `IS.member` instCalls (insts0 IM.! i) ]
-  groups <- forM cyclic $ \ms -> do
-    k <- classify linear insts0 ms
-    pure (Group ms k)
-  let groupOf = IM.fromList [ (i, g) | g <- groups, i <- grMembers g ]
-      prog1 = sizePass groupOf prog0 { progInsts = insts0 }
-      (body, warns, functions) = codegen groupOf prog1
-  pure (T.emit body, warns, candidate groupOf prog1, functions, body)
+erasedIR :: ErasedProgram -> Program
+erasedIR (ErasedProgram _ prog) = prog
 
--- Fuel must be computable before entering the machine. A measure edge
--- inside a component would also change the groups used by the prover.
-checkMeasureDependencies :: Program -> Either String ()
-checkMeasureDependencies prog = mapM_ check cycles
-  where
-    insts = progInsts prog
-    cycles = [ IS.fromList ms | CyclicSCC ms <- stronglyConnComp
-                 [ (i, i, IS.toList (instCalls f)) | (i,f) <- IM.toList insts ] ]
-    check group = mapM_ (member group . (insts IM.!)) (IS.toList group)
-    member group f = case instMeasure f of
-      Just b | not (IS.disjoint group (blockCalls b)) ->
-        Left (show (instPos f) ++ ": cyclic dependency in the measure of " ++ instName f)
-      _ -> Right ()
+-- | The recursive groups and the program with size bounds threaded through
+-- calls are inseparable. Only this stage can construct a lowering input.
+data FueledProgram = FueledProgram ErasedProgram (IM.IntMap Group) Program
 
--- | Every recursive group must be accepted by 11.2 or 11.3, including
--- functions that only contracts mention: induction over a function that
--- does not terminate would prove anything.
-checkTermination :: IS.IntSet -> Program -> Either String ()
-checkTermination linear prog = case terminationFailures linear prog of
-  (_,msg) : _ -> Left msg
-  [] -> Right ()
+planFuel :: ErasedProgram -> Either String FueledProgram
+planFuel source@(ErasedProgram checked prog) = do
+  (groups, reachable) <- runtimeGroups (Proof.linearInstances checked) prog
+  pure (FueledProgram source groups (sizePass groups reachable))
 
--- The linearity proof affects the cost of measured fuel, never whether
--- a group has a bound. Use the same classifier to select retry targets.
-unboundedInstances :: Program -> IS.IntSet
-unboundedInstances = IS.fromList . concatMap fst . terminationFailures IS.empty
+-- | The emitted step and all the metadata derived by the same lowering.
+data LoweredProgram = LoweredProgram ErasedProgram Term [String] (Maybe P.Plan) [(Name,Term)] T.Body
 
-terminationFailures :: IS.IntSet -> Program -> [([Int],String)]
-terminationFailures linear prog =
-  [ (ms,msg) | CyclicSCC ms <- sccs, Left msg <- [classify linear insts ms] ]
-  where
-    insts = progInsts prog
-    sccs = stronglyConnComp
-      [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
+lower :: FueledProgram -> Either String LoweredProgram
+lower (FueledProgram source groups prog) = do
+  (body, warns, functions) <- codegen groups prog
+  pure (LoweredProgram source (T.emit body) warns (candidate groups prog) functions body)
 
-instCalls :: Inst -> IS.IntSet
-instCalls i = IS.union (blockCalls (instBody i)) (maybe IS.empty blockCalls (instMeasure i))
+loweredSource :: LoweredProgram -> ErasedProgram
+loweredSource (LoweredProgram source _ _ _ _ _) = source
 
-reachable :: Program -> IS.IntSet
-reachable p = go IS.empty (IS.toList (blockCalls (progMain p)))
-  where
-    go seen [] = seen
-    go seen (i : rest)
-      | i `IS.member` seen = go seen rest
-      | otherwise = case IM.lookup i (progInsts p) of
-          Just inst -> go (IS.insert i seen) (IS.toList (instCalls inst) ++ rest)
-          Nothing -> go seen rest
+loweredStep :: LoweredProgram -> Term
+loweredStep (LoweredProgram _ step _ _ _ _) = step
 
--- Classification (11.2, 11.3) ------------------------------------------------
+loweredWarnings :: LoweredProgram -> [String]
+loweredWarnings (LoweredProgram _ _ warnings _ _ _) = warnings
 
--- | Calls into the group made by a block, with the origins of their
--- arguments.
-groupCalls :: IS.IntSet -> Block -> [(Int, [Maybe Origin])]
-groupCalls grp (Block ss _) = concatMap stmt ss
-  where
-    stmt s = case s of
-      SLet _ (RCall g _ orgs _) | g `IS.member` grp -> [(g, orgs)]
-      SLet _ (RIf _ a b) -> groupCalls grp a ++ groupCalls grp b
-      SOblig _ b -> groupCalls grp b
-      SAssume b -> groupCalls grp b
-      _ -> []
+loweredRecursion :: LoweredProgram -> Maybe P.Plan
+loweredRecursion (LoweredProgram _ _ _ plan _ _) = plan
 
-classify :: IS.IntSet -> IM.IntMap Inst -> [Int] -> Either String Kind
-classify linear insts ms =
-  case [ k | k@(KStruct _ True True) <- structural ] of
-    k : _ -> Right k
-    [] | all hasMeasure ms -> Right (KMeasure (all (`IS.member` linear) ms))
-       | k : _ <- structural -> Right k
-       | otherwise -> Left (show (instPos first) ++ ": cannot bound the recursion of "
-            ++ instName first ++ ": no argument gets structurally smaller in every \
-               \recursive call (spec 11.2). State a measure with a `decreasing` clause \
-               \(11.3), or pass an explicit fuel argument (11.6b).")
-  where
-    root = head ms
-    first = insts IM.! root
-    grp = IS.fromList ms
-    hasMeasure i = maybe False (const True) (instMeasure (insts IM.! i))
-    -- On a call f -> g, choosing g's decreasing parameter forces f's:
-    -- its argument must have a unique origin strictly inside that parameter.
-    -- Every member can reach root, so following incoming calls from root
-    -- determines the whole assignment, or finds a conflict. Trying root's
-    -- parameters in order preserves the order of valid assignments.
-    incoming = IM.fromListWith (++)
-      [ (g, [(f, orgs)]) | f <- ms, (g, orgs) <- groupCalls grp (instBody (insts IM.! f)) ]
-    arity g = length (instParams (insts IM.! g))
-    structural = sortBest (mapMaybe try [0 .. arity root - 1])
-    sortBest ks = [ k | k@(KStruct _ True True) <- ks ] ++ [ k | k@(KStruct _ False True) <- ks ]
-               ++ [ k | k@(KStruct _ _ False) <- ks ]
-    try k = follow IM.empty True [(root,k)]
-    follow pos spine [] = do
-      guard (IM.size pos == IS.size grp)
-      pure (KStruct pos spine (all (disjoint pos) ms))
-    follow pos spine ((g,k):todo) = case IM.lookup g pos of
-      Just j -> guard (j == k) >> follow pos spine todo
-      Nothing -> do
-        guard (k >= 0 && k < arity g)
-        callers <- forM (IM.findWithDefault [] g incoming) $ \(f,orgs) ->
-          case drop k orgs of
-            Just (j,p) : _ | not (null p) -> Just ((f,j), and p)
-            _ -> Nothing
-        follow (IM.insert g k pos) (spine && all snd callers) (map fst callers ++ todo)
-    -- Count positions, including zero leaves. An ancestor in one branch
-    -- and a descendant in another are compatible, never simultaneous.
-    disjoint pos f = G.maxWeight (usage pos (instBody (insts IM.! f))) <= 1
-    usage pos (Block ss _) = foldr (G.together . stmt) G.none ss
-      where
-        stmt s = case s of
-          SLet _ (RCall g _ orgs _) | g `IS.member` grp -> case drop (pos IM.! g) orgs of
-            Just (_, p) : _ -> G.subtree p
-            _ -> G.none
-          SLet _ (RIf _ a b) -> G.alternative (usage pos a) (usage pos b)
-          _ -> G.none
+loweredFunctions :: LoweredProgram -> [(Name,Term)]
+loweredFunctions (LoweredProgram _ _ _ _ functions _) = functions
+
+loweredBody :: LoweredProgram -> T.Body
+loweredBody (LoweredProgram _ _ _ _ _ body) = body
 
 -- Size bounds (11.7) ---------------------------------------------------------
 
@@ -453,7 +352,7 @@ data CG = CG
   , cgNext :: Int
   }
 
-type C = State CG
+type C = StateT CG (Either String)
 
 tupleE :: [E] -> E
 tupleE [] = Z
@@ -482,11 +381,11 @@ powT :: Natural -> Term
 powT b = lam $ \e ->
   pure (Loop e oneE ("s", oneE :& ap2 mulT (V "s") (natE b)))
 
-codegen :: IM.IntMap Group -> Program -> (T.Body, [String], [(Name,Term)])
-codegen groupOf prog =
+codegen :: IM.IntMap Group -> Program -> Either String (T.Body, [String], [(Name,Term)])
+codegen groupOf prog = do
+  (e, st) <- runStateT (blockE (progMain prog)) (CG IM.empty IM.empty IM.empty [] 0)
   let (ins, ini, iss, ii) = progInputs prog
       env = [ (ins, Fst >>> Fst), (ini, Fst >>> Snd), (iss, Snd >>> Fst), (ii, Snd >>> Snd) ]
-      (e, st) = runState (blockE (progMain prog)) (CG IM.empty IM.empty IM.empty [] 0)
       -- A unary, single-entry spine traversal uses the argument plus
       -- one final fuel node. Other layouts require different contracts.
       functions =
@@ -496,7 +395,7 @@ codegen groupOf prog =
         , [_] <- [instParams inst]
         , KStruct _ True disjoint <- [grKind (groupOf IM.! i)]
         , disjoint || b <= 1 ]
-  in (T.Body env e, reverse (cgWarn st), functions)
+  pure (T.Body env e, reverse (cgWarn st), functions)
   where
     insts = progInsts prog
 
@@ -505,7 +404,7 @@ codegen groupOf prog =
       where
         go [] = pure (atomE r)
         go (SLet x rhs : rest) = Let x <$> rhsE rhs <*> go rest
-        go (_ : rest) = go rest
+        go (_ : _) = lift (Left "internal: proof statement survived erasure")
 
     rhsE :: Rhs -> C E
     rhsE rhs = case rhs of
@@ -551,7 +450,7 @@ codegen groupOf prog =
         Just t -> pure t
         Nothing -> do
           let inst = insts IM.! g
-          body <- maybe (pure Z) blockE (instMeasure inst)
+          body <- maybe (lift (Left "internal: missing termination measure")) blockE (instMeasure inst)
           let t = compileE [("%a", Id)] (optE (untuple (instParams inst) (V "%a") body))
           modify (\s -> s { cgMeasure = IM.insert g t (cgMeasure s) })
           pure t
@@ -574,8 +473,9 @@ codegen groupOf prog =
             pure (scale c (Ap (powT b) (sucE d)))
       case grKind grp of
         KStruct pos spine disjoint -> do
-          let d | spine = atomE (as !! (pos IM.! g))
-                | otherwise = maybe Z atomE fb
+          d <- if spine then pure (atomE (as !! (pos IM.! g)))
+               else maybe (lift (Left ("internal: missing fuel bound for " ++ instName inst)))
+                          (pure . atomE) fb
           if disjoint || b <= 1
             then pure (linearIn (if spine then 1 else 2) d)
             else expo d

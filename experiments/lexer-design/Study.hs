@@ -15,7 +15,7 @@ import Core.Eval (evalWith)
 import Core.Term (termSize)
 import Core.Value
 import qualified Main as Oracle
-import Surface.Compile (Compiled(..), compileFile)
+import Surface.Compile (Compiled, cStep, compileFile)
 
 -- Detect accidental changes to accepted programs and expected diagnostics.
 manifest :: IO String

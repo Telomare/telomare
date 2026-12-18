@@ -80,8 +80,8 @@ build file = do
   -- Recheck just the specialized entry, excluding parsing, specialization,
   -- library checking and lowering. No store or persistent proof cache.
   start <- getCPUTime
-  ids <- either fail pure (Proof.checkProgram Proof.verify (Proof.Entry "step") (cIR c))
-  _ <- evaluate (IS.size ids)
+  checked <- either fail pure (Proof.checkProgram Proof.verify "step" (cIR c))
+  _ <- evaluate (IS.size (Proof.linearInstances checked))
   end <- getCPUTime
   putStrLn ("  entry proof CPU microseconds " ++ show ((end-start) `div` 1000000))
   pure c

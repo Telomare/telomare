@@ -12,7 +12,7 @@ import System.Mem (performGC)
 import Text.Printf (printf)
 
 import Core.Build (E(..), optE)
-import Surface.Compile (Compiled(cBody), compileFile, compileLoaded, fromSources)
+import Surface.Compile (Compiled, cBody, compileFile, compileLoaded, fromSources)
 import Surface.Parser (parseTyped)
 import Surface.Traversal (Body(..))
 

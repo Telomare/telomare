@@ -2,10 +2,11 @@
 -- | Separate successful front-end artifacts from symbolic proofs. Local
 -- lemmas and caller assumptions never escape their proof program.
 module Surface.ProofCache
-  ( Goal(..), Checker, checkProgram, enabled, memo, fingerprint, verify, cached, runChecks ) where
+  ( Goal(..), Checker, checkProgram, checkPromise, enabled, memo, fingerprint, verify, cached, runChecks
+  , VerifiedProgram, verifiedIR, linearInstances ) where
 
-import Control.Monad (unless)
-import Control.Monad.Except (ExceptT, liftEither, runExceptT)
+import Control.Monad (unless, void, when)
+import Control.Monad.Except (ExceptT, MonadError, liftEither, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Writer.Strict (WriterT, runWriterT, tell)
 import Data.Binary (Binary, decodeOrFail, encode)
@@ -18,17 +19,49 @@ import Text.Read (readMaybe)
 import Core.Content
 import Core.SHA256 (sha256)
 import Surface.IR
-import Surface.Lower (checkMeasureDependencies, checkTermination)
+import Surface.Termination (checkMeasureDependencies, checkTermination)
 import Surface.Prove (prove, totalLength)
 import Surface.Semantic (mapProgram)
 import Surface.Syntax (noPos)
 
 data Goal = Promise String | Entry String
+
+-- Instance numbers are local to one specialization. Never expose a way to
+-- attach the proof of one program to another, even on a cache hit.
+data VerifiedProgram = VerifiedProgram Program IS.IntSet
+
+verifiedIR :: VerifiedProgram -> Program
+verifiedIR (VerifiedProgram prog _) = prog
+
+linearInstances :: VerifiedProgram -> IS.IntSet
+linearInstances (VerifiedProgram _ linear) = linear
+
 data Checker m = Checker
   { enabled :: Bool
-  , checkProgram :: Goal -> Program -> m IS.IntSet
+  , checkEvidence :: Goal -> Program -> m IS.IntSet
   , memo :: forall k a. (Binary k, Binary a) => String -> String -> k -> m a -> m a
   }
+
+-- A synthetic signature host proves a promise but cannot authorize a step.
+checkPromise :: Functor m => Checker m -> String -> Program -> m ()
+checkPromise checker label = void . checkEvidence checker (Promise label)
+
+checkProgram :: MonadError String m => Checker m -> String -> Program -> m VerifiedProgram
+checkProgram checker label prog = do
+  -- The public IR also represents proof hosts. Erasing a universal binder
+  -- from one of these could leave an unbound variable in the executable.
+  when (symbolic (progMain prog) || any hasInput (progInsts prog)) $
+    throwError "cannot execute an interface proof"
+  VerifiedProgram prog <$> checkEvidence checker (Entry label) prog
+  where
+    hasInput inst = symbolic (instBody inst) || any symbolic (instMeasure inst)
+    symbolic (Block ss _) = any stmt ss
+    stmt SUniversal{} = True
+    stmt (SLet _ (RIf _ a b)) = symbolic a || symbolic b
+    stmt (SOblig _ b) = symbolic b
+    stmt (SAssume b) = symbolic b
+    stmt _ = False
+
 type Checks = WriterT [String] (ExceptT String IO)
 
 runChecks :: Checks a -> IO (Either String (a,[String]))
@@ -55,7 +88,7 @@ proveProgram goal prog = do
         Promise _ -> ""
         Entry _ -> "(spec 9.4: an obligation the compiler cannot prove is an error)"
   unless (null failures) (Left (unlines (map show failures) ++ suffix))
-  checkTermination linear prog
+  checkTermination prog
   pure linear
 
 cached :: Maybe FilePath -> Checker Checks
@@ -94,7 +127,7 @@ checkStored dir goal prog = do
              , IS.toAscList linear == ids
              , linear `IS.isSubsetOf` IM.keysSet (progInsts prog) -> do
         liftEither (checkMeasureDependencies prog)
-        liftEither (checkTermination linear prog)
+        liftEither (checkTermination prog)
         note "cached"
         pure linear
     _ -> do

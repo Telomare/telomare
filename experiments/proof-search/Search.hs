@@ -13,7 +13,7 @@ import Core.Eval (evalWith)
 import Core.Value
 import qualified Main as Lexer
 import ProverProbe (probe)
-import Surface.Compile (Compiled(..), compileFile)
+import Surface.Compile (Compiled, cIR, cStep, compileFile)
 import Surface.Interp (interp)
 import Surface.Parser (parseModule)
 import Surface.Prelude (kernelSource)

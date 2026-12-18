@@ -10,7 +10,7 @@ import System.Environment (getArgs)
 import Core.Content (termId)
 import Core.Eval (evalWith)
 import Core.Value
-import Surface.Compile (Compiled(..), compileFile, compileLoaded, fromSources)
+import Surface.Compile (cIR, cStep, compileFile, compileLoaded, fromSources)
 import Surface.Interp (interp)
 import Surface.Parser (parseTyped)
 import Surface.Prove (prove)

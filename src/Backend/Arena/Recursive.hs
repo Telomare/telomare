@@ -9,15 +9,14 @@ import Backend.Arena.Recursive.Analysis
 import Backend.Arena.Session (Specialization)
 import Control.Monad (guard)
 import Control.Monad.ST (ST)
-import Core.Term (Term)
 import Data.Array.ST
 import Data.Bits
 import Data.Maybe (fromMaybe)
 import Surface.Recursion
 
-prepare :: Term -> Link -> G.Graph -> Maybe Specialization
-prepare term (Link original p) scheduled = do
-  guard (finiteBitSize (0::Int) >= 64 && original == term)
+prepare :: Plan -> G.Graph -> Maybe Specialization
+prepare p scheduled = do
+  guard (finiteBitSize (0::Int) >= 64)
   costs <- analyze (linear p) scheduled
   -- Bound all machine-sized cost arithmetic once, before dispatch.
   let worst = toInteger (fixed costs) + 65535 * toInteger (perInput costs)

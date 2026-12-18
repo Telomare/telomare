@@ -104,7 +104,7 @@ the same argument order would reject the working swap. The
 erased representation. For `Call xs`, matching the variant projects
 its payload. In the specialized `map`, the head and tail of a nonempty
 list are disjoint, strictly smaller subtrees. Thus the existing
-[recursion classifier](../src/Surface/Lower.hs) can justify both the
+[recursion classifier](../src/Surface/Termination.hs) can justify both the
 call to `total` and the recursive call to `map`. Rebuilding `Call xs`
 and recursing on it still fails.
 

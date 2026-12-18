@@ -174,6 +174,39 @@ checks apply to the selected program.
 
 ### Lowering recursion
 
+The Haskell [lowering API](../src/Surface/Lower.hs) accepts the first-order
+`Program` produced by specialization. To run the stages without a store,
+use the following function with `Surface.Lower` and `Surface.IR` imported.
+
+```haskell
+compileEntry :: Program -> Either String LoweredProgram
+compileEntry program = do
+  checked <- verifyProgram program
+  fueled <- planFuel (eraseVerified checked)
+  lower fueled
+```
+
+* `VerifiedProgram` keeps the original IR and the proof of which instances
+  qualify for linear measured fuel together. A proof cache hit goes through
+  the same interface. Checking a synthetic signature host produces no
+  executable program.
+* `ErasedProgram` retains the verified source alongside the IR after removal
+  of obligations and dead bindings. The prover also uses raw erasure for
+  analysis. That operation alone cannot produce a lowering input.
+* `FueledProgram` contains the reachable recursive groups and their size
+  bounds. Erasure can split a group, so the compiler checks termination
+  before erasure and classifies the runtime groups again afterwards.
+* `LoweredProgram` keeps the emitted step, warnings, traversal bodies and
+  optional recurrence plan together. Use `loweredStep` to get the Core term.
+
+These types have private constructors. The old `lower linear program`,
+`lowerWithFunctions` and `lowerWithBody` entry points are replaced by this
+pipeline. The standalone `checkTermination` now takes just a program.
+For ordinary builds, import accessors directly, for example
+`import Surface.Compile (Compiled, compileFile, cStep, cIR, cErased)`.
+`Compiled` is read-only. To run a modified Core term, pass it to
+`Backend.Arena.prepare` so the arena uses only information from that term.
+
 The seven Core forms are `id`, `zero`, `fst`, `snd`, pairing, composition
 and `iter(f)`. On `(fuel, state)`, the iterator applies `f` to the state
 once per right-spine node of fuel. For example, `iter(<zero,id>)`
@@ -321,6 +354,7 @@ modules check the source and lower it to [Core](../src/Core). The
 | `Surface.Elab` | 9, 10, 13 | specialization by partial evaluation, match compilation, contracts as obligations |
 | `Surface.Prove` | 12 | symbolic execution with linear arithmetic, the six floor rules |
 | `Surface.Linear` | 12.2 rule 5 | exact feasibility of linear inequalities over naturals |
+| `Surface.Termination` | 11 | measure dependencies, recursive groups and structural descent |
 | `Surface.Lower` | 11 | recursion to `repeat` with fuel, explicit stacks, threaded size bounds |
 | `Surface.Interp` | | direct interpreter of the intermediate form, for testing |
 

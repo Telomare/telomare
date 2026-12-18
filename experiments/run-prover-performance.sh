@@ -28,5 +28,5 @@ ghc -O1 -Wall -Werror -i"$d" -outputdir "$d/linear-checks" \
   test/linear/LinearChecks.hs -o "$d/check-linear" -v0
 "$d/check-linear"
 for probe in Completeness ObligationChecks; do
-  cabal exec --offline -- runghc -Wno-x-partial -i"$d" -iexperiments "experiments/$probe.hs"
+  cabal exec --offline -- runghc -XGHC2021 -Wno-x-partial -i"$d" -isrc -iexperiments "experiments/$probe.hs"
 done

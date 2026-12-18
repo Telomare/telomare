@@ -57,8 +57,6 @@ checks = do
   compareRuns fib limits "3" [("10",False)]
   compareRuns fib limits{A.outputBytes=1} "0" [("10",False),("5",True)]
   compareRuns spread limits "0" [(show n,n>=2) | n <- [0..65::Int] ++ [1027,4096]]
-  -- A public record update must invalidate the previous plan.
-  compareRuns fib{cStep=cStep spread} limits "0" [("9",False)]
   boundary fib 20 41
   boundary spread 4096 27
   reverseFib <- compileBody "if n < 2 then n else work (n - 2) + work (n - 1)"

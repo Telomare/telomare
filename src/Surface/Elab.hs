@@ -21,7 +21,7 @@ import Numeric.Natural (Natural)
 import Core.Library (Prim (..), primVal)
 import Core.Value
 import Surface.IR
-import Surface.Lower (checkTermination, unboundedInstances)
+import Surface.Termination (checkTermination, unboundedInstances)
 import qualified Surface.ProofCache as Proof
 import Surface.Resolve
 import qualified Surface.Semantic as Sem
@@ -1099,7 +1099,7 @@ elaborateEntry predicate proof test prelude mods mainName = do
       choose [] = original
       choose (budget:rest)
         | Right (candidate,_) <- attempt targets budget
-        , Right () <- checkTermination IS.empty candidate = candidate
+        , Right () <- checkTermination candidate = candidate
         | otherwise = choose rest
       chosen | IS.null failed = original
              | otherwise = choose (Nothing : [Just (Unfold helpers 32 1024 False) | not (S.null helpers)])
