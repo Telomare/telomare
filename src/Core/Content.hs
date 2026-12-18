@@ -49,9 +49,9 @@ prefix = "newlang/core/1\0"
 objects :: Term -> (Digest,IM.IntMap (Digest,B.ByteString))
 objects term = (fst (table IM.! root),table)
   where
-    (root,dag) = runState (intern (canonShared term)) emptyDag
-    table = fmap encode (dNodes dag)
-    child i = let (Digest bytes,_) = table IM.! i in bytes
+    Graph root dag = canonical term
+    table = foldNodes encode dag
+    child (Digest bytes,_) = bytes
     encode node =
       let bytes = prefix <> case node of
             NId -> "i"

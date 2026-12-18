@@ -114,12 +114,14 @@ main = do
       let (step,p) = stepPrediction plan
           dir = maybe (takeDirectory file) id output
           base = dir </> takeBaseName file
+          program = renderTerm "step" step
+          cost = renderPredictor p
       createDirectoryIfMissing True dir
-      writeFile (base <.> "core") (printTerm "step" step)
-      writeFile (base <.> "cost.core") (printPredictor p)
-      putStrLn (base <.> "core" ++ ": " ++ show (termSize step) ++ " term nodes")
-      putStrLn (base <.> "cost.core" ++ ": " ++ show (termSize (predictionTerm p)) ++ " term nodes, "
-                ++ show (dagSize (predictionTerm p)) ++ " distinct")
+      writeFile (base <.> "core") (renderedText program)
+      writeFile (base <.> "cost.core") (renderedText cost)
+      putStrLn (base <.> "core" ++ ": " ++ show (renderedSize program) ++ " term nodes")
+      putStrLn (base <.> "cost.core" ++ ": " ++ show (renderedSize cost) ++ " term nodes, "
+                ++ show (renderedDistinct cost) ++ " distinct")
     "compile" : rest -> do
       (file, emit, outOpt, nameOpt) <- orDie (compileOptions rest)
       step <- loadStep file

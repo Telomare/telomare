@@ -9,7 +9,7 @@
 -- The printer names repeated subterms so that files stay proportional to
 -- the term's size as a DAG.
 module Core.Text
-  ( printTerm, parseTerm, parseTermAt, dagSize
+  ( Rendered(..), renderTerm, printTerm, parseTerm, parseTermAt, dagSize
   ) where
 
 import Control.Monad (forM)
@@ -24,30 +24,36 @@ import Core.Term
 
 -- | Number of distinct subterms.
 dagSize :: Term -> Int
-dagSize t = M.size (dIds (execState (intern (canonShared t)) emptyDag))
+dagSize = IM.size . dNodes . graphDag . canonical
 
 -- | Print a term as a file whose last definition is @name@.
 printTerm :: String -> Term -> String
-printTerm name t0 = unlines (defs ++ [name ++ " = " ++ body root ""])
+printTerm name = renderedText . renderTerm name
+
+-- | Statistics describe the canonical term in the file. Both counts
+-- come from tables needed to choose abbreviations, excluding unused
+-- preloaded primitives.
+data Rendered = Rendered
+  { renderedText :: String
+  , renderedSize :: Integer
+  , renderedDistinct :: Int
+  }
+
+renderTerm :: String -> Term -> Rendered
+renderTerm name t = Rendered text (weight IM.! root) (IM.size counts)
   where
-    t = canonShared t0
+    text = unlines (defs ++ [name ++ " = " ++ body root ""])
     ((root, primIds), dag) = flip runState emptyDag $ do
       ps <- forM allPrims $ \p -> do
         i <- intern (canon (primTerm p))
         pure (i, primName p)
-      r <- intern t
+      r <- internCanonical t
       pure (r, ps)
     nodes = dNodes dag
     -- Count uses in the unfolded term even when the traversal skips duplicates.
     counts = occurrences root dag
     uses i = IM.findWithDefault 0 i counts
-    weight :: IM.IntMap Integer
-    weight = IM.map w nodes
-      where w n = case n of
-              NComp a b -> 1 + weight IM.! a + weight IM.! b
-              NPair a b -> 1 + weight IM.! a + weight IM.! b
-              NIter h -> 1 + weight IM.! h
-              _ -> 1 :: Integer
+    weight = weights dag
     primNames = IM.fromList [ (i, n) | (i, n) <- primIds, uses i > 0, i /= root ]
     names = IM.union primNames $ IM.fromList
       [ (i, "t" ++ show i)

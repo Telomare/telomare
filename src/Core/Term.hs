@@ -9,18 +9,8 @@ module Core.Term
 
 import Data.Functor.Identity (Identity(..))
 import Numeric.Natural (Natural)
-import Core.Sharing (foldShared)
-
--- | Core terms. Every term denotes a total function from values to values.
-data Term
-  = Id
-  | Comp Term Term      -- ^ @f ; g@: f then g
-  | Zero
-  | Pair Term Term      -- ^ @\<f, g\>@
-  | Fst
-  | Snd
-  | Iter Term           -- ^ @iter(f)@: once per right-spine node
-  deriving (Eq, Ord, Show)
+import Core.Syntax
+import qualified Core.Dag as D
 
 infixr 1 >>>
 
@@ -34,40 +24,30 @@ f >>> g = Comp f g
 -- | Canonical form: compositions nested to the right, identities dropped.
 -- By 6.6a this changes neither meaning nor cost.
 canon :: Term -> Term
-canon = runIdentity . normalize (Identity . canon)
+canon t = case t of
+  Comp a b -> canon a >>> canon b
+  Pair a b -> Pair (canon a) (canon b)
+  Iter h -> Iter (canon h)
+  _ -> t
 
 -- Whole-term consumers can afford a strict traversal to preserve sharing.
 -- Keep ordinary normalization lazy so the interpreter can skip unused arms.
 canonShared :: Term -> Term
-canonShared = foldShared normalize
-
-normalize :: Applicative m => (Term -> m Term) -> Term -> m Term
-normalize go t = case t of
-  Comp a b -> (>>>) <$> go a <*> go b
-  Pair a b -> Pair <$> go a <*> go b
-  Iter h -> Iter <$> go h
-  _ -> pure t
+canonShared = D.toTerm . D.canonical
 
 -- | Keep derived control forms together even in a reassociated chain.
 -- Match three factors at a time before simplification can erase the encoding.
 chain :: Term -> [Term]
-chain (Comp a (Comp b (Comp c r)))
-  | control t = t : chain r
-  where t = Comp a (Comp b c)
-chain t | control t = [t]
-chain (Comp a b) = a : chain b
-chain Id         = []
-chain t          = [t]
+chain = map factorTerm . factors view
+
+factorTerm :: Factor Term -> Term
+factorTerm = runIdentity . assemble (Identity . rebuild) (\a b -> Identity (a >>> b))
 
 comps :: [Term] -> Term
 comps = foldr (>>>) Id
 
 termSize :: Term -> Integer
-termSize = foldShared $ \go t -> case t of
-  Comp a b -> (\x y -> 1 + x + y) <$> go a <*> go b
-  Pair a b -> (\x y -> 1 + x + y) <$> go a <*> go b
-  Iter h -> (1 +) <$> go h
-  _ -> pure 1
+termSize = D.treeSize . D.fromTerm
 
 one, suc, swap, bool :: Term
 one  = Pair Zero Zero
@@ -75,38 +55,28 @@ suc  = Pair Zero Id
 swap = Pair Snd Fst
 bool = cond Id Zero one
 
-control :: Term -> Bool
-control (Repeat _) = True
-control (IfZero _ _ _) = True
-control _ = False
+asConditional :: Term -> Maybe (Term,Term,Term)
+asConditional (Comp a (Comp b c)) = conditional view a b c
+asConditional _ = Nothing
 
--- A leading projection may be the entire composition after canonicalization.
-afterSnd :: Term -> Maybe Term
-afterSnd Snd = Just Id
-afterSnd (Comp Snd t) = Just t
-afterSnd _ = Nothing
+asRepeat :: Term -> Maybe Term
+asRepeat (Comp a (Comp b c)) = repeated view a b c
+asRepeat _ = Nothing
 
 -- These patterns construct and recognize ordinary seven-form trees.
 -- Iter Zero preserves its seed only on empty fuel, so the first counter
 -- below is one iff the test is zero. Exactly one arm runs.
 pattern IfZero :: Term -> Term -> Term -> Term
-pattern IfZero p f g <-
-  Comp (Pair (Comp (Pair p (Pair Zero Zero)) (Iter Zero)) (Pair (Pair Zero Zero) Id))
-       (Comp (Iter (Pair Zero (afterSnd -> Just f))) (Iter g))
-  where IfZero p f g =
-          Pair (Pair p one >>> Iter Zero) (Pair one Id)
-          >>> Iter (stop (Snd >>> f)) >>> Iter g
+pattern IfZero p f g <- (asConditional -> Just (p,f,g))
+  where IfZero p f g = factorTerm (Branch p f g)
 
 cond :: Term -> Term -> Term -> Term
 cond = IfZero
 
 -- A stopped tagged state is a fixed point. Project out the final payload.
 pattern Repeat :: Term -> Term
-pattern Repeat h <-
-  Comp (Pair Fst (Pair (Pair Zero Zero) Snd))
-       (Comp (Iter (IfZero Fst Id (afterSnd -> Just h))) Snd)
-  where Repeat h = Pair Fst (Pair one Snd)
-                   >>> Iter (cond Fst Id (Snd >>> h)) >>> Snd
+pattern Repeat h <- (asRepeat -> Just h)
+  where Repeat h = factorTerm (Loop h)
 
 -- | Continue a loop with state f / stop it with result f.
 go, stop :: Term -> Term

@@ -4,9 +4,15 @@ module Core.Library
   ( Prim (..), allPrims, primName, primTerm
   , addT, monusT, mulT, ltT, eqT, divmodT
   , Code (..), compile, primChains, matchPrim, matchBranch
+  , CodeF(..), foldCompiled, primitiveFactors, matchPrefix
   , primVal
   ) where
 
+import Control.Monad.State.Strict (gets, runState, evalStateT, get, put, lift)
+import qualified Data.Map.Strict as M
+import qualified Data.IntMap as IM
+import qualified Core.Dag as D
+import Core.Syntax (Node(..), Factor(..), factors, view, conditional)
 import Data.Binary (Binary)
 import GHC.Generics (Generic)
 import Data.List (sortOn, isPrefixOf)
@@ -56,38 +62,114 @@ data Code
   | KPrim Prim
   deriving (Eq, Show)
 
--- | @compile intrinsics term@.
+-- A single instruction with its children already compiled. Whole-program
+-- consumers can produce an analysis alongside Code without walking Code.
+data CodeF a = Constant | First | Second | Both a a | Trip a
+             | Sequence [a] | Primitive Prim
+  deriving (Eq, Ord, Functor, Foldable, Traversable)
+
+code :: CodeF Code -> Code
+code op = case op of
+  Constant -> KZero
+  First -> KFst
+  Second -> KSnd
+  Both a b -> KPair a b
+  Trip h -> KRepeat h
+  Sequence cs -> KSeq cs
+  Primitive p -> KPrim p
+
+-- The interpreter keeps its lazy input. Only whole-program passes build
+-- a DAG. They use the same lowering rules, including the flat branch
+-- sequence recognized by the arena backend.
 compile :: Bool -> Term -> Code
-compile intr = goT . canon
+compile intr = snd . rec . canon
   where
-    goT t = case goChain (chain t) of
-      [c] -> c
-      cs  -> KSeq cs
-    goChain [] = []
-    goChain ts@(t : rest)
-      | intr, Just (p, n) <- matchPrim ts
-      = KPrim p : goChain (drop n ts)
-      | IfZero p f g <- t = branch p f g ++ goChain rest
-      | otherwise = one' t : goChain rest
-    -- Keep the branch sequence flat for arena Choose recognition.
-    branch p f g =
-      [goT (Pair p (Pair one Id)), KRepeat (goT (stop (Pair Zero (Snd >>> g)))),
-       KRepeat (goT (stop f))]
-    one' t = case t of
-      Zero     -> KZero
-      Fst      -> KFst
-      Snd      -> KSnd
-      Pair a b -> KPair (goT a) (goT b)
-      Repeat h -> KRepeat (goT h)
-      Iter Id -> KSnd
-      Iter Zero -> KRepeat (goT (stop Zero))
-      Iter (IfZero Fst Id f) ->
+    rec = lower intr view library code rec
+    library = [(p, factors view (canon (primTerm p))) | (p,_) <- primChains]
+
+-- Match primitive prefixes by local IDs, including inside longer chains.
+primitiveFactors :: D.Build [(Prim,[Factor Int])]
+primitiveFactors = mapM entry primChains
+  where
+    entry (p,_) = do
+      i <- D.intern (canon (primTerm p))
+      nodes <- gets D.dNodes
+      pure (p,factors (nodes IM.!) i)
+
+-- Compile each distinct subprogram once. A derived control or a library
+-- prefix can also produce the same instruction in several different
+-- chains. Intern those by child IDs before running the analysis, especially
+-- for loops whose body needs demand and provenance proofs.
+foldCompiled :: Monad m => Bool -> (CodeF (Code,a) -> m a) -> D.Graph -> m a
+foldCompiled intr analyze (D.Graph root d) =
+  snd . snd <$> evalStateT (D.memoNodes visit root) M.empty
+  where
+    (library,table) = if intr then runState primitiveFactors d else ([],d)
+    nodes = D.dNodes table
+    visit rec i = snd (build i)
+      where
+        build = lower intr (nodes IM.!) library emit child
+        child j = (fst (build j),rec j)
+    emit actions = do
+      parts <- sequenceA actions
+      let key = fmap fst parts
+          inputs = fmap snd parts
+      lift $ do
+        plans <- get
+        case M.lookup key plans of
+          Just result -> pure result
+          Nothing -> do
+            a <- lift (analyze inputs)
+            let result = (M.size plans,(code (fmap fst inputs),a))
+            put $! M.insert key result plans
+            pure result
+
+lower :: Eq a => Bool -> (a -> Node a) -> [(Prim,[Factor a])]
+      -> (CodeF b -> b) -> (a -> ([b],b)) -> a -> ([b],b)
+lower intr at library emit child t = (cs,pack cs)
+  where
+    -- A conditional prepends a projection to its nonzero arm. Keep the
+    -- flat instructions available even when pack removes a singleton.
+    cs = instructions (factors at t)
+    rec = snd . child
+    sequenceOf = fst . child
+    pack [c] = c
+    pack cs = emit (Sequence cs)
+    instructions [] = []
+    instructions ts@(part : rest)
+      | intr, Just (p,n) <- matchPrefix library ts =
+          emit (Primitive p) : instructions (drop n ts)
+      | otherwise = case part of
+          Branch p f g -> branch (rec p) (rec f) (sequenceOf g) ++ instructions rest
+          Loop h -> trip (rec h) : instructions rest
+          Plain u -> single u : instructions rest
+    zero = emit Constant
+    ident = pack []
+    second = emit Second
+    pair a b = emit (Both a b)
+    trip = emit . Trip
+    flag = pair zero zero
+    branch p f gs =
+      [pair p (pair flag ident), trip (pair zero (pair zero (pack (second:gs)))),
+       trip (pair zero f)]
+    single u = case at u of
+      NZero -> zero
+      NFst -> emit First
+      NSnd -> second
+      NPair a b -> pair (rec a) (rec b)
+      NIter h -> case at h of
+        NId -> second
+        NZero -> trip (pair zero zero)
         -- Inactive states are fixed points. Test the updated state before
         -- decrementing fuel, retaining the entire state on exit.
-        goT (cond (Snd >>> Fst) Snd (Repeat (f >>> Pair Fst Id)))
-      Iter f -> KRepeat (goT (go f))
-      Id       -> KSeq []
-      Comp _ _ -> goT t
+        NComp a r | NComp b c <- at r, Just (p,f,g) <- conditional at a b c
+                  , NFst <- at p, NId <- at f ->
+          let first = emit First
+              body = pack (sequenceOf g ++ [pair first ident])
+          in pack (branch (pack [second,first]) second [trip body])
+        _ -> trip (pair flag (rec h))
+      NId -> ident
+      NComp{} -> rec u
 
 -- | Recover both arms on the original argument only for the complete
 -- conditional emitted by compile. The nonzero arm skips its saved tag.
@@ -108,7 +190,10 @@ primChains = sortOn (negate . length . snd)
 
 -- | Does this chain start with a defining term? Returns its length.
 matchPrim :: [Term] -> Maybe (Prim, Int)
-matchPrim ts = case [ (p, length pc) | (p, pc) <- primChains, pc `isPrefixOf` ts ] of
+matchPrim = matchPrefix primChains
+
+matchPrefix :: Eq a => [(Prim,[a])] -> [a] -> Maybe (Prim,Int)
+matchPrefix library ts = case [ (p, length pc) | (p, pc) <- library, pc `isPrefixOf` ts ] of
   r : _ -> Just r
   [] -> Nothing
 

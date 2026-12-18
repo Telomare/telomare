@@ -1,5 +1,53 @@
 # Predictor memory during the bootstrap build
 
+## Measuring the graph passes
+
+The [Core passes](../../docs/compiler.md#working-on-shared-core) now use
+structural node IDs to translate a shared step and simplify the report.
+To measure this independently of Surface specialization, generate the
+shared step directly in Core. Each pair doubles the number of uses of
+its child.
+
+```sh
+out=$(mktemp -d)
+cabal build --offline lib:newlang
+cabal exec --offline -- ghc -O1 -rtsopts -package newlang -outputdir "$out" \
+  experiments/predictor-sharing/Probe.hs -o "$out/Probe"
+for depth in 18 70
+do
+  awk -v n="$depth" 'BEGIN {
+    print "a0 = snd ; snd"
+    for (i = 1; i <= n; i++)
+      printf "a%d = <a%d, a%d>\n", i, i-1, i-1
+    printf "step = <a0, a%d>\n", n
+  }' > "$out/Step.core"
+  "$out/Probe" print "$out/Step.core" +RTS -s -M256M
+done
+```
+
+With GHC 9.12.4.20261102, the depth-18 run allocated 26.8 MB cumulatively,
+down from 387.4 MB at `6aacd6b`. Both produced 16,503 characters and
+907 distinct predictor nodes. The depth-70 run allocated 49.2 MB and
+printed 21,725 characters for 1,167 distinct nodes. The [regression
+test](../../test/Main.hs) checks both the distinct and unfolded sizes.
+
+I also used the same `CoreMain.core` input from the current bootstrap
+for both versions. It has 8,573,594 logical nodes and 95,923 distinct
+nodes. Running the print probe with a 64 MiB nursery and 4 GiB heap cap
+gave the following results. Allocation is cumulative over the run.
+
+| Print probe | Allocated | Maximum residency | Printed characters |
+| --- | ---: | ---: | ---: |
+| `6aacd6b` | 211.1 GB | 664 MB | 37,543,638 |
+| Graph passes | 141.3 GB | 631 MB | 37,543,638 |
+
+Both predictors contained 8,456,848,708 logical nodes and 1,961,868
+distinct nodes. Sharing the lowered instructions and the code for
+trimming loop state matters here. Several distinct Core expressions
+can produce the same instructions or require the same mask.
+
+## Earlier bootstrap measurements
+
 The seed can build the experimental `self-host/CoreMain.surface` and its
 standard predictor under a 6 GiB virtual address limit with either cost
 model. Previously the default build wrote the step and ran out of memory
@@ -131,6 +179,8 @@ models and both schemas.
 The two analysis limits trade precision for bounded work. A large loop
 can get a looser space bound, which may affect plan selection or a space
 ceiling. The predictor cache key is versioned separately from the unchanged
-file format. The seed still traverses occurrences of the input plan and
-the memo table can evict entries. These changes do not guarantee a build
-time proportional to the number of distinct nodes.
+file format. At the time of these measurements the seed still traversed
+occurrences of the input plan and the memo table could evict entries.
+In the graph passes only the import cache can evict entries.
+Context-dependent analyses and rewrites can still do more work than a
+single traversal of the graph.

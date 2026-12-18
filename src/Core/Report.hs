@@ -4,7 +4,7 @@ module Core.Report
   ( parseModel, Schema(..), schemaName, parseSchema, Field(..), Usage(..), Layout(..), layout
   , fieldName, Report, decodeReport, lookupBound, fields, improves
   , Predictor, predictor, runtimePredictor, reportTerm, predictionModel, schema, predictionTerm
-  , printPredictor, parsePredictor
+  , printPredictor, renderPredictor, parsePredictor
   , PredictedStep, predictStep, cachedPredictor, stepPrediction
   ) where
 
@@ -18,7 +18,7 @@ import Core.Cost (Model(..), modelName)
 import Core.CostProgram (costTerm, wrapper)
 import Core.Opt (simplify)
 import Core.Term
-import Core.Text (parseTerm, printTerm)
+import Core.Text (Rendered(..), parseTerm, renderTerm)
 import Core.Value
 
 parseModel :: String -> Either String Model
@@ -134,8 +134,13 @@ decodeReport s x = Report <$> walk (layout s) x
 -- The header stays a comment for ordinary core readers. Version 1 fixes
 -- the model and schema definitions above, including units and positions.
 printPredictor :: Predictor -> String
-printPredictor p = unwords ["--","newlang-cost","1",modelName (predictionModel p),
-                            schemaName (schema p)] ++ "\n" ++ printTerm "cost" (predictionTerm p)
+printPredictor = renderedText . renderPredictor
+
+renderPredictor :: Predictor -> Rendered
+renderPredictor p = result { renderedText = header ++ "\n" ++ renderedText result }
+  where
+    header = unwords ["--","newlang-cost","1",modelName (predictionModel p),schemaName (schema p)]
+    result = renderTerm "cost" (predictionTerm p)
 
 parsePredictor :: String -> Either String Predictor
 parsePredictor src = case lines src of

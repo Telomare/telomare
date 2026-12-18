@@ -221,6 +221,28 @@ main = do
   check "shared children count twice even beyond machine integers"
     (termSize restored == 2 ^ (71 :: Int) - 1 && dagSize restored == 71 &&
      termId restored == termId deep) ""
+  -- Both passes would have to visit more than 2^70 occurrences if they
+  -- recursed down both edges before consulting the node table.
+  let input = Snd >>> Snd
+      bigStep = Pair input (iterate twice input !! 70)
+      bigCost = R.predictor Digits R.Standard bigStep
+      repeatedUse = Pair (Iter Fst) Id >>> iterate twice Fst !! 70
+  fast <- timeout 5000000 $ evaluate $
+    dagSize (R.predictionTerm bigCost) == 1167 &&
+    termSize (R.predictionTerm bigCost) == 8144901591329420582327304 &&
+    termId (simplify repeatedUse) == termId repeatedUse
+  check "translate shared steps and reject overflowing projection counts" (fast == Just True) ""
+  let redundant = Comp (Comp Id (Comp Fst Id)) (Comp Snd Id)
+      printed = renderTerm "step" redundant
+  check "raw size and canonical size are separate"
+    (termSize redundant == 9 && renderedSize printed == 3 && renderedDistinct printed == 3 &&
+     renderedText printed == printTerm "step" (Fst >>> Snd)) ""
+  let prefix = Comp (Comp Snd Fst) Snd
+      ids = iterate (\t -> Comp t t) Id !! 70
+  check "normalize a shared prefix in both contexts"
+    (canonShared (Pair (Comp prefix ids) (Comp prefix Zero)) ==
+      Pair (Snd >>> Fst >>> Snd) (Snd >>> Fst >>> Snd >>> Zero)) ""
+  check "normalize a left-associated chain" (dagSize (foldl' Comp Id (replicate 3000 Fst)) == 3000) ""
   -- The original printer expanded this predictor to more than 3 GiB.
   check "Tree12 predictor retains its tree size and exact serialization"
     (termSize treeReport == 28263432 && dagSize treeReport == 877 &&

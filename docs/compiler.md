@@ -260,6 +260,27 @@ Recording only whether a use is single or repeated prevents overflow in
 nested loops. Applying substitutions together avoids [repeated scans of
 long binding chains](../experiments/let-optimization/README.md).
 
+### Working on shared Core
+
+The interpreter consumes lazy `Term` values so it can skip unused branches.
+Whole-program passes import terms into [Core.Dag](../src/Core/Dag.hs).
+The interner assigns one local ID to each constructor and ordered list
+of child IDs. Stable names save visits to shared Haskell inputs during
+import. Only structural equality determines which nodes are shared.
+
+Use `foldNodes` for a result determined by a node and its children, such
+as a content hash or a logical tree size. Use `memoNodes` for a rewrite
+that inspects a chain and interns its result. A memo table is valid
+only for a fixed context. For example, each projection rewrite in
+[Core.Opt](../src/Core/Opt.hs) has its own pair of operands. Canonicalization
+keys a composition by both its node and the suffix to append.
+
+The optimizer keeps its IDs through up to three passes. An unchanged
+root ends the pass sequence early. The printer numbers reachable nodes
+in postorder with library definitions preloaded. The content store hashes
+constructor tags and ordered child digests, so local IDs never affect
+stored object names.
+
 ## Predicting resources
 
 See [cost reports](optimization.md#cost-reports) for the fields in a
@@ -311,11 +332,16 @@ heap and bound comparisons against direct execution.
 
 ### Generating large predictors
 
-The compiler shares equal execution plans and the code that trims loop
-descriptions. Whole-term passes preserve shared subterms. The printer
-counts each use along every path from the root, including both edges of
-a pair with identical children. Sharing the syntax leaves the charge for
-each execution in place. See the [bootstrap measurements](../experiments/predictor-sharing/README.md).
+[Core.Library](../src/Core/Library.hs) uses the same lowering rules for
+the interpreter and for predictor generation. The predictor computes
+the instructions and report together for each distinct Core subprogram.
+Different subprograms can lower to the same instruction sequence.
+The compiler interns instructions by their child IDs and shares the
+code that trims loop descriptions for identical demand masks.
+If a pair uses the same child twice, both operands refer to that report
+and both executions still contribute to the cost. The printer likewise
+counts both edges. The CLI reuses the printer's counts for the logical
+size and number of distinct nodes. See the [bootstrap measurements](../experiments/predictor-sharing/README.md).
 
 Field demand can grow exponentially while moving backwards through nested
 loops. The compiler permits up to 4,096 field splits in an intermediate
@@ -348,6 +374,7 @@ modules check the source and lower it to [Core](../src/Core). The
 | Module | Spec | What it does |
 | --- | --- | --- |
 | `Core.Term`, `Core.Value` | 2, 3 | terms, values with zero-spines stored as integers |
+| `Core.Syntax`, `Core.Dag` | 3, 6.6a | shared control encodings, structural interning and graph traversals |
 | `Core.Eval` | 3 | value semantics, optionally with intrinsics |
 | `Core.Library` | 7, A | defining terms, intrinsic recognition and native meanings |
 | `Core.Cost` | 6, 7 | the reference machine (exact time and space), and the `digits` model |

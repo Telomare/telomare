@@ -30,6 +30,7 @@ library internal
     hs-source-dirs:   src
     other-modules:    Core.LowerBound
                       Core.Sharing
+                      Core.Syntax
                       Core.PredictorHelper
     build-depends:    array, binary, bytestring, process, transformers
     exposed-modules:  Backend.Arena

@@ -9,7 +9,7 @@ import qualified Data.Map.Strict as M
 import qualified Core.Demand as D
 import qualified Data.Set as Set
 import Core.Build
-import Core.Dag (shareTerm)
+import Core.Dag (canonical, shareTerm)
 import Core.Cost (Model(..))
 import Core.Library
 import Core.Term
@@ -287,49 +287,37 @@ repeatBlocks =
     binding (Pair _ Id) = True
     binding _ = False
 
--- Intern execution plans bottom up. Equal plans share their *syntax*,
--- including the loop analysis, while each call still charges its cost.
--- Key on child IDs so lookup never compares whole subtrees.
-data PlanKey = Primitive Prim | Sequence [Int] | Constant | First | Second
-             | Both Int Int | Trip Int | TrimLeaf | TrimFork Int Int
-  deriving (Eq,Ord)
-
+-- Translate each distinct subprogram once. Reports are syntax, so
+-- sharing a report never suppresses either charge in a pair or sequence.
 translate :: Model -> Term -> Term
-translate model t = shareTerm $ snd (evalState (tr (compile (model == Digits) t)) M.empty)
+translate model t = shareTerm (evalState translateStep M.empty)
   where
-    sharePlan key = build key . pure
-    build key action = do
-      table <- get
-      case M.lookup key table of
-        Just cached -> pure cached
-        Nothing -> do
-          term <- action
-          table' <- get
-          let entry = (M.size table',term)
-          put $! M.insert key entry table'
-          pure entry
-    tr (KPrim p) = sharePlan (Primitive p) (intrinsic p)
-    tr (KSeq []) = sharePlan (Sequence []) (lam $ \x -> pure (report x Z (fcap x) Z))
-    tr (KSeq cs) = do
-      parts <- mapM tr cs
-      sharePlan (Sequence (map fst parts)) (foldr1 sequenceD (map snd parts))
-    tr KZero = sharePlan Constant (lam $ \x -> pure (report empty oneE (fcap x) Z))
-    tr KFst = sharePlan First (lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z))
-    tr KSnd = sharePlan Second sndReport
-    tr (KPair f g) = do
-      (i,a) <- tr f
-      (j,b) <- tr g
-      sharePlan (Both i j) (Pair a Id >>> Pair (Snd >>> b) Id >>> pairReport)
-    tr (KRepeat h) = do
-      (i,body) <- tr h
-      build (Trip i) $ do
-        (_,trimState) <- trim (D.codeMask h)
-        pure (loop h body trimState)
-    trim D.Leaf = sharePlan TrimLeaf (trimD Nothing)
+    translateStep = foldCompiled (model == Digits) tr (canonical t)
+    tr (Primitive p) = pure (intrinsic p)
+    tr (Sequence []) = pure (lam $ \x -> pure (report x Z (fcap x) Z))
+    tr (Sequence cs) = pure (foldr1 sequenceD (map snd cs))
+    tr Constant = pure (lam $ \x -> pure (report empty oneE (fcap x) Z))
+    tr First = pure (lam $ \x -> pure (report (Ap firstD x) oneE (fcap x) Z))
+    tr Second = pure sndReport
+    tr (Both (_,a) (_,b)) = pure (Pair a Id >>> Pair (Snd >>> b) Id >>> pairReport)
+    tr (Trip (h,body)) = do
+      (_,trimState) <- trim (D.codeMask h)
+      pure (loop h body trimState)
+
+    -- Several loop bodies can require the same mask or share parts of
+    -- it. Give the leaf ID zero and intern each fork by its two IDs.
+    trim D.Leaf = pure (0 :: Int,trimD Nothing)
     trim (D.Fork l r) = do
       (i,a) <- trim l
       (j,b) <- trim r
-      sharePlan (TrimFork i j) (trimD (Just (a,b)))
+      masks <- get
+      case M.lookup (i,j) masks of
+        Just result -> pure result
+        Nothing -> do
+          let result = (1 + M.size masks,trimD (Just (a,b)))
+          put $! M.insert (i,j) result masks
+          pure result
+
     loop h body trimState = lam $ \x -> do
       let plan = D.inferGroup (model == Digits) h
           limit = case plan of
