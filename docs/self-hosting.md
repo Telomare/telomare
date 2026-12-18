@@ -246,6 +246,36 @@ Resolving `step (_, (s, i)) = (i, s)` gives `snd ; snd` for `i` and
 shares the bounded traversal across resolution and lowering. The checker
 also needs to suspend traversal of one definition while it checks another.
 
+### Local names capturing list projections
+
+While adding list projections to the bootstrap, we found a wrong result
+in the seed at `7ce7474`. Save this program as `Shadow.surface`.
+
+```haskell
+step (_, (s,i)) = let fst = trimTree s in (fst i,firstOrLeaf (forest i))
+```
+
+```sh
+printf '[3,4]\n' | cabal run -v0 newlang -- stream Shadow.surface
+```
+
+The old seed warned about shadowing and printed `0`. Renaming the local
+`fst` and its one use to `keep` made it print `3`, the first child.
+Under [section 13.2](../spec.txt), the local name has no bearing on the
+meaning of `firstOrLeaf`.
+
+The [typed environment](../src/Surface/Typed/Environment.hs) used to
+erase `firstOrLeaf` to the ordinary name `fst`. The [specializer](../src/Surface/Elab.hs)
+found the local binding and computed `trimTree s i` for both state and
+output. A local `snd` could capture `tailOrEmpty` in the same way.
+With a data parameter in place of the local function, the seed rejected
+the program for applying a non-function.
+
+Both primitives now erase to private [kernel aliases](../src/Surface/Typed.hs).
+The kernel resolves `fst` and `snd` in its own scope. The [regression
+tests](../test/Main.hs) check the results for both kinds of binding
+and verify that renaming them leaves the generated Core unchanged.
+
 ### How much inference do swap and counter need?
 
 The [checker](../self-host/TypeCheck.surface) checks the argument pattern

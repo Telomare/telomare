@@ -1082,6 +1082,19 @@ main = do
   check "local assertion preserves Core" (cStep plainCount == cStep checkedCount) ""
   checkResult checkedCount (listV (map N [1,0,1,1,1])) 3
 
+  section "lexical scope of list projections"
+  forM_ [("fst","firstOrLeaf (forest i)",N 3),
+         ("snd","PackFix (tailOrEmpty (forest i))",listV [N 4])] $ \(name,expr,want) -> do
+    let local f = "step (_, (s,i)) = let " ++ f ++ " = trimTree s in (" ++ f ++ " i," ++ expr ++ ")"
+        parameter x = "step (_, (" ++ x ++ ",i)) = (" ++ x ++ "," ++ expr ++ ")"
+        input = listV [N 3,N 4]
+        x = pairV (pairV zeroV (N (nodeCount input))) (pairV zeroV input)
+    forM_ [local,parameter] $ \program -> do
+      original <- either fail pure (compileInstance [program name])
+      renamed <- either fail pure (compileInstance [program "keep"])
+      check "renaming preserves projection Core" (cStep original == cStep renamed) (program name)
+      check "project the input list" (evalWith True (cStep original) x == pairV zeroV want) (program name)
+
   section "recursive callback specialization"
   -- Each fold passes its callback unchanged. Increasing depths across
   -- sibling calls must not count as growth along a recursive path.

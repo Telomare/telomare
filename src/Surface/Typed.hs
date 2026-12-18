@@ -67,7 +67,7 @@ kernel = do
         [Clause noPos [] (EVar noPos old)] Nothing Nothing
       aliases = zipWith alias [1..] [("@char","Char"),("@identity","id"),("@interpretStructure","interpretStructure"),
                  ("@descendLayer","descendLayer"),("@positive","isPositive"),("@nonempty","hasHead"),
-                 ("@packFix","id")]
+                 ("@packFix","id"),("@firstOrLeaf","fst"),("@tailOrEmpty","snd")]
   pure m {modDefs = aliases ++ modDefs m}
 
 distinct :: MonadError String m => String -> [String] -> m ()
@@ -133,7 +133,7 @@ inferModules checker source mainName = run $ do
     else do
       -- The bundled prelude is a single closed, verified provider.
       -- Its version covers the primitive environment and proof rules too.
-      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/15/"
+      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/16/"
         (kernelSource,extraPrelude,preludeSource) (liftEither library)
       put state
       pure (env,runtime,rules)
@@ -322,9 +322,10 @@ checkModule checker owner main outer dependencies' parsed = do
                  length (defClauses source) == length (defClauses d),
                  not (covers checked (map clPats (defClauses source)))]
   let linked = M.fromList [(defName d,d) | m' <- erased:dependencies', d <- modDefs m']
-      -- Client reasoning can unfold local definitions, mapping selectors
-      -- and the two prelude combinators. Imported helpers stay abstract.
-      allowed = S.fromList (["@Prelude.id","@Prelude.compose"] ++
+      -- Client reasoning can unfold local definitions, mapping selectors,
+      -- the list projection aliases and two prelude combinators.
+      -- Imported helpers stay abstract.
+      allowed = S.fromList (["@Prelude.id","@Prelude.compose","@firstOrLeaf","@tailOrEmpty"] ++
                 [EQ.selector a n | a <- M.elems theories,(_,n,_) <- EQ.ownMethods a])
       abstract = M.union bodies (M.restrictKeys linked allowed)
       -- An imported wrapper can have the same erased code as the

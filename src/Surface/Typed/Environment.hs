@@ -123,8 +123,10 @@ standard = do
           "shorter" -> "<"
           "dropLength" -> "-"
           "lengthProduct" -> "*"
-          "firstOrLeaf" -> "fst"
-          "tailOrEmpty" -> "snd"
+          -- Resolve the projections in the kernel's scope. A source
+          -- binding named fst or snd may be in scope at the call site.
+          "firstOrLeaf" -> "@firstOrLeaf"
+          "tailOrEmpty" -> "@tailOrEmpty"
           "prependLeaves" -> "+"
           "natTree" -> "@identity"
           "boolTree" -> "@identity"
