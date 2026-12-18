@@ -163,6 +163,19 @@ transitions per call, the fuel is c·N, including the base case.
 The [termination and fuel argument](../proofs/termination-and-fuel.md) derives
 these bounds and accounts for the transitions used by continuation frames.
 
+### Eliminating local bindings
+
+Before emitting point-free Core, [`optE`](../src/Core/Build.hs) summarizes
+free variable uses in each optimized subtree. It drops unused definitions
+and inlines single uses. Only variables, zero and direct projections of
+variables may be duplicated. A free use in a loop body counts as repeated,
+so the compiler keeps shared work outside the loop. Fuel and initial state
+are evaluated once.
+
+Recording only whether a use is single or repeated prevents overflow in
+nested loops. Applying substitutions together avoids [repeated scans of
+long binding chains](../experiments/let-optimization/README.md).
+
 ## Predicting resources
 
 See [cost reports](optimization.md#cost-reports) for the fields in a

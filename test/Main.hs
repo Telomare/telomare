@@ -3,6 +3,7 @@ module Main (main) where
 import Control.Exception (evaluate)
 import System.Timeout (timeout)
 import Control.Monad (forM_, unless, when)
+import Data.Bits (finiteBitSize)
 import qualified Data.ByteString.Char8 as Bytes
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
@@ -14,6 +15,7 @@ import Numeric.Natural (Natural)
 import Numeric (showHex)
 import System.Exit (exitFailure)
 
+import qualified Core.Build as B
 import Core.Cost
 import Core.Content
 import Core.SHA256 (sha256)
@@ -113,6 +115,46 @@ revT = walkList (Pair (Fst >>> Fst) Snd)
 walkList :: Term -> Term
 walkList update = Pair Fst Id >>> Repeat (go (Pair (Fst >>> Snd) update)) >>> Snd
 
+bindingChecks :: (String -> Bool -> String -> IO ()) -> IO ()
+bindingChecks check = do
+  let binding label expr expected = do
+        let compile = B.compileE [("input",Id)]
+            actual = B.optE expr
+        check label (compile actual == compile expected) (show actual)
+      input = B.V "input"
+      x = B.V "x"
+      y = B.V "y"
+      copy e = e B.:& e
+      value = B.Ap Snd input
+  binding "dead uses disappear before counting"
+    (B.Let "x" value (B.Let "unused" x x)) value
+  binding "duplicating an alias retains the original binding"
+    (B.Let "x" value (B.Let "y" x (copy y))) (B.Let "x" value (copy x))
+  binding "a projection of a variable can be duplicated"
+    (B.Let "y" (B.Let "x" input (B.Fs x)) (copy y)) (copy (B.Fs input))
+  binding "a second projection needs sharing"
+    (B.Let "y" (B.Let "x" (B.Fs input) (B.Sn x)) (copy y))
+    (B.Let "y" (B.Sn (B.Fs input)) (copy y))
+  binding "loop fuel runs once"
+    (B.Let "x" value (B.Loop x B.Z ("s",B.Z))) (B.Loop value B.Z ("s",B.Z))
+  -- Doubling a use count per loop used to wrap to zero and drop x.
+  let wrap k body = B.Loop B.oneE B.Z ("s" ++ show k,B.Z B.:& body)
+      loops = B.Let "x" B.oneE (foldr wrap x [1..finiteBitSize (0 :: Int)])
+  binding "keep work outside nested loops" loops loops
+  check "a deeply captured value stays bound"
+    (eval (B.compileE [] (B.optE loops)) zeroV == N 1) ""
+  -- ReportMain has about 40,000 enclosing bindings. Force the entire
+  -- result without charging subsequent point-free compilation.
+  let chain 0 v = v
+      chain n v = let name = "p" ++ show n
+                  in B.Let name (B.Ap Snd v) (chain (n-1) (B.V name))
+      intact 0 (B.V "input") = True
+      intact n (B.Ap Snd rest) = intact (n-1) rest
+      intact _ _ = False
+      depth = 40000 :: Int
+  fast <- timeout 5000000 (evaluate (intact depth (B.optE (chain depth input))))
+  check "eliminate a long chain of single-use bindings" (fast == Just True) (show fast)
+
 main :: IO ()
 main = do
   failures <- newIORef (0 :: Int)
@@ -155,6 +197,9 @@ main = do
     (termSize treeReport == 28263432 && dagSize treeReport == 877 &&
      sha (R.printPredictor treeCost) ==
        "9cd1ff68abfdbebcdf9b449b76408129580a115e3a627da629d0d672196bde75") ""
+  section "Core binding elimination"
+  bindingChecks check
+
   section "weighted input paths"
   let summary t = (\b -> (G.maxWeight (G.weights b), G.gain b)) <$> G.analyze t
       duplicate = Pair Id Id

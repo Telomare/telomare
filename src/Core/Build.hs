@@ -10,6 +10,7 @@ module Core.Build
 
 import Control.Monad.Cont
 import Control.Monad.State.Strict
+import qualified Data.Map.Strict as M
 import Numeric.Natural (Natural)
 
 import Core.Term
@@ -97,54 +98,68 @@ compileE env e = case e of
   where
     under p = [ (y, p >>> t) | (y, t) <- env ]
 
+-- Absence means unused. Saturate at Many so nested loop bodies never
+-- overflow a counter and make a live binding look dead.
+data Use = Once | Many
+type Uses = M.Map String Use
+type Substitutions = M.Map String E
+
+-- Variables, zero and projections of variables may be duplicated.
+-- Distinguish a variable from the other cheap forms because only a
+-- projection of a variable is itself cheap.
+data Form = Variable | Cheap | Other deriving Eq
+data Plan = Plan !Uses !Form (Substitutions -> E)
+
+merge :: Uses -> Uses -> Uses
+merge = M.unionWith (\_ _ -> Many)
+
 -- | Remove unused bindings and inline those used once or trivially.
--- Names are assumed unique, so substitution cannot capture.
+-- Summarize each optimized subtree bottom up, then rebuild with all
+-- pending substitutions in one pass. Binder names must be unique.
 optE :: E -> E
-optE e = case e of
-  Let x a b ->
-    let a' = optE a
-        b' = optE b
-        n = count x b'
-    in if n == 0 then b'
-       else if n == 1 || trivialE a' then subst x a' b'
-       else Let x a' b'
-  a :& b -> optE a :& optE b
-  Fs a -> Fs (optE a)
-  Sn a -> Sn (optE a)
-  Ap t a -> Ap t (optE a)
-  IfZ c a b -> IfZ (optE c) (optE a) (optE b)
-  Loop f i (s, h) -> Loop (optE f) (optE i) (s, optE h)
-  _ -> e
+optE expr = case plan expr of
+  Plan _ _ build -> build M.empty
+
+plan :: E -> Plan
+plan expr = case expr of
+  V x -> Plan (M.singleton x Once) Variable (M.findWithDefault expr x)
+  Z -> Plan M.empty Cheap (const Z)
+  Fs a -> project Fs (plan a)
+  Sn a -> project Sn (plan a)
+  Ap t a -> case plan a of
+    Plan uses _ build -> Plan uses Other (Ap t . build)
+  a :& b -> case (plan a, plan b) of
+    (Plan u _ left, Plan v _ right) ->
+      Plan (merge u v) Other (\env -> left env :& right env)
+  IfZ c a b -> case (plan c, plan a, plan b) of
+    (Plan u _ test, Plan v _ yes, Plan w _ no) ->
+      Plan (merge u (merge v w)) Other (\env -> IfZ (test env) (yes env) (no env))
+  Loop n a (s, b) -> case (plan n, plan a, plan b) of
+    (Plan u _ fuel, Plan v _ initial, Plan w _ body) ->
+      -- Only the body may run repeatedly. Its state is bound locally.
+      let repeated = M.map (const Many) (M.delete s w)
+      in Plan (merge u (merge v repeated)) Other
+           (\env -> Loop (fuel env) (initial env) (s, body env))
+  Let x a b -> case plan b of
+    result@(Plan uses form body) -> case M.lookup x uses of
+      Nothing -> result
+      Just use -> case plan a of
+        Plan deps rhs value ->
+          let rest = M.delete x uses
+              inline inputs = Plan (merge inputs rest) (replace form rhs)
+                (\env -> body (M.insert x (value env) env))
+          in case use of
+            Once -> inline deps
+            -- Duplicating an alias duplicates its dependencies too.
+            Many | rhs /= Other -> inline (M.map (const Many) deps)
+                 | otherwise -> Plan (merge deps rest) Other
+                     (\env -> Let x (value env) (body env))
   where
-    trivialE x = case x of
-      V _ -> True
-      Z -> True
-      Fs (V _) -> True
-      Sn (V _) -> True
-      _ -> False
-
-count :: String -> E -> Int
-count x e = case e of
-  V y -> if x == y then 1 else 0
-  Z -> 0
-  a :& b -> count x a + count x b
-  Fs a -> count x a
-  Sn a -> count x a
-  Ap _ a -> count x a
-  Let _ a b -> count x a + count x b
-  IfZ c a b -> count x c + count x a + count x b
-  -- a use inside a loop body runs many times: never inline into it
-  Loop f i (_, h) -> count x f + count x i + 2 * count x h
-
-subst :: String -> E -> E -> E
-subst x r e = case e of
-  V y -> if x == y then r else e
-  Z -> Z
-  a :& b -> subst x r a :& subst x r b
-  Fs a -> Fs (subst x r a)
-  Sn a -> Sn (subst x r a)
-  Ap t a -> Ap t (subst x r a)
-  Let y a b -> Let y (subst x r a) (subst x r b)
-  IfZ c a b -> IfZ (subst x r c) (subst x r a) (subst x r b)
-  Loop f i (s, h) ->
-    Loop (subst x r f) (subst x r i) (s, subst x r h)
+    project op (Plan uses form build) = Plan uses (projection form) (op . build)
+    projection Variable = Cheap
+    projection _ = Other
+    -- x occurs in the body. A variable body must be x, and the only
+    -- cheap body containing x is a projection of x.
+    replace Variable rhs = rhs
+    replace Cheap rhs = projection rhs
+    replace Other _ = Other
