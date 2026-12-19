@@ -150,9 +150,11 @@ The prover processes callees first and retries a mutually recursive group
 when another member needs caller facts. This lets a guard justify an
 assertion through several [recursive helpers](../experiments/caller-facts/README.md).
 Explicit contracts still require independent proof. Induction tracks
-zero, nonzero and [minimum spine length](self-hosting.md#capturing-two-cells-in-a-callback)
-by argument position. It drops hypotheses that recursive calls break
-([rule 6](../proofs/obligations.md#rule-6), §9.5). A fold callback
+lower and upper bounds on the right spine by argument position and
+drops each bound that a recursive call breaks
+([rule 6](../proofs/obligations.md#rule-6), §9.5). This lets a callback
+match a [captured singleton](self-hosting.md#matching-a-captured-singleton)
+exactly. A fold callback
 can therefore use a guard on a captured [empty](self-hosting.md#capturing-an-empty-list-in-a-named-fold-callback)
 or [nonempty](self-hosting.md#capturing-a-guarded-list-in-a-fold) list
 even as the loop consumes its input. A guard may also constrain the
@@ -170,6 +172,13 @@ Boolean conditions on the specialized computation. It checks each
 argument independently and replays the proposed implications before
 the prover uses them. For example, an empty result of `zip xs ys`
 alone cannot establish which list is empty.
+
+The prover also checks whether the [result length is the sum of the
+argument lengths](../proofs/obligations.md#additive-spine-lengths).
+If that fails, it can independently prove that an [empty argument
+guarantees an empty result](../proofs/obligations.md#preserving-an-empty-argument).
+For example, `concatMap (\_ -> []) xs` returns an empty list for every
+input, even when the traversal stays folded.
 
 The compiler erases obligations after proving them.
 The [obligation soundness argument](../proofs/obligations.md)

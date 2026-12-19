@@ -258,6 +258,27 @@ one extra linear equality. In particular, nothing follows about the
 contents of its head. Ordinary call-site and termination checks still
 apply.
 
+### Preserving an empty argument
+
+When the sum equation is unavailable and an argument is provably
+empty, try a separate implication for its position k. If argument k
+is zero, the result is zero. This needs independent evidence. A
+nonzero argument implying a nonzero result does not establish it.
+
+Use the same bounded check on the erased body, fixing only parameter
+k to zero. On a direct self-call the hypothesis supplies a zero
+result length only after proving that the new argument at k is zero.
+For other callees use only independently checked sum equations.
+For example, in `concatMap (\_ -> [])`, the recursive result is empty
+by induction and the sum equation for `append` gives zero for
+`append [] result`. No emptiness proof depends on another proposed
+emptiness proof.
+
+Require at least one feasible return and prove length zero on every
+return within the separate budget. The same induction on successful
+evaluation height applies. At the call site this adds a length
+equality. The source obligations of the callback still have to hold.
+
 ### Propagating caller facts
 
 Start with the uncontracted instances that failed independent proof.
@@ -315,13 +336,13 @@ only if its arguments satisfy A. Repeated argument positions and all
 parameters of P must refer to those same arguments or the actual result.
 No unrelated caller facts may enter the fresh proof.
 
-A zero fact for argument k requires a numeral provably at most zero.
-Numerals are natural, so the only possible value is zero. Use that
-exact value at position k in the fresh proof. An unknown tree gives
-no zero fact. In particular, failing to prove nonzero is insufficient.
+Use independent lower and upper bounds on each argument's right spine.
+An upper bound of zero identifies the empty tree, even for an opaque
+result. Every pair has at least one cell. Install zero at that position
+in the fresh proof only when the bound is proved. Failure to prove
+nonemptiness is insufficient.
 
-A nonzero fact for argument k requires a known pair or a spine length
-provably at least one at that position. In the fresh proof, give an
+A lower bound of one exposes a pair. In the fresh proof, give an
 arbitrary nonzero tree two fresh fields. For an argument also known
 to be a numeral, constrain its fresh length to be at least one.
 
@@ -329,15 +350,18 @@ When the caller proves a stronger lower bound on the right spine, keep
 it as a separate fact. For a constant length use the constant directly.
 Otherwise double the candidate bound from one until it fails, then
 bisect the interval. Each live world has a feasible assignment with a
-finite length, so some candidate must fail. Only a proved lower bound
-enters the fresh proof. It constrains the length without specifying
-the elements or giving an upper bound.
+finite length, so some candidate must fail. Given the resulting
+minimum n (zero if nonemptiness is unknown), check once whether the
+length is also at most n. Keep that upper bound only if proved.
+Together the two bounds give an exact length without specifying
+any element.
 
 Equal actual arguments may give rise to separate facts at different
-positions. The prover checks each position separately on recursive
-calls. If a callback replaces a two-cell accumulator with a singleton,
-the next call preserves nonemptiness but breaks the two-cell bound.
-An unchanged capture can retain both facts.
+positions. Check each bound at each position on every recursive call.
+Replacing a two-cell accumulator with a singleton preserves nonemptiness
+and the upper bound of two. Prepending a cell instead breaks only the
+upper bound. An unchanged capture can retain its exact length in either
+case.
 
 For a folded call, retain a result shape only when each input resolves
 to a candidate argument and the caller proves the result zero or nonzero

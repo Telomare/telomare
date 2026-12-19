@@ -72,9 +72,8 @@ data Shape = Zero | Nonzero
 -- | A fact about the arguments of a call.
 data Fact
   = FNat Int                -- ^ this argument is a numeral
-  | FZero Int               -- ^ this argument is zero, e.g. an empty list
-  | FNonzero Int            -- ^ this argument is a pair, e.g. a nonempty list
   | FMinLength Int Integer  -- ^ lower bound on this argument's right spine
+  | FMaxLength Int Integer  -- ^ upper bound on this argument's right spine
   | FCall Int [Int] Shape   -- ^ result of a folded call on these argument positions
   deriving (Eq, Ord, Show)
 
@@ -93,6 +92,7 @@ data Cx = Cx
   , cxScrut :: IM.IntMap [Int]        -- ^ parameters each instance matches on
   , cxZero :: Shape.Claims             -- ^ arguments forced to zero by a zero result
   , cxAdditive :: IM.IntMap Bool       -- ^ result spine length equals the sum of input lengths
+  , cxEmpty :: IM.IntMap [Bool]        -- ^ zero at this position implies a zero result
   , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.5)
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
@@ -588,8 +588,11 @@ call cx i args0 = do
             r <- freshAtom
             modW (\w' -> w' { wStuck = Stuck i args r : wStuck w' })
             folded cx i args r
-            when (IM.findWithDefault False i (cxAdditive cx)) $
-              sumLengths args >>= assertEQ (lvar r)
+            if IM.findWithDefault False i (cxAdditive cx)
+              then sumLengths args >>= assertEQ (lvar r)
+              else forM_ (zip args (IM.findWithDefault [] i (cxEmpty cx))) $ \(arg,claim) -> do
+                empty <- knownZero arg
+                when (empty && claim) (assertEQ (lvar r) (lconst 0))
             pure (SAt r)
 
 -- | A call that stays folded (rule 4). Inside an induction, a recursive
@@ -616,23 +619,17 @@ folded cx i args r = case cxLemma cx of
 factHolds :: Cx -> [SV] -> Fact -> PM Bool
 factHolds cx args fact = case fact of
   FNat k -> isNumeral <$> resolve (args !! k)
-  FZero k -> knownZero (args !! k)
-  FNonzero k -> holds (args !! k)
   FMinLength k n -> lenOf (args !! k) >>= \l -> entails (lsub l (lconst n))
+  FMaxLength k n -> lenOf (args !! k) >>= \l -> entails (lsub (lconst n) l)
   FCall q idxs shape -> do
     v <- call cx { cxSite = False, cxLemma = Nothing } q (map (args !!) idxs)
     case shape of
       Zero -> knownZero v
       Nonzero -> holds v
 
--- Failure to prove nonzero leaves the shape unknown. An empty-list
--- branch resolves a tree to zero or constrains a numeral to zero.
+-- Zero is the only tree with an empty spine, even for a folded result.
 knownZero :: SV -> PM Bool
-knownZero v = do
-  v' <- resolve v
-  case v' of
-    SNum l -> entails (lscale (-1) l)
-    _ -> pure False
+knownZero v = lenOf v >>= entails . lscale (-1)
 
 -- A nonempty argument may have more than one guaranteed cell, even
 -- when it is an opaque result. Find the minimum feasible spine length
@@ -662,13 +659,14 @@ factsAbout _ args = do
   rargs <- mapM resolve args
   let indexed = zip [0 ..] rargs
       nats = [ FNat k | (k, SNum l) <- indexed, isConst l == Nothing ]
-  zeros <- filterM (knownZero . snd) indexed
-  nonzero <- filterM (holds . snd) indexed
-  -- Keep nonemptiness independently. A recursive edge can preserve the
-  -- first cell while breaking a stronger bound on the same argument.
-  bounds <- forM nonzero $ \(k,v) -> do
-    n <- lenOf v >>= minimumSpine
-    pure [FMinLength k n | n > 1]
+  bounds <- forM indexed $ \(k,v) -> do
+    l <- lenOf v
+    nz <- holds v
+    n <- if nz then minimumSpine l else pure 0
+    exact <- entails (lsub (lconst n) l)
+    -- A recursive update may break only one side of an exact length,
+    -- or preserve only the first cell.
+    pure ([FMinLength k 1 | nz] ++ [FMinLength k n | n > 1] ++ [FMaxLength k n | exact])
   calls <- fmap concat $ forM (wStuck w) $ \s -> do
     sargs <- mapM resolve (stArgs s)
     case mapM (`elemIndex` rargs) sargs of
@@ -682,7 +680,7 @@ factsAbout _ args = do
           z <- knownZero res
           pure [fact Zero | z]
       _ -> pure []
-  pure (nats ++ map (FZero . fst) zeros ++ map (FNonzero . fst) nonzero ++ concat bounds ++ nub calls)
+  pure (nats ++ concat bounds ++ nub calls)
 
 -- | Rule 6. The obligation's value is a folded predicate call on the
 -- result of a folded recursive call: try once to verify the function's
@@ -775,16 +773,17 @@ tryLemma cx lm = do
       modG (\g' -> g' { gLemmas = M.insert lm (Right ()) (gLemmas g'), gFails = S.empty, gDropped = IS.empty })
       _ <- isolated $ do
         atoms <- mapM (const freshAtom) (instParams inst)
-        let val k a | FZero k `elem` lmPre lm = zeroS
+        let val k a | FMaxLength k 0 `elem` lmPre lm = zeroS
                     | FNat k `elem` lmPre lm = SNum (lvar a)
                     | otherwise = SAt a
             params = zipWith val [0 ..] atoms
             env = M.fromList (zip (instParams inst) params)
         forM_ (lmPre lm) $ \fact -> case fact of
           FNat _ -> pure ()
-          FZero _ -> pure ()
-          FNonzero k -> assumeNZ cx (params !! k)
+          FMaxLength _ 0 -> pure ()
+          FMinLength k 1 -> assumeNZ cx (params !! k)
           FMinLength k n -> lenOf (params !! k) >>= \l -> assertGE (lsub l (lconst n))
+          FMaxLength k n -> lenOf (params !! k) >>= \l -> assertGE (lsub (lconst n) l)
           FCall q idxs shape -> do
             let clean = cx { cxSite = False, cxLemma = Nothing }
             v <- call clean q (map (params !!) idxs)
@@ -959,22 +958,31 @@ emptyW = W IM.empty [] [] [] [] [] Nothing
 sumLengths :: [SV] -> PM Lin
 sumLengths args = foldl' ladd (lconst 0) <$> mapM lenOf args
 
--- Check one equation on the erased body, by induction on the height
--- of a successful evaluation. Only direct self-calls get the hypothesis.
--- Keep all calls folded and the proof budget separate from the caller's.
-additive :: Cx -> Int -> Inst -> Bool
-additive cx i inst =
+data SpineClaim = Additive | EmptyAt Int
+
+-- Induct on the height of a successful evaluation. Only direct self-calls
+-- get the hypothesis. An emptiness proof may also use independently
+-- checked sum equations for other functions (e.g. append [] in concatMap).
+checkSpine :: Cx -> SpineClaim -> Int -> Inst -> Bool
+checkSpine cx claim i inst =
   freeVarsBlock body `S.isSubsetOf` S.fromList names &&
   gBudget end > 0 && not (null cases) && all fst cases
   where
     names = instParams inst
     body = instBody inst
-    trial = cx { cxAdditive = IM.singleton i True, cxZero = IM.empty }
+    trial = cx { cxZero = IM.empty, cxAdditive = adds, cxEmpty = empties }
+    (adds,empties) = case claim of
+      Additive -> (IM.singleton i True, IM.empty)
+      EmptyAt k -> (IM.delete i (cxAdditive cx), IM.singleton i [j == k | (j,_) <- zip [0..] names])
     start = G 0 S.empty 512 0 False IS.empty M.empty
     (cases,end) = unPM check emptyW start
     check = do
-      args <- mapM (const (SAt <$> freshAtom)) names
-      expected <- sumLengths args
+      args <- forM (zip [0..] names) $ \(j,_) -> case claim of
+        EmptyAt k | j == k -> pure zeroS
+        _ -> SAt <$> freshAtom
+      expected <- case claim of
+        Additive -> sumLengths args
+        EmptyAt _ -> pure (lconst 0)
       result <- execBlock trial Inline i (M.fromList (zip names args)) body >>= lenOf
       (&&) <$> entails (lsub result expected) <*> entails (lsub expected result)
 
@@ -983,7 +991,9 @@ context :: IM.IntMap Inst -> IM.IntMap Int -> [SCC Int] -> IM.IntMap Inst -> Cx
 context insts groups sccs erased = cx
   where
     cx = Cx insts groups (IM.map scrutinized erased) (Shape.summaries sccs erased)
-            (IM.mapWithKey (additive cx) erased) IS.empty False Nothing False IM.empty
+            (IM.mapWithKey (checkSpine cx Additive) erased) (IM.mapWithKey empties erased)
+            IS.empty False Nothing False IM.empty
+    empties i f = [checkSpine cx (EmptyAt k) i f | (k,_) <- zip [0..] (instParams f)]
 
 -- | Both programs have already passed the ordinary, unconditional checks.
 -- Execute only erased code. No stream assumption can discharge a source

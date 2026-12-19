@@ -72,7 +72,7 @@ runChecks = runExceptT . runWriterT
 -- lowering. Instance IDs must agree because the result uses those IDs.
 -- Bump the version for changes to the prover, IR or linearity evidence.
 proofKey :: Program -> Digest
-proofKey prog = artifactKey (B.pack "surface-proof/18/" <> fingerprint input) []
+proofKey prog = artifactKey (B.pack "surface-proof/19/" <> fingerprint input) []
   where
     input = (IM.map totalLength (progInsts prog),
              mapProgram (const noPos) (const "") (const "") prog)

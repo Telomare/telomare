@@ -948,6 +948,73 @@ gives time and fresh space.
 The bootstrap substitutes local values at their uses. In the second
 row it repeats the reversal for every item in the map.
 
+### Matching a captured singleton
+
+Both compilers now accept this step. At `406aa42`, the seed rejected the
+`case` at line 1, column 49 with “no alternative of this case matches”.
+
+```haskell
+step (_, (s,i)) = let xs = [s] in (s,map (\_ -> case xs of [x] -> x) (forest i))
+```
+
+The callback always returns `s`. The old seed accepted `x:_` in place
+of `[x]`. Only the lower bound of one reached the induction over
+`map`, losing the fact that the tail was empty. The [prover](../proofs/obligations.md#rule-6)
+now carries both bounds and rechecks them independently on each
+recursive call. A capture can keep its exact length even when the
+accumulator starts with the same list and then grows or shrinks.
+
+Moving the match before the loop works in both compilers.
+
+```haskell
+step (_, (s,i)) = let xs = [s] in (s,case xs of [x] -> map (\_ -> x) (forest i))
+```
+
+[CoreGenTest](../self-host/CoreGenTest.hs) checks that both versions
+and a [named callback](../self-host/StepChecks.hs) produce identical
+bootstrap Core. With state `7` and input `[1,2,…,32]`, the bootstrap
+took 1,970 digits time units and 40 units of fresh space. The seed
+took 3,214 and 136 inside the callback, or 1,740 and 39 before the loop.
+
+### An empty result for every input
+
+Both compilers now accept this step. At `406aa42`, the seed rejected
+the `case` at line 1, column 22 with “no alternative of this case matches”.
+
+```haskell
+step (_, (s,i)) = (s,case concatMap (\_ -> []) (forest i) of [] -> s)
+```
+
+The callback contributes no elements, regardless of how many children
+`i` has. Replacing the scrutinee with `foldr (\_ _ -> []) [] (forest i)`
+reproduced the failure. The erased fold in this smaller example tests
+the input and returns either zero or its initial accumulator, also
+zero here. The seed can unfold it on a known input such as `[i]`.
+On an unknown input the call stays folded. The
+[Boolean summaries](../proofs/obligations.md#zero-results-of-folded-calls)
+can prove a result nonzero given a nonzero argument. They cannot
+establish that an empty accumulator guarantees an empty result.
+
+The seed now [checks that implication](../proofs/obligations.md#preserving-an-empty-argument)
+on the erased body. For `concatMap`, each step appends an empty list
+to the recursive result. The sum of their lengths is zero by induction.
+The [seed tests](../test/cli/Typed.hs) also reject a nonempty base case,
+an update that can add a cell and an unsafe callback.
+
+The [bootstrap checks](../self-host/CoreGenTest.hs) compare the
+[empty traversals](../self-host/StepChecks.hs) with a direct match on
+`[]`. The checker rejects the match when the callback can contribute
+a singleton. Both compilers accept a fallback arm.
+
+```haskell
+step (_, (s,i)) = (s,case concatMap (\_ -> []) (forest i) of [] -> s; _ -> i)
+```
+
+With state `7` and input `[1,2,…,32]`, the seed took 3,370 digits time
+units and 20 units of fresh space with or without the fallback. The
+bootstrap took 21 and 5 with the fallback, or 5 and 1 with the single arm. Reducing
+the whole step to `(s,s)` took 5 and 1 in both compilers.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

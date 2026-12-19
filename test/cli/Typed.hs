@@ -554,6 +554,38 @@ typedTests dir = do
   reject "CapturedShort" (capture "reverse (s:forest i)" second) "expected NonEmpty"
   reject "CapturedWeakBound" (capture "forest i" ("if length xs >= 1 then " ++ second ++ " else xs"))
     "expected NonEmpty"
+  let singleton = "map (\\_ -> case xs of [x] -> x) (forest i)"
+      noMatch = "no alternative of this case matches"
+  accept "CapturedSingleton" (capture "[s]" singleton)
+  program (scratch "CapturedSingleton") "0\n1\n3\n" "0\n1\n3\n"
+  accept "ExactReverse" (capture "reverse [s,i]" "map (pick xs) (forest i)" ++ ["pick [x,_] _ = x"])
+  accept "ExactGuard" (capture "forest s" ("if length xs == 1 then " ++ singleton ++ " else xs"))
+  reject "LongerCapture" (capture "[s,i]" singleton) noMatch
+  reject "UnknownEnd" (capture "s:forest s" singleton) noMatch
+  -- The capture and accumulator start equal. Only the capture keeps
+  -- both bounds when the callback grows or empties the accumulator.
+  let change arg body = capture "[s]" ("foldl (\\ys _ -> case " ++ arg ++
+                                         " of [x] -> " ++ body ++ ") xs (forest i)")
+  accept "FixedSingleton" (change "xs" "[x,x]")
+  reject "GrowingSingleton" (change "ys" "[x,x]") noMatch
+  reject "ShrinkingSingleton" (change "ys" "[]") noMatch
+  -- Shrinking can keep the upper bound even after losing the lower one.
+  let atMostOne body = ["step (_, (s,i)) = (s,foldl (\\ys _ -> case ys of [] -> []; [x] -> " ++
+                        body ++ ") [s] (forest i))"]
+  accept "KeepsUpperBound" (atMostOne "[]")
+  reject "BreaksUpperBound" (atMostOne "[x,x]") noMatch
+  let emptyResult expr = ["step (_, (s,i)) = (s,case " ++ expr ++ " of [] -> s)"]
+  accept "EmptyConcatMap" (emptyResult "concatMap (\\_ -> []) (forest i)")
+  program (scratch "EmptyConcatMap") "0\n1\n3\n" "0\n0\n0\n"
+  accept "EmptyRightFold" (emptyResult "foldr (\\_ _ -> []) [] (forest i)")
+  accept "PreserveEmpty" (emptyResult "foldl (\\ys x -> if null ys then [] else x:ys) [] (forest i)")
+  accept "CaptureEmptyResult" (capture "concatMap (\\_ -> []) (forest s)"
+    "map (\\_ -> case xs of [] -> i) (forest i)")
+  reject "NonemptyBase" (emptyResult "foldr (\\_ _ -> []) [s] (forest i)") noMatch
+  reject "NonemptyUpdate" (emptyResult "foldl (\\_ x -> [x]) [] (forest i)") noMatch
+  reject "SometimesEmpty" (emptyResult "concatMap (\\x -> if isPair x then [x] else []) (forest i)") noMatch
+  reject "UnsafeEmpty" (emptyResult "foldl (\\_ _ -> assert (\\_ -> False) []) [] (forest i)")
+    "the value must satisfy its annotation"
   -- The first iteration replaces the accumulator with a singleton.
   -- Only the captured argument still has a second cell on later calls.
   let replace item = reversed ("foldl (\\ys _ -> if isPair (" ++ item ++
