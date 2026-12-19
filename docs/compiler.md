@@ -296,6 +296,12 @@ The first step into the tail is strict. The call to `drop` can only
 move further along that tail or leave it unchanged. This justifies
 right-spine fuel for `f`, even when `n` is zero.
 
+The same rule applies to a recursive argument computed locally.
+For `if length xs > 1 then f (tail (tail xs)) else xs`, the first
+tail is strict and the second returns a suffix of it. The prover
+still checks that each `tail` has a nonempty input. With two total
+`tailOrEmpty` calls, `nonempty xs` alone suffices.
+
 For a bounded group, the compiler checks which parameters always
 contain the returned value on their right spine. It tries these claims
 together for mutually recursive helpers and discards any that their

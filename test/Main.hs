@@ -1455,6 +1455,29 @@ main = do
   partialNested <- either fail pure $ walk
     "if nonempty xs then (if null (tail xs) then 0 else 1 + f (tail (tail xs))) else 0"
   check "each tail uses its own guard" (cStep partialNested == cStep nested) ""
+  -- The first tail proves progress. The length test must still protect
+  -- the second partial call, and must still stop on a singleton.
+  forM_ [ "if length xs > 1 then 1 + f (tail (tail xs)) else 0"
+        , "case length xs of 0 -> 0; 1 -> 0; _ -> 1 + f (tail (tail xs))"
+        ] $ \body -> do
+    c <- either fail pure (walk body)
+    forM_ [0..7] $ \n -> checkResult c (N n) (n `div` 2)
+  case walk "if nonempty xs then 1 + f (tail (tail xs)) else 0" of
+    Left msg -> check "second tail still needs a proof" ("cannot prove" `isInfixOf` msg) msg
+    Right _ -> check "second tail still needs a proof" False "accepted a singleton"
+  -- Total tails can overshoot the end. An alias, a join or a search
+  -- can establish just the first strict step.
+  forM_ [ "let ys = tailOrEmpty xs in if nonempty xs then 1 + f (tailOrEmpty ys) else 0"
+        , "let ys = tailOrEmpty xs in if (if nonempty ys then True else nonempty xs) then 1 + f (tailOrEmpty ys) else 0"
+        , "if any isPair xs then 1 + f (tailOrEmpty (tailOrEmpty xs)) else 0"
+        ] $ \body -> do
+    c <- either fail pure (walk body)
+    forM_ [0..7] $ \n -> checkResult c (listV (replicate n (N 1))) (fromIntegral ((n+1) `div` 2))
+  -- A zero arm can share the other arm's strict child. It cannot
+  -- make an unchanged argument strict.
+  stop <- either fail pure $ walk
+    "if nonempty xs then 1 + f (if isPair (firstOrLeaf xs) then tailOrEmpty xs else []) else 0"
+  checkResult stop (listV [N 1,N 0,N 1]) 2
   left <- either fail pure $ walk "case xs of [] -> 0; _ -> 1 + f (forest (firstOrLeaf xs))"
   checkResult left (listV [listV [N 1],N 4]) 3
   partialLeft <- either fail pure $ walk "if nonempty xs then 1 + f (forest (head xs)) else 0"
@@ -1545,6 +1568,9 @@ main = do
   -- A projection is total even on zero. No evidence from another
   -- branch, a finished match or a caller can justify that step.
   forM_ [ "f (tailOrEmpty xs)"
+        , "f (tailOrEmpty (tailOrEmpty xs))"
+        , "if null xs then f (tailOrEmpty (tailOrEmpty xs)) else 0"
+        , "if nonempty xs then f (if isPair (firstOrLeaf xs) then xs else []) else 0"
         , "if any isPair xs then 0 else f (tailOrEmpty xs)"
         , "if all isPair xs then f (tailOrEmpty xs) else 0"
         , "if length xs == 0 then f (tailOrEmpty xs) else 0"
@@ -1553,13 +1579,10 @@ main = do
         , "if length xs > 1 then 0 else f (tailOrEmpty xs)"
         , "if length xs /= 1 then f (tailOrEmpty xs) else 0"
         , "if null (filter isPair xs) then f (tailOrEmpty xs) else 0"
-        , "if any isPair xs then f (tailOrEmpty (tailOrEmpty xs)) else 0"
         , "if any isPair xs then f (filter isPair xs) else 0"
         , "let ys = tailOrEmpty xs in assert (\\_ -> if f ys == 0 then True else True) 1"
         , "let ys = tailOrEmpty xs in if nonempty xs then 0 else f ys"
-        , "let ys = tailOrEmpty xs in if nonempty xs then f (tailOrEmpty ys) else 0"
         , "let ys = tailOrEmpty xs in if nonempty xs then f (if nonempty ys then ys else xs) else 0"
-        , "let ys = tailOrEmpty xs in if (if nonempty ys then True else nonempty xs) then f (tailOrEmpty ys) else 0"
         , "let b = if nonempty xs then null (tailOrEmpty xs) else False in if b then 0 else f (tailOrEmpty xs)"
         , "if (if nonempty xs then True else null (tailOrEmpty xs)) then f (tailOrEmpty xs) else 0"
         , "if nonempty xs then 0 else f (tailOrEmpty xs)"
@@ -2016,8 +2039,13 @@ main = do
     , "right (PackFix (l:r)) n = left (n+1) (if isPair l then l else PackFix r)"
     , "step (_, (s,i)) = (s,left 0 i)" ]
   checkResult mutualChoice (pairV (N 7) zeroV) 8
-  rejectView "unguarded second edge" $
+  -- On an empty r, restTree r is still a suffix of the strict child r.
+  total <- either fail pure $
     size "0" "1 + size (if nonempty r then PackFix r else restTree (PackFix r))"
+  check "both arms stay under the first tail" (origins total == [Just (0,[[True]])]) (show (origins total))
+  fuel total True True
+  checkResult total (N 1) 1
+  checkResult total (N 5) 5
   rejectView "different caller parameters" $ compileInstance
     [ "size (PackFix (l:r)) (PackFix (x:y)) = size (if isPair l then l else x) (PackFix (x:y))"
     , "size _ _ = 0"

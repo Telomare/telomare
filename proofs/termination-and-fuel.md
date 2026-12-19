@@ -249,14 +249,21 @@ or a conflicting child.
 
 At a call, filter out alternatives incompatible with the current facts.
 For each remaining alternative, combine its required facts with those
-at the call. The parent of its path must be a pair under these facts.
-Thus every actual execution supplies a strict subtree, even if different
-alternatives use different guards. If any alternative has no path witness,
-has an empty path, lacks a parent proof or uses a different parameter,
-this argument provides no descent evidence. Otherwise collect the
-distinct paths into P. Removing duplicate paths within a call is sound
+at the call. If each alternative has a nonempty path under the same
+parameter and its parent is a pair under these facts, collect the
+distinct paths into P. Thus every actual execution supplies a strict
+subtree, even if different alternatives use different guards.
+Removing duplicate paths within a call is sound
 because an execution selects one argument value. Two calls through
 fields carrying the same child still contribute two visits.
+
+If that test fails, apply the suffix argument above to the entire
+value at the call. All alternatives capable of returning a pair must
+agree on a base. A zero alternative lies on every right spine, even
+when it has no projection path. Require the call facts to establish
+a strict child containing every result and take P to contain that
+single path. This reserves the entire child for overlap checks and
+leaves all preconditions on the projections in force.
 
 ### Retrying specialization
 

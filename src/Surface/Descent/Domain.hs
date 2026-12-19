@@ -7,6 +7,7 @@ module Surface.Descent.Domain
   , Summary, summarize, instantiate, hypothesis, suffixParams
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (foldM)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
@@ -131,23 +132,26 @@ feasible env = filter (\(given,_) -> isJust (refine env given))
 
 -- A call can choose among strict paths. Check each parent under both
 -- the facts at the call and those on the edge that produced this value.
--- A single unknown or unguarded alternative invalidates the evidence.
+-- Failing that, try a common suffix base, just as for a helper result.
+-- This covers further tails of a strict child, including a zero arm
+-- from a partial projection whose precondition is checked separately.
 origin :: Facts -> Value -> Maybe CallOrigin
-origin env vs = traverse strict vs >>= callOrigin
+origin env vs = (traverse strict vs >>= callOrigin)
+            <|> (suffix env (suffixes vs) >>= callOrigin . pure)
   where
     strict (given,Projection o@(i,p@(_:_)))
       | let parent = (i,init p)
       , any (\fs -> M.lookup parent (shapes fs) == Just True) [env,given] = Just o
-    strict (given,Opaque _ _ bases) = do
-      here <- refine env given
+    strict (given,Opaque _ _ bases) = refine env given >>= \here -> suffix here bases
+    strict _ = Nothing
+    suffix here bases =
       let pair o = M.lookup o (shapes here) == Just True
           -- Prefer the most specific enclosing subtree on a spine.
           witness (o@(i,p),same)
             | pair o, Nothing <- same >>= refine here = Just (i,p ++ [True])
             | not (null p), pair (i,init p) = Just o
             | otherwise = Nothing
-      listToMaybe (mapMaybe witness (M.toDescList bases))
-    strict _ = Nothing
+      in listToMaybe (mapMaybe witness (M.toDescList bases))
 
 -- Spine length is zero exactly for the empty tree. Comparisons transmit
 -- truth, never a projection. Only the cut between zero and one determines

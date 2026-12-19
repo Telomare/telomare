@@ -1318,6 +1318,34 @@ The [regressions](../test/Main.hs) compare the generated Core with a
 list match. They also check that `length xs > 1` still takes the false
 arm for a singleton, even though its true arm permits descent.
 
+### Recursion on two tails
+
+Testing natural patterns on `length xs` exposed a gap in structural
+descent at `9048837`. Save this as `TwoTails.surface`.
+
+```haskell
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs > 1 then f (tail (tail xs)) else xs
+```
+
+That seed rejected the recursion under §11.2. The same failure occurred with
+`case length xs of 0 -> []; 1 -> xs; _ -> f (tail (tail xs))`.
+Both guards passed the precondition checks for the nonrecursive expression
+`tail (tail xs)`. Recursion passed with `nonempty xs && nonempty (tail xs)`.
+
+The [descent analysis](../src/Surface/Descent/Domain.hs) records
+nonemptiness of `xs` for the successful length comparison. Looking
+back through right projections to that first strict step sufficed
+for two total `tailOrEmpty` calls. But the second partial `tail` also
+has a zero arm for a failed match, which has no projection path.
+
+The seed now tries the [suffix rule](compiler.md#recursing-on-a-returned-suffix)
+on the whole argument. Both arms return a suffix of the first tail,
+including zero. `newlang check TwoTails.surface` now succeeds. The
+[regressions](../test/Main.hs) check both guard forms, reject the second
+partial call under `nonempty xs` alone and reject unguarded recursion
+on two total tails, which makes no progress on empty input.
+
 ### Repeated constructor matches
 
 Sharing [length tests](../self-host/Traversal.surface) between recursive
