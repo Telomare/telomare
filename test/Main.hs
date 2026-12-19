@@ -1854,10 +1854,20 @@ main = do
     , "  in (s,outer [n])" ]
 
   pre <- either fail pure (parseModule "<prelude>" kernelSource)
-  let proveFunction defs = either fail pure $ do
-        m <- parseModule "Coverage.surface" (unlines (defs ++ ["step (_, (s,i)) = (s, f i)"]))
+  let proveSource src = either fail pure $ do
+        m <- parseModule "Coverage.surface" src
         (ir,_) <- elaborate pre (M.singleton "Coverage" m) "Coverage"
         pure (prove ir)
+      proveFunction defs = proveSource (unlines (defs ++ ["step (_, (s,i)) = (s, f i)"]))
+
+  -- A positive right-spine length suffices even for an opaque tree.
+  forM_ [ ("i < s", "s", True), ("i < s", "i + s", True)
+        , ("s > 0", "s", True), ("s > 0", "i + s", True), ("i", "i + s", True)
+        , ("i < s", "i", False), ("i == s", "i + s", False) ] $ \(guard,expr,expected) -> do
+    (errors,_) <- proveSource ("step (_, (s,i)) = if " ++ guard ++ " then (s, ((" ++
+      expr ++ ") :: (\\x -> x))) else (s,0)")
+    check "nonzero tree from length facts" (null errors == expected) (show (guard,expr,errors))
+
   -- The full Nat coverage check splits the unknown difference and
   -- discovers that its zero spine length forces it to be the empty tree.
   -- A declared precondition requires f to pass standalone verification.

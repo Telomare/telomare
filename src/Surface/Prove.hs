@@ -441,7 +441,7 @@ holds v = do
   case v' of
     SP _ _ -> pure True
     SNum l -> entails (lsub l (lconst 1))
-    SAt _ -> pure False
+    SAt a -> entails (lsub (lvar a) (lconst 1))
 
 execBlock :: Cx -> Mode -> Int -> Env -> Block -> PM SV
 execBlock cx0 mode self env0 (Block ss r) = go env0 ss
