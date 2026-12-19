@@ -86,13 +86,16 @@ data Post = Predicate Int [Maybe Int] | Expression Block [(Name, Maybe Int)]
 data Lemma = Lemma { lmInst :: Int, lmPre :: [Fact], lmPost :: Maybe Post }
   deriving (Eq, Ord, Show)
 
+-- Each flag is an independent sufficient condition on one argument.
+data EmptySummary = AlwaysEmpty | EmptyIfZero [Bool]
+
 data Cx = Cx
   { cxInsts :: IM.IntMap Inst
   , cxGroup :: IM.IntMap Int          -- ^ recursive group of each instance
   , cxScrut :: IM.IntMap [Int]        -- ^ parameters each instance matches on
   , cxZero :: Shape.Claims             -- ^ arguments forced to zero by a zero result
   , cxAdditive :: IM.IntMap Bool       -- ^ result spine length equals the sum of input lengths
-  , cxEmpty :: IM.IntMap [Bool]        -- ^ zero at this position implies a zero result
+  , cxEmpty :: IM.IntMap EmptySummary
   , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.5)
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
@@ -590,9 +593,12 @@ call cx i args0 = do
             folded cx i args r
             if IM.findWithDefault False i (cxAdditive cx)
               then sumLengths args >>= assertEQ (lvar r)
-              else forM_ (zip args (IM.findWithDefault [] i (cxEmpty cx))) $ \(arg,claim) -> do
-                empty <- knownZero arg
-                when (empty && claim) (assertEQ (lvar r) (lconst 0))
+              else case IM.lookup i (cxEmpty cx) of
+                Just AlwaysEmpty -> assertEQ (lvar r) (lconst 0)
+                Just (EmptyIfZero claims) -> forM_ (zip args claims) $ \(arg,claim) -> do
+                  empty <- knownZero arg
+                  when (empty && claim) (assertEQ (lvar r) (lconst 0))
+                Nothing -> pure ()
             pure (SAt r)
 
 -- | A call that stays folded (rule 4). Inside an induction, a recursive
@@ -958,7 +964,7 @@ emptyW = W IM.empty [] [] [] [] [] Nothing
 sumLengths :: [SV] -> PM Lin
 sumLengths args = foldl' ladd (lconst 0) <$> mapM lenOf args
 
-data SpineClaim = Additive | EmptyAt Int
+data SpineClaim = Additive | Empty | EmptyAt Int
 
 -- Induct on the height of a successful evaluation. Only direct self-calls
 -- get the hypothesis. An emptiness proof may also use independently
@@ -971,9 +977,11 @@ checkSpine cx claim i inst =
     names = instParams inst
     body = instBody inst
     trial = cx { cxZero = IM.empty, cxAdditive = adds, cxEmpty = empties }
+    self summary = (IM.delete i (cxAdditive cx), IM.singleton i summary)
     (adds,empties) = case claim of
       Additive -> (IM.singleton i True, IM.empty)
-      EmptyAt k -> (IM.delete i (cxAdditive cx), IM.singleton i [j == k | (j,_) <- zip [0..] names])
+      Empty -> self AlwaysEmpty
+      EmptyAt k -> self (EmptyIfZero [j == k | (j,_) <- zip [0..] names])
     start = G 0 S.empty 512 0 False IS.empty M.empty
     (cases,end) = unPM check emptyW start
     check = do
@@ -982,7 +990,7 @@ checkSpine cx claim i inst =
         _ -> SAt <$> freshAtom
       expected <- case claim of
         Additive -> sumLengths args
-        EmptyAt _ -> pure (lconst 0)
+        _ -> pure (lconst 0)
       result <- execBlock trial Inline i (M.fromList (zip names args)) body >>= lenOf
       (&&) <$> entails (lsub result expected) <*> entails (lsub expected result)
 
@@ -993,7 +1001,9 @@ context insts groups sccs erased = cx
     cx = Cx insts groups (IM.map scrutinized erased) (Shape.summaries sccs erased)
             (IM.mapWithKey (checkSpine cx Additive) erased) (IM.mapWithKey empties erased)
             IS.empty False Nothing False IM.empty
-    empties i f = [checkSpine cx (EmptyAt k) i f | (k,_) <- zip [0..] (instParams f)]
+    empties i f
+      | checkSpine cx Empty i f = AlwaysEmpty
+      | otherwise = EmptyIfZero [checkSpine cx (EmptyAt k) i f | (k,_) <- zip [0..] (instParams f)]
 
 -- | Both programs have already passed the ordinary, unconditional checks.
 -- Execute only erased code. No stream assumption can discharge a source

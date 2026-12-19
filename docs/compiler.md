@@ -175,10 +175,12 @@ alone cannot establish which list is empty.
 
 The prover also checks whether the [result length is the sum of the
 argument lengths](../proofs/obligations.md#additive-spine-lengths).
-If that fails, it can independently prove that an [empty argument
-guarantees an empty result](../proofs/obligations.md#preserving-an-empty-argument).
-For example, `concatMap (\_ -> []) xs` returns an empty list for every
-input, even when the traversal stays folded.
+If that fails, it checks whether the result is
+[always empty](../proofs/obligations.md#an-unconditionally-empty-result)
+or whether an [empty argument guarantees an empty result](../proofs/obligations.md#preserving-an-empty-argument).
+For example, `filter (\_ -> False) xs` returns an empty list for any
+source. The fold behind `concatMap (\_ -> []) xs` also needs its
+initial accumulator to be empty.
 
 The compiler erases obligations after proving them.
 The [obligation soundness argument](../proofs/obligations.md)

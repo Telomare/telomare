@@ -575,6 +575,19 @@ typedTests dir = do
   accept "KeepsUpperBound" (atMostOne "[]")
   reject "BreaksUpperBound" (atMostOne "[x,x]") noMatch
   let emptyResult expr = ["step (_, (s,i)) = (s,case " ++ expr ++ " of [] -> s)"]
+  -- No empty argument supplies the induction hypothesis here.
+  let drain base update = emptyResult "drain (forest i)" ++
+        ["drain [] = " ++ base, "drain (_:xs) = " ++ update]
+  accept "EmptyDrain" (drain "[]" "drain xs")
+  accept "EmptyFilter" (emptyResult "filter (\\_ -> False) (forest i)")
+  program (scratch "EmptyFilter") "0\n1\n3\n" "0\n0\n0\n"
+  accept "EmptyTakeWhile" (emptyResult "takeWhile (\\_ -> False) (forest i)")
+  accept "EmptyDropWhile" (emptyResult "dropWhile (\\_ -> True) (forest i)")
+  reject "DrainSingleton" (drain "[emptyTree]" "drain xs") noMatch
+  reject "ReturnTail" (drain "[]" "xs") noMatch
+  reject "KeepSome" (emptyResult "filter isPair (forest i)") noMatch
+  reject "UnsafeFilter" (emptyResult "filter (\\_ -> assert (\\_ -> False) False) (forest i)")
+    "the value must satisfy its annotation"
   accept "EmptyConcatMap" (emptyResult "concatMap (\\_ -> []) (forest i)")
   program (scratch "EmptyConcatMap") "0\n1\n3\n" "0\n0\n0\n"
   accept "EmptyRightFold" (emptyResult "foldr (\\_ _ -> []) [] (forest i)")

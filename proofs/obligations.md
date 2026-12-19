@@ -258,9 +258,24 @@ one extra linear equality. In particular, nothing follows about the
 contents of its head. Ordinary call-site and termination checks still
 apply.
 
+### An unconditionally empty result
+
+If the sum equation fails, check whether the result always has
+length zero. Start with arbitrary parameters and give each direct
+self-call the same zero-length result. For other calls allow only
+independently proved sum equations. As above, require at least one
+feasible return and check every return within the separate budget.
+
+For example, after specialization `filter (\_ -> False)` returns
+zero on an empty list and the recursive result on a cons. Induction
+on successful evaluation height gives zero in both cases. The
+hypothesis applies only to the recursive result. Returning the tail
+directly would fail the check because it may still have cells.
+The ordinary verifier still checks the predicate's obligations.
+
 ### Preserving an empty argument
 
-When the sum equation is unavailable and an argument is provably
+If neither unconditional claim succeeds and an argument is provably
 empty, try a separate implication for its position k. If argument k
 is zero, the result is zero. This needs independent evidence. A
 nonzero argument implying a nonzero result does not establish it.

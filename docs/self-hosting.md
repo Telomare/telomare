@@ -1015,6 +1015,42 @@ units and 20 units of fresh space with or without the fallback. The
 bootstrap took 21 and 5 with the fallback, or 5 and 1 with the single arm. Reducing
 the whole step to `(s,s)` took 5 and 1 in both compilers.
 
+### An empty result without an empty argument
+
+Both compilers now accept this step. At `516daca` the seed rejected
+the single arm at column 22.
+
+```haskell
+step (_, (s,i)) = (s,case filter (\_ -> False) (forest i) of [] -> s)
+```
+
+The same failure occurred with `takeWhile (\_ -> False)` or
+`dropWhile (\_ -> True)`. The [bootstrap tests](../self-host/CoreGenTest.hs)
+check that all three compile to the same Core as matching on `[]`.
+The seed accepts a known input such as `[i]`. The recursive case
+reduces to a helper with no callback or prelude traversal.
+
+```haskell
+step (_, (s,i)) = (s,case f (forest i) of [] -> s)
+f [] = []
+f (_:xs) = f xs
+```
+
+Adding a fallback arm lets `newlang ir` show the specialized calls.
+Both `filter` and `dropWhile` return zero or recur on the tail.
+In `takeWhile` both arms return zero immediately. With an unknown
+source, [the prover](../src/Surface/Prove.hs) keeps the call folded.
+Its [empty argument rule](../proofs/obligations.md#preserving-an-empty-argument)
+needs a known zero argument. The earlier `foldr` example supplies one
+in its accumulator. These calls have only the source list.
+
+The seed now [checks for an unconditionally empty result](../proofs/obligations.md#an-unconditionally-empty-result)
+on the erased body, assuming the same claim on direct self-calls.
+The [seed tests](../test/cli/Typed.hs) reject a nonempty base case
+and a change to `f (_:xs) = xs`, since two input cells would leave one.
+They also reject a predicate that can keep an element or fail an
+assertion.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests
