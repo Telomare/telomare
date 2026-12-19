@@ -507,6 +507,14 @@ typedTests dir = do
   reject "LossyInvolution" (involution ++ ["implementation lose :: Involution (List Nat) where",
     "  turn _ = []"]) "law lose.twice"
   reject "EmptyHead" ["step _ = (0,head [])"] "expected NonEmpty"
+  -- Use independent spines. Learning that the outer input is empty
+  -- must not by itself reveal the shape of the inner input.
+  let nestedHead base = ["step (_, (s,i)) = (s,head (foldr Cons (" ++ base ++ ") (forest i)))"]
+  accept "NestedFold" (nestedHead "foldr Cons [s] (forest s)")
+  program (scratch "NestedFold") "[]\n[3]\n[4,2,1]\n" "0\n3\n4\n"
+  accept "NestedReverse" (nestedHead "reverse (Cons s (forest s))")
+  reject "NestedEmpty" (nestedHead "foldr Cons [] (forest s)") "expected NonEmpty"
+  reject "NestedReset" (nestedHead "foldr (\\_ _ -> []) [s] (forest s)") "expected NonEmpty"
   -- The original list stays nonempty for every callback. The traversal
   -- tail and an accumulator that drops an element need their own proof.
   let guardedFold body = ["step (_, (s,i)) =", "  let xs = forest i",
@@ -527,6 +535,11 @@ typedTests dir = do
         "  in if " ++ guard ++ " then (s,map (pick xs) (forest s)) else (s,xs)", "pick [] x = x"]
   accept "MappedGuard" (mappedCallback "null (map forest xs)")
   accept "ReversedGuard" (mappedCallback "null (reverse xs)")
+  -- The outer input may be empty while map still calls pick on the state.
+  let nestedGuard inner = mappedCallback ("null (foldr Cons (" ++ inner ++ ") (forest (firstTree s)))")
+  accept "NestedGuard" (nestedGuard "reverse xs")
+  reject "NestedFilter" (nestedGuard "filter (\\_ -> False) xs")
+    "no clause of @NestedFilter.pick matches"
   accept "PrependGuard" (mappedCallback "null (foldl (flip Cons) [] xs)")
   accept "SingletonGuard" (mappedCallback "null (foldl (\\_ x -> [x]) [] xs)")
   -- A nonempty state can still have an empty first child.

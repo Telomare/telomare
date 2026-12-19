@@ -188,9 +188,12 @@ because ranks are nonnegative.
 
 [Surface.Shape](../src/Surface/Shape.hs) asks which arguments individually
 guarantee a nonzero result on successful return. If position `i` has this
-property, a zero result implies argument `i` is zero. The prover can
-unify that argument with zero before waking the folded call, including
-when it replays a known zero result in a fresh induction proof.
+property, a zero result implies argument `i` is zero. If that argument
+is itself a folded result, apply the same rule to its inputs before
+unifying it with zero. Each step uses a checked implication for that
+particular call. This order preserves the evidence before unification
+wakes calls and replaces their symbolic results. The same rule applies
+when replaying a known zero result in a fresh induction proof.
 
 Translate each erased body to a sufficient condition for a nonzero
 value. A pair or positive numeral is certain. A projection, primitive

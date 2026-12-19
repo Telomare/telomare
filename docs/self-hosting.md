@@ -852,6 +852,36 @@ time units and 5 units of fresh space. The earlier workaround testing
 [CoreGenTest.hs](../self-host/CoreGenTest.hs) checks that the two guards
 give identical bootstrap Core in the callback example.
 
+### Proving that a nested fold is nonempty
+
+The [resolver](../self-host/Resolve.surface) and [lowering pass](../self-host/Lower.surface)
+use `foldr Cons` to concatenate lists. The seed now proves that this
+step always has a first element. Save it as `NestedFold.surface`.
+
+```haskell
+step (_, (s,i)) = (s,head (foldr Cons (foldr Cons [s] (forest s)) (forest i)))
+```
+
+At `9ead1bd`, `newlang types NestedFold.surface` succeeded, but
+`newlang check NestedFold.surface` failed the `NonEmpty` obligation at
+line 1, column 28. Using `forest s` for both inputs hid the problem.
+Learning that the outer input was empty allowed the inner fold to unfold.
+
+The [shape analysis](../src/Surface/Shape.hs) already established that
+an empty result forces both arguments of each specialized fold to be
+empty. The [prover](../src/Surface/Prove.hs) used to set the inner result
+to zero directly. Now `assumeZero` [follows the implication](../proofs/obligations.md#zero-results-of-folded-calls)
+through the inner call too. That would force `[s]` to be empty, ruling
+out this branch. [Regression tests](../test/cli/Typed.hs) also cover a
+reversed accumulator and reject an empty base or a callback that can
+discard the singleton.
+
+With 32 copies of `3` as state and input `[2,4]`, the step took 1,913
+digits time units. Replacing the folds with
+`append (forest i) (append (forest s) [s])` took 1,981. Using
+`firstOrLeaf` on the nested folds took 1,890. All three used 42 units
+of fresh space.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

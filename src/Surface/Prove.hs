@@ -233,7 +233,8 @@ testNZ cx v = do
       [ assumeNZ cx v' >> pure True
       , assumeZero cx v' >> pure False ]
 
--- Refine arguments before waking the folded call.
+-- An argument forced to zero can itself be a folded result. Follow
+-- its checked implications before unification wakes the enclosing call.
 assumeZero :: Cx -> SV -> PM ()
 assumeZero cx v = do
   v' <- resolve v
@@ -243,7 +244,7 @@ assumeZero cx v = do
       forM_ (wStuck w) $ \s -> when (stRes s == a) $ do
         let positions = IM.findWithDefault IS.empty (stInst s) (cxZero cx)
         forM_ (zip [0..] (stArgs s)) $ \(i,arg) ->
-          when (IS.member i positions) (unify cx arg zeroS)
+          when (IS.member i positions) (assumeZero cx arg)
     _ -> pure ()
   unify cx v' zeroS
 
