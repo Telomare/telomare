@@ -419,6 +419,29 @@ edge replay the call on the new arguments without the candidate induction
 hypothesis and require the recorded shape again. An unknown result
 cannot establish either shape.
 
+If the caller-dependent safety proof fails, a guard can still supply
+length bounds even when some of its inputs have no argument position
+in the candidate. For example, a failed comparison of a list with
+`[]` proves a lower bound of one on the list. A callback that receives
+the list need never receive the empty literal.
+
+Replay each folded call with a known zero or nonzero result and a
+shared argument in a separate copy of the caller's world. Disable
+the candidate hypothesis. The original call retains its own safety
+checks. During replay the selected instance can unfold with just one
+known inspected argument. The ordinary progress and budget checks
+still apply. Waking suspended calls keeps the original unfolding rule.
+
+Unify the recomputed result with the recorded result. Every concrete
+execution consistent with the caller must occur in a surviving branch,
+since both computations denote the same call. Keep only argument
+length bounds recorded in every surviving branch. Take no bounds from
+an empty set of branches or an exhausted statement budget. Discard the
+branch worlds. Bounds established independently from the same caller
+can be conjoined. Retry with the additional bounds only if the facts
+changed. As with all other facts, a recursive edge must establish them
+again on its actual arguments.
+
 Verify the body under A. On a smaller invocation establish A again before
 using P. For each return prove P. Well-founded induction then proves
 the candidate. For a caller-dependent safety check the conclusion is
@@ -468,7 +491,7 @@ Run `cabal exec --offline -- runghc -iexperiments experiments/ObligationChecks.h
 The generator combines eight guards, ten expressions and eight goals,
 plus 24 map cases. It runs accepted programs with obligations intact on
 all pairs of trees through three nodes and numerals 4, 7 and 8. In this
-run 123 of 664 compiled and all 17,712 executions passed. A rejection
+run 131 of 664 compiled and all 18,864 executions passed. A rejection
 may be conservative. These checks do not measure completeness.
 
 The acceptance floor of §12.2 is a separate question. Bounded search,

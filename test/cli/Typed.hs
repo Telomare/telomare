@@ -564,6 +564,29 @@ typedTests dir = do
   reject "VacuousAll" (guardedScan "all (fewerChildren i) xs" "head xs") "expected NonEmpty"
   reject "SingleWitness" (guardedScan witness "head (tail xs)") "expected NonEmpty"
   reject "ShortPrefix" (guardedScan (two "takeWhile") "head (tail (tail xs))") "expected NonEmpty"
+  -- The comparison's other argument isn't available inside the callback.
+  -- Its outcome still constrains the captured list on every iteration.
+  accept "ComparedEmpty" (guardedScan "not (equalBy fewerChildren xs [])" "head xs")
+  accept "ComparedSingleton" (guardedScan "equalBy fewerChildren [i] xs" "case xs of [x] -> x")
+  accept "ComparedSecond" (guardedScan "sameLen xs [i,i]" "head (tail xs)" ++
+    ["sameLen [] [] = True","sameLen (_:xs) (_:ys) = sameLen xs ys","sameLen _ _ = False"])
+  accept "ComparedFold"
+    ["step (_, (s,i)) = let xs = forest i in if equalBy fewerChildren xs []",
+     "  then (i,emptyTree) else (i,foldl (\\_ _ -> head xs) emptyTree (forest s))"]
+  program (scratch "ComparedFold") "[3]\n[4,2]\n[]\n[6]\n[7]\n" "0\n4\n0\n0\n7\n"
+  accept "TwoComparisons"
+    ["step (_, (s,i)) = case forest i of",
+     "  a:b:_ -> let xs = forest a; ys = forest b in",
+     "    if equalBy fewerChildren xs [] || equalBy fewerChildren ys []",
+     "    then (s,[]) else (s,map (\\_ -> (head xs,head ys)) (forest s))",
+     "  _ -> (s,[])"]
+  reject "DifferentSingleton" (guardedScan "not (equalBy fewerChildren xs [i])" "head xs")
+    "expected NonEmpty"
+  reject "ComparedShort" (guardedScan "equalBy fewerChildren xs [i]" "head (tail xs)")
+    "expected NonEmpty"
+  reject "ComparedAccumulator" (capture "forest i"
+    "if equalBy fewerChildren xs [s] then foldl (\\ys _ -> tail ys) xs (forest s) else xs")
+    "expected NonEmpty"
   -- A user traversal can produce more cells than it consumes.
   let prefix cells = guardedScan (two "prefix") "head (tail xs)" ++
         ["prefix _ [] = []","prefix p (x:xs) = if p x then " ++ cells ++ "prefix p xs else []"]

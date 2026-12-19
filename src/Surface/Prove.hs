@@ -19,7 +19,7 @@ import Control.Monad
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
-import Data.List (elemIndex, nub)
+import Data.List (elemIndex, intersect, nub)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -101,6 +101,7 @@ data Cx = Cx
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
   , cxIntervals :: Bool               -- ^ literal alternatives in the first step proof
+  , cxReplay :: Maybe Int             -- ^ guard being retried with partial inputs
   , cxUnfolded :: IM.IntMap Int       -- ^ known constructors on the current unfolding path
   }
 
@@ -555,7 +556,8 @@ shouldUnfold cx i args = do
         SAt _ -> False
       ground (SP a b) = ground a && ground b
       ground v = known v
-      knownTests = not (null scrut) && all (\k -> known (args !! k)) scrut
+      ready = if cxReplay cx == Just i then any else all
+      knownTests = not (null scrut) && ready (\k -> known (args !! k)) scrut
       smaller = maybe True (knownSize args <) (IM.lookup i (cxUnfolded cx))
   pure (gUnfolds g > 0 && ((knownTests && smaller) || all ground args))
 
@@ -621,8 +623,40 @@ folded cx i args r = case cxLemma cx of
         res <- tryLemma cx (Lemma i facts Nothing)
         case res of
           Right () -> pure ()
-          Left fs -> modG (\g -> g { gFails = S.union (S.fromList (NE.toList fs)) (gFails g) })
+          Left fs -> do
+            extra <- guardBounds cx args
+            let stronger = nub (facts ++ extra)
+            retry <- if stronger == facts then pure res else tryLemma cx (Lemma i stronger Nothing)
+            case retry of
+              Right () -> pure ()
+              Left _ -> modG (\g -> g { gFails = S.union (S.fromList (NE.toList fs)) (gFails g) })
     | otherwise -> pure ()
+
+-- A guard may involve a value the callback never receives. Replay it
+-- in the caller, without the candidate hypothesis or fresh obligations.
+-- Each observed guard gets its own copy of the caller's world.
+-- Only bounds common to every feasible outcome follow from that guard.
+-- Different guards may establish bounds for different captures.
+guardBounds :: Cx -> [SV] -> PM [Fact]
+guardBounds cx args = do
+  guards <- wStuck <$> getW
+  let shared s = any (`elem` args) (stArgs s)
+  fmap concat $ forM (filter shared guards) $ \s -> do
+    let result = SAt (stRes s)
+        i = stInst s
+        clean = cx { cxSite = False, cxLemma = Nothing, cxReplay = Just i }
+    known <- (||) <$> knownZero result <*> holds result
+    if not known then pure [] else do
+      paths <- sandbox $ do
+        v <- call clean i (stArgs s)
+        if v == result then pure [] else do
+          unify clean result v
+          boundsAbout args
+      -- A spent budget can cut off a branch. Never use a partial set.
+      g <- getG
+      pure $ case paths of
+        first:rest | gBudget g > 0 -> foldl' intersect first rest
+        _ -> []
 
 factHolds :: Cx -> [SV] -> Fact -> PM Bool
 factHolds cx args fact = case fact of
@@ -667,14 +701,7 @@ factsAbout _ args = do
   rargs <- mapM resolve args
   let indexed = zip [0 ..] rargs
       nats = [ FNat k | (k, SNum l) <- indexed, isConst l == Nothing ]
-  bounds <- forM indexed $ \(k,v) -> do
-    l <- lenOf v
-    nz <- holds v
-    n <- if nz then minimumSpine l else pure 0
-    exact <- entails (lsub (lconst n) l)
-    -- A recursive update may break only one side of an exact length,
-    -- or preserve only the first cell.
-    pure ([FMinLength k 1 | nz] ++ [FMinLength k n | n > 1] ++ [FMaxLength k n | exact])
+  bounds <- boundsAbout rargs
   calls <- fmap concat $ forM (wStuck w) $ \s -> do
     sargs <- mapM resolve (stArgs s)
     case mapM (`elemIndex` rargs) sargs of
@@ -688,7 +715,20 @@ factsAbout _ args = do
           z <- knownZero res
           pure [fact Zero | z]
       _ -> pure []
-  pure (nats ++ concat bounds ++ nub calls)
+  pure (nats ++ bounds ++ nub calls)
+
+boundsAbout :: [SV] -> PM [Fact]
+boundsAbout args = do
+  let indexed = zip [0 ..] args
+  bounds <- forM indexed $ \(k,v) -> do
+    l <- lenOf v
+    nz <- holds v
+    n <- if nz then minimumSpine l else pure 0
+    exact <- entails (lsub (lconst n) l)
+    -- A recursive update may break only one side of an exact length,
+    -- or preserve only the first cell.
+    pure ([FMinLength k 1 | nz] ++ [FMinLength k n | n > 1] ++ [FMaxLength k n | exact])
+  pure (concat bounds)
 
 -- | Rule 6. The obligation's value is a folded predicate call on the
 -- result of a folded recursive call: try once to verify the function's
@@ -840,7 +880,10 @@ unfold cx i args = do
 
 -- | After a world learns something, folded calls may become computable.
 wake :: Cx -> PM ()
-wake cx = do
+wake outer = do
+  -- A wake can revisit a call after its unfolding stack has unwound.
+  -- Keep the stricter rule here even during a retry.
+  let cx = outer { cxReplay = Nothing }
   w <- getW
   ready <- filterM (\s -> do
     args <- mapM resolve (stArgs s)
@@ -1015,7 +1058,7 @@ context insts groups sccs erased = cx
   where
     cx = Cx insts groups (IM.map scrutinized erased) (Shape.summaries sccs erased)
             (IM.mapWithKey (checkSpine cx Additive) erased) (IM.mapWithKey summaries erased)
-            IS.empty False Nothing False IM.empty
+            IS.empty False Nothing False Nothing IM.empty
     summaries i f
       | checkSpine cx Empty i f = AlwaysEmpty
       | otherwise = ByArgument [bound k | (k,_) <- zip [0..] (instParams f)]

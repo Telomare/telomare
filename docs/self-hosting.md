@@ -1114,6 +1114,49 @@ step (_, (s,i)) =
 Inferring the bound separately preserves the caller's proof and works
 for user-defined traversals too.
 
+### Capturing a list after equalBy
+
+At `a8d71c9` the seed rejects `head xs` at line 5, column 30 with
+“expected NonEmpty”. Comparing a list with `[]` succeeds exactly when
+the list is empty. The false branch therefore has a first cell.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if equalBy fewerChildren xs []
+     then (s,[])
+     else (s,map (\_ -> head xs) (forest s))
+```
+
+The seed accepts `head xs` directly in the false branch. It also accepts
+the callback if the test is `null xs` or if the traversal is over `xs`.
+The latter change lets the callback rely on the traversal itself.
+The true branch of `equalBy fewerChildren xs [s]` has the same problem
+with an independent traversal, in either argument order and with
+either `map` or `foldl`.
+
+Tracing `factsAbout` in [Prove.hs](../src/Surface/Prove.hs) shows
+the folded guard on `(i,0)` and the call to `map` on `(i,s)`. Replaying
+a folded call requires every input to match a callback argument.
+The zero has no position in `(i,s)`. The seed starts the callback
+proof with no facts. With `null xs` the successful proof has
+`FMinLength 0 1`.
+
+The [single-argument bounds](../proofs/obligations.md#bounding-an-argument-from-the-result)
+that work for `any` cannot establish this fact for `equalBy`. Its
+result can be true or false when the first list is empty, depending
+on the second list. A useful test for a more general rule is to keep
+rejecting `head xs` after a failed comparison with a singleton.
+An empty list also fails that comparison.
+
+The seed now [replays the guard in the caller](../proofs/obligations.md#rule-6)
+after a callback proof fails. It keeps only length bounds common to
+every surviving branch. For the example above that gives the callback
+`FMinLength 0 1`. It accepts both safe examples and rejects the unsafe
+one. The [guard replay study](../experiments/guard-replay/README.md)
+shows why the retry considers guards independently and waits until
+the original proof fails.
+
 ### Slow check of a recursive Boolean postcondition
 
 Testing explicit contracts exposed a separate slowdown. Checking this
