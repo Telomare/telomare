@@ -184,28 +184,49 @@ during lowering. Removing edges can split a component but cannot create
 a new cycle. A sum bound for all child ranks remains valid for a subset
 because ranks are nonnegative.
 
-### Empty results of prepending folds
+### Zero results of folded calls
 
-The prover recognizes a restricted form of tail recursion in the
-specialized computation. On zero input the function returns its
-accumulator. On a pair it returns the result of calling the same instance
-on the input's right child, with a new pair whose right child is the old
-accumulator. The element in the new pair and any other arguments can vary.
+[Surface.Shape](../src/Surface/Shape.hs) asks which arguments individually
+guarantee a nonzero result on successful return. If position `i` has this
+property, a zero result implies argument `i` is zero. The prover can
+unify that argument with zero before waking the folded call, including
+when it replays a known zero result in a fresh induction proof.
 
-By induction on the input's right spine, the length of the result is
-the sum of the input and accumulator lengths. The base case returns
-the accumulator. Each recursive step subtracts one cell from the input
-and adds one to the accumulator. Both lengths are natural and only zero
-has length zero. Thus the zero branch of a result test can equate both
-arguments to zero. This also applies when replaying a known zero result
-in a fresh induction proof.
+Translate each erased body to a sufficient condition for a nonzero
+value. A pair or positive numeral is certain. A projection, primitive
+or zero literal supplies no guarantee. Bindings preserve the condition
+for a value. A conditional has the sufficient condition
+`yes AND (test OR no)`. If the test is known nonzero, the first arm
+suffices. Otherwise both arms must establish the result. A call
+substitutes the actual argument conditions into its callee's summary.
 
-[`prependFold`](../src/Surface/Prove.hs) checks the returned values and
-argument positions in the erased instance. This summary concerns the
-value of a successful call. Every obligation in the original body and
-at the call site still requires its usual proof. A different base result,
-an update that may discard cells or a different recursive callee
-disqualifies the instance.
+A summary is either unconditional or a set of sufficient positions.
+The unconditional claim also covers calls with every argument zero.
+Conjunction intersects the sets and disjunction takes their union.
+Within each recursive group, start with unconditional claims and
+intersect each proposal with the result of analyzing its body under the
+previous proposals. Every changing round removes an unconditional claim
+or at least one position. The full call graph orders the groups because
+erasure can only remove edges.
+
+Before using any proposal, replay every claim in the group with
+Booleans. Mark just the proposed input nonzero, or none for an
+unconditional claim. A failed replay discards the group's claims.
+Successful replay justifies them simultaneously by induction on the
+height of a finite evaluation tree. Each completed subcall in the group
+has a smaller tree, and calls outside the group use previously checked
+claims. The translation rules then establish a nonzero result under
+each proposed hypothesis. This proof concerns successful returns only.
+The original call-site checks, obligations, and termination requirements
+remain in force.
+
+For example, suppose a loop returns its accumulator on empty input and
+otherwise recurs with a pair as accumulator. The recursive call returns
+nonzero by the accumulator hypothesis. The base arm returns nonzero if
+the accumulator is nonzero. Thus either a nonempty input or a nonempty
+accumulator suffices. If the base arm discards the accumulator and returns
+zero, the accumulator hypothesis fails and later rounds can remove the
+input claim as well.
 
 ### Propagating caller facts
 

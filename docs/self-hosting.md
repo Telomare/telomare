@@ -839,8 +839,9 @@ The same problem occurred with a single-arm case on `xs` and with
 The [prelude](../lib/Prelude.surface) defines `reverse xs` as
 `foldl (flip Cons) [] xs`. After one element the accumulator is
 nonempty, and every later step prepends another element. Thus an empty
-result implies an empty input. The seed now [checks this property](../proofs/obligations.md#empty-results-of-prepending-folds)
-on the specialized loop, so it also handles the expanded fold.
+result implies an empty input. The seed [infers this implication](../proofs/obligations.md#zero-results-of-folded-calls)
+from the specialized computation, so it also handles the expanded fold
+and updates that build a fresh nonempty list.
 [Negative tests](../test/cli/Typed.hs) cover a shadowing definition of
 `reverse`, a fold that can reset the accumulator and a helper that
 discards it at the end.

@@ -157,9 +157,19 @@ or [nonempty](self-hosting.md#capturing-a-guarded-list-in-a-fold) list
 even as the loop consumes its input. A guard may also constrain the
 result of a folded call such as [`map forest xs`](self-hosting.md#capturing-a-list-tested-through-map).
 The prover rechecks that result on the new arguments at each recursive call.
-For [`reverse`](self-hosting.md#testing-a-reversed-list-for-emptiness), it
-recognizes a fold that prepends one cell on each step. An empty result
-requires both the input and initial accumulator to be empty.
+
+When a folded result is zero, the prover uses
+[shape summaries](../proofs/obligations.md#zero-results-of-folded-calls)
+to infer which arguments must also be zero. For example, an empty result
+of the loop behind [`reverse`](self-hosting.md#testing-a-reversed-list-for-emptiness)
+requires an empty input and initial accumulator. The same reasoning
+works if each update replaces the accumulator with a singleton.
+[Surface.Shape](../src/Surface/Shape.hs) derives these implications from
+Boolean conditions on the specialized computation. It checks each
+argument independently and replays the proposed implications before
+the prover uses them. For example, an empty result of `zip xs ys`
+alone cannot establish which list is empty.
+
 The compiler erases obligations after proving them.
 The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run

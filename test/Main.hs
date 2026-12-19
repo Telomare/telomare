@@ -23,6 +23,7 @@ import Core.Content
 import Core.SHA256 (sha256)
 import Literal (plain)
 import ParserDescent (parserChecks)
+import ShapeChecks (shapeChecks)
 import Core.CostProgram
 import qualified Core.Dag as Dag
 import qualified Core.Demand as D
@@ -1355,6 +1356,8 @@ main = do
 
   section "typed compilation stages"
   stageChecks check
+  section "Boolean shape summaries"
+  shapeChecks check
 
   section "main proof demand, intervals and exact retry"
   let compileStep expr = do
@@ -1788,6 +1791,33 @@ main = do
   -- It must be dropped when the next iteration receives a singleton.
   rejectedFor "no clause of @Recursive.pick matches" "mapped accumulator changes shape"
     (emptyCapture "forest s" "(map forest xs)" "pick" "[]")
+
+  section "empty arguments of folded calls"
+  let fromEmpty guardList defs = compileInstance $
+        [ "step (_, (s,i)) ="
+        , "  let xs = forest s"
+        , "  in if null (" ++ guardList ++ ") then (s,foldl (pick xs) xs (forest i)) else (s,xs)"
+        , "pick [] _ _ = [emptyTree]" ] ++ defs
+      mutual base = fromEmpty "ping [] xs"
+        [ "ping a [] = a", "ping a (x:xs) = pong (x:a) xs"
+        , "pong a [] = " ++ base, "pong a (x:xs) = ping (x:a) xs" ]
+  -- Each update produces a pair, even if it discards the old accumulator.
+  forM_ [ fromEmpty "foldl (\\_ x -> [x]) [] xs" []
+        , fromEmpty "foldl (\\ys x -> x:x:ys) [] xs" []
+        , fromEmpty "foldl (\\ys x -> if isPair x then x:ys else [x]) [] xs" []
+        , mutual "a" ] $ \example -> do
+    c <- either fail pure example
+    checkResult c (N 2) 1
+    let input = pairV (pairV (N 2) (N 1)) (pairV (N 2) (N 1))
+        expected = pairV (N 2) (N 2)
+    check "nonempty input skips the guarded callback"
+      (interp (cIR c) input == Right expected && evalWith True (cStep c) input == expected) ""
+  -- One bad base invalidates the implication through the entire cycle.
+  rejectedFor "no clause of @Recursive.pick matches" "mutual reset" (mutual "[]")
+  rejectedFor "no clause of @Recursive.pick matches" "zero projection"
+    (fromEmpty "reverse (skip xs)" ["skip [] = []", "skip (_:xs) = xs"])
+  rejectedFor "must satisfy its annotation" "fold obligations survive shape inference"
+    (fromEmpty "foldl (\\_ x -> [assert (\\_ -> False) x]) [] xs" [])
 
   let alternating expr = compileInstance
         [ "step (_, (s,i)) ="

@@ -528,6 +528,10 @@ typedTests dir = do
   accept "MappedGuard" (mappedCallback "null (map forest xs)")
   accept "ReversedGuard" (mappedCallback "null (reverse xs)")
   accept "PrependGuard" (mappedCallback "null (foldl (flip Cons) [] xs)")
+  accept "SingletonGuard" (mappedCallback "null (foldl (\\_ x -> [x]) [] xs)")
+  -- A nonempty state can still have an empty first child.
+  reject "ZipGuard" (mappedCallback "null (zip xs (forest (firstTree s)))")
+    "no clause of @ZipGuard.pick matches"
   reject "WrongReverseGuard" (mappedCallback "nonempty (reverse xs)")
     "no clause of @WrongReverseGuard.pick matches"
   reject "ReverseTail" (mappedCallback "null (reverse (tailOrEmpty xs))")

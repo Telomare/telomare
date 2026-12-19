@@ -28,6 +28,7 @@ import Numeric.Natural (Natural)
 import Core.Library (Prim (..))
 import Surface.IR
 import Surface.Linear
+import qualified Surface.Shape as Shape
 import Surface.Syntax (Pos (..))
 
 data Failure = Failure { failPos :: Pos, failWhat :: String }
@@ -89,7 +90,7 @@ data Cx = Cx
   { cxInsts :: IM.IntMap Inst
   , cxGroup :: IM.IntMap Int          -- ^ recursive group of each instance
   , cxScrut :: IM.IntMap [Int]        -- ^ parameters each instance matches on
-  , cxPrepend :: IM.IntMap (Int,Int)  -- ^ accumulator and list of a prepending fold
+  , cxZero :: Shape.Claims             -- ^ arguments forced to zero by a zero result
   , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.5)
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
@@ -232,19 +233,17 @@ testNZ cx v = do
       [ assumeNZ cx v' >> pure True
       , assumeZero cx v' >> pure False ]
 
--- An empty result of a prepending fold requires both an empty
--- accumulator and an empty input. Refine the arguments before waking
--- the fold, so the ordinary unfolding rule can check the base case.
+-- Refine arguments before waking the folded call.
 assumeZero :: Cx -> SV -> PM ()
 assumeZero cx v = do
   v' <- resolve v
   case v' of
     SAt a -> do
       w <- getW
-      forM_ (wStuck w) $ \s -> when (stRes s == a) $
-        forM_ (IM.lookup (stInst s) (cxPrepend cx)) $ \(acc,xs) -> do
-          unify cx (stArgs s !! acc) zeroS
-          unify cx (stArgs s !! xs) zeroS
+      forM_ (wStuck w) $ \s -> when (stRes s == a) $ do
+        let positions = IM.findWithDefault IS.empty (stInst s) (cxZero cx)
+        forM_ (zip [0..] (stArgs s)) $ \(i,arg) ->
+          when (IS.member i positions) (unify cx arg zeroS)
     _ -> pure ()
   unify cx v' zeroS
 
@@ -942,9 +941,10 @@ proveInvariant stateCap inputCap predicate step = do
       in if gBudget g <= 0 then Left "proof budget exhausted checking the state invariant"
          else if null cases then Left "no feasible cases for the state invariant"
          else Right (map fst cases)
-    context prog = Cx (progInsts prog) IM.empty (IM.map scrutinized (progInsts prog))
-                      (IM.mapMaybe prependFold (progInsts prog))
-                      IS.empty False Nothing False IM.empty
+    context prog =
+      let insts = progInsts prog
+      in Cx insts IM.empty (IM.map scrutinized insts) (Shape.summaries (bodyGroups insts) insts)
+           IS.empty False Nothing False IM.empty
     pc = context predicate
     sc = context step
     run cx prog ns ni s i = do
@@ -985,6 +985,10 @@ proveInvariant stateCap inputCap predicate step = do
 isolated :: PM a -> PM [a]
 isolated (PM m) = PM (\w g -> let (rs, g') = m emptyW g in ([(map fst rs, w)], g'))
 
+bodyGroups :: IM.IntMap Inst -> [SCC Int]
+bodyGroups insts = stronglyConnComp
+  [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
+
 -- | Check every obligation of a program. Returns what could not be proven,
 -- and the instances whose recursive calls' measures were shown to sum to at
 -- most the caller's (11.3a).
@@ -992,7 +996,7 @@ prove :: Program -> ([Failure], IS.IntSet)
 prove prog =
   let erased = eraseProgram prog
       einsts = progInsts erased
-      sccs = stronglyConnComp [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
+      sccs = bodyGroups insts
       groups = IM.fromList (concat
         [ case scc of
             CyclicSCC ms -> [ (m, k) | m <- ms ]
@@ -1000,7 +1004,7 @@ prove prog =
                          | otherwise -> []
         | (k, scc) <- zip [0 :: Int ..] sccs ])
       insts = progInsts prog
-      cx0 = Cx insts groups (IM.map scrutinized einsts) (IM.mapMaybe prependFold einsts)
+      cx0 = Cx insts groups (IM.map scrutinized einsts) (Shape.summaries sccs einsts)
                IS.empty False Nothing False IM.empty
       budget = 400000
       g0 = G 0 S.empty budget 2000 False IS.empty M.empty
@@ -1086,24 +1090,6 @@ prove prog =
         | gBudget g3 <= 0 = S.insert (Failure (progStepPos prog) "the prover gave up on step (too many cases)") (gFails g3)
         | otherwise = gFails g3
   in (S.toList (S.union fails2 mainFails), IS.difference linear (cxBad cx1))
-
--- | Recognize the specialized loop by its erased data flow, independently
--- of the name of the fold or its callback. The empty arm returns the
--- accumulator. On every other path the same loop consumes the tail and
--- prepends one cell, so its result cannot be empty.
-prependFold :: Inst -> Maybe (Int,Int)
-prependFold inst = do
-  Block [SLet result (RIf (AVar xs) (Block body out) (Block [] (AVar acc)))] final <- pure (instBody inst)
-  guard (final == AVar result)
-  let rhs a = lookup a [(AVar n,r) | SLet n r <- body]
-  RCall callee args _ _ <- rhs out
-  guard (callee == instId inst && length args == length (instParams inst))
-  i <- elemIndex acc (instParams inst)
-  j <- elemIndex xs (instParams inst)
-  RPair _ tailAcc <- rhs (args !! i)
-  RSnd source <- rhs (args !! j)
-  guard (tailAcc == AVar acc && source == AVar xs)
-  pure (i,j)
 
 -- | The parameters an instance tests, directly or through projections.
 scrutinized :: Inst -> [Int]

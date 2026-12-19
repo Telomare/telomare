@@ -114,6 +114,7 @@ library internal
                       Surface.Termination
                       Surface.Descent
                       Surface.Prove
+                      Surface.Shape
                       Surface.ProofCache
                       Surface.Linear
                       Surface.Recursion
@@ -169,7 +170,7 @@ test-suite newlang-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test
-    other-modules:    Literal, ParserDescent
+    other-modules:    Literal, ParserDescent, ShapeChecks
     main-is:          Main.hs
     build-depends:    newlang:internal, bytestring, directory
 
