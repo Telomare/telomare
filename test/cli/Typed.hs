@@ -621,6 +621,21 @@ typedTests dir = do
   reject "LateGuard" (eager "if null xs then (s,i) else (s,f s)")
     ":3:11: cannot prove: no alternative of this case matches"
   reject "UnusedMatch" (eager "(s,i)") "no alternative of this case matches"
+  let lambda = "(\\(x:_) -> extendTree x) xs"
+      eagerLambda body = ["step (_, (s,i)) =", "  let xs = forest i",
+                          "      f = " ++ lambda, "  in " ++ body]
+  reject "LateLambdaGuard" (eagerLambda "if null xs then (s,i) else (s,f s)")
+    ":3:12: cannot prove: the argument does not match the lambda's pattern"
+  reject "UnusedLambdaMatch" (eagerLambda "(s,i)") "the argument does not match the lambda's pattern"
+  fixture "GuardedLambda" ["step (_, (s,i)) =", "  let xs = forest i",
+    "  in if nonempty xs then", "       let f = " ++ lambda, "       in (s,f s)", "     else (s,i)"]
+  program (scratch "GuardedLambda") "[]\n[3,4]\n[0]\n" "0\n3\n0\n"
+  fixture "EmptyLambda" ["step (_, (s,i)) = let xs = forest i in",
+    "  if null xs then let f = (\\[] -> extendTree s) xs in (s,f s) else (i,i)"]
+  program (scratch "EmptyLambda") "[3,4]\n[]\n" "[3, 4]\n[0, 0, 3, 4]\n"
+  reject "GuardedLambdaCheck" ["step (_, (s,i)) = let xs = forest i in",
+    "  if nonempty xs then let f = (\\(x:_) -> extendTree (assert (\\_ -> False) x)) xs in (s,i) else (s,i)"]
+    "the value must satisfy its annotation"
   reject "NestedMatch" ["step (_, (s,i)) = let f = case forest i of [] -> extendTree s; x:y:_ -> trimTree x in (s,i)"]
     "no alternative of this case matches"
   reject "UnusedChoice" ["step (_, (s,i)) =",

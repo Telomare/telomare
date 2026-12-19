@@ -1,5 +1,5 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
-module StepChecks (exampleSources, stagedArithmetic, flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
+module StepChecks (exampleSources, stagedArithmetic, guardedLambda, flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
 import Control.Monad (unless)
@@ -18,6 +18,17 @@ import Surface.Syntax (Pos(..))
 -- original source in the bootstrap, including its digits translator.
 stagedArithmetic :: String
 stagedArithmetic = "step (_, (s,i)) = let adjust = (if fewerChildren s i then extendTree else trimTree) s in (s,adjust i)"
+
+-- Check that the seed and bootstrap capture the same field when the
+-- result of a guarded lambda is saved for a later application.
+guardedLambda :: String
+guardedLambda = unlines
+  [ "step (_, (s,i)) ="
+  , "  let xs = forest i"
+  , "  in if nonempty xs then"
+  , "       let f = (\\(x:_) -> extendTree x) xs"
+  , "       in (s,f s)"
+  , "     else (s,i)" ]
 
 -- The callback is fixed before the traversal starts. Every two flips
 -- cancel, even at depths the seed once mistook for recursive growth.
@@ -56,7 +67,18 @@ guardedTails =
 -- shapes, whole-list aliases, a partial application and both loop orders.
 guardedMatches :: [String]
 guardedMatches =
-  [ "step (_, (s,i)) =\n  let xs = forest i\n  in if null xs then (s,i) else\n       let f = case xs of x:_ -> extendTree x\n       in (s,f s)\n"
+  [ guardedLambda
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (\\(x:ys) -> (x,PackFix ys)) xs"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then pick xs else none xs s\npick (x:ys) = (x,PackFix ys)\nnone [] a = (a,a)"
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (\\[] -> (s,s)) xs else (\\a (x:_) -> (a,x)) s xs"
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else pick xs (s,i) xs\npick (x:_) (a,b) (_:ys) = (extendTree a x,PackFix ys)"
+  , "step (_, (s,i)) = case forest i of [] -> (s,i); xs -> (\\ys -> (head ys,PackFix (tail ys))) xs"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then forward xs else (s,i)\nforward ys = pick ys\npick (x:zs) = (x,PackFix zs)"
+  , "step (_, (s,i)) =\n  let xs = forest i\n  in if null xs then (s,i) else\n       let f = add xs\n       in (s,f s)\nadd (x:_) = extendTree x"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,add xs s) else (s,i)\nadd (x:_) = extendTree x"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,(\\(x:_) -> extendTree x) xs s) else (s,i)"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (\\(x:_) -> (x,head xs)) xs else (s,i)"
+  , "step (_, (s,i)) =\n  let xs = forest i\n  in if null xs then (s,i) else\n       let f = case xs of x:_ -> extendTree x\n       in (s,f s)\n"
   , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (case xs of x:ys -> (x,PackFix ys)) else (case xs of [] -> (s,i))"
   , "step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,(case xs of x:_ -> trimTree x) s)"
   , "step (_, (s,i)) = case forest i of [] -> (s,i); xs -> case xs of x:ys -> (x,PackFix ys)"

@@ -9,6 +9,7 @@ valid :: [String]
 valid =
   [ "step (_, (s, i)) = (i, s)"
   , "step x = x"
+  , "step (_, (s,i)) = (plus s i,i); plus a = extendTree a"
   , "step (sizes,_) = sizes"
   , "step (_,dataPair) = dataPair"
   , "step _ = ((),())"
@@ -257,6 +258,15 @@ unsupported =
   , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if null xs then a else case xs of x:ys -> f xs x",Pos "" 2 52,24,zeroV)
   -- A later guard on the use of f cannot justify its eager binding.
   , ("step (_, (s,i)) =\n  let xs = forest i\n      f = case xs of x:_ -> extendTree x\n  in if null xs then (s,i) else (s,f s)\n",Pos "" 3 11,36,zeroV)
+  , ("step (_, (s,i)) = (s,pick (forest i))\npick (x:_) = x",Pos "" 2 7,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null xs then (\\(x:_) -> (s,x)) xs else (i,s)",p 59,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty xs then (\\[] -> (s,s)) xs else (i,s)",p 62,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else pick xs (forest s)\npick _ (x:_) = (x,x)",Pos "" 2 9,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (\\(_:ys) -> (s,head ys)) xs",p 82,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else pick xs\npick (_:x:_) = (x,x)",Pos "" 2 9,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (\\(xs,_) -> (s,head xs)) (forest s,xs)",p 82,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,walk xs xs)\nwalk ys (a:_) = case ys of [] -> a; _:zs -> walk zs zs",Pos "" 2 10,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,walk xs xs)\nwalk ys zs = case ys of [] -> head zs; _:rest -> walk rest rest",Pos "" 2 31,42,zeroV)
   , (unchanged,Pos "" 2 38,24,zeroV)
   , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if nonempty xs then a else f (tailOrEmpty xs) a",Pos "" 2 37,24,zeroV)
   , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if null xs then f (tailOrEmpty xs) a else a",Pos "" 2 26,24,zeroV)
@@ -272,7 +282,6 @@ unsupported =
   , ("step x = case (forest (snd (snd x)),x) of ([],a) -> a",p 44,36,zeroV)
   , ("step (_, (s,i)) = case forest i of [] -> (s,i); [] -> (s,s)",p 19,36,zeroV)
   , ("step x = if True then fst else snd",p 23,28,text "fst")
-  , ("step (_, (s,i)) = (plus s i,i); plus a = extendTree a",p 42,28,text "extendTree")
   ]
   where p = Pos "" 1
 

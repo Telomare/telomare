@@ -458,6 +458,46 @@ cost files as before the fix.
 and [StepChecks.hs](../self-host/StepChecks.hs) supplies the guarded
 version to both compilers.
 
+### Saving the result of a guarded lambda
+
+The seed and [bootstrap checker](../self-host/README.md#guarded-list-parameters)
+accept the following program. Save it as `Guarded.surface`.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if nonempty xs then
+       let f = (\(x:_) -> extendTree x) xs
+       in (s,f s)
+     else (s,i)
+```
+
+At `a443e62` the seed inferred the expected pair of trees but failed
+specialization at line 4, column 27 with “a conditional chooses between
+functions where a runtime value is needed”. The [specializer](../src/Surface/Elab.hs)
+treated the failed match as a possible zero result alongside the
+function produced on success.
+
+The failed path now has no result. It still carries a proof obligation
+at the application of the lambda. The nonempty guard discharges that
+obligation and the function captures `x` for the call to `f s`
+([spec §§9.5 and 10](../spec.txt)). Moving the guard to the call
+would be too late. The [CLI tests](../test/cli/Typed.hs) check this
+even when the bound function goes unused.
+
+```sh
+out=$(mktemp -d)
+cabal run -v0 newlang -- build Guarded.surface -o "$out/seed"
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < Guarded.surface > "$out/Guarded.core"
+cmp "$out/seed/Guarded.core" "$out/Guarded.core"
+printf '[]\n[3,4]\n[0]\n' | cabal run -v0 newlang -- stream "$out/Guarded.core" --state 2
+```
+
+Both compilers emit identical Core and the stream prints `0`, `5`
+and `2`. [CoreGenTest.hs](../self-host/CoreGenTest.hs) compares the
+Core from the same source and checks execution on 25 boundaries.
+
 ### Partially applying a conditional
 
 While adding [local arithmetic operators](../self-host/README.md#local-values)

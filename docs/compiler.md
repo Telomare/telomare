@@ -65,10 +65,12 @@ real arm receives `y`. Applying an ordinary zero there would fail
 during specialization whenever the compiler could not see the pair.
 
 For a data result, the specializer emits zero on the impossible path.
-For a function result, an empty impossible path leaves just one static
+For a function result, an impossible path leaves just one static
 function. The specializer retains its projections and checks, so a
-later call can use the captured fields. A partial match still carries
-its proof obligation. The [bootstrap example](self-hosting.md#applying-the-result-of-a-match)
+later call can use the captured fields. A [partial lambda pattern](self-hosting.md#saving-the-result-of-a-guarded-lambda)
+also emits a failure on the unmatched path. The prover must rule it
+out at the original application, even if the function is never used.
+The [bootstrap example](self-hosting.md#applying-the-result-of-a-match)
 exercises a helper with one argument left to supply.
 
 When an `if` or `case` selects between functions at runtime, the

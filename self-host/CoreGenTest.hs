@@ -44,7 +44,7 @@ checkProgram compiler examples src reference = do
     m <- parseTyped "Input.surface" reference
     (loaded,_) <- fromSources (M.singleton "Input" m) "Input"
     compileLoaded loaded
-  when ((src /= reference || src `elem` (shadowedProjections ++ projectedTails ++ guardedTails)) && emitted /= cStep seed)
+  when ((src /= reference || src `elem` (guardedLambda : shadowedProjections ++ projectedTails ++ guardedTails)) && emitted /= cStep seed)
     (fail (src ++ " differs from the equivalent seed Core\n" ++ file))
   -- The seed reconstructs whole input pairs. Direct projections agree
   -- on the step boundary but need not have the same syntax or cost.

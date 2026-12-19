@@ -236,10 +236,10 @@ branchIf c mt me = do
   (st, vt, t) <- arm mt
   (se, ve, e) <- arm me
   case (vt, ve) of
-    -- A typed fallback cannot compete with a static function. Keep
-    -- the projections and checks that produced its captured values.
-    (Left (), _) | VUnreachable <- e, null se -> retain st t
-    (_, Left ()) | VUnreachable <- t, null st -> retain se e
+    -- A failed match produces no competing function. Check the failure
+    -- path first, then keep the successful arm's captures in scope.
+    (Left (), _) | VUnreachable <- e -> checks [] se >> retain st t
+    (_, Left ()) | VUnreachable <- t -> checks st [] >> retain se e
     (Right at, Right ae)
       | null st && null se && at == ae -> pure (VAtom at)
       | otherwise -> do
@@ -257,10 +257,11 @@ branchIf c mt me = do
       -- Building a function is eager even when it is never applied.
       -- Keep failures, assertions and calls under their original guards.
       -- The unused result disappears after verification (spec 5.2).
-      unless (null st && null se) $
-        void (emitLet (RIf c (Block st (ANat 0)) (Block se (ANat 0))))
+      checks st se
       pure VPending
   where
+    checks yes no = unless (null yes && null no) $
+      void (emitLet (RIf c (Block yes (ANat 0)) (Block no (ANat 0))))
     -- The arm already charged these statements to the unfolding budget.
     retain stmts v = do
       modify (\s -> s { esBlock = reverse stmts ++ esBlock s })
@@ -389,7 +390,7 @@ reduce code now later = case code of
           Exhaustive -> pure VUnreachable
           NeedsProof -> do
             emit (SFail (Oblig p "the argument does not match the lambda's pattern"))
-            pure (natV' 0)
+            pure VUnreachable
     in matchRows p now [Row ps env (\env' as -> eval env' body as)] failed later
   CDef r -> callDef r now later
   COp op -> do
@@ -1015,7 +1016,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/19/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/20/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)

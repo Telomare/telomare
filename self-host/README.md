@@ -375,9 +375,10 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 
 Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
 the callee), unreachable helpers (27 with the name) and unsupported
-function uses (28 with the function name). These include passing callbacks to user-defined helpers and
-returning functions from them. Locals can bind tree operations and
-partially applied tree folds. A lambda
+function uses (28 with the function name). These include passing callbacks
+to user-defined helpers and returning arbitrary closures. Helpers and
+lambdas can return the same tree operations and partially applied folds
+that locals can bind. A lambda
 uses the backslash as its diagnostic name. Tag 36 covers patterns that require
 additional matching or proof rules, including partial list matches.
 Tag 41 points to a `let` whose local values depend on each other cyclically.
@@ -409,9 +410,34 @@ shadow an outer name. The argument expressions still use the caller's
 bindings. No function value survives into Core.
 
 The bootstrap accepts variable, wildcard, tuple and unit parameters.
-List parameters still need a proof of coverage. The [seed compiler
-issue](../docs/self-hosting.md#what-did-lambda-patterns-expose) appeared
-when matching a tuple returned from a recursive helper.
+A [seed compiler issue](../docs/self-hosting.md#what-did-lambda-patterns-expose)
+appeared when matching a tuple returned from a recursive helper.
+
+### Guarded list parameters
+
+A direct test of a list can justify an empty or cons parameter pattern
+in a lambda or a nonrecursive helper. For example, both calls below
+match the shape established by the guard.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if null xs then (\[] -> (s,s)) xs else pick s xs
+
+pick a (x:_) = (a,x)
+```
+
+Each argument carries its own evidence until the call is complete.
+The checker pairs arguments with their patterns from right to left.
+A parameter naming the entire list inherits the fact and can forward
+it to another helper. A proven cons supplies the two fields used by
+a list case. Its tail needs a fresh test. A loop checks its parameter
+patterns independently of the initial call because later iterations
+can supply different lists.
+
+The caller can apply a returned tree operation immediately or save
+it in a local. [Saving the result of a guarded lambda](../docs/self-hosting.md#saving-the-result-of-a-guarded-lambda)
+exercises the seed's match check and capture of the head.
 
 ### Single-arm cases
 
@@ -581,9 +607,9 @@ cabal test coregen-test --test-show-details=direct --test-options=--arena
 [CoreGenTest.hs](CoreGenTest.hs) checks sharing and Core file round trips,
 then executes the generated steps on 25 boundaries each against the seed's
 IR and Core. For the partial arithmetic call, it compares the generated
-Core with the seed's fully applied equivalent. For recursion on `tail xs`
-and shadowed tuple projections it compares the exact Core produced by
-both compilers from the same source. Both compilers handle the
+Core with the seed's fully applied equivalent. For the guarded lambda,
+recursion on `tail xs` and shadowed tuple projections it compares the
+exact Core produced by both compilers from the same source. Both compilers handle the
 same folds with twelve and thirteen flips. The test checks the exact terms
 for swap and all four counters and runs them across successive inputs.
 Uncons and sum match the seed's
