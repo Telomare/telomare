@@ -86,8 +86,9 @@ data Post = Predicate Int [Maybe Int] | Expression Block [(Name, Maybe Int)]
 data Lemma = Lemma { lmInst :: Int, lmPre :: [Fact], lmPost :: Maybe Post }
   deriving (Eq, Ord, Show)
 
--- Each flag is an independent sufficient condition on one argument.
-data EmptySummary = AlwaysEmpty | EmptyIfZero [Bool]
+-- Each relation concerns just one argument and the result.
+data Relation = AtMost | NotBothEmpty | EmptyIfZero
+data SpineSummary = AlwaysEmpty | ByArgument [Maybe Relation]
 
 data Cx = Cx
   { cxInsts :: IM.IntMap Inst
@@ -95,7 +96,7 @@ data Cx = Cx
   , cxScrut :: IM.IntMap [Int]        -- ^ parameters each instance matches on
   , cxZero :: Shape.Claims             -- ^ arguments forced to zero by a zero result
   , cxAdditive :: IM.IntMap Bool       -- ^ result spine length equals the sum of input lengths
-  , cxEmpty :: IM.IntMap EmptySummary
+  , cxSpine :: IM.IntMap SpineSummary
   , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.5)
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
@@ -593,11 +594,12 @@ call cx i args0 = do
             folded cx i args r
             if IM.findWithDefault False i (cxAdditive cx)
               then sumLengths args >>= assertEQ (lvar r)
-              else case IM.lookup i (cxEmpty cx) of
+              else case IM.lookup i (cxSpine cx) of
                 Just AlwaysEmpty -> assertEQ (lvar r) (lconst 0)
-                Just (EmptyIfZero claims) -> forM_ (zip args claims) $ \(arg,claim) -> do
-                  empty <- knownZero arg
-                  when (empty && claim) (assertEQ (lvar r) (lconst 0))
+                Just (ByArgument claims) -> forM_ (zip args claims) $ \(arg,claim) ->
+                  forM_ claim $ \rel -> do
+                    a <- lenOf arg
+                    relation rel a (lvar r) >>= assertGE
                 Nothing -> pure ()
             pure (SAt r)
 
@@ -964,7 +966,16 @@ emptyW = W IM.empty [] [] [] [] [] Nothing
 sumLengths :: [SV] -> PM Lin
 sumLengths args = foldl' ladd (lconst 0) <$> mapM lenOf args
 
-data SpineClaim = Additive | Empty | EmptyAt Int
+data SpineClaim = Additive | Empty | At Int Relation
+
+-- The same inequalities are checked on returns and assumed on calls.
+-- Lengths are natural, so a + r >= 1 says at least one is nonempty.
+relation :: Relation -> Lin -> Lin -> PM Lin
+relation AtMost a r = pure (lsub a r)
+relation NotBothEmpty a r = pure (lsub (ladd a r) (lconst 1))
+relation EmptyIfZero a r = do
+  empty <- entails (lscale (-1) a)
+  pure (if empty then lscale (-1) r else lconst 0)
 
 -- Induct on the height of a successful evaluation. Only direct self-calls
 -- get the hypothesis. An emptiness proof may also use independently
@@ -976,34 +987,44 @@ checkSpine cx claim i inst =
   where
     names = instParams inst
     body = instBody inst
-    trial = cx { cxZero = IM.empty, cxAdditive = adds, cxEmpty = empties }
+    trial = cx { cxZero = IM.empty, cxAdditive = adds, cxSpine = summaries }
     self summary = (IM.delete i (cxAdditive cx), IM.singleton i summary)
-    (adds,empties) = case claim of
+    (adds,summaries) = case claim of
       Additive -> (IM.singleton i True, IM.empty)
       Empty -> self AlwaysEmpty
-      EmptyAt k -> self (EmptyIfZero [j == k | (j,_) <- zip [0..] names])
+      At k rel -> self (ByArgument (replicate k Nothing ++ [Just rel]))
     start = G 0 S.empty 512 0 False IS.empty M.empty
     (cases,end) = unPM check emptyW start
     check = do
       args <- forM (zip [0..] names) $ \(j,_) -> case claim of
-        EmptyAt k | j == k -> pure zeroS
+        At k EmptyIfZero | j == k -> pure zeroS
         _ -> SAt <$> freshAtom
-      expected <- case claim of
-        Additive -> sumLengths args
-        _ -> pure (lconst 0)
       result <- execBlock trial Inline i (M.fromList (zip names args)) body >>= lenOf
-      (&&) <$> entails (lsub result expected) <*> entails (lsub expected result)
+      case claim of
+        Additive -> do
+          expected <- sumLengths args
+          (&&) <$> entails (lsub result expected) <*> entails (lsub expected result)
+        Empty -> entails (lscale (-1) result)
+        At k rel -> do
+          a <- lenOf (args !! k)
+          relation rel a result >>= entails
 
 -- Share the lazy, per-instance checks across all worlds of this program.
 context :: IM.IntMap Inst -> IM.IntMap Int -> [SCC Int] -> IM.IntMap Inst -> Cx
 context insts groups sccs erased = cx
   where
     cx = Cx insts groups (IM.map scrutinized erased) (Shape.summaries sccs erased)
-            (IM.mapWithKey (checkSpine cx Additive) erased) (IM.mapWithKey empties erased)
+            (IM.mapWithKey (checkSpine cx Additive) erased) (IM.mapWithKey summaries erased)
             IS.empty False Nothing False IM.empty
-    empties i f
+    summaries i f
       | checkSpine cx Empty i f = AlwaysEmpty
-      | otherwise = EmptyIfZero [checkSpine cx (EmptyAt k) i f | (k,_) <- zip [0..] (instParams f)]
+      | otherwise = ByArgument [bound k | (k,_) <- zip [0..] (instParams f)]
+      where
+        bound k
+          | checkSpine cx (At k AtMost) i f = Just AtMost
+          | checkSpine cx (At k NotBothEmpty) i f = Just NotBothEmpty
+          | checkSpine cx (At k EmptyIfZero) i f = Just EmptyIfZero
+          | otherwise = Nothing
 
 -- | Both programs have already passed the ordinary, unconditional checks.
 -- Execute only erased code. No stream assumption can discharge a source

@@ -1051,6 +1051,86 @@ and a change to `f (_:xs) = xs`, since two input cells would leave one.
 They also reject a predicate that can keep an element or fail an
 assertion.
 
+### Capturing a list after a predicate test
+
+Both compilers accept this step. At `7795124` the seed rejected
+`head xs` in this callback with “expected NonEmpty”. A successful
+`any` requires at least one element of `xs`. The callback always
+reads the same list.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest s
+      ys = forest i
+  in if any (fewerChildren i) xs
+     then (s,map (\_ -> head xs) ys)
+     else (s,ys)
+```
+
+Using `head xs` directly in the true branch succeeded. So did changing
+the callback to `\_ -> (head xs,i)` and the fallback to `(s,[])`.
+Returning `(head xs,s)` instead failed. The same problem arose in
+the false branch of `all` and after a nonempty `dropWhile` result.
+
+With `firstOrLeaf` in place of `head`, `newlang ir` shows the guard
+calling `any(i,s)` and the branch calling `map(s,i)`. The recursive
+`map` call keeps `s` and replaces `i` with its tail. In
+[the prover](../src/Surface/Prove.hs), `factsAbout` can record the
+guard as a fact about these two arguments. The recursive call can
+lose that fact when the threshold changes. Capturing `i` separately
+keeps a fixed argument for replay. The useful invariant is simpler.
+The length of `s` is at least one, independently of the threshold.
+
+There was a second limit. A nonempty tail of `takeWhile p xs` proves
+that `xs` has at least two cells. The seed accepted `head (tail xs)`
+directly under this guard, but rejected it in the callback even when
+the threshold was captured. The folded call fact records only zero
+or nonzero. With `filter` in place of `takeWhile` the seed succeeded.
+`filter` has an explicit upper bound on its result length.
+
+The seed now [proves bounds on the erased function](../proofs/obligations.md#bounding-an-argument-from-the-result).
+For `any`, `takeWhile` and `dropWhile` the result is at most as long
+as the source. For `all` the result and source cannot both be zero.
+The resulting lower bound on the captured list survives a change to
+the threshold. The [bootstrap checks](../self-host/StepChecks.hs) now
+use the same guarded programs as the seed. The [seed tests](../test/cli/Typed.hs)
+also check that a successful `any` alone cannot justify a second cell
+and a failed `any` cannot justify even the first.
+
+An alternative was to give the traversals explicit postconditions.
+For a local copy of `any`, `ensures \b -> not b || length xs > 0`
+was enough to prove the example. But an explicit contract makes the
+seed check the specialized traversal independently of its caller.
+That loses the outer guard in this otherwise valid use of `any`.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest s
+  in (s,if nonempty xs
+        then any (\x -> fewerChildren (head xs) x) (forest i)
+        else False)
+```
+
+Inferring the bound separately preserves the caller's proof and works
+for user-defined traversals too.
+
+### Slow check of a recursive Boolean postcondition
+
+Testing explicit contracts exposed a separate slowdown. Checking this
+module exceeded a three-second timeout both at `7795124` and after
+adding the argument bounds.
+
+```haskell
+sample xs ensures \result -> result || nonempty xs
+sample [] = True
+sample (x:xs) = x && sample xs
+```
+
+Both versions finished within the timeout with `length xs > 0` in
+place of `nonempty xs`. Keeping the original postcondition and
+changing the last clause to `sample (_:xs) = sample xs` also worked.
+The cause is still open.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

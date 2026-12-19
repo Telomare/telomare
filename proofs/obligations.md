@@ -273,11 +273,40 @@ hypothesis applies only to the recursive result. Returning the tail
 directly would fail the check because it may still have cells.
 The ordinary verifier still checks the predicate's obligations.
 
+### Bounding an argument from the result
+
+When neither unconditional claim succeeds, check each argument
+independently. Let a be its spine length and r the result length.
+Try these inequalities in order, keeping the first one proved.
+
+| Claim | Consequence for a caller |
+| --- | --- |
+| `r <= a` | A result with at least n cells requires at least n input cells. |
+| `a + r >= 1` | A zero result requires a nonempty argument. |
+
+Check the erased body on arbitrary parameters using the same budget
+and induction as for the sum equation. Only direct self-calls may
+use the candidate inequality, at the same argument position. Other
+callees may use independently checked sum equations. Require at least
+one feasible return and prove the inequality on every return.
+
+For example, `takeWhile` returns zero or one cell followed by the
+recursive result on the tail. The first inequality follows by adding
+one to both sides of the hypothesis. A function emitting two cells
+per input cell fails this check. The first inequality also holds for
+`any`, whose true result has length one. For `all`, the second
+inequality holds because the empty input returns true.
+
+Assert the proved inequality when creating a folded result. A later
+test of that result can then establish an independent lower bound on
+the argument. The [callback induction](#rule-6) can keep that bound
+even if the predicate depends on another argument that changes.
+
 ### Preserving an empty argument
 
-If neither unconditional claim succeeds and an argument is provably
-empty, try a separate implication for its position k. If argument k
-is zero, the result is zero. This needs independent evidence. A
+If neither inequality is proved for position k, try a weaker form
+of the first. If argument k is zero, the result is zero.
+This needs independent evidence. A
 nonzero argument implying a nonzero result does not establish it.
 
 Use the same bounded check on the erased body, fixing only parameter
@@ -291,8 +320,9 @@ emptiness proof.
 
 Require at least one feasible return and prove length zero on every
 return within the separate budget. The same induction on successful
-evaluation height applies. At the call site this adds a length
-equality. The source obligations of the callback still have to hold.
+evaluation height applies. At a call with argument k known to be
+empty, the result length is at most zero and hence zero. The source
+obligations of the callback still have to hold.
 
 ### Propagating caller facts
 

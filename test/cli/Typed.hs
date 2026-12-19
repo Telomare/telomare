@@ -547,6 +547,28 @@ typedTests dir = do
       second = "map (\\_ -> head (tail xs)) (forest s)"
       reversed = capture "reverse (s:i:forest i)"
   accept "CapturedSecond" (capture "s:i:forest i" second)
+  -- The threshold also supplies the map input. Its tail changes on
+  -- recursive calls, but the captured source keeps its length bound.
+  let guardedScan test field =
+        ["step (_, (s,i)) = let xs = forest s; ys = forest i in if " ++ test ++
+         " then (s,map (\\_ -> " ++ field ++ ") ys) else (s,ys)"]
+      witness = "any (fewerChildren i) xs"
+      counterexample = "not (all (fewerChildren i) xs)"
+      two op = "nonempty (tailOrEmpty (" ++ op ++ " (fewerChildren i) xs))"
+  accept "AnyWitness" (guardedScan witness "head xs")
+  accept "AllCounterexample" (guardedScan counterexample "head xs")
+  accept "DroppedPrefix" (guardedScan "nonempty (dropWhile (fewerChildren i) xs)" "head xs")
+  accept "TakenPrefix" (guardedScan (two "takeWhile") "head (tail xs)")
+  accept "TakenSuffix" (guardedScan (two "dropWhile") "head (tail xs)")
+  reject "NoWitness" (guardedScan ("not (" ++ witness ++ ")") "head xs") "expected NonEmpty"
+  reject "VacuousAll" (guardedScan "all (fewerChildren i) xs" "head xs") "expected NonEmpty"
+  reject "SingleWitness" (guardedScan witness "head (tail xs)") "expected NonEmpty"
+  reject "ShortPrefix" (guardedScan (two "takeWhile") "head (tail (tail xs))") "expected NonEmpty"
+  -- A user traversal can produce more cells than it consumes.
+  let prefix cells = guardedScan (two "prefix") "head (tail xs)" ++
+        ["prefix _ [] = []","prefix p (x:xs) = if p x then " ++ cells ++ "prefix p xs else []"]
+  accept "CustomPrefix" (prefix "x:")
+  reject "DoublePrefix" (prefix "x:x:") "expected NonEmpty"
   accept "CapturedReverse" (reversed second)
   accept "CapturedNamed" (reversed "map (pick xs) (forest s)" ++ ["pick xs _ = head (tail xs)"])
   accept "CapturedThird" (capture "reverse (s:i:s:forest i)" "map (\\_ -> head (tail (tail xs))) (forest s)")

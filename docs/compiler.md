@@ -182,6 +182,11 @@ For example, `filter (\_ -> False) xs` returns an empty list for any
 source. The fold behind `concatMap (\_ -> []) xs` also needs its
 initial accumulator to be empty.
 
+The prover can also [bound an input from a folded result](../proofs/obligations.md#bounding-an-argument-from-the-result).
+For example, if `takeWhile p xs` has two cells, `xs` has at least two.
+If `all p xs` fails, `xs` has at least one. A callback can keep the
+bound on `xs` even when it has no access to `p`.
+
 The compiler erases obligations after proving them.
 The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run
