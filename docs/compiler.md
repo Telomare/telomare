@@ -71,6 +71,14 @@ later call can use the captured fields. A partial match still carries
 its proof obligation. The [bootstrap example](self-hosting.md#applying-the-result-of-a-match)
 exercises a helper with one argument left to supply.
 
+When an `if` or `case` selects between functions at runtime, the
+specializer keeps the statements from both arms under the original
+test. This checks match coverage, assertions and calls at the point
+where the function is bound, even if it is never applied. The branch
+returns a dummy zero on either path and disappears after verification.
+The enclosing expression supplies the code to specialize at each use.
+See the [eager match example](self-hosting.md#eager-matches-that-return-functions).
+
 ### Matching numeric literals
 
 [Type checking](../src/Surface/Typed/Environment.hs) marks a literal

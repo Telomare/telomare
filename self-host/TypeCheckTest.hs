@@ -67,7 +67,7 @@ main = do
   compiled <- loadStep "self-host/TypeMain.surface"
   examples <- exampleSources
   let check = verify compiled
-      programs = map snd examples ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails
+      programs = map snd examples ++ guardedMatches ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails
   forM_ programs $ \src -> case seed src of
     Right (p,[sig]) | [(tags,"")] <- readP_to_S signature sig ->
       check src (request src) 0 (listV [record p 0 (listV tags)])

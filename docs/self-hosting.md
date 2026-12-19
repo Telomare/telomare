@@ -416,6 +416,48 @@ The seed and bootstrap now agree on the example in `History.surface`.
 Run `cabal test cli-test typecheck-test coregen-test` to check the
 application, the inferred result and the state across successive calls.
 
+### Eager matches that return functions
+
+At `3a065dd` the seed accepted this program. Save it as `Eager.surface`.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+      f = case xs of x:_ -> extendTree x
+  in if null xs then (s,i) else (s,f s)
+```
+
+The binding of `f` has no parameters. Evaluating it on empty input
+requires a match with no applicable arm. The later test protects the
+call to `f`, but the match needs a proof at the binding itself
+([spec §§9.5, 13.8 and 17.2](../spec.txt)). The bootstrap reports
+unsupported pattern at line 3, column 11 and emits no Core.
+
+```sh
+out=$(mktemp -d)
+cabal run -v0 newlang -- check Eager.surface
+sed 's/extendTree x$/x/; s/f s)/extendTree f s)/' Eager.surface > "$out/Data.surface"
+cabal run -v0 newlang -- check "$out/Data.surface"
+```
+
+The second program binds the head as data and applies `extendTree` at
+the use site. The seed now rejects both programs with “no alternative
+of this case matches” at line 3, column 11.
+
+The old specializer rolled back the match when one branch returned a
+function. It retried the match at the call, where the later guard
+made the partial pattern safe. The [specializer](../src/Surface/Elab.hs)
+now keeps each branch's checks at the binding and suspends the choice
+of function for application. The [CLI tests](../test/cli/Typed.hs)
+also check unused bindings, nested patterns and assertions in a branch.
+
+Move the binding [inside the nonempty branch](../self-host/README.md#single-arm-cases)
+to justify the match. This version retains the same step and digits
+cost files as before the fix.
+[StepCases.hs](../self-host/StepCases.hs) checks the bootstrap refusal
+and [StepChecks.hs](../self-host/StepChecks.hs) supplies the guarded
+version to both compilers.
+
 ### Partially applying a conditional
 
 While adding [local arithmetic operators](../self-host/README.md#local-values)

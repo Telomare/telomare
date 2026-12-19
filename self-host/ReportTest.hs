@@ -70,7 +70,7 @@ main = do
         , "f xs a = case xs of [] -> (a,(a,a)); x:ys -> f ys x" ]
       fields = "step (_, (s,i)) = case forest (extendTree s i) of [] -> (i,s); x:xs -> (x,PackFix xs)"
       dropped = "step (_, (s,i)) = case forest (trimTree s i) of [] -> (i,s); x:xs -> (x,PackFix xs)"
-      programs = shadowedProjections ++ projectedTails ++ guardedTails ++
+      programs = guardedMatches ++ shadowedProjections ++ projectedTails ++ guardedTails ++
                  ["step (_, (s,i)) = (nonempty (forest s),null (forest i))"] ++
                  [stagedArithmetic, flippedFold 12, dropped, projected, fields, twice, swapSource, "step x = x", "step (_, (s,i)) = (emptyTree,s)",
                   "step (_, (s,i)) = (fewerChildren s i, fewerChildren i s)",

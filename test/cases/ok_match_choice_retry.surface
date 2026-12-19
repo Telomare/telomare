@@ -1,0 +1,21 @@
+-- input: 0
+-- output: 0
+-- input: 3
+-- output: 3
+-- input: (2, 1)
+-- output: 3
+-- Descent through view retries walk with immediate matches split.
+-- The earlier choice of f still needs its scrutinee when applied.
+data View = Stop | More (Fix List)
+view (PackFix []) = Stop
+view (PackFix (l:r)) = if isPair l then More l else More (PackFix r)
+
+walk t =
+  let f = case (if isPair t then [t] else []) of
+        [] -> id
+        _:_ -> (\n -> 1 + n)
+  in case view t of
+    Stop -> 0
+    More x -> f (walk x)
+
+step (_, (s,i)) = (s,walk i)

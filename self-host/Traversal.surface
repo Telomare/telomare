@@ -48,6 +48,13 @@ arms p param (pat,next) (PackFix (PNil _),done) =
   if nonemptyArm False pat then loop p param pat done next else Nothing
 arms _ _ _ _ = Nothing
 
+-- A guarded cons match can bind the tail for the recursive call. Only
+-- peel the case when it destructures the parameter tested by the guard.
+guarded _ (site,side) done (PackFix (RCase p (PackFix (Local _ (Binding q [_]))) [(pat,next)])) =
+  if sameCase site q && nonemptyArm False pat then loop p (site,side) pat done next
+  else Nothing
+guarded q param done next = loop q param (embed PWild) done next
+
 traversal :: Nat -> Fix Resolved -> Maybe Traversal
 traversal 2 (PackFix (RCase p (PackFix (Local _ (Binding site [side]))) [a,b])) =
   arms p (site,side) a b
@@ -57,5 +64,5 @@ traversal 2 (PackFix (RIf _ (PackFix (RApp (PackFix (ListTest _ positive))
                                          (PackFix (Local q (Binding site [side]))))) yes no)) =
   let done = if positive then no else yes
       next = if positive then yes else no
-  in loop q (site,side) (embed PWild) done next
+  in guarded q (site,side) done next
 traversal _ _ = Nothing

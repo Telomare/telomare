@@ -614,6 +614,25 @@ typedTests dir = do
     program (scratch name) "[]\n[3,1,4]\n" "0\n[6, 2, 8]\n"
   reject "PartialCall" ["step (_, (s,i)) = (0,(case forest i of x:_ -> extendTree x) s)"]
     "no alternative of this case matches"
+  -- A later use cannot supply evidence for an eager match, even if
+  -- specialization suspends the choice of function until application.
+  let eager body = ["step (_, (s,i)) =", "  let xs = forest i",
+                    "      f = case xs of x:_ -> extendTree x", "  in " ++ body]
+  reject "LateGuard" (eager "if null xs then (s,i) else (s,f s)")
+    ":3:11: cannot prove: no alternative of this case matches"
+  reject "UnusedMatch" (eager "(s,i)") "no alternative of this case matches"
+  reject "NestedMatch" ["step (_, (s,i)) = let f = case forest i of [] -> extendTree s; x:y:_ -> trimTree x in (s,i)"]
+    "no alternative of this case matches"
+  reject "UnusedChoice" ["step (_, (s,i)) =",
+    "  let f = if nonempty (forest i) then extendTree (assert (\\_ -> False) s) else trimTree i",
+    "  in (s,i)"] "the value must satisfy its annotation"
+  fixture "GuardedChoice" ["step (_, (s,i)) =", "  let xs = forest i",
+    "      f = if null xs then extendTree s else (case xs of x:_ -> trimTree x)",
+    "  in (s,f i)"]
+  program (scratch "GuardedChoice") "[]\n[3,4]\n[1]\n" "0\n1\n0\n"
+  fixture "NestedChoice" ["choose [] = extendTree", "choose (_:_) = trimTree",
+    "step (_, (s,i)) = let f = if fewerChildren s i then choose (forest i) else extendTree in (i,f s i)"]
+  program (scratch "NestedChoice") "2\n1\n3\n0\n" "0\n3\n0\n3\n"
   reject "LiteralCall" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> 0) s)"]
     "cannot unify Nat with"
   reject "CaseBody" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> extendTree (assert (\\_ -> False) a)) i)"]

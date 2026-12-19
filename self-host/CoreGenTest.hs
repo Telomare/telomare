@@ -153,7 +153,7 @@ main = do
   checkBudget
   compiler <- loadStep "self-host/CoreMain.surface"
   examples <- exampleSources
-  let cases = map snd examples ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails ++
+  let cases = map snd examples ++ guardedMatches ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails ++
               [leftDeep, additions, "step x = ((x,()),(x,()))", "step (_, (s,i)) = ((s,i),(s,i))"]
       check = verify compiler
   forM_ cases $ \src -> checkProgram compiler examples src src

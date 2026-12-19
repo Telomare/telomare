@@ -36,6 +36,7 @@ data V
   | VPair V V (Maybe Name)
     -- ^ a pair whose parts are known; perhaps already built in a variable
   | VFun Code [V]                 -- ^ a function with some arguments applied
+  | VPending                      -- ^ function choice awaiting its enclosing case or if
   | VUnreachable                  -- ^ no result on an impossible match
   | VUnset String                 -- ^ a definition not evaluated yet
 
@@ -67,8 +68,6 @@ data CodeKey = KDef Pos | KLam Pos | KOp String | KProj Bool | KCon String | KSu
 data Growth = Growth !Int !Int
 
 -- Monad ----------------------------------------------------------------------
-
-data Err = Err String | FunBranch
 
 -- Shared by every helper and branch of the final retry. Only statements
 -- emitted while expanding a helper count against the size limit.
@@ -102,15 +101,13 @@ data ES = ES
   , esPrelude :: Env
   }
 
-type M = StateT ES (Either Err)
+type M = StateT ES (Either String)
 
 err :: String -> M a
-err msg = do
-  p <- gets esPos
-  lift (Left (Err (show p ++ ": " ++ msg)))
+err msg = gets esPos >>= \p -> errAt p msg
 
 errAt :: Pos -> String -> M a
-errAt p msg = lift (Left (Err (show p ++ ": " ++ msg)))
+errAt p msg = lift (Left (show p ++ ": " ++ msg))
 
 freshInt :: M Int
 freshInt = state (\s -> (esNext s, s { esNext = esNext s + 1 }))
@@ -136,18 +133,25 @@ emitLet rhs = do
   emit (SLet x rhs)
   pure (AVar x)
 
--- | Run a computation with the alternative taken if it turns out to branch
--- on a runtime value between functions.
-tryFun :: M a -> M a -> M a
-tryFun m alt = StateT $ \s -> case runStateT m s of
-  Left FunBranch -> runStateT alt s
-  r -> r
+-- Propagate a dynamic choice through nested pattern tests until the
+-- enclosing expression can suspend it. Only a complete closure may be
+-- bound or passed on as an argument.
+suspendChoice :: M V -> M V -> M V
+suspendChoice choice suspend = do
+  result <- choice
+  case result of
+    VPending -> suspend
+    _ -> pure result
+
+unresolvedChoice :: M a
+unresolvedChoice = err "a conditional chooses between functions where a runtime value is needed"
 
 natV' :: Natural -> V
 natV' n = VAtom (ANat n)
 
 isFun :: V -> Bool
 isFun (VFun _ _) = True
+isFun VPending = True
 isFun _ = False
 
 toAtom :: V -> M Atom
@@ -165,18 +169,19 @@ toAtom v = case v of
       _ -> emitLet (RPair a' b')
   VFun _ _ -> err "a function is used where a runtime value is needed (spec 10.4: \
                   \functions cannot be stored in data, state or output)"
+  VPending -> unresolvedChoice
   VUnset n -> err ("definition " ++ n ++ " depends on itself")
 
 containsFun :: V -> Bool
 containsFun v = case v of
-  VFun _ _ -> True
   VPair a b _ -> containsFun a || containsFun b
-  _ -> False
+  _ -> isFun v
 
 -- | Prepare a value for binding to a variable: build known pairs once, so
 -- that every use shares the cell (13.8). Unused ones are removed later.
 bindVal :: V -> M V
 bindVal v = case v of
+  VPending -> unresolvedChoice
   VJoin{} -> pure (plain v)
   VPair a b Nothing | not (containsFun v) -> do
     at <- toAtom v
@@ -248,7 +253,13 @@ branchIf c mt me = do
           pure $ case a of
             AVar n | enabled && w <= maxMatchLeaves -> VJoin n w yes no
             _ -> VAtom a
-    _ -> lift (Left FunBranch)
+    _ -> do
+      -- Building a function is eager even when it is never applied.
+      -- Keep failures, assertions and calls under their original guards.
+      -- The unused result disappears after verification (spec 5.2).
+      unless (null st && null se) $
+        void (emitLet (RIf c (Block st (ANat 0)) (Block se (ANat 0))))
+      pure VPending
   where
     -- The arm already charged these statements to the unfolding budget.
     retain stmts v = do
@@ -306,7 +317,7 @@ eval env e args = case e of
   -- Only real branches can receive outstanding arguments.
   EUnreachable -> pure VUnreachable
   EApp f a -> do
-    av <- eval env a []
+    av <- suspendChoice (eval env a []) unresolvedChoice
     eval env f (av : args)
   ELambda p coverage ps b -> apply (VFun (CLam p coverage env ps b) []) args
   ELet _ ds b -> do
@@ -334,7 +345,7 @@ eval env e args = case e of
             suspended = do
               i <- freshInt
               pure (VFun (CSusp p (M.insert "%c" (BVal i (plain cv)) env) (EIf p (EVar p "%c") t el)) [])
-        if null args then tryFun normal suspended else normal
+        if null args then suspendChoice normal suspended else normal
   ECase p s alts -> do
     v <- eval env s []
     sv <- case v of VJoin{} -> pure v; _ -> bindVal v
@@ -346,7 +357,7 @@ eval env e args = case e of
         suspended = do
           i <- freshInt
           pure (VFun (CSusp p (M.insert "%s" (BVal i (plain sv)) env) (ECase p (EVar p "%s") alts)) [])
-    if null args then tryFun normal suspended else normal
+    if null args then suspendChoice normal suspended else normal
 
 apply :: V -> [V] -> M V
 apply v [] = pure v
@@ -497,6 +508,7 @@ matchRows p vs rows failK args = case rows of
         body env' args
       Just c -> case vs !! c of
         VUnreachable -> pure VUnreachable
+        VPending -> unresolvedChoice
         VFun _ _ -> errAt p "a function cannot be matched against a pattern"
         VUnset _ -> errAt p "cyclic definition"
         v | PCheckedNat n <- pats !! c, all (numeric c) rows -> literal c n v
@@ -516,8 +528,13 @@ matchRows p vs rows failK args = case rows of
           else do
             modify (\s -> s { esCanSplit = False })
             result <- splitMatch resume v
-            modify (\s -> s { esCanSplit = True })
-            pure result
+            case result of
+              -- A split consumes the scrutinee's binding. A suspended
+              -- case will need it again when the function is applied.
+              VPending -> put st >> resume (plain v)
+              _ -> do
+                modify (\s -> s { esCanSplit = True })
+                pure result
         VAtom a@(AVar n) -> do
           -- A helper such as tail may match a parameter already known
           -- to be a pair. Joining its result with the impossible zero
@@ -998,7 +1015,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/18/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/19/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -1042,24 +1059,22 @@ elaborateEntry predicate proof test prelude mods mainName = do
       host env = do
         stepV <- case M.lookup "step" env of
           Just _ -> lookupVar env noPos "step"
-          Nothing -> lift (Left (Err (mainName ++ ": the program does not define step (spec 13.10)")))
+          Nothing -> lift (Left (mainName ++ ": the program does not define step (spec 13.10)"))
         let inp n = VAtom (AVar n)
             pr a b = VPair a b Nothing
             boundary = pr (pr (inp "in_ns") (inp "in_ni")) (pr (inp "in_s") (inp "in_i"))
-        unless (isFun stepV) $ lift (Left (Err "step must be a function of the boundary value (spec 8.2)"))
+        unless (isFun stepV) $ lift (Left "step must be a function of the boundary value (spec 8.2)")
         modify (\s -> s { esPos = stepPos })
         r <- apply stepV [boundary]
         toAtom r
-      attempt targets budget = case runStateT run (st0 targets budget) of
-        Left (Err e) -> Left e
-        Left FunBranch -> Left "a conditional chooses between functions where a runtime value is needed"
-        Right (a, st) ->
-          let raw = Program (esInsts st) (Block (reverse (esBlock st)) a)
-                      ("in_ns", "in_ni", "in_s", "in_i") stepPos
-              -- Fresh IDs can change between specialization attempts.
-              keys = esKeys st
-              retried = IS.fromList (M.elems (M.restrictKeys keys targets))
-          in Right (Descent.analyzeDescent retried raw,keys,esMatches st)
+      attempt targets budget = do
+        (a, st) <- runStateT run (st0 targets budget)
+        let raw = Program (esInsts st) (Block (reverse (esBlock st)) a)
+                    ("in_ns", "in_ni", "in_s", "in_i") stepPos
+            -- Fresh IDs can change between specialization attempts.
+            keys = esKeys st
+            retried = IS.fromList (M.elems (M.restrictKeys keys targets))
+        pure (Descent.analyzeDescent retried raw,keys,esMatches st)
   (first,keys,matches) <- attempt S.empty Nothing
   let original = Descent.analyzed first
       failed = Descent.unbounded first

@@ -418,7 +418,23 @@ when matching a tuple returned from a recursive helper.
 For `case x of (a,b) -> body`, the checker visits the scrutinee once,
 checks the entire pattern and binds its fields in the scope of the body.
 Variables, wildcards, unit and nested tuples work here. A lone `[]` or
-cons pattern still needs a proof and returns unsupported.
+cons pattern needs a preceding test of the same list. For example,
+the `else` branch below establishes that `xs` has a head and a tail.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if null xs then (s,i) else
+       let f = case xs of x:_ -> extendTree x
+       in (s,f s)
+```
+
+Both branches of `null`, `nonempty` and two-arm list cases record the
+list shape by binding position. A variable matching the entire list
+inherits that shape. The tail and a shadowing binding need fresh evidence.
+The checker uses the known shape to bind the fields directly. It reports
+unsupported pattern (tag 36) if the proof is missing. Moving `f` above
+the guard [exposed a seed issue](../docs/self-hosting.md#eager-matches-that-return-functions).
 
 With one exhaustive arm, the compiler knows which body to use. That
 body can supply a partially applied function to an enclosing call, as
@@ -507,8 +523,10 @@ A helper can also use `if nonempty xs then next else done` or
 `if null xs then done else next`. The resolver distinguishes the
 library predicates from shadowing definitions. For a direct test of
 the list parameter, the checker uses the [same traversal](../docs/self-hosting.md#boolean-guards-on-list-traversals)
-as a list case. The self-call must pass `tailOrEmpty xs` or [`tail xs`](../docs/self-hosting.md#recursion-through-a-partial-list-helper)
-in the nonempty branch. Outside this loop rule, both tests produce ordinary
+as a list case. The self-call can pass `tailOrEmpty xs`, [`tail xs`](../docs/self-hosting.md#recursion-through-a-partial-list-helper)
+or the tail bound by a single cons match on the tested parameter, as in
+`if null xs then a else case xs of x:ys -> f ys (extendTree a x)`.
+Outside this loop rule, both tests produce ordinary
 Booleans, so a long list still yields just `True` for `nonempty`.
 
 The loop starts with the argument pair and a fuel value formed by

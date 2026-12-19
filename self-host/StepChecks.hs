@@ -1,5 +1,5 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
-module StepChecks (exampleSources, stagedArithmetic, flippedFold, shadowedProjections, projectedTails, guardedTails,
+module StepChecks (exampleSources, stagedArithmetic, flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
 import Control.Monad (unless)
@@ -51,6 +51,19 @@ guardedTails =
       , ("step (_, (s,i)) = (s,f s (forest i))\nf a xs = ",
          "f (trimTree a (" ++ h ++ " xs)) (" ++ t ++ " xs)") ]
   , guard <- ["if nonempty xs then " ++ next ++ " else a","if null xs then a else " ++ next] ]
+
+-- A preceding test discharges the single-arm match. Exercise both
+-- shapes, whole-list aliases, a partial application and both loop orders.
+guardedMatches :: [String]
+guardedMatches =
+  [ "step (_, (s,i)) =\n  let xs = forest i\n  in if null xs then (s,i) else\n       let f = case xs of x:_ -> extendTree x\n       in (s,f s)\n"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (case xs of x:ys -> (x,PackFix ys)) else (case xs of [] -> (s,i))"
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,(case xs of x:_ -> trimTree x) s)"
+  , "step (_, (s,i)) = case forest i of [] -> (s,i); xs -> case xs of x:ys -> (x,PackFix ys)"
+  , "step (_, (s,i)) = case forest i of x:_ -> (x,i); xs -> case xs of [] -> (s,s)"
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (i,s) else case xs of ys -> (head ys,PackFix (tail ys))"
+  , "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if null xs then a else case xs of x:ys -> f ys (extendTree a x)"
+  , "step (_, (s,i)) = (s,f s (forest i))\nf a xs = if nonempty xs then (case xs of x:ys -> f (trimTree a x) ys) else (case xs of [] -> a)" ]
 
 -- Run the same files through every pass, including the cost translator.
 exampleSources :: IO [(String,String)]
