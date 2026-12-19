@@ -216,15 +216,14 @@ preorder traversal. A call like `f x y` has five nodes and only three
 tokens. Each leaf still has its own token and every internal node has
 at least two children. Two units per token therefore cover both trees.
 
-The earlier single-definition parser exposed a proof-search issue.
-Replacing `treeBudget` in
-[Syntax.surface](../self-host/Syntax.surface) with
-`treeBudget tokens = append tokens tokens` gives the same traversal
-budget. Running `newlang check self-host/Parse.surface` with that version
-hit the case limit after about 14 seconds locally. A fold that emits
-two units per token checked in about 0.35 seconds. Investigate how the
-contract on `append` interacts with the surrounding parser before
-depending on this pattern in more passes.
+The fold in [Syntax.surface](../self-host/Syntax.surface) produces the
+`List Unit` budget that [TypeMain.surface](../self-host/TypeMain.surface)
+expects. For the parser alone, `treeBudget tokens = append tokens tokens`
+gives the same number of steps with a `List Token` budget. The seed
+prover used to hit its case limit exploring lexer and parser branches
+to compute the length guarantee on `append`. It now skips that work
+when no entry check remains. Both versions of `Parse.surface` checked
+in about half a second locally.
 
 ### How should name resolution traverse a parsed tree?
 
@@ -498,11 +497,62 @@ Both compilers emit identical Core and the stream prints `0`, `5`
 and `2`. [CoreGenTest.hs](../self-host/CoreGenTest.hs) compares the
 Core from the same source and checks execution on 25 boundaries.
 
+### Saving a function returned by an empty-list helper
+
+The seed and [bootstrap](../self-host/README.md#tree-callbacks) both
+accept this program. Save it as `Empty.surface`.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if null xs then (let f = pick xs in (s,f s s)) else (s,i)
+pick [] = extendTree
+```
+
+```sh
+cabal run -v0 newlang -- types Empty.surface
+cabal run -v0 newlang -- check Empty.surface
+```
+
+The seed infers a pair of trees and reports that `pick` requires a
+match on `Nil`. The guard establishes exactly that fact. At `bef52c0`
+specialization failed at line 4, column 11 with “a conditional chooses
+between functions where a runtime value is needed”. The callback
+version with `pick op [] = op` and `f = pick extendTree xs` failed
+the same way. Applying both arguments immediately worked.
+
+The [specializer](../src/Surface/Elab.hs) used to supply zero as the
+result of a failed clause match. That zero competed with the function
+from the successful match. As for lambdas, a failed clause now emits a
+proof obligation and returns `VUnreachable`. This lets `branchIf` retain
+the successful function and its captures. The [CLI tests](../test/cli/Typed.hs)
+check that a later guard or an unused binding cannot discharge the
+obligation ([spec §§9.5, 10 and 13.8](../spec.txt)).
+
+Compare the generated steps on the same stream.
+
+```sh
+out=$(mktemp -d)
+cabal run -v0 newlang -- build Empty.surface -o "$out/seed"
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
+  < Empty.surface > "$out/Empty.core"
+for file in "$out/Empty.core" "$out/seed/Empty.core"
+do
+  printf '[]\n[3,4]\n[0]\n' | cabal run -v0 newlang -- stream "$file" \
+    --state 2 --backend interpreter --model digits --measure
+done
+```
+
+Both return `4`, `[3, 4]` and `1`. The bootstrap uses 42, 31 and 31
+time units. The seed uses 52, 51 and 51.
+[CoreGenTest.hs](../self-host/CoreGenTest.hs) compares state and output
+for both examples on 25 boundaries each. [ReportTest.hs](../self-host/ReportTest.hs)
+checks the cost reports for the steps the bootstrap actually emits.
+
 ### Partially applying a conditional
 
-While adding [local arithmetic operators](../self-host/README.md#local-values)
-we found that the seed at `25ea61c` rejected a partially applied conditional. The following
-example uses the current tree operations.
+The seed and [bootstrap](../self-host/README.md#local-values) can save
+the result of applying one argument to a choice of binary operations.
 
 ```haskell
 step (_, (s,i)) =
@@ -517,38 +567,40 @@ cabal run -v0 newlang -- types Adjust.surface
 cabal run -v0 newlang -- check Adjust.surface
 ```
 
-The seed's `types` command infers
-`((Nat, Nat), (Fix List, Fix List)) -> (Fix List, Fix List)`. Its `check` command fails with
-“a conditional chooses between functions where a runtime value is needed”.
-Both operations are known and the local function never escapes. Section 10
-of the [specification](../spec.txt) allows partial application and requires
-the compiler to eliminate functions before execution.
+At `25ea61c` the seed inferred the correct type but reported “a
+conditional chooses between functions where a runtime value is needed”
+during specialization. It could save the choice only before any
+arguments had arrived. With just `s` supplied, each arm still returns
+a function ([spec §10](../spec.txt)).
 
-The [specializer](../src/Surface/Elab.hs) pushes pending arguments into
-both arms. It can suspend a choice between functions when there are no
-arguments yet. With just `s` pending, both arms still return a function,
-but the `null args` guard skips that fallback. Supplying both arguments
-at once works. So does moving `s` inside both arms.
+The [specializer](../src/Surface/Elab.hs) now saves the test and
+the value of `s` together. Applying `adjust` to `i` supplies `s` then
+`i` to the selected operation. The same rule applies to `case`.
+Checks on the first application still run at the binding, even if
+`adjust` goes unused. The [CLI tests](../test/cli/Typed.hs) also cover
+multiple stages of application and passing the result to `map`.
+
+The seed emits identical step and cost files for the original program
+and this version.
 
 ```haskell
-step (_, (s,i)) = (s,(if fewerChildren s i then extendTree else trimTree) s i)
+step (_, (s,i)) = (s,if fewerChildren s i then extendTree s i else trimTree s i)
 ```
 
-The bootstrap emits the same Core file for the first program as the
-seed emits for the second. To run the first program through the bootstrap,
-use the following commands.
+Compare both compilers on the original source.
 
 ```sh
 out=$(mktemp -d)
+cabal run -v0 newlang -- build Adjust.surface -o "$out/seed"
 cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs \
   < Adjust.surface > "$out/Adjust.core"
+cmp "$out/seed/Adjust.core" "$out/Adjust.core"
 printf '3\n1\n2\n0\n' | cabal run -v0 newlang -- stream "$out/Adjust.core" --state 2
 ```
 
-The output is `5`, `1`, `0`, `2`. [CoreGenTest.hs](../self-host/CoreGenTest.hs) gives the bootstrap the
-partially applied version and compares its execution with a seed program
-that applies both arguments inside each arm. [ReportTest.hs](../self-host/ReportTest.hs)
-checks the cost of the actual bootstrap output.
+The output is `5`, `1`, `0`, `2`. [CoreGenTest.hs](../self-host/CoreGenTest.hs)
+compares the emitted Core and execution on 25 boundaries.
+[ReportTest.hs](../self-host/ReportTest.hs) checks the cost of the bootstrap output.
 
 ### Fixed callbacks at the specialization depth limit
 

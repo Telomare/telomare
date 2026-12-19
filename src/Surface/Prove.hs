@@ -792,6 +792,21 @@ alwaysPositive (Block ss (AVar x)) = case reverse ss of
   SLet y (RIf _ a b) : rest -> x == y && all plain rest && alwaysPositive a && alwaysPositive b
   _ -> False
 
+-- The entry result is discarded. An assumption supplies facts to other
+-- checks, but is not itself a goal. Inspect its computation for nested
+-- checks, including calls that still need facts from their caller.
+needsProof :: IS.IntSet -> Block -> Bool
+needsProof bad (Block ss _) = any needed ss
+  where
+    needed (SLet _ (RCall i _ _ _)) = IS.member i bad
+    needed (SLet _ (RIf _ a b)) = needsProof bad a || needsProof bad b
+    needed (SLet _ _) = False
+    needed SUniversal{} = False
+    needed (SAssume b) = needsProof bad b
+    needed (SOblig _ b) = not (alwaysPositive b)
+    needed SFail{} = True
+    needed SDecr{} = True
+
 -- Standalone instance checks must retain calls to the given set of
 -- caller-dependent instances. Main keeps all calls and assumptions.
 data Target = MainProof | InstanceProof IS.IntSet
@@ -1015,10 +1030,8 @@ prove prog =
       g3 | S.null (gFails trial) && gBudget trial > 0 = trial
          | otherwise = run False original
       mainFails
-        -- If the instance rules discharge the entire entry block, there
-        -- is no goal for symbolic execution. Otherwise keep the usual
-        -- main proof, including calls that might supply useful facts.
-        | (Block [] _, _) <- slice (InstanceProof (cxBad cx1)) Unused (progMain prog) = S.empty
+        -- If any goal remains, keep all potentially useful assumptions.
+        | not (needsProof (cxBad cx1) (progMain prog)) = S.empty
         | gBudget g3 <= 0 = S.insert (Failure (progStepPos prog) "the prover gave up on step (too many cases)") (gFails g3)
         | otherwise = gFails g3
   in (S.toList (S.union fails2 mainFails), IS.difference linear (cxBad cx1))

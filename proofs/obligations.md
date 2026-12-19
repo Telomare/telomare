@@ -152,14 +152,16 @@ one complete result. If only the reduced attempt succeeds, it supplies
 its own linearity evidence. A failed retry supplies none.
 
 The entry block also discards its result during verification. After
-computing the final set of caller-dependent instances, apply these
-standalone rules to the entry block. If no statements remain, every
-obligation is already discharged. In particular a call with a discarded
-result that still needs caller facts would have survived, as would a
-check in any branch that could fail. Independent instance failures still
-reject the program and the full graph still goes through termination
-checking. When even one statement remains, discard this preliminary
-slice and use the ordinary main proof and retry described above.
+computing the final set of caller-dependent instances, scan both arms
+of every entry conditional for a remaining goal. These include calls
+to those instances, failure and decrease statements, and obligations
+outside the positive-literal rule above. An assumption only supplies
+facts to other checks. Recursively scan its computation for goals even
+when its value is unused. If the scan finds a goal, run the ordinary
+main proof and retry described above with all assumptions available.
+Otherwise there is nothing to establish in the entry block. Independent
+instance failures still reject the program and the full graph still
+goes through termination checking.
 
 ## Rule 4 and recursive dependencies
 

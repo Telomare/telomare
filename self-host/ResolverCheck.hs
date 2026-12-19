@@ -101,7 +101,6 @@ valid =
   [ "step (_, (s, i)) = (i, s)"
   , "step (firstOrLeaf,tailOrEmpty) = (tailOrEmpty,firstOrLeaf)"
   , "step (null,nonempty) = (nonempty,null)"
-  , stagedArithmetic
   , flippedFold 12
   , "step (flip,foldl) = (foldl,flip)"
   , "step (trimTree,x) = (trimTree,x)"
@@ -218,7 +217,8 @@ main = do
   compiled <- loadStep "self-host/ResolveMain.surface"
   examples <- exampleSources
   let check = verify compiled
-      programs = map snd examples ++ guardedMatches ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails
+      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++
+                 valid ++ shadowedProjections ++ projectedTails ++ guardedTails
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ invalid $ \(src,p,name,previous) -> do
     (_,result) <- seed src

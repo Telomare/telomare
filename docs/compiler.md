@@ -67,9 +67,11 @@ during specialization whenever the compiler could not see the pair.
 For a data result, the specializer emits zero on the impossible path.
 For a function result, an impossible path leaves just one static
 function. The specializer retains its projections and checks, so a
-later call can use the captured fields. A [partial lambda pattern](self-hosting.md#saving-the-result-of-a-guarded-lambda)
-also emits a failure on the unmatched path. The prover must rule it
-out at the original application, even if the function is never used.
+later call can use the captured fields. For a [partial lambda pattern](self-hosting.md#saving-the-result-of-a-guarded-lambda)
+or a [partial helper](self-hosting.md#saving-a-function-returned-by-an-empty-list-helper),
+the unmatched path emits a failure and supplies no result. The prover
+must rule it out at the original application, even if the function is
+never used. Further arguments cannot be applied on a failed path.
 The [bootstrap example](self-hosting.md#applying-the-result-of-a-match)
 exercises a helper with one argument left to supply.
 
@@ -78,8 +80,12 @@ specializer keeps the statements from both arms under the original
 test. This checks match coverage, assertions and calls at the point
 where the function is bound, even if it is never applied. The branch
 returns a dummy zero on either path and disappears after verification.
-The enclosing expression supplies the code to specialize at each use.
-See the [eager match example](self-hosting.md#eager-matches-that-return-functions).
+If the result is still a function, the specializer saves the tested
+value and any arguments already supplied. Each subsequent application
+adds its arguments after the saved ones. Recursive callbacks carry
+these arguments through the same specialization machinery as other
+partial applications. See the [eager match](self-hosting.md#eager-matches-that-return-functions)
+and [partial application](self-hosting.md#partially-applying-a-conditional) examples.
 
 ### Matching numeric literals
 
@@ -122,10 +128,12 @@ their interval. Recursive function checks keep exact branches and can
 skip calls whose results and caller facts are unnecessary. If the smaller
 proof fails, exhausts its statement budget or misses a linear measure
 bound, the prover retries with the original bindings and exact splits.
-If those same recursive proof rules discharge every check in `step`,
-the prover can skip symbolic execution of the entry block altogether.
-This avoids exploring the combinations of lexer and parser results
-when the entry point only connects independently checked functions.
+Before running the entry proof, the prover looks for any remaining
+checks in `step`, including calls that need facts from their caller.
+A postcondition such as the length guarantee on `append` supplies a
+fact at the call site. The prover checks for obligations inside that
+predicate too. If no checks remain, it skips symbolic execution of the
+entry block, avoiding combinations of lexer and parser results.
 The same rule applies to the synthetic entry for an explicit signature.
 A symbolic input is retained only if a remaining check or computation
 uses it.

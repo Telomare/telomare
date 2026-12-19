@@ -633,6 +633,22 @@ typedTests dir = do
   fixture "EmptyLambda" ["step (_, (s,i)) = let xs = forest i in",
     "  if null xs then let f = (\\[] -> extendTree s) xs in (s,f s) else (i,i)"]
   program (scratch "EmptyLambda") "[3,4]\n[]\n" "[3, 4]\n[0, 0, 3, 4]\n"
+  -- A partial helper can return a closure. The match is required at
+  -- the original call, including when the closure is never applied.
+  fixture "EmptyHelper" ["step (_, (s,i)) = let xs = forest i in",
+    "  if null xs then let f = pick xs s in (s,f s) else (i,i)",
+    "pick [] a = extendTree a"]
+  program (scratch "EmptyHelper") "[3,4]\n[]\n" "[3, 4]\n[0, 0, 3, 4]\n"
+  let eagerHelper body = ["step (_, (s,i)) =", "  let xs = forest i",
+                          "      f = pick xs", "  in " ++ body, "pick [] = extendTree"]
+  reject "LateHelperGuard" (eagerHelper "if null xs then (s,f s s) else (s,i)")
+    ":3:11: cannot prove: no clause of @LateHelperGuard.pick matches"
+  reject "UnusedHelperMatch" (eagerHelper "(s,i)") "no clause of @UnusedHelperMatch.pick matches"
+  reject "KnownMismatch" ["step (_, (s,i)) = let f = pick [s] in (s,f i i)", "pick [] = extendTree"]
+    "no clause of @KnownMismatch.pick matches"
+  reject "GuardedHelperCheck" ["step (_, (s,i)) = let xs = forest i in",
+    "  if null xs then let f = pick xs i in (s,i) else (s,i)",
+    "pick [] a = extendTree (assert (\\_ -> False) a)"] "the value must satisfy its annotation"
   reject "GuardedLambdaCheck" ["step (_, (s,i)) = let xs = forest i in",
     "  if nonempty xs then let f = (\\(x:_) -> extendTree (assert (\\_ -> False) x)) xs in (s,i) else (s,i)"]
     "the value must satisfy its annotation"
@@ -648,6 +664,29 @@ typedTests dir = do
   fixture "NestedChoice" ["choose [] = extendTree", "choose (_:_) = trimTree",
     "step (_, (s,i)) = let f = if fewerChildren s i then choose (forest i) else extendTree in (i,f s i)"]
   program (scratch "NestedChoice") "2\n1\n3\n0\n" "0\n3\n0\n3\n"
+  -- Each application may still leave a choice of functions. Keep the
+  -- earlier arguments in order, including across recursive callbacks.
+  fixture "StagedChoice" ["step (_, (s,i)) =",
+    "  let op = if fewerChildren s i then forward else backward",
+    "      firstArg = op s", "      secondArg = firstArg i", "  in (i,secondArg i)",
+    "forward x y z = extendTree (trimTree y x) z",
+    "backward x y z = trimTree (trimTree x y) z"]
+  program (scratch "StagedChoice") "3\n1\n2\n0\n" "6\n1\n3\n2\n"
+  fixture "StagedMap" ["step (_, (s,i)) =",
+    "  let f = (if fewerChildren s i then addN else subN) (spine s)",
+    "  in (i,map f (map spine (forest i)))", "addN a b = a + b", "subN a b = a - b"]
+  program (scratch "StagedMap") "[3,1]\n[1]\n[4,2,1]\n[]\n" "[3, 1]\n(1, 0)\n[5, 3, 2]\n0\n"
+  fixture "StagedCase" ["step (_, (s,i)) =",
+    "  let f = (case forest i of [] -> trimTree; x:_ -> (\\a b -> extendTree x (trimTree a b))) s",
+    "  in (i,f i)"]
+  program (scratch "StagedCase") "[3,1]\n[1]\n[4,2,1]\n[]\n" "3\n2\n4\n[4, 2, 1]\n"
+  -- An unused partial application must still check the selected arm.
+  reject "UnusedStagedChoice" ["step (_, (s,i)) =",
+    "  let f = (if fewerChildren s i then (\\a -> extendTree (assert (\\_ -> False) a)) else trimTree) s",
+    "  in (s,i)"] "the value must satisfy its annotation"
+  reject "UnusedStagedCase" ["step (_, (s,i)) =",
+    "  let f = (case forest i of [] -> trimTree; x:y:_ -> extendTree) s",
+    "  in (s,i)"] "no alternative of this case matches"
   reject "LiteralCall" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> 0) s)"]
     "cannot unify Nat with"
   reject "CaseBody" ["step (_, (s,i)) = (0,(case (s,i) of (a,b) -> extendTree (assert (\\_ -> False) a)) i)"]

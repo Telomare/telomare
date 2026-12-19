@@ -143,6 +143,16 @@ suspendChoice choice suspend = do
     VPending -> suspend
     _ -> pure result
 
+-- The arms have already checked this application. Save the tested value
+-- and the evaluated arguments so the next application can continue it.
+-- Keep the arguments on VFun so recursive specialization sees them too.
+saveChoice :: Pos -> Env -> V -> (Expr -> Expr) -> [V] -> M V
+saveChoice p env test rebuild args = do
+  i <- freshInt
+  let env' = M.insert "%choice" (BVal i (plain test)) env
+      code = CSusp p env' (rebuild (EVar p "%choice"))
+  pure (VFun code (map plain args))
+
 unresolvedChoice :: M a
 unresolvedChoice = err "a conditional chooses between functions where a runtime value is needed"
 
@@ -300,7 +310,7 @@ arity c = case c of
   COp _ -> 2
   CProj _ -> 1
   CCon _ _ n _ -> n
-  CSusp {} -> 1
+  CSusp {} -> 1  -- resume on any new argument, forwarding the full list
 
 eval :: Env -> Expr -> [V] -> M V
 eval env e args = case e of
@@ -343,10 +353,7 @@ eval env e args = case e of
       _ -> do
         a <- toAtom cv
         let normal = branchIf a (eval env t args) (eval env el args)
-            suspended = do
-              i <- freshInt
-              pure (VFun (CSusp p (M.insert "%c" (BVal i (plain cv)) env) (EIf p (EVar p "%c") t el)) [])
-        if null args then suspendChoice normal suspended else normal
+        suspendChoice normal (saveChoice p env cv (\x -> EIf p x t el) args)
   ECase p s alts -> do
     v <- eval env s []
     sv <- case v of VJoin{} -> pure v; _ -> bindVal v
@@ -355,14 +362,12 @@ eval env e args = case e of
           emit (SFail (Oblig p "no alternative of this case matches"))
           pure (natV' 0)
         normal = matchRows p [sv] rows failK args
-        suspended = do
-          i <- freshInt
-          pure (VFun (CSusp p (M.insert "%s" (BVal i (plain sv)) env) (ECase p (EVar p "%s") alts)) [])
-    if null args then suspendChoice normal suspended else normal
+    suspendChoice normal (saveChoice p env sv (\x -> ECase p x alts) args)
 
 apply :: V -> [V] -> M V
 apply v [] = pure v
 apply v args = case v of
+  VUnreachable -> pure VUnreachable
   VFun code have ->
     let allArgs = have ++ args
         n = arity code
@@ -817,6 +822,13 @@ defRows r body = [ Row (clPats c) (drEnv r) (\env as -> body' c env as) | c <- d
 clauseRows :: DefRef -> [Row]
 clauseRows r = [ Row (clPats c) (drEnv r) (\env as -> eval env (clBody c) as) | c <- defClauses (drDef r) ]
 
+-- Keep the obligation at the call even if its result is unused. As for
+-- a partial lambda, failure supplies no alternative to a returned function.
+failedClause :: Pos -> Def -> M V
+failedClause p d = do
+  emit (SFail (Oblig p ("no clause of " ++ defName d ++ " matches its arguments")))
+  pure VUnreachable
+
 -- | 9.5: for a definition with no stated precondition, "the arguments match
 -- one of the clauses" is an implicit precondition.
 coverCond :: Bool -> Pos -> DefRef -> [V] -> M ()
@@ -870,10 +882,7 @@ callDef r args later
     inline = deeper $ do
       p <- gets esPos
       contractPre True p r args
-      res <- matchRows (defPos d) args (clauseRows r)
-               (do emit (SFail (Oblig p ("no clause of " ++ defName d ++ " matches its arguments")))
-                   pure (natV' 0))
-               later
+      res <- matchRows (defPos d) args (clauseRows r) (failedClause p d) later
       unless (isFun res) $
         contractPost True (defPos d) r (take (defArity d) args) res
       pure res
@@ -937,10 +946,7 @@ createInst r args shape depth = do
   coverCond False (defPos d) r args'
   m0 <- measureOf r args'
   modify (\s -> s { esCur = Just (iid, m0), esCanSplit = shape `S.member` esRetry s })
-  res <- matchRows (defPos d) args' (clauseRows r)
-           (do emit (SFail (Oblig (defPos d) ("no clause of " ++ defName d ++ " matches its arguments")))
-               pure (natV' 0))
-           []
+  res <- matchRows (defPos d) args' (clauseRows r) (failedClause (defPos d) d) []
   when (isFun res) $
     errAt (defPos d) ("the recursive function " ++ defName d ++ " returns a function")
   ra <- toAtom res
@@ -1016,7 +1022,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/20/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/22/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)

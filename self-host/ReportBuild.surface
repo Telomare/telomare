@@ -42,7 +42,7 @@ prepend (i,table) j = recordNode (Comp j i) table
 seal [] table = recordNode Id table
 seal (i:rest) table = foldl prepend (i,table) rest
 
-data Action = Compose | Post Node | PairUp | Iterate
+data Action = Compose | Post Node | PostTwo Node Node | PairUp | Iterate
 data Failure = NoWork | InvalidExpression
 
 -- Each intervening binding adds a right projection. A local binding
@@ -63,8 +63,9 @@ view lib (Call name,_) table = case lookupBy (==) name lib of
   Nothing -> Left InvalidExpression
   Just chain -> Right (Leaf (chain,table))
 view lib (Ref chain,_) table = Right (Leaf (chain,table))
--- Keep a trailing primitive on the composition frame. Projections are
--- common in loop templates and need no separate child visit or append.
+-- Keep up to two trailing primitives on the composition frame. Nested
+-- projections in loop templates need no separate child visits or append.
+view lib (Then (Then a (Atom x)) (Atom y),d) _ = Right (Children (PostTwo x y) (a,d) [])
 view lib (Then a (Atom op),d) _ = Right (Children (Post op) (a,d) [])
 view lib (Then a b,d) _ = Right (Children Compose (a,d) [(b,d)])
 view lib (Both a b,d) _ = Right (Children PairUp (a,d) [(b,d)])
@@ -77,6 +78,10 @@ single (i,t) = Right ([i],t)
 combineTerm Compose [a,b] table = Right (append b a,table)
 combineTerm (Post op) [a] table = case recordNode op table of
   (i,t) -> Right (i:a,t)
+-- Intern in source order, then prepend to the reversed chain.
+combineTerm (PostTwo x y) [a] table = case recordNode x table of
+  (i,t) -> case recordNode y t of
+    (j,u) -> Right (j:i:a,u)
 combineTerm PairUp [a,b] table = case seal a table of
   (i,t) -> case seal b t of
     (j,u) -> single (recordNode (Pair i j) u)

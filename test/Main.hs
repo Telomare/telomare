@@ -1378,6 +1378,16 @@ main = do
       Left msg -> check "nested obligation" ("must satisfy its annotation" `isInfixOf` msg) msg
       Right _ -> check "nested obligation" False "dropped a failing check in a list head"
 
+  -- Even an unused assumption can contain checks, directly or through a
+  -- helper that depends on caller facts.
+  let bad = IR.SOblig (IR.Oblig noPos "nested check") (IR.Block [] (IR.ANat 0))
+      helper = IR.Inst 0 "helper" noPos ["x"] (IR.Block [bad] (IR.ANat 1)) Nothing False False False
+      call = IR.SLet "y" (IR.RCall 0 [IR.AVar "i"] [Nothing] Nothing)
+      entry stmt = IR.Block [IR.SAssume (IR.Block [stmt] (IR.ANat 1))] (IR.ANat 0)
+  forM_ [(IM.empty,bad),(IM.singleton 0 helper,call)] $ \(insts,stmt) -> do
+    let (errors,_) = prove (IR.Program insts (entry stmt) ("ns","ni","s","i") noPos)
+    check "checks inside an assumption" ("nested check" `isInfixOf` show errors) (show errors)
+
   section "recursive instance proof demand and retry"
   let compileInstance src = do
         m <- parseTyped "Recursive.surface" (unlines src)
@@ -1682,15 +1692,17 @@ main = do
   section "arbitrary inputs in signature proofs"
   -- The recursive call to length keeps each match in the ordinary main
   -- proof. With no remaining checks the synthetic entry can skip them all.
-  let flags = ["data Flag = A | B | C | D | E | Hit",
-               "value Hit = length [()]", "value _ = 0"]
-  signed <- either fail pure $ compileInstance $ flags ++
-    [ "count :: Flag -> Flag -> Flag -> Flag -> Flag -> Flag -> Flag -> Nat"
-    , "count a b c d e f g = value a + value b + value c + value d + value e + value f + value g"
-    , "step (_, (s,_)) = (s,count Hit B C D E A Hit)" ]
-  checkResult signed zeroV 2
+  -- The postcondition on append supplies a fact but adds no new goal.
+  let flags xs = ["data Flag = A | B | C | D | E | Hit",
+                  "value Hit = length " ++ xs, "value _ = 0"]
+  forM_ ["[()]","(append [()] [])"] $ \xs -> do
+    signed <- either fail pure $ compileInstance $ flags xs ++
+      [ "count :: Flag -> Flag -> Flag -> Flag -> Flag -> Flag -> Flag -> Nat"
+      , "count a b c d e f g = value a + value b + value c + value d + value e + value f + value g"
+      , "step (_, (s,_)) = (s,count Hit B C D E A Hit)" ]
+    checkResult signed zeroV 2
   -- The actual caller is safe, but the signature must cover Hit Hit too.
-  case compileInstance (flags ++
+  case compileInstance (flags "[()]" ++
     [ "count :: Flag -> Flag -> Nat"
     , "count a b = assert (\\n -> n < 2) (value a + value b)"
     , "step (_, (s,_)) = (s,count A Hit)" ]) of

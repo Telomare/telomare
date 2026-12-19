@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (forM_)
 import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Map as M
 import Text.ParserCombinators.ReadP (ReadP, eof, readP_to_S, string, (+++))
@@ -72,13 +72,6 @@ main = do
     Right (p,[sig]) | [(tags,"")] <- readP_to_S signature sig ->
       check src (request src) 0 (listV [record p 0 (listV tags)])
     other -> fail (src ++ " unexpected seed result " ++ show other)
-  -- The seed's public API is available even when specialization fails.
-  staged <- either fail pure (parseTyped "Input.surface" stagedArithmetic)
-  (_,api) <- either fail pure (fromSources (M.singleton "Input" staged) "Input")
-  unless ("step : ((Nat, Nat), (Fix List, Fix List)) -> (Fix List, Fix List)" `elem` api)
-    (fail ("unexpected arithmetic signature " ++ show api))
-  check stagedArithmetic (request stagedArithmetic) 0
-    (listV [record (Pos "" 1 1) 0 (listV [N 3,N 1,N 1])])
   forM_ invalid $ \(src,reason,p,k,payload) -> case seed src of
     Left e | reason `isInfixOf` e -> check src (request src) 2 (listV [record p k payload])
     other -> fail (src ++ " unexpected seed result " ++ show other)
@@ -95,5 +88,5 @@ main = do
       large = "dup x = (x,x); same y = if True then y else y; step x = fst (x,same (" ++ expanded ++ "))"
   check "branch comparison bound" (request large) 4 zeroV
   checkBudget
-  putStrLn ("Matched " ++ show (length programs + 1) ++ " result types and " ++ show (length invalid)
+  putStrLn ("Matched " ++ show (length programs) ++ " result types and " ++ show (length invalid)
             ++ " entry or type errors. Core tree size " ++ show (termSize (cStep compiled)))

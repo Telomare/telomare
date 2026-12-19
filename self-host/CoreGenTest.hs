@@ -30,8 +30,8 @@ inputs :: [Val]
 inputs = [boundary s i | s <- values, i <- values]
   where values = [zeroV, N 2, pairV (N 7) (N 1), pairV (N 1) (N 3), listV [N 3,N 1,N 4]]
 
-checkProgram :: Compiled -> [(String,String)] -> String -> String -> IO ()
-checkProgram compiler examples src reference = do
+checkProgram :: Compiled -> [(String,String)] -> String -> IO ()
+checkProgram compiler examples src = do
   let example name = lookup name examples == Just src
       reset = example "reset"
   reply <- runBoth compiler src (request src)
@@ -41,10 +41,11 @@ checkProgram compiler examples src reference = do
   let file = printTerm "step" emitted
   unless (parseTerm file == Right emitted) (fail ("bad Core round trip for " ++ src))
   seed <- either fail pure $ do
-    m <- parseTyped "Input.surface" reference
+    m <- parseTyped "Input.surface" src
     (loaded,_) <- fromSources (M.singleton "Input" m) "Input"
     compileLoaded loaded
-  when ((src /= reference || src `elem` (guardedLambda : shadowedProjections ++ projectedTails ++ guardedTails)) && emitted /= cStep seed)
+  let exact = stagedArithmetic : guardedLambda : shadowedProjections ++ projectedTails ++ guardedTails
+  when (src `elem` exact && emitted /= cStep seed)
     (fail (src ++ " differs from the equivalent seed Core\n" ++ file))
   -- The seed reconstructs whole input pairs. Direct projections agree
   -- on the step boundary but need not have the same syntax or cost.
@@ -156,11 +157,7 @@ main = do
   let cases = map snd examples ++ guardedMatches ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails ++
               [leftDeep, additions, "step x = ((x,()),(x,()))", "step (_, (s,i)) = ((s,i),(s,i))"]
       check = verify compiler
-  forM_ cases $ \src -> checkProgram compiler examples src src
-  -- Apply the arguments inside each arm for the seed. The bootstrap
-  -- must emit the same behavior when a local stores the partial call.
-  checkProgram compiler examples stagedArithmetic
-    "step (_, (s,i)) = (s,if fewerChildren s i then extendTree s i else trimTree s i)"
+  forM_ cases (checkProgram compiler examples)
   forM_ invalid $ \(src,_,p,k,payload) -> check src (request src) 2 (listV [record p k payload])
   check "invalid request" zeroV 1 zeroV
   check "unbound" (request "step x = y") 2 (listV [record (Pos "" 1 10) 14 (text "y")])
@@ -172,7 +169,7 @@ main = do
         ["; v" ++ show (i+1) ++ " = (v" ++ show i ++ ",v" ++ show i ++ ")" | i <- [0..11 :: Int]]
         ++ " in v12"
   check "local value expansion bound" (request shared) 4 zeroV
-  putStrLn ("Executed " ++ show (length cases + 1) ++ " generated steps on " ++ show (length inputs)
+  putStrLn ("Executed " ++ show (length cases) ++ " generated steps on " ++ show (length inputs)
             ++ " boundaries each. Compiler Core tree size " ++ show (termSize (cStep compiler)))
   args <- getArgs
   when ("--arena" `elem` args) (probeArena (cStep compiler) examples)

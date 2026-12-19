@@ -1,8 +1,8 @@
 # A bootstrap compiler written in newlang
 
-The compiler reads one module containing `step` and first-order helpers.
+The compiler reads one module containing `step` and helpers.
 It supports variables, wildcards in patterns, unit, tuples, local
-values, first-order lambdas, Boolean conditionals, single-arm cases,
+values, lambdas, [tree callbacks](#tree-callbacks), Boolean conditionals, single-arm cases,
 two-arm list cases and tail-recursive traversals. The primitives
 are `fst`, `snd`, `extendTree`, `trimTree`, `fewerChildren`, `emptyTree`,
 `forest`, `PackFix`, `firstOrLeaf`, `tailOrEmpty`, `nonempty` and `null`.
@@ -228,7 +228,7 @@ validity of the rest of the source. Status 4 with no records would
 indicate that the adapter exhausted its tree traversal bound.
 
 [ParserCheck.hs](ParserCheck.hs) compares both Core and the IR
-interpreter with the typed seed parser on 84 modules, including 128
+interpreter with the typed seed parser on 122 modules, including 128
 nested pairs, a 128-field tuple, a chain of 128 names and 32 nested
 conditionals or lambdas. It checks 43 diagnostics and four malformed requests.
 The arena forecast for the swap above is
@@ -293,7 +293,7 @@ applications. A short budget returns status 4 and no partial records.
 
 [ResolverCheck.hs](ResolverCheck.hs) checks scope against the seed and
 derives paths independently from the parsed pattern. Both Core and the
-IR interpreter matched 69 modules and 21 name errors. The optional arena
+IR interpreter matched 119 modules and 21 name errors. The optional arena
 probe also checks the output. Before adding `trimTree`, the swap took
 26,195 forecast instructions.
 For a pattern `(x1,x2,...,xn)`, the following counts include lexing,
@@ -375,10 +375,10 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 
 Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
 the callee), unreachable helpers (27 with the name) and unsupported
-function uses (28 with the function name). These include passing callbacks
-to user-defined helpers and returning arbitrary closures. Helpers and
-lambdas can return the same tree operations and partially applied folds
-that locals can bind. A lambda
+function uses (28 with the function name). These include passing a
+user-defined function as a callback and returning arbitrary closures.
+Helpers and lambdas can take and return the same tree operations and
+partially applied folds that locals can bind. A lambda
 uses the backslash as its diagnostic name. Tag 36 covers patterns that require
 additional matching or proof rules, including partial list matches.
 Tag 41 points to a `let` whose local values depend on each other cyclically.
@@ -400,7 +400,7 @@ precedence, invalid paths and work limits. Before adding `trimTree`, the
 swap took 30,681 forecast arena instructions through type checking and
 result encoding.
 
-### First-order lambdas
+### Lambdas
 
 The checker saves a lambda's lexical scope, including enclosing case
 and local bindings. At a complete call it matches the packed arguments
@@ -412,6 +412,29 @@ bindings. No function value survives into Core.
 The bootstrap accepts variable, wildcard, tuple and unit parameters.
 A [seed compiler issue](../docs/self-hosting.md#what-did-lambda-patterns-expose)
 appeared when matching a tuple returned from a recursive helper.
+
+### Tree callbacks
+
+A nonrecursive helper or lambda can take a tree operation as a parameter.
+For example, `twice` applies the same operation twice, with the first
+argument of `trimTree` fixed to the caller's state.
+
+```haskell
+step (_, (s,i)) = (s,twice (trimTree s) i)
+twice f x = f (f x)
+```
+
+The checker binds the operation at the parameter's source position.
+It leaves a unit in the packed argument so paths to neighboring data
+fields stay valid. A wildcard discards the operation. Other patterns
+cannot destructure it. The callee can forward the operation, apply it,
+or return it for later use. The captured operands and tests survive
+as data in the generated step.
+
+[StepChecks.hs](StepChecks.hs) exercises both orders of application,
+multiple callbacks, comparisons, guarded list parameters and partial
+folds. Returning a callback from a helper with an empty-list
+parameter exposed a [seed specialization failure](../docs/self-hosting.md#saving-a-function-returned-by-an-empty-list-helper).
 
 ### Guarded list parameters
 
@@ -606,8 +629,7 @@ cabal test coregen-test --test-show-details=direct --test-options=--arena
 
 [CoreGenTest.hs](CoreGenTest.hs) checks sharing and Core file round trips,
 then executes the generated steps on 25 boundaries each against the seed's
-IR and Core. For the partial arithmetic call, it compares the generated
-Core with the seed's fully applied equivalent. For the guarded lambda,
+IR and Core. For the partial arithmetic call, guarded lambda,
 recursion on `tail xs` and shadowed tuple projections it compares the
 exact Core produced by both compilers from the same source. Both compilers handle the
 same folds with twelve and thirteen flips. The test checks the exact terms
@@ -671,12 +693,13 @@ tag 38.
 inherited space and fresh storage calculations for the standard digits
 report. [ReportBuild.surface](ReportBuild.surface) compiles each fixed
 template with a budget of 4,096 visits. Its reversed chains omit identities
-and delay composition until a parent needs a single row. When a chain
-ends in a primitive such as a projection, the composition frame holds
-that operation and adds it after compiling the prefix. This preserves
-the order of the rows and cuts the largest template for
-[`LastPair`](../examples/surface/LastPair.surface) from 4,159 visits to
-2,879.
+and delay composition until a parent needs a single row. A composition
+frame can hold two trailing primitives such as consecutive projections.
+It adds them in source order after compiling the prefix. This saves
+child visits while preserving row order. For the [callback test](StepChecks.hs)
+that passes a choice of `flip trimTree` or `extendTree` to a helper
+using `foldl`, this reduces the loop template from 4,618 visits to
+4,039.
 
 [ReportIndex.surface](ReportIndex.surface) keeps the report rows in
 first-use order. To find duplicates it checks the four primitives without

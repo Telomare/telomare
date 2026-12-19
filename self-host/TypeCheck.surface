@@ -36,7 +36,7 @@ boundary = TPair (TPair TNat TNat) (TPair (TFix ListF) (TFix ListF))
 data Argument = Arg Type (Fix Value)
 -- Arguments arrive one at a time. Keep each caller's evidence beside
 -- the corresponding value until all parameter patterns are available.
-data Actual = Actual (Maybe Bool) Argument
+data Actual = Actual (Maybe Bool) Argument | Callback Pos TreeCall
 -- Keep the operation and argument order as first-order tests. A flip
 -- toggles the order even when the callback is still missing both inputs.
 data TreeOp = Arithmetic (Fix Value) (List Nat) | LessThan
@@ -115,6 +115,15 @@ data Job = Match (Fix Pattern) Type | Visit Scope (Fix Resolved)
          | CloseLoop Pos Type (Fix Value) (Fix Value)
 data Action = Yield Inferred | Enter Pos (List Nat) (List Actual) | Apply Pos Closure (List Actual)
 
+-- A function parameter is known at specialization time. Save it with
+-- the other actuals until the callee has all its arguments.
+supply p enter build n args x =
+  if n == 1 then Right (enter (x:args))
+  else Right (Yield (Function p (build (n - 1) (x:args))))
+
+callback accept q (Operator op) = accept (Callback q op)
+callback _ q g = Left (HigherOrder q (functionName g))
+
 -- On the empty list both Core projections return zero, representing
 -- the leaf or the empty tail. No source-level name lookup is needed.
 listField side item xs = Arg (choose side item (TList item)) (embed (VProject side xs))
@@ -137,14 +146,8 @@ call p (TestList positive) _ (Arg (TList _) xs) _ =
   in Right (Yield (Data p (Arg TBool result)))
 call _ (TestList _) q (Arg t _) _ = Left (ExpectedList q t)
 call p (Select side) q arg _ = mapRight (compose Yield (Data p)) (selectField q side arg)
-call p (Helper name n args) _ x known =
-  let actuals = Actual known x:args
-  in if n == 1 then Right (Enter p name actuals)
-     else Right (Yield (Function p (Helper name (n - 1) actuals)))
-call p (Lambda closure n args) _ x known =
-  let actuals = Actual known x:args
-  in if n == 1 then Right (Apply p closure actuals)
-     else Right (Yield (Function p (Lambda closure (n - 1) actuals)))
+call p (Helper name n args) _ x known = supply p (Enter p name) (Helper name) n args (Actual known x)
+call p (Lambda closure n args) _ x known = supply p (Apply p closure) (Lambda closure) n args (Actual known x)
 call _ Flip q (Arg t _) _ = Left (NotFunction q t)
 call _ FoldLeft q (Arg t _) _ = Left (NotFunction q t)
 call p (Operator (Binary op swapped)) _ (Arg (TFix ListF) x) _ =
@@ -175,8 +178,8 @@ infer (Call known) (Function p f) arg = case arg of
         Right (Yield (Function p (Operator (Folding test swapped Nothing))))
       Operator (Binary LessThan _) -> Left (ArgumentMismatch q (TFix ListF) TBool)
       _ -> Left (HigherOrder q (functionName g))
-    Helper _ _ _ -> Left (HigherOrder q (functionName g))
-    Lambda _ _ _ -> Left (HigherOrder q (functionName g))
+    Helper name n args -> callback (supply p (Enter p name) (Helper name) n args) q g
+    Lambda closure n args -> callback (supply p (Apply p closure) (Lambda closure) n args) q g
     _ -> Left (FunctionValue q (functionName g))
 
 helper defs p name = case lookupBy sameText name defs of
@@ -210,14 +213,16 @@ leaf defs (Scope arg active matches facts) node = case node of
   RLambda p n pat body ->
     let closure = Closure (Scope arg active matches facts) pat body
     in Right (Function p (Lambda closure n []))
-  Local p (Binding _ path) -> mapRight (Data p) (atPath p arg path)
-  Local p (InPattern q _ path) -> case lookupBy samePos q matches of
-    Just (Stored value) -> mapRight (Data p) (atPath p value path)
-    _ -> Left (InvalidPath p)
-  Local p (InLet q) -> case lookupBy samePos q matches of
-    Nothing -> Left (InvalidPath p)
-    Just (Stored value) -> Right (Data p value)
+  Local p ref -> case lookupBy samePos (position ref) matches of
     Just (Static op) -> Right (Function p (Operator op))
+    binding -> case ref of
+      Binding _ path -> mapRight (Data p) (atPath p arg path)
+      InPattern q _ path -> case lookupBy samePos q matches of
+        Just (Stored value) -> mapRight (Data p) (atPath p value path)
+        _ -> Left (InvalidPath p)
+      InLet _ -> case binding of
+        Just (Stored value) -> Right (Data p value)
+        _ -> Left (InvalidPath p)
   Forest p -> Right (Function p ToList)
   Pack p -> Right (Function p FromList)
   Self p -> case active of
@@ -309,23 +314,30 @@ splitList item value = pair (listField First item value) (listField Second item 
 -- Only the top-level pattern of the tested argument receives evidence.
 -- Convert a proven cons into the same pair of fields as a case arm.
 -- Ordinary Match jobs still check every field, including unused ones.
-parameter (PackFix (PCons p h tl)) (Actual (Just True) (Arg (TList t) value)) facts =
-  (embed (PPair p h tl),splitList t value,facts)
-parameter (PackFix (PNil _)) (Actual (Just False) (Arg (TList t) value)) facts =
-  (embed PWild,Arg (TList t) value,facts)
-parameter (PackFix (PVar p name)) (Actual (Just b) x) facts =
-  (embed (PVar p name),x,(p,b):facts)
-parameter pat (Actual _ x) facts = (pat,x,facts)
+parameter (PackFix (PCons p h tl)) (Actual (Just True) (Arg (TList t) value)) env =
+  Right (embed (PPair p h tl),splitList t value,env)
+parameter (PackFix (PNil _)) (Actual (Just False) (Arg (TList t) value)) env =
+  Right (embed PWild,Arg (TList t) value,env)
+parameter (PackFix (PVar p name)) (Actual (Just b) x) (matches,facts) =
+  Right (embed (PVar p name),x,(matches,(p,b):facts))
+parameter pat (Actual _ x) env = Right (pat,x,env)
+-- Keep the paths to data parameters unchanged. A callback occupies a
+-- unit slot, but references to its binder recover the operation above.
+parameter (PackFix (PVar p _)) (Callback _ op) (matches,facts) =
+  Right (embed PWild,Arg TUnit (embed VUnit),((p,Static op):matches,facts))
+parameter (PackFix PWild) (Callback _ _) env = Right (embed PWild,Arg TUnit (embed VUnit),env)
+parameter _ (Callback p op) _ = Left (HigherOrder p (functionName (Operator op)))
 
 -- Parameters are packed to the left. Peel the last argument first,
 -- stopping at a single actual even when its pattern is itself a pair.
-parameters pat [x] facts = Just (parameter pat x facts)
-parameters (PackFix (PPair p a b)) (x:y:xs) facts =
-  case parameter b x facts of
-    (right,v,known) -> case parameters a (y:xs) known of
-      Just (left,u,inside) -> Just (embed (PPair p left right),pair u v,inside)
-      Nothing -> Nothing
-parameters _ _ _ = Nothing
+parameters pat [x] env = parameter pat x env
+parameters (PackFix (PPair p a b)) (x:y:xs) env =
+  case parameter b x env of
+    Left e -> Left e
+    Right (right,v,known) -> case parameters a (y:xs) known of
+      Right (left,u,inside) -> Right (embed (PPair p left right),pair u v,inside)
+      Left e -> Left e
+parameters _ _ _ = Left NoFuel
 
 -- A catch-all receives the scrutinee itself. The cons pattern matches
 -- a product of projections only in the nonempty arm.
@@ -471,10 +483,10 @@ loopJobs (Traverse p site side pat done call next) active (Arg t args) rest =
 enter n pat actuals active body rest = case (traversal n body,actuals) of
   (Just plan,[Actual _ y,Actual _ x]) -> case pair x y of
     Arg t value -> mapRight (Cons (Match pat t)) (loopJobs plan active (Arg t value) rest)
-  _ -> case parameters pat actuals [] of
-    Just (checked,Arg t value,facts) ->
-      Right (Match checked t:Visit (Scope (Arg t value) active [] facts) body:rest)
-    Nothing -> Left NoFuel
+  _ -> case parameters pat actuals ([],[]) of
+    Right (checked,Arg t value,(matches,facts)) ->
+      Right (Match checked t:Visit (Scope (Arg t value) active matches facts) body:rest)
+    Left e -> Left e
 
 -- The loop can return any data type, but each iteration must preserve
 -- the types of both parameters. Use the same bounded comparison as if.
@@ -509,10 +521,10 @@ run (_:fuel) defs unused (job:rest) values = case job of
       Left e -> Left e
       Right (Yield result) -> run fuel defs unused rest (result:stack)
       Right (Apply p (Closure (Scope arg names captures facts) pat body) actuals) ->
-        case parameters pat actuals facts of
-          Nothing -> Left NoFuel
-          Just (checked,Arg t value,known) ->
-            let inner = Scope arg names ((p,Stored (Arg t value)):captures) known
+        case parameters pat actuals (captures,facts) of
+          Left e -> Left e
+          Right (checked,Arg t value,(matches,known)) ->
+            let inner = Scope arg names ((p,Stored (Arg t value)):matches) known
             in run fuel defs unused (Match checked t:Visit inner body:Return p:rest) stack
       Right (Enter p name actuals) ->
         if elemBy sameText name active then Left (RecursiveCall p)

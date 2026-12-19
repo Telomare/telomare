@@ -1,5 +1,6 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
-module StepChecks (exampleSources, stagedArithmetic, guardedLambda, flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
+module StepChecks (exampleSources, staticCallbacks, stagedArithmetic, guardedLambda,
+                   flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
 import Control.Monad (unless)
@@ -14,8 +15,39 @@ import Surface.Interp (interp)
 import Surface.Parser (parseTyped)
 import Surface.Syntax (Pos(..))
 
--- The seed infers this type but fails during specialization. Exercise the
--- original source in the bootstrap, including its digits translator.
+-- Exercise operation parameters, their captures and neighboring data
+-- patterns through the same source in both compilers.
+staticCallbacks :: [String]
+staticCallbacks =
+  [ stagedArithmetic
+  , "step (_, (s,i)) = let f = (case forest i of [] -> trimTree; _ -> extendTree) s in (f i,f s)"
+  , "step (_, (s,i)) = (apply extendTree s i,apply trimTree i s)\napply f x y = f x y"
+  , "step (_, (s,i)) = (s,twice (trimTree s) i)\ntwice f x = f (f x)"
+  , "step (_, (s,i)) = (\\x f (y,z) -> (f x y,z)) s (flip trimTree) (i,s)"
+  , "step (_, (s,i)) = (\\f g -> (g i,f s)) (extendTree i) (trimTree s)"
+  , "step (_, (s,i)) = (\\f -> (\\x -> (f x,x)) i) (extendTree s)"
+  , "step (_, (s,i)) = (s,forward s i fewerChildren)\nforward a b op = test op (a,b)\ntest f (x,y) = if f x y then y else x"
+  , "step (_, (s,i)) = (s,run (foldl trimTree s) (forest i))\nrun f xs = f xs"
+  , "step (_, (s,i)) = (s,reduce (flip trimTree) s (forest i))\nreduce f a xs = foldl f a xs"
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else use (trimTree s) xs\nuse f (x:ys) = (f x,PackFix ys)"
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (\\(x:_) f -> (s,f x)) xs (extendTree s)"
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,apply ((\\(x:_) -> trimTree x) xs) s)\napply f a = f a"
+  , "step (_, (s,i)) = let f = choose trimTree i in (s,f s)\nchoose op a = op a"
+  , "step (_, (s,i)) = (s,ignore extendTree i)\nignore _ x = x"
+  , "step (_, (s,i)) = (s,run (if fewerChildren s i then extendTree else trimTree) s i)\nrun f a b = f a b"
+  , "step (_, (s,i)) = (s,reduce (if fewerChildren s i then flip trimTree else extendTree) s (forest i))\nreduce f a xs = foldl f a xs"
+  , saved "pick xs" "pick [] = extendTree"
+  , saved "pick extendTree xs" "pick op [] = op" ]
+  where
+    -- The guard covers the helper's partial match at the binding of f.
+    saved call def = unlines
+      [ "step (_, (s,i)) ="
+      , "  let xs = forest i"
+      , "  in if null xs then (let f = " ++ call ++ " in (s,f s s)) else (s,i)"
+      , def ]
+
+-- Save the result after one argument. Both compilers should emit the
+-- same Core as applying both arguments in the selected branch.
 stagedArithmetic :: String
 stagedArithmetic = "step (_, (s,i)) = let adjust = (if fewerChildren s i then extendTree else trimTree) s in (s,adjust i)"
 

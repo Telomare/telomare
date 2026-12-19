@@ -70,9 +70,9 @@ main = do
         , "f xs a = case xs of [] -> (a,(a,a)); x:ys -> f ys x" ]
       fields = "step (_, (s,i)) = case forest (extendTree s i) of [] -> (i,s); x:xs -> (x,PackFix xs)"
       dropped = "step (_, (s,i)) = case forest (trimTree s i) of [] -> (i,s); x:xs -> (x,PackFix xs)"
-      programs = guardedMatches ++ shadowedProjections ++ projectedTails ++ guardedTails ++
+      programs = staticCallbacks ++ guardedMatches ++ shadowedProjections ++ projectedTails ++ guardedTails ++
                  ["step (_, (s,i)) = (nonempty (forest s),null (forest i))"] ++
-                 [stagedArithmetic, flippedFold 12, dropped, projected, fields, twice, swapSource, "step x = x", "step (_, (s,i)) = (emptyTree,s)",
+                 [flippedFold 12, dropped, projected, fields, twice, swapSource, "step x = x", "step (_, (s,i)) = (emptyTree,s)",
                   "step (_, (s,i)) = (fewerChildren s i, fewerChildren i s)",
                   "step (_, (s,i)) = if fewerChildren s i then (i,s) else (s,i)" ] ++ map snd examples
   forM_ programs $ \src -> do
