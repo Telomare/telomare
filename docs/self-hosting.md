@@ -909,6 +909,45 @@ units and 42 units of fresh space. Both compilers accept the alternative
 units in the seed and 951 in the bootstrap, with 39 units of fresh space
 in each.
 
+### Capturing two cells in a callback
+
+Both compilers now accept this step. At `33c5fc1`, the seed rejected it with
+`[expected NonEmpty]` at line 1, column 64.
+
+```haskell
+step (_, (s,i)) = let xs = s:i:forest i in (s,map (\_ -> head (tail xs)) (forest s))
+```
+
+The callback always returns `i`. The seed could prove `tail xs` safe
+and accepted `head (tail xs)` outside the callback. At the call to
+`map`, [the prover](../src/Surface/Prove.hs) reduced two explicit cells
+to a single nonzero fact. The same information was lost when
+`xs = reverse (s:i:forest i)`.
+
+[Induction](../proofs/obligations.md#rule-6) now carries a lower bound on
+the spine length of each argument. The [regression tests](../test/cli/Typed.hs)
+start a fold with the same list as both capture and accumulator, then
+replace the accumulator with a singleton. Only the capture still
+justifies a second projection.
+
+Moving the projection before the loop works in both compilers.
+
+```haskell
+step (_, (s,i)) = let xs = s:i:forest i in (s,let x = head (tail xs) in map (\_ -> x) (forest s))
+```
+
+Both placements produced identical bootstrap Core. With state and input
+both `[1,2,…,32]`, the measured digits costs were as follows. Each cell
+gives time and fresh space.
+
+| Definition of `xs` | Seed, inside callback | Seed, before loop | Bootstrap |
+| --- | ---: | ---: | ---: |
+| `s:i:forest i` | 2,834 / 43 | 1,740 / 39 | 1,970 / 40 |
+| `reverse (s:i:forest i)` | 4,449 / 233 | 2,748 / 46 | 32,370 / 75 |
+
+The bootstrap substitutes local values at their uses. In the second
+row it repeats the reversal for every item in the map.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

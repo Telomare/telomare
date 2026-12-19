@@ -74,6 +74,7 @@ data Fact
   = FNat Int                -- ^ this argument is a numeral
   | FZero Int               -- ^ this argument is zero, e.g. an empty list
   | FNonzero Int            -- ^ this argument is a pair, e.g. a nonempty list
+  | FMinLength Int Integer  -- ^ lower bound on this argument's right spine
   | FCall Int [Int] Shape   -- ^ result of a folded call on these argument positions
   deriving (Eq, Ord, Show)
 
@@ -617,6 +618,7 @@ factHolds cx args fact = case fact of
   FNat k -> isNumeral <$> resolve (args !! k)
   FZero k -> knownZero (args !! k)
   FNonzero k -> holds (args !! k)
+  FMinLength k n -> lenOf (args !! k) >>= \l -> entails (lsub l (lconst n))
   FCall q idxs shape -> do
     v <- call cx { cxSite = False, cxLemma = Nothing } q (map (args !!) idxs)
     case shape of
@@ -632,6 +634,26 @@ knownZero v = do
     SNum l -> entails (lscale (-1) l)
     _ -> pure False
 
+-- A nonempty argument may have more than one guaranteed cell, even
+-- when it is an opaque result. Find the minimum feasible spine length
+-- with logarithmically many entailment tests. Live worlds are feasible,
+-- so some finite upper probe must fail.
+minimumSpine :: Lin -> PM Integer
+minimumSpine l
+  | Just n <- isConst l = pure n
+  | otherwise = grow 1
+  where
+    atLeast n = entails (lsub l (lconst n))
+    grow n = do
+      ok <- atLeast (2*n)
+      if ok then grow (2*n) else search n (2*n)
+    search lo hi
+      | hi == lo + 1 = pure lo
+      | otherwise = do
+          let mid = (lo + hi) `div` 2
+          ok <- atLeast mid
+          if ok then search mid hi else search lo mid
+
 -- | Keep shape facts by argument position. A captured list and the
 -- initial traversal argument can coincide, then differ on the next call.
 factsAbout :: Cx -> [SV] -> PM [Fact]
@@ -642,6 +664,11 @@ factsAbout _ args = do
       nats = [ FNat k | (k, SNum l) <- indexed, isConst l == Nothing ]
   zeros <- filterM (knownZero . snd) indexed
   nonzero <- filterM (holds . snd) indexed
+  -- Keep nonemptiness independently. A recursive edge can preserve the
+  -- first cell while breaking a stronger bound on the same argument.
+  bounds <- forM nonzero $ \(k,v) -> do
+    n <- lenOf v >>= minimumSpine
+    pure [FMinLength k n | n > 1]
   calls <- fmap concat $ forM (wStuck w) $ \s -> do
     sargs <- mapM resolve (stArgs s)
     case mapM (`elemIndex` rargs) sargs of
@@ -655,7 +682,7 @@ factsAbout _ args = do
           z <- knownZero res
           pure [fact Zero | z]
       _ -> pure []
-  pure (nats ++ map (FZero . fst) zeros ++ map (FNonzero . fst) nonzero ++ nub calls)
+  pure (nats ++ map (FZero . fst) zeros ++ map (FNonzero . fst) nonzero ++ concat bounds ++ nub calls)
 
 -- | Rule 6. The obligation's value is a folded predicate call on the
 -- result of a folded recursive call: try once to verify the function's
@@ -757,6 +784,7 @@ tryLemma cx lm = do
           FNat _ -> pure ()
           FZero _ -> pure ()
           FNonzero k -> assumeNZ cx (params !! k)
+          FMinLength k n -> lenOf (params !! k) >>= \l -> assertGE (lsub l (lconst n))
           FCall q idxs shape -> do
             let clean = cx { cxSite = False, cxLemma = Nothing }
             v <- call clean q (map (params !!) idxs)

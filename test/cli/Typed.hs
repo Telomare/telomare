@@ -543,6 +543,25 @@ typedTests dir = do
   reject "CapturedTail" (guardedFold "foldl (\\_ _ -> head (tail xs)) s xs") "expected NonEmpty"
   reject "ChangingAccumulator" (guardedFold "PackFix (foldl (\\ys _ -> tail ys) xs (forest s))")
     "expected NonEmpty"
+  let capture xs body = ["step (_, (s,i)) = let xs = " ++ xs ++ " in (s," ++ body ++ ")"]
+      second = "map (\\_ -> head (tail xs)) (forest s)"
+      reversed = capture "reverse (s:i:forest i)"
+  accept "CapturedSecond" (capture "s:i:forest i" second)
+  accept "CapturedReverse" (reversed second)
+  accept "CapturedNamed" (reversed "map (pick xs) (forest s)" ++ ["pick xs _ = head (tail xs)"])
+  accept "CapturedThird" (capture "reverse (s:i:s:forest i)" "map (\\_ -> head (tail (tail xs))) (forest s)")
+  accept "CapturedBound" (capture "forest i" ("if length xs >= 2 then " ++ second ++ " else xs"))
+  reject "CapturedShort" (capture "reverse (s:forest i)" second) "expected NonEmpty"
+  reject "CapturedWeakBound" (capture "forest i" ("if length xs >= 1 then " ++ second ++ " else xs"))
+    "expected NonEmpty"
+  -- The first iteration replaces the accumulator with a singleton.
+  -- Only the captured argument still has a second cell on later calls.
+  let replace item = reversed ("foldl (\\ys _ -> if isPair (" ++ item ++
+                               ") then [firstOrLeaf xs] else [firstOrLeaf ys]) xs (forest i)")
+  accept "FixedSecond" (replace "head (tailOrEmpty xs)")
+  program (scratch "FixedSecond") "[]\n[3]\n[2,4]\n[3,1,4]\n" "2\n(3, 0)\n(4, 0)\n(4, 0)\n"
+  reject "ChangingSecond" (replace "head (tailOrEmpty ys)") "expected NonEmpty"
+  accept "ChangingFirst" (replace "head (forest (PackFix ys))")
   reject "UnguardedCapture" ["step (_, (s,i)) = let xs = forest i in (s,foldl (\\_ _ -> head xs) s (forest s))"]
     "expected NonEmpty"
   let emptyCallback guard = ["step (_, (s,i)) =", "  let xs = forest i",

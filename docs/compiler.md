@@ -150,8 +150,9 @@ The prover processes callees first and retries a mutually recursive group
 when another member needs caller facts. This lets a guard justify an
 assertion through several [recursive helpers](../experiments/caller-facts/README.md).
 Explicit contracts still require independent proof. Induction tracks
-which arguments are known to be zero or nonzero by position and drops
-hypotheses that recursive calls break (rule 6, §9.5). A fold callback
+zero, nonzero and [minimum spine length](self-hosting.md#capturing-two-cells-in-a-callback)
+by argument position. It drops hypotheses that recursive calls break
+([rule 6](../proofs/obligations.md#rule-6), §9.5). A fold callback
 can therefore use a guard on a captured [empty](self-hosting.md#capturing-an-empty-list-in-a-named-fold-callback)
 or [nonempty](self-hosting.md#capturing-a-guarded-list-in-a-fold) list
 even as the loop consumes its input. A guard may also constrain the

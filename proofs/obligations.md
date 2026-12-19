@@ -320,14 +320,24 @@ Numerals are natural, so the only possible value is zero. Use that
 exact value at position k in the fresh proof. An unknown tree gives
 no zero fact. In particular, failing to prove nonzero is insufficient.
 
-A nonzero fact for argument k requires a known pair or a numeral
+A nonzero fact for argument k requires a known pair or a spine length
 provably at least one at that position. In the fresh proof, give an
 arbitrary nonzero tree two fresh fields. For an argument also known
 to be a numeral, constrain its fresh length to be at least one.
+
+When the caller proves a stronger lower bound on the right spine, keep
+it as a separate fact. For a constant length use the constant directly.
+Otherwise double the candidate bound from one until it fails, then
+bisect the interval. Each live world has a feasible assignment with a
+finite length, so some candidate must fail. Only a proved lower bound
+enters the fresh proof. It constrains the length without specifying
+the elements or giving an upper bound.
+
 Equal actual arguments may give rise to separate facts at different
 positions. The prover checks each position separately on recursive
-calls. It can retain a fact about a captured list when a recursive
-call passes a shorter tail or a larger accumulator in another position.
+calls. If a callback replaces a two-cell accumulator with a singleton,
+the next call preserves nonemptiness but breaks the two-cell bound.
+An unchanged capture can retain both facts.
 
 For a folded call, retain a result shape only when each input resolves
 to a candidate argument and the caller proves the result zero or nonzero
