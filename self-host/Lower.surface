@@ -27,8 +27,11 @@ keep cache (i,table) = (i,State table cache)
 
 -- Push outstanding projections through each branch. Selecting a field
 -- this way avoids emitting unused siblings or composing after a chain.
-view (PackFix node,suffix) (State table cache) = case node of
-  Load sides -> Right (Leaf (keep cache (path (foldr Cons suffix sides) table)))
+-- Each VOuter crosses a fold's saved caller. A nested loop starts
+-- from that caller, but its tick always has its own argument.
+view (PackFix node,prefix,suffix) (State table cache) = case node of
+  VOuter x -> Right (Continue (x,Second:Second:prefix,suffix))
+  Load sides -> Right (Leaf (keep cache (path (foldr Cons (foldr Cons suffix sides) prefix) table)))
   VUnit -> Right (Leaf (keep cache (intern Zero table)))
   VZero -> Right (Leaf (keep cache (intern Zero table)))
   VBool False -> Right (Leaf (keep cache (intern Zero table)))
@@ -36,15 +39,15 @@ view (PackFix node,suffix) (State table cache) = case node of
     Nothing -> Left InvalidPrimitive
     Just result -> Right (Leaf (keep cache result))
   VPair a b -> case suffix of
-    [] -> Right (Children MakePair (a,[]) [(b,[])])
-    First:rest -> Right (Children Forward (a,rest) [])
-    Second:rest -> Right (Children Forward (b,rest) [])
-  VAdd a b -> Right (Children (Sum suffix) (a,[]) [(b,[])])
-  VSub a b -> Right (Children (Difference suffix) (a,[]) [(b,[])])
-  VLess a b -> Right (Children LessThan (a,[]) [(b,[])])
-  VIf c a b -> Right (Children Choose (c,[]) [(a,suffix),(b,suffix)])
-  VProject side x -> Right (Children Forward (x,side:suffix) [])
-  VLoop entry tick -> Right (Children (Repeat suffix) (entry,[]) [(tick,[])])
+    [] -> Right (Children MakePair (a,prefix,[]) [(b,prefix,[])])
+    First:rest -> Right (Children Forward (a,prefix,rest) [])
+    Second:rest -> Right (Children Forward (b,prefix,rest) [])
+  VAdd a b -> Right (Children (Sum suffix) (a,prefix,[]) [(b,prefix,[])])
+  VSub a b -> Right (Children (Difference suffix) (a,prefix,[]) [(b,prefix,[])])
+  VLess a b -> Right (Children LessThan (a,prefix,[]) [(b,prefix,[])])
+  VIf c a b -> Right (Children Choose (c,prefix,[]) [(a,prefix,suffix),(b,prefix,suffix)])
+  VProject side x -> Right (Children Forward (x,prefix,side:suffix) [])
+  VLoop entry tick -> Right (Children (Repeat suffix) (entry,prefix,[]) [(tick,[],[])])
 
 library build (Just i) table = Just (i,table)
 library build Nothing table = build table
@@ -82,4 +85,4 @@ program (root,State table _) = finish (root,table)
 lower :: List a -> CheckedStep -> Either LowerError Program
 lower fuel checked =
   let initial = State emptyTable (Cache Nothing Nothing Nothing)
-  in mapRight program (foldTreeWith view generate OutOfFuel fuel (checkedBody checked,[]) initial)
+  in mapRight program (foldTreeWith view generate OutOfFuel fuel (checkedBody checked,[],[]) initial)

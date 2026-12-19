@@ -51,6 +51,10 @@ checkProgram compiler examples src = do
   -- on the step boundary but need not have the same syntax or cost.
   forM_ inputs $ \input -> do
     expected <- either fail pure (interp (cIR seed) input)
+    when (src == guardedFold) $ do
+      let state = fstV (sndV input)
+          xs = sndV (sndV input)
+      unless (expected == pairV state (fstV xs)) (fail "lost the guarded list in foldl")
     unless (eval emitted input == expected && evalWith True emitted input == expected &&
             evalWith True (cStep seed) input == expected)
       (fail (src ++ " disagrees on " ++ showVal input ++ " with " ++ file))

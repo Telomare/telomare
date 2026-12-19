@@ -7,7 +7,8 @@ two-arm list cases and tail-recursive traversals. The primitives
 are `fst`, `snd`, `extendTree`, `trimTree`, `fewerChildren`, `emptyTree`,
 `forest`, `PackFix`, `firstOrLeaf`, `tailOrEmpty`, `nonempty` and `null`.
 The checker supports guarded calls to `head` and `tail` and specializes `flip` and `foldl`
-for [tree operations](#list-traversal). The supported fixed point is `Fix List`. Programs
+for [tree operations](#list-traversal). A fold can also take a lambda.
+The supported fixed point is `Fix List`. Programs
 using `import Boundary` still need the seed's module and type checkers.
 The first [cost generator](#generating-a-digits-report) handles
 straight-line steps, conditionals, list cases and list traversals such
@@ -366,7 +367,7 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 | 19 | Function used as data | Name |
 | 20 | Local with an invalid projection path | Empty, indicates an inconsistent resolved tree |
 | 22 | Data value used or supplied as a function | Outer type code |
-| 23 | Argument to `extendTree`, `trimTree`, `fewerChildren` or `forest`, or initial `foldl` accumulator with a type other than `Fix List` | Outer type code |
+| 23 | Argument to `extendTree`, `trimTree`, `fewerChildren` or `forest`, or initial accumulator for a tree operation with a type other than `Fix List` | Outer type code |
 | 26 | Wrong number of `step` parameters | Arity |
 | 31 | Non-Boolean guard | Outer type code |
 | 32 | `if` or `case` whose arms differ in type | First incompatible type codes in source order |
@@ -376,7 +377,7 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
 the callee), unreachable helpers (27 with the name) and unsupported
 function uses (28 with the function name). These include passing a
-user-defined function as a callback and returning arbitrary closures.
+named helper as a callback and returning arbitrary closures.
 Helpers and lambdas can take and return the same tree operations and
 partially applied folds that locals can bind. A lambda
 uses the backslash as its diagnostic name. Tag 36 covers patterns that require
@@ -537,7 +538,7 @@ So does the remaining list bound by a cons pattern. With that evidence,
 the calls compile to the same projections as `firstOrLeaf` and `tailOrEmpty`.
 Other proofs of nonemptiness remain outside the bootstrap subset.
 
-`foldl` takes a binary tree operation, a `Fix List` accumulator and a
+`foldl` can take a binary tree operation, a `Fix List` accumulator and a
 `List (Fix List)`. The operation can be `extendTree`, `trimTree` or a
 choice between them. For example, the following step trims the current
 accumulator by each child in turn.
@@ -551,8 +552,24 @@ The checker tracks argument order while specializing a call. For a
 fixed operation the loop carries just the remaining list and accumulator.
 If the operation or order depends on the caller, the loop also carries
 the two tests as data. This supports [deeply nested flips](../docs/self-hosting.md#fixed-callbacks-at-the-specialization-depth-limit)
-without building a chain of closures. Other callbacks, including lambdas,
-remain unsupported in folds.
+without building a chain of closures.
+
+A lambda with two parameters left to supply can fold over a forest
+with any supported data accumulator. For example, this step keeps the
+last two values, starting with the saved state in both fields.
+
+```haskell
+step (_, (s,i)) = foldl (\(a,_) x -> (x,a)) (s,s) (forest i)
+```
+
+The checker matches the parameters against the accumulator and item,
+then compares the full result type with the initial accumulator type.
+The loop carries the caller's input alongside the accumulator so a
+lambda can refer to outer bindings. The remaining list shrinks each
+iteration. A captured list stays fixed, including any
+[evidence that it is nonempty](../docs/self-hosting.md#capturing-a-guarded-list-in-a-fold).
+Named helpers as fold callbacks and storing a partially applied lambda
+fold in a local binding remain unsupported.
 
 [Traversal.surface](Traversal.surface) recognizes two-argument helpers
 whose body matches one parameter against `[]` and `x:xs` in either order.

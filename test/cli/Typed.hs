@@ -507,6 +507,17 @@ typedTests dir = do
   reject "LossyInvolution" (involution ++ ["implementation lose :: Involution (List Nat) where",
     "  turn _ = []"]) "law lose.twice"
   reject "EmptyHead" ["step _ = (0,head [])"] "expected NonEmpty"
+  -- The original list stays nonempty for every callback. The traversal
+  -- tail and an accumulator that drops an element need their own proof.
+  let guardedFold body = ["step (_, (s,i)) =", "  let xs = forest i",
+                          "  in if nonempty xs then (s," ++ body ++ ") else (s,i)"]
+  fixture "CapturedHead" (guardedFold "foldl (\\_ _ -> head xs) s xs")
+  program (scratch "CapturedHead") "[]\n[3]\n[4,2,1]\n" "0\n3\n4\n"
+  reject "CapturedTail" (guardedFold "foldl (\\_ _ -> head (tail xs)) s xs") "expected NonEmpty"
+  reject "ChangingAccumulator" (guardedFold "PackFix (foldl (\\ys _ -> tail ys) xs (forest s))")
+    "expected NonEmpty"
+  reject "UnguardedCapture" ["step (_, (s,i)) = let xs = forest i in (s,foldl (\\_ _ -> head xs) s (forest s))"]
+    "expected NonEmpty"
   reject "FreshCallback" ["use rank x requires rank x < 5","use rank x = x"] "cannot prove"
   let lists = concat [replicateM n [0,1,2 :: Int] | n <- [0..3]]
   program "test/prelude/Properties.surface" (unlines (map show lists)) (unlines (map (const "1") lists))

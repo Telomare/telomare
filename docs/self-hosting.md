@@ -662,6 +662,45 @@ on the same sources with twelve and thirteen flips. The [seed tests](../test/Mai
 check that zero through sixteen flips produce the same Core as cancelling
 each pair. They also cover a callback that grows once and then stabilizes.
 
+### Capturing a guarded list in a fold
+
+The seed at `3c6ebfc` rejected this [fold](../self-host/StepChecks.hs)
+at `head xs` with `[expected NonEmpty]`.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if nonempty xs then (s,foldl (\_ _ -> head xs) s xs) else (s,i)
+```
+
+The guard applies to the captured `xs` throughout the loop. Only the
+traversal's own list advances. The same failure occurred when folding
+over `forest s`. The [seed prover](../src/Surface/Prove.hs) used to
+pass only numeral facts and folded predicates into induction. Testing
+`nonempty` established a pair shape directly, so the fact was lost.
+
+The prover now tracks nonzero arguments by position. Each recursive
+call must establish the fact again for that position. If the traversal
+reaches an empty tail, the proof can still use the fact about the
+captured list. The [seed tests](../test/Main.hs) also start a fold
+with the same list as both capture and accumulator, then empty the
+accumulator. Only projecting the original list remains safe.
+
+The earlier workaround bound the head inside the guard before the fold.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if nonempty xs then (let h = head xs in (s,foldl (\_ _ -> h) s xs)) else (s,i)
+```
+
+The bootstrap emits identical Core for both forms. With state `2` and
+32 input elements all equal to `3`, the seed's workaround took 1,094
+digits time units and 10 units of fresh space. The bootstrap step took
+1,064 and 8 respectively. [CoreGenTest.hs](../self-host/CoreGenTest.hs)
+now compares both forms with the seed and checks the guarded callback
+against the first input child, including empty input.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

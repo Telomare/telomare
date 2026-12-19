@@ -1,5 +1,5 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
-module StepChecks (exampleSources, staticCallbacks, stagedArithmetic, guardedLambda,
+module StepChecks (exampleSources, staticCallbacks, lambdaFolds, guardedFold, stagedArithmetic, guardedLambda,
                    flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
@@ -45,6 +45,26 @@ staticCallbacks =
       , "  let xs = forest i"
       , "  in if null xs then (let f = " ++ call ++ " in (s,f s s)) else (s,i)"
       , def ]
+
+-- The callback captures the original list, even when the loop advances.
+guardedFold :: String
+guardedFold = "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (\\_ _ -> head xs) s xs) else (s,i)"
+
+lambdaFolds :: [String]
+lambdaFolds =
+  [ "step (_, (s,i)) = (s,foldl (\\a b -> a) s (forest i))"
+  , "step (_, (s,i)) = (s,foldl (\\a x -> trimTree a x) s (forest i))"
+  , "step (_, (s,i)) = foldl (\\(a,b) x -> (x,a)) (s,i) (forest i)"
+  , "step (_, (s,i)) = (i,foldl (\\a x -> if fewerChildren a x then s else x) i (forest s))"
+  , "step (_, (s,i)) = let delta = trimTree i s in (s,foldl (\\a x -> extendTree a delta) s (forest i))"
+  , "step (_, (s,i)) = let f = trimTree (extendTree s i) in (s,foldl (\\a x -> f x) s (forest i))"
+  , "step (_, (s,i)) = (s,foldl ((\\y a x -> trimTree y x) s) i (forest i))"
+  , "step (_, (s,i)) = (s,foldl (\\a x -> fewerChildren s x) True (forest i))"
+  , "step (_, (s,i)) = (s,foldl (\\a x -> foldl (\\b y -> extendTree b x) a (forest x)) s (forest i))"
+  , guardedFold
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (\\_ _ -> head xs) s (forest s)) else (s,i)"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (let h = head xs in (s,foldl (\\_ _ -> h) s xs)) else (s,i)"
+  , "step (_, (s,i)) = (s,foldl (\\a x -> extendTree a (f x)) s (forest i))\nf x = trimTree x x" ]
 
 -- Save the result after one argument. Both compilers should emit the
 -- same Core as applying both arguments in the selected branch.

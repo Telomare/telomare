@@ -146,9 +146,12 @@ on its caller, it is verified at each call against the facts known there.
 The prover processes callees first and retries a mutually recursive group
 when another member needs caller facts. This lets a guard justify an
 assertion through several [recursive helpers](../experiments/caller-facts/README.md).
-Explicit contracts still require independent proof. Induction drops
-hypotheses that recursive calls break (rule 6, §9.5). After proving,
-obligations are erased. The [obligation soundness argument](../proofs/obligations.md)
+Explicit contracts still require independent proof. Induction tracks
+nonzero arguments by position and drops hypotheses that recursive
+calls break (rule 6, §9.5). This lets a [fold callback](self-hosting.md#capturing-a-guarded-list-in-a-fold)
+use a guard on a captured list even as the loop consumes its input.
+The compiler erases obligations after proving them.
+The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run
 `cabal exec --offline -- runghc -package=newlang -iexperiments experiments/ObligationChecks.hs` to test
 generated obligations against the direct interpreter.

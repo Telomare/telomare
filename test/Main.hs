@@ -1750,6 +1750,18 @@ main = do
   rejected "invalid later list" (nestedLists False "4" "[ns,[4]]")
   rejected "contract must hold independently" (nestedLists True "4" "[ns]")
 
+  -- xs and the accumulator ys start equal. Dropping the hypothesis
+  -- about ys must preserve the one about xs, even on a later iteration.
+  let captured source = compileInstance
+        [ "step (_, (s,i)) ="
+        , "  let xs = forest i"
+        , "  in if nonempty xs then"
+        , "       (s,foldl (\\ys _ -> if isPair (head " ++ source ++ ") then [] else ys) xs (tail xs))"
+        , "     else (s,xs)" ]
+  stable <- either fail pure (captured "xs")
+  checkResult stable (listV [N 4,N 2,N 1]) 0
+  rejectedFor "expected NonEmpty" "empty accumulator on the second iteration" (captured "ys")
+
   let alternating expr = compileInstance
         [ "step (_, (s,i)) ="
         , "  let odd [] = 0"

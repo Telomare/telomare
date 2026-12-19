@@ -241,6 +241,15 @@ only if its arguments satisfy A. Repeated argument positions and all
 parameters of P must refer to those same arguments or the actual result.
 No unrelated caller facts may enter the fresh proof.
 
+A nonzero fact for argument k requires a known pair or a numeral
+provably at least one at that position. In the fresh proof, give an
+arbitrary nonzero tree two fresh fields. For an argument also known
+to be a numeral, constrain its fresh length to be at least one.
+Equal actual arguments may give rise to separate facts at different
+positions. Their fresh fields are independent. The proof can therefore
+retain a fact about a captured list when a recursive call passes a
+possibly empty tail in another position.
+
 Verify the body under A. On a smaller invocation establish A again before
 using P. For each return prove P. Well-founded induction then proves
 the candidate. For a caller-dependent safety check the conclusion is

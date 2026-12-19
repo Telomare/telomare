@@ -19,7 +19,7 @@ import Control.Monad
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
-import Data.List (nub)
+import Data.List (elemIndex, nub)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -68,6 +68,7 @@ data G = G
 -- | A fact about the arguments of a call.
 data Fact
   = FNat Int                -- ^ this argument is a numeral
+  | FNonzero Int            -- ^ this argument is a pair, e.g. a nonempty list
   | FPred Int [Int]         -- ^ this predicate instance holds of these arguments
   deriving (Eq, Ord, Show)
 
@@ -590,26 +591,28 @@ folded cx i args r = case cxLemma cx of
 factHolds :: Cx -> [SV] -> Fact -> PM Bool
 factHolds cx args fact = case fact of
   FNat k -> isNumeral <$> resolve (args !! k)
+  FNonzero k -> holds (args !! k)
   FPred q idxs -> do
     v <- call cx { cxSite = False, cxLemma = Nothing } q (map (args !!) idxs)
     holds v
 
--- | What this world knows about some values: which are numerals, and
--- which folded predicate calls on them are known to be nonzero.
+-- | Keep shape facts by argument position. A captured list and the
+-- initial traversal argument can coincide, then differ on the next call.
 factsAbout :: Cx -> [SV] -> PM [Fact]
 factsAbout _ args = do
   w <- getW
   rargs <- mapM resolve args
-  let index v = lookup v (zip rargs [0 ..])
-      nats = [ FNat k | (k, SNum l) <- zip [0 ..] rargs, isConst l == Nothing ]
+  let indexed = zip [0 ..] rargs
+      nats = [ FNat k | (k, SNum l) <- indexed, isConst l == Nothing ]
+  nonzero <- filterM (holds . snd) indexed
   preds <- fmap concat $ forM (wStuck w) $ \s -> do
     res <- resolve (SAt (stRes s))
     sargs <- mapM resolve (stArgs s)
     ok <- holds res
-    pure (case mapM index sargs of
+    pure (case mapM (`elemIndex` rargs) sargs of
       Just idxs | ok, not (null idxs) -> [FPred (stInst s) idxs]
       _ -> [])
-  pure (nub (nats ++ preds))
+  pure (nats ++ map (FNonzero . fst) nonzero ++ nub preds)
 
 -- | Rule 6. The obligation's value is a folded predicate call on the
 -- result of a folded recursive call: try once to verify the function's
@@ -708,6 +711,7 @@ tryLemma cx lm = do
             env = M.fromList (zip (instParams inst) params)
         forM_ (lmPre lm) $ \fact -> case fact of
           FNat _ -> pure ()
+          FNonzero k -> assumeNZ cx (params !! k)
           FPred q idxs -> do
             v <- call cx { cxSite = False, cxLemma = Nothing } q (map (params !!) idxs)
             assumeNZ cx v

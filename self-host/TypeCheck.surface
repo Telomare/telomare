@@ -1,4 +1,4 @@
-export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VSub, VLess, VBool, VZero, VIf, VProject, VLoop,
+export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VSub, VLess, VBool, VZero, VIf, VProject, VLoop, VOuter,
         CheckedStep, checkedBody, resultType,
         TypeError, WrongEntry, ExpectedPair, ExpectedUnit, ExpectedResult,
         FunctionValue, InvalidPath, NotFunction, ExpectedTree, RecursiveCall, EntryArity, Unused, HigherOrder,
@@ -25,6 +25,7 @@ data TypeError = WrongEntry Pos (List Nat) | ExpectedPair Pos Type
 -- Only saturated operations survive into the first-order body.
 data Value r = Load (List Side) | VUnit | VPair r r | VAdd r r
              | VLess r r | VBool Bool | VZero | VIf r r r | VProject Side r | VLoop r r | VSub r r
+             | VOuter r
 data CheckedStep = CheckedStep (Fix Value) Type
 checkedBody (CheckedStep body _) = body
 resultType (CheckedStep _ t) = t
@@ -49,6 +50,7 @@ data Function = Select Side | SelectList Side | RequireList Side | TestList Bool
               | ToList | FromList | Flip | FoldLeft
               | Helper (List Nat) Nat (List Actual)
               | Lambda Closure Nat (List Actual)
+              | FoldLambda Pos Closure (List Actual) (Maybe Argument)
 data Inferred = Data Pos Argument | Function Pos Function
 
 opName (Arithmetic _ name) = name
@@ -73,6 +75,7 @@ functionName (TestList True) = "nonempty"
 functionName (TestList False) = "null"
 functionName Flip = "flip"
 functionName FoldLeft = "foldl"
+functionName (FoldLambda _ _ _ _) = "foldl"
 functionName (Operator (Binary op _)) = opName op
 functionName (Operator (Partial op _ _)) = opName op
 functionName (Operator (Folding _ _ _)) = "foldl"
@@ -92,6 +95,7 @@ selectField p side (Arg (TPair a b) value) =
     PackFix (VPair x y) -> Right (Arg t (choose side x y))
     PackFix (VIf _ _ _) -> deferred
     PackFix (VLoop _ _) -> deferred
+    PackFix (VOuter _) -> deferred
     PackFix (VProject _ _) -> deferred
     _ -> Left (InvalidPath p)
 selectField p _ (Arg t _) = Left (ExpectedPair p t)
@@ -113,7 +117,9 @@ data Job = Match (Fix Pattern) Type | Visit Scope (Fix Resolved)
          | Inspect Pos Scope (Maybe Pos) (List (Fix Pattern,Fix Resolved))
          | BindLocal Pos Scope (List (Pos,Fix Resolved)) (Fix Resolved)
          | CloseLoop Pos Type (Fix Value) (Fix Value)
+         | CloseFold Pos Pos Type (Fix Value)
 data Action = Yield Inferred | Enter Pos (List Nat) (List Actual) | Apply Pos Closure (List Actual)
+            | Reduce Pos Pos Closure (List Actual) Argument Type (Fix Value)
 
 -- A function parameter is known at specialization time. Save it with
 -- the other actuals until the callee has all its arguments.
@@ -150,6 +156,11 @@ call p (Helper name n args) _ x known = supply p (Enter p name) (Helper name) n 
 call p (Lambda closure n args) _ x known = supply p (Apply p closure) (Lambda closure) n args (Actual known x)
 call _ Flip q (Arg t _) _ = Left (NotFunction q t)
 call _ FoldLeft q (Arg t _) _ = Left (NotFunction q t)
+call p (FoldLambda site closure args Nothing) _ x _ =
+  Right (Yield (Function p (FoldLambda site closure args (Just x))))
+call p (FoldLambda site closure args (Just acc)) _ (Arg (TList item) xs) _ =
+  Right (Reduce p site closure args acc item xs)
+call _ (FoldLambda _ _ _ (Just _)) q (Arg t _) _ = Left (ExpectedList q t)
 call p (Operator (Binary op swapped)) _ (Arg (TFix ListF) x) _ =
   Right (Yield (Function p (Operator (Partial op swapped x))))
 call p (Operator (Partial op swapped a)) _ (Arg (TFix ListF) x) _ = Right (Yield (Data p (binary op swapped a x)))
@@ -174,6 +185,7 @@ infer (Call known) (Function p f) arg = case arg of
         in Right (Yield (Function p (Operator (Binary op reversed))))
       _ -> Left (HigherOrder q (functionName g))
     FoldLeft -> case g of
+      Lambda closure 2 args -> Right (Yield (Function p (FoldLambda q closure args Nothing)))
       Operator (Binary (Arithmetic test _) swapped) ->
         Right (Yield (Function p (Operator (Folding test swapped Nothing))))
       Operator (Binary LessThan _) -> Left (ArgumentMismatch q (TFix ListF) TBool)
@@ -463,6 +475,48 @@ foldTrees test swapped initial xs =
           result = arithmeticValue add swap acc item
       in loop start acc (embed (VPair result flags))
 
+lambdaJobs p (Closure (Scope arg names captures facts) pat body) actuals rest =
+  case parameters pat actuals (captures,facts) of
+    Left e -> Left e
+    Right (checked,Arg t value,(matches,known)) ->
+      let inner = Scope arg names ((p,Stored (Arg t value)):matches) known
+      in Right (Match checked t:Visit inner body:rest)
+
+-- A fold lambda sees (remaining,(accumulator,caller)). Keep references
+-- to the caller relative to that last field, including values captured
+-- by a partially applied operation. Literal flags stay static.
+outer (PackFix (VBool b)) = embed (VBool b)
+outer (PackFix (Load path)) = embed (Load (Second:Second:path))
+outer value = embed (VOuter value)
+outerArg (Arg t value) = Arg t (outer value)
+outerOp (Arithmetic test name) = Arithmetic (outer test) name
+outerOp LessThan = LessThan
+outerCall (Binary op swap) = Binary (outerOp op) (outer swap)
+outerCall (Partial op swap x) = Partial (outerOp op) (outer swap) (outer x)
+outerCall (Folding test swap acc) = Folding (outer test) (outer swap) (fmapMaybe outer acc)
+outerActual (Actual known x) = Actual known (outerArg x)
+outerActual (Callback p op) = Callback p (outerCall op)
+outerBinding (p,Stored x) = (p,Stored (outerArg x))
+outerBinding (p,Static op) = (p,Static (outerCall op))
+
+foldJobs p site (Closure (Scope arg names captures facts) pat body) args (Arg t initial) item xs rest =
+  let scope = Scope (outerArg arg) names (map outerBinding captures) facts
+      current = Actual Nothing (Arg t (embed (Load [Second,First])))
+      child = Actual Nothing (Arg item (embed (Load [First,First])))
+      actuals = child:current:map outerActual args
+      start = embed (VPair initial (embed (Load [])))
+      entry = loopEntry xs (embed (VPair xs start))
+  in lambdaJobs site (Closure scope pat body) actuals (CloseFold p site t entry:rest)
+
+closeFold p site t entry (Data _ (Arg u result)) rest =
+  let current = embed (Load [First])
+      done = embed (Load [Second,First])
+      caller = embed (Load [Second,Second])
+      next = embed (VPair (embed (Load [First,Second])) (embed (VPair result caller)))
+      loop = loopValue entry current done next
+  in Right (Data p (Arg t loop),Compare (AtCall site) t u:rest)
+closeFold _ _ _ _ (Function p f) _ = Left (HigherOrder p (functionName f))
+
 -- A recursive body loads from the current argument pair. Its initial
 -- values are evaluated in the caller. The extra fuel cell pays for the
 -- final empty-list call, including when the input is already empty.
@@ -520,12 +574,14 @@ run (_:fuel) defs unused (job:rest) values = case job of
     y:x:stack -> case infer op x y of
       Left e -> Left e
       Right (Yield result) -> run fuel defs unused rest (result:stack)
-      Right (Apply p (Closure (Scope arg names captures facts) pat body) actuals) ->
-        case parameters pat actuals (captures,facts) of
+      Right (Apply p closure actuals) ->
+        case lambdaJobs p closure actuals (Return p:rest) of
           Left e -> Left e
-          Right (checked,Arg t value,(matches,known)) ->
-            let inner = Scope arg names ((p,Stored (Arg t value)):matches) known
-            in run fuel defs unused (Match checked t:Visit inner body:Return p:rest) stack
+          Right jobs -> run fuel defs unused jobs stack
+      Right (Reduce p site closure args acc item xs) ->
+        case foldJobs p site closure args acc item xs rest of
+          Left e -> Left e
+          Right jobs -> run fuel defs unused jobs stack
       Right (Enter p name actuals) ->
         if elemBy sameText name active then Left (RecursiveCall p)
         else case lookupBy sameText name defs of
@@ -565,6 +621,11 @@ run (_:fuel) defs unused (job:rest) values = case job of
     next:done:stack -> case closeLoop call t entry current done next rest of
       Left e -> Left e
       Right (result,jobs) -> run fuel defs unused jobs (result:stack)
+    _ -> Left NoFuel
+  CloseFold p site t entry -> case values of
+    result:stack -> case closeFold p site t entry result rest of
+      Left e -> Left e
+      Right (value,jobs) -> run fuel defs unused jobs (value:stack)
     _ -> Left NoFuel
   Compare p t u -> case compareTypes p t u rest of
     Left e -> Left e
