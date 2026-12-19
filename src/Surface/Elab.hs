@@ -503,10 +503,25 @@ withChildren n action = do
   modify (\s -> s { esMatched = outer })
   pure result
 
+-- After a successful row test only the paths to the binders matter.
+-- Keep their pair tests so direct descent can see each parent of a
+-- recursive argument, without having to reconstruct it from the Boolean.
+bindingPath :: Env -> Pat -> M Pat
+bindingPath env pat = case pat of
+  PVar{} -> pure pat
+  PPair a b -> do
+    l <- bindingPath env a
+    r <- bindingPath env b
+    pure $ case (l,r) of
+      (PWild,PWild) -> PWild
+      _ -> PPair l r
+  PCon{} -> headPat env pat >>= bindingPath env
+  _ -> pure PWild
+
 matchRows :: Pos -> [V] -> [Row] -> M V -> [V] -> M V
 matchRows p vs rows failK args = case rows of
   [] -> failK
-  Row pats env body : _ -> do
+  Row pats env body : later -> do
     pats' <- mapM (headPat env) pats
     case findIndex refutable pats' of
       Nothing -> do
@@ -518,6 +533,23 @@ matchRows p vs rows failK args = case rows of
         VFun _ _ -> errAt p "a function cannot be matched against a pattern"
         VUnset _ -> errAt p "cyclic definition"
         v | PCheckedNat n <- pats !! c, all (numeric c) rows -> literal c n v
+        -- Each failed test can compile a later wildcard row again.
+        -- Test this row in isolation so all failures share one continuation.
+        VAtom AVar{} | compound (pats !! c)
+                     , let column = [ps !! c | Row ps _ _ <- later]
+                     , any (not . refutable) column
+                     , all (canMiss (pats !! c)) column
+                     , and (zipWith dynamic pats vs) -> do
+          let test = Row pats env (\_ _ -> pure (natV' 1))
+              yes = do
+                paths <- mapM (bindingPath env) pats
+                matchRows p vs [Row paths env body] (pure VUnreachable) args
+              no = matchRows p vs later failK args
+          flag <- matchRows p vs [test] (pure (natV' 0)) [] >>= toAtom
+          case flag of
+            ANat 0 -> no
+            ANat _ -> yes
+            _ -> branchIf flag yes no
         VAtom (ANat 0) -> emptyCase c
         VEmpty{} -> emptyCase c
         VAtom (ANat n) -> pairCase c (natV' 0) (natV' (n - 1))
@@ -552,6 +584,21 @@ matchRows p vs rows failK args = case rows of
             Just (l,r) -> pair l r
             Nothing -> branchIf a (withChildren n pair) (resume (VEmpty n))
   where
+    -- Reserve the extra branch for tests on both fields with further
+    -- tests inside one of them. A plain list prefix has just one path.
+    compound (PPair l r) = refutable l && refutable r && (nested l || nested r)
+    compound _ = False
+    nested (PPair l r) = refutable l || refutable r
+    nested _ = False
+    -- A later pattern needs some way to miss the first. Otherwise keep
+    -- specializing the rows together so a shadowed clause cannot introduce
+    -- an unreachable recursive call or proof obligation.
+    canMiss (PPair l r) (PPair a b) = canMiss l a || canMiss r b
+    canMiss (PNat n) (PNat m) = n /= m
+    canMiss a b = refutable a && not (refutable b)
+    -- Leave known shapes, function values and pending joins to specialization.
+    dynamic _ (VAtom AVar{}) = True
+    dynamic pat _ = not (refutable pat)
     -- PEq compares spine lengths. Only checked Nat literals establish
     -- that this is exact. Constructor encodings and raw patterns still
     -- require the structural matcher.
@@ -813,11 +860,17 @@ contractPost prove p r args res = do
 hasExplicitPre :: Def -> Bool
 hasExplicitPre d = isJust (defSig d) || isJust (defHeader d >>= hdRequires)
 
-defRows :: DefRef -> (Env -> [V] -> M V) -> [Row]
-defRows r body = [ Row (clPats c) (drEnv r) (\env as -> body' c env as) | c <- defClauses (drDef r) ]
-  where body' c env as = do
-          _ <- pure c
-          body env as
+-- Coverage only tests patterns. Replaying binder paths here would add
+-- unreachable zero leaves to otherwise obviously positive proof trees.
+coverageRows :: DefRef -> [Row]
+coverageRows r =
+  [ Row (map unbind (clPats c)) (drEnv r) (\_ _ -> pure (natV' 1))
+  | c <- defClauses (drDef r) ]
+  where
+    unbind PVar{} = PWild
+    unbind (PPair a b) = PPair (unbind a) (unbind b)
+    unbind (PCon p n ps) = PCon p n (map unbind ps)
+    unbind pat = pat
 
 clauseRows :: DefRef -> [Row]
 clauseRows r = [ Row (clPats c) (drEnv r) (\env as -> eval env (clBody c) as) | c <- defClauses (drDef r) ]
@@ -832,10 +885,16 @@ failedClause p d = do
 -- | 9.5: for a definition with no stated precondition, "the arguments match
 -- one of the clauses" is an implicit precondition.
 coverCond :: Bool -> Pos -> DefRef -> [V] -> M ()
-coverCond prove p r args = unless (hasExplicitPre (drDef r)) $ do
-  let d = drDef r
+coverCond prove p r args = unless (hasExplicitPre d || any catchAll (defClauses d)) $
   condition prove p ("the arguments must match a clause of " ++ defName d)
-    (matchRows (defPos d) args (defRows r (\_ _ -> pure (natV' 1))) (pure (natV' 0)) [])
+    (matchRows (defPos d) args (coverageRows r) (pure (natV' 0)) [])
+  where
+    d = drDef r
+    -- The type checker appends an impossible arm to exhaustive matches.
+    -- Keep their structural splits: the prover can need the resulting
+    -- shape facts, for example to establish NonEmpty after map and tail.
+    catchAll (Clause _ _ EUnreachable) = False
+    catchAll (Clause _ ps _) = all (not . refutable) ps
 
 measureOf :: DefRef -> [V] -> M (Maybe Atom)
 measureOf r args = case defHeader (drDef r) >>= hdDecreasing of
@@ -1027,7 +1086,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/24/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/25/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)

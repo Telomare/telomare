@@ -2101,6 +2101,58 @@ main = do
     check "structural numeral on raw trees"
       (interp rawMatch x == Right (pairV zeroV (N result))) (show input)
 
+  section "sharing failed pattern matches"
+  -- A miss anywhere in the first pattern should reach just one copy of
+  -- the second recursive call. The catch-all still needs the original tree.
+  shared <- either fail pure $ do
+    m <- parseModule "Shared.surface" (unlines
+      [ "go ((2,0),(x,_)) = (0,go x)"
+      , "go (x,((2,0),_)) = (1,go x)"
+      , "go x = x"
+      , "step (_, (s,i)) = (s,go i)" ])
+    fst <$> elaborate pre (M.singleton "Shared" m) "Shared"
+  let bodies = map IR.instBody (IM.elems (IR.progInsts shared))
+      calls = concatMap (groupCalls (IM.keysSet (IR.progInsts shared))) bodies
+      noChecks (IR.Block ss _) = all ordinary ss
+      ordinary (IR.SAssume _) = False
+      ordinary (IR.SOblig _ _) = False
+      ordinary (IR.SLet _ (IR.RIf _ t f)) = noChecks t && noChecks f
+      ordinary _ = True
+      tag = pairV (N 2) zeroV
+      badTag = pairV (pairV (N 1) (N 1)) zeroV
+      branch l r = pairV l (pairV r zeroV)
+  check "one call per row with direct descent"
+    (sort [fmap paths o | (_, [o]) <- calls] ==
+      [Just (0,[[False]]),Just (0,[[True,False]])]) (show calls)
+  check "no implicit coverage proof for a catch-all"
+    (all noChecks (IR.progMain shared : bodies)) "repeated coverage test"
+  forM_ [ (branch tag tag, pairV zeroV tag)
+        , (branch badTag tag, pairV (N 1) badTag)
+        , (branch tag (N 3), pairV zeroV (N 3))
+        , (branch badTag (N 3), branch badTag (N 3)) ] $ \(input,result) -> do
+    let x = pairV (pairV zeroV (N (nodeCount input))) (pairV zeroV input)
+    check "ordered structural matches and fall-through"
+      (interp shared x == Right (pairV zeroV result)) (show input)
+
+  -- Separating these rows would expose a nondecreasing call in a dead clause.
+  shadowed <- either fail pure $ compileInstance
+    [ "data Tree = Branch Tree Tree | A | B | C"
+    , "go (Branch A x) = go x"
+    , "go (Branch A x) = go (Branch A x)"
+    , "go _ = 0"
+    , "step (_, (s,i)) = (s,go (Branch A B))" ]
+  checkResult shadowed zeroV 0
+
+  -- Repeating the projections for a simple prefix more than doubled its cost.
+  second <- either fail pure $ compileInstance
+    [ "second (_:y:_) = y", "second _ = natTree 0"
+    , "step (_, (s,i)) = (s,second (forest i))" ]
+  let input = listV [N 1,pairV (N 1) zeroV]
+      boundary = pairV (pairV zeroV (N (nodeCount input))) (pairV zeroV input)
+      (answer,price) = measure Digits (cStep second) boundary
+  check "plain list prefix keeps its direct tests"
+    (answer == pairV zeroV (pairV (N 1) zeroV) && costTime price <= 36) (show (answer,price))
+
   section "typed entry points"
   counter <- compileFile "examples/surface/CheckedCounter.surface" >>= either fail pure
   manual <- either fail pure $ do

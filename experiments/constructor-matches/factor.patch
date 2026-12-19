@@ -1,0 +1,60 @@
+--- a/src/Surface/Elab.hs
++++ b/src/Surface/Elab.hs
+@@ -506,7 +506,7 @@
+ matchRows :: Pos -> [V] -> [Row] -> M V -> [V] -> M V
+ matchRows p vs rows failK args = case rows of
+   [] -> failK
+-  Row pats env body : _ -> do
++  Row pats env body : later -> do
+     pats' <- mapM (headPat env) pats
+     case findIndex refutable pats' of
+       Nothing -> do
+@@ -518,6 +518,27 @@
+         VFun _ _ -> errAt p "a function cannot be matched against a pattern"
+         VUnset _ -> errAt p "cyclic definition"
+         v | PCheckedNat n <- pats !! c, all (numeric c) rows -> literal c n v
++        -- Compile a structural predicate with a constant failure result.
++        -- Only one arm of the outer branch needs the remaining clauses.
++        VAtom AVar{} | PPair{} <- pats' !! c
++                     , any (\(Row ps _ _) -> not (refutable (ps !! c))) later
++                     , let tests = [(pat,v) | (pat,v) <- zip pats vs, refutable pat]
++                     , any (nested . fst) tests
++                     , all (\(_,v) -> case v of {VAtom AVar{} -> True; _ -> False}) tests -> do
++          let success = Row pats env (\_ _ -> pure (natV' 1))
++              yes = do
++                env' <- foldM bindPat env (zip pats vs)
++                let bind e [] = body e args
++                    bind e ((pat,v):rest) = do
++                      a <- toAtom v
++                      fields e pat a (\e' -> bind e' rest)
++                bind env' tests
++              no = matchRows p vs later failK args
++          flag <- matchRows p vs [success] (pure (natV' 0)) [] >>= toAtom
++          case flag of
++            ANat 0 -> no
++            ANat _ -> yes
++            _ -> branchIf flag yes no
+         VAtom (ANat 0) -> emptyCase c
+         VEmpty{} -> emptyCase c
+         VAtom (ANat n) -> pairCase c (natV' 0) (natV' (n - 1))
+@@ -552,6 +573,20 @@
+             Just (l,r) -> pair l r
+             Nothing -> branchIf a (withChildren n pair) (resume (VEmpty n))
+   where
++    nested (PPair PPair{} _) = True
++    nested (PPair _ PPair{}) = True
++    nested _ = False
++    -- The predicate already established every pair on these paths.
++    fields e pt a k
++      | null (patVars pt) = k e
++      | otherwise = do
++          pat <- headPat e pt
++          case (pat,a) of
++            (PPair l r, AVar n) -> withChildren n $ \x y -> do
++              u <- toAtom x
++              v <- toAtom y
++              fields e l u (\e' -> fields e' r v k)
++            _ -> bindPat e (pt,VAtom a) >>= k
+     -- PEq compares spine lengths. Only checked Nat literals establish
+     -- that this is exact. Constructor encodings and raw patterns still
+     -- require the structural matcher.

@@ -1,0 +1,36 @@
+--- a/self-host/TypeCheck.surface
++++ b/self-host/TypeCheck.surface
+@@ -381,19 +381,20 @@
+ boundFacts scope False _ (Exactly _) = scope
+
++-- A true conjunction requires both tests. A false disjunction does
++-- too. The opposite outcomes leave the short-circuit path open.
++guardFacts scope outcome (PackFix (RApp (PackFix (RNot _)) x)) =
++  guardFacts scope (not outcome) x
++-- A witness or a counterexample requires at least one element.
++guardFacts scope True (PackFix (RApp (PackFix (RApp (PackFix (RMap _ (Predicate Exists))) _)) xs)) =
++  assume scope (shapeSite xs) True
++guardFacts scope False (PackFix (RApp (PackFix (RApp (PackFix (RMap _ (Predicate ForAll))) _)) xs)) =
++  assume scope (shapeSite xs) True
++guardFacts scope True (PackFix (RIf _ a b (PackFix (Truth _ False)))) =
++  guardFacts (guardFacts scope True a) True b
++guardFacts scope False (PackFix (RIf _ a (PackFix (Truth _ True)) b)) =
++  guardFacts (guardFacts scope False a) False b
+ guardFacts scope outcome test = case spineTest test of
+   Just (positive,bound,xs) -> boundFacts scope (if outcome then positive else not positive) (shapeSite xs) bound
+-  Nothing -> case (outcome,test) of
+-    (_,PackFix (RApp (PackFix (RNot _)) x)) -> guardFacts scope (not outcome) x
+-    -- A witness or a counterexample requires at least one element.
+-    (True,PackFix (RApp (PackFix (RApp (PackFix (RMap _ (Predicate Exists))) _)) xs)) ->
+-      assume scope (shapeSite xs) True
+-    (False,PackFix (RApp (PackFix (RApp (PackFix (RMap _ (Predicate ForAll))) _)) xs)) ->
+-      assume scope (shapeSite xs) True
+-    -- A true conjunction requires both tests. A false disjunction does too.
+-    (True,PackFix (RIf _ a b (PackFix (Truth _ False)))) ->
+-      guardFacts (guardFacts scope True a) True b
+-    (False,PackFix (RIf _ a (PackFix (Truth _ True)) b)) ->
+-      guardFacts (guardFacts scope False a) False b
+-    _ -> scope
++  Nothing -> scope
+
+ guardScopes scope test = (guardFacts scope True test,guardFacts scope False test)

@@ -1,0 +1,3 @@
+second (_:y:_) = y
+second _ = natTree 0
+step (_, (s,i)) = (s,second (forest i))

@@ -1275,6 +1275,55 @@ The [regressions](../test/Main.hs) compare the generated Core with a
 list match. They also check that `length xs > 1` still takes the false
 arm for a singleton, even though its true arm permits descent.
 
+### Repeated constructor matches
+
+Sharing [length tests](../self-host/Traversal.surface) between recursive
+traversals and ordinary guards exposed a seed compilation cost at
+`91a2ad0`. In [TypeCheck.surface](../self-host/TypeCheck.surface),
+calling `spineTest` in the final catch-all clause of `guardFacts` made
+the seed run out of memory. Checking `spineTest` first and matching the
+other guards only on `Nothing` took about 14 seconds, close to the
+13 seconds before adding the traversal rules.
+
+This smaller example needs no imports or executable step. Save it as
+`Tags.surface` and run `newlang check Tags.surface +RTS -s`. Move `End`
+immediately after `Branch r r r` and repeat.
+
+```haskell
+data Expr r = Branch r r r | K0 | K1 | K2 | K3 | End
+go (PackFix (Branch (PackFix End) x _)) = go x
+go (PackFix (Branch _ (PackFix End) x)) = go x
+go (PackFix (Branch x _ (PackFix End))) = go x
+go _ = False
+```
+
+| Position of `End` | Elapsed | Maximum residency | IR conditionals in `go` |
+| --- | ---: | ---: | ---: |
+| Second | 0.19 s | 8.0 MB | 404 |
+| Last | 5.03 s | 565 MB | 9,728 |
+
+The timings are local runs without a store. For the counts, a separate
+run with a fresh `--store` saved the specialized program for the
+[interface check](../src/Surface/Typed/Verify.hs). The counts include
+each `RIf` in the instance body and its nested branches.
+
+For typed variants, [`constructorPat`](../src/Surface/Typed/Data.hs)
+encodes successive alternatives as nested choices. Here the last
+`End` has five layers tagged 1. [`matchRows`](../src/Surface/Elab.hs)
+checks each layer structurally. Each failed zero or pair test can
+compile the remaining rows again. When the next row tests another
+field, those copies multiply. A fix needs to preserve first-match
+order and the checks on malformed representations. Core numeric
+equality only compares spine lengths. Reordering a public declaration
+also changes the constructor encoding.
+
+The [experiment](../experiments/constructor-matches/README.md) found
+another 428,011 conditionals inside proof checks in the last-tag case.
+The seed now skips the coverage proof for an explicit catch-all and
+[shares the remaining clauses](compiler.md#sharing-the-remaining-clauses)
+on failure of selected nested patterns. Both orders of `guardFacts`
+check successfully. The bootstrap still tests `spineTest` first.
+
 ### Recursion through a partial list helper
 
 Adding guarded `head` and `tail` to the [bootstrap](../self-host/README.md#list-traversal)

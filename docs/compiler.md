@@ -110,6 +110,29 @@ accept the raw tree `(1,1)` as the numeral `2`. Tree patterns and constructor
 encodings still use structural tests. See the
 [lexer measurements](../self-host/README.md#numeric-patterns).
 
+### Sharing the remaining clauses
+
+A variable or wildcard survives both sides of a structural test. When
+successive clauses inspect different fields, compiling the remaining
+clauses at every failure can multiply the size of the decision tree.
+[`matchRows`](../src/Surface/Elab.hs) can instead test the first row
+as a Boolean and compile the remaining rows once on failure. On success
+it matches only the paths to bound variables. These pair tests let
+structural descent see the parents of each recursive argument.
+
+The extra branch is reserved for dynamic matches that test both fields
+of a pair and look further inside one of them. A later row must accept
+the whole column, and each later pattern in that column must have a
+way to miss the first. Otherwise the ordinary matcher can discard
+shadowed clauses or specialize known fields. Simple list prefixes
+retain their direct tests. See the [comparison](../experiments/constructor-matches/README.md).
+
+An explicit clause of just variables and wildcards makes the implicit
+coverage condition trivial. The impossible fallback added by the type
+checker is different. The prover can use the shape facts from the
+original exhaustive match. Coverage tests discard all binders so they
+never need to repeat the paths to bound variables.
+
 ### Proof obligations
 
 The interface checker follows dependencies between linked definitions,
