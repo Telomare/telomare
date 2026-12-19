@@ -1027,7 +1027,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/23/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/24/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)

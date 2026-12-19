@@ -120,10 +120,16 @@ shape on the corresponding actual argument. Project the actual value
 along the path and conjoin its facts for that shape. Every execution
 of the call witnesses all these facts, even for constructed arguments
 or several formals bound to the same value. These implications alone
-provide no projection identity. For arithmetic tests, spine length is zero
-exactly on the empty tree. Hence comparison with zero can preserve or
-negate a truth outcome, and a sum is zero exactly when both operands
-are zero. These transfers likewise give no projection identity.
+provide no projection identity.
+
+For arithmetic tests, spine length is zero exactly on the empty tree.
+For a natural literal `k`, a true `k < n` proves `n` nonzero. A false
+result proves zero only when `k = 0`. For positive `k`, a false
+`n < k` proves `n` nonzero, and a true result proves zero only when
+`k = 1`. Equality with zero determines both outcomes. Equality with a
+positive literal proves nonzero on success and leaves both shapes
+possible on failure. A sum is zero exactly when both operands are zero.
+These transfers likewise give no projection identity.
 
 ### Proving that a helper returns a suffix
 

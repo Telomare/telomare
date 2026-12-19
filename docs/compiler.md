@@ -255,7 +255,10 @@ establishes that both `xs` and its tail are nonempty.
 
 The same analysis infers that a false `all p xs`, a nonempty
 `filter p xs`, and a positive `length xs` require a nonempty input.
-It uses the specialized bodies, so user-defined helpers work too.
+The guards `length xs >= 1` and `length xs > 0` both reduce to a list
+test. A stronger guard such as `length xs >= 2` permits descent on the
+true branch but must still distinguish a singleton from a longer list.
+The analysis uses the specialized bodies, so user-defined helpers work too.
 Every member of a recursive group must obtain a bound before the
 group can supply summaries to its callers. The guard analysis treats
 calls within the group as unknown.

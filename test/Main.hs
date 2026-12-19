@@ -1524,11 +1524,21 @@ main = do
   checkResult skip (listV [N 0,N 1,N 0,N 1]) 2
   forM_ [ "if length xs > 0 then 1 + f (tailOrEmpty xs) else 0"
         , "if length xs == 0 then 0 else 1 + f (tailOrEmpty xs)"
+        , "if length xs >= 1 then 1 + f (tail xs) else 0"
+        , "if length xs < 1 then 0 else 1 + f (tailOrEmpty xs)"
         ] $ \body -> do
     c <- either fail pure (walk body)
     check "length guard normalizes to a list match" (cStep c == cStep original) body
     checkResult c zeroV 0
     checkResult c (N 4) 4
+  -- A one-way implication proves descent without replacing the comparison.
+  forM_ [ ("length xs > 1", [0,0,1,2])
+        , ("length xs >= 2", [0,0,1,2])
+        , ("length xs == 1", [0,1,0,0])
+        , ("2 == length xs", [0,0,1,0])
+        ] $ \(guard,expected) -> do
+    c <- either fail pure $ walk ("if " ++ guard ++ " then 1 + f (tail xs) else 0")
+    forM_ (zip [0..] expected) $ \(n,result) -> checkResult c (N n) result
   case walk "if length xs > 0 then assert (\\_ -> False) 1 + f (tailOrEmpty xs) else 0" of
     Left msg -> check "summarized guard keeps obligations" ("cannot prove" `isInfixOf` msg) msg
     Right _ -> check "summarized guard keeps obligations" False "discarded a failing assertion"
@@ -1538,6 +1548,10 @@ main = do
         , "if any isPair xs then 0 else f (tailOrEmpty xs)"
         , "if all isPair xs then f (tailOrEmpty xs) else 0"
         , "if length xs == 0 then f (tailOrEmpty xs) else 0"
+        , "if length xs >= 1 then f xs else 0"
+        , "if length xs < 2 then f (tailOrEmpty xs) else 0"
+        , "if length xs > 1 then 0 else f (tailOrEmpty xs)"
+        , "if length xs /= 1 then f (tailOrEmpty xs) else 0"
         , "if null (filter isPair xs) then f (tailOrEmpty xs) else 0"
         , "if any isPair xs then f (tailOrEmpty (tailOrEmpty xs)) else 0"
         , "if any isPair xs then f (filter isPair xs) else 0"

@@ -1251,6 +1251,30 @@ even if they were computed before the guard.
 The [seed regressions](../test/Main.hs) compare generated Core with
 the explicit match and check that unsafe recursion still fails.
 
+### Descent under a length comparison
+
+Trying literal length bounds on recursive traversals exposed a
+difference in the seed at `af848bb`. Save this as `Length.surface`.
+
+```haskell
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs >= 1 then f (tail xs) else xs
+```
+
+That seed rejected the recursion under §11.2 even though it accepted
+the same guard on a nonrecursive call to `tail xs`. Changing only the
+guard to `length xs > 0` made the recursion pass. The
+[specializer](../src/Surface/Elab.hs) expresses `n >= 1` as the
+negation of `lt n 1`. The [descent analysis](../src/Surface/Descent/Domain.hs)
+already recognized `lt 0 n` as a nonempty test but missed the equivalent
+empty test `lt n 1`.
+
+`newlang check Length.surface` now succeeds. In `newlang ir Length.surface`,
+`f` tests its parameter directly and recurses on its second field.
+The [regressions](../test/Main.hs) compare the generated Core with a
+list match. They also check that `length xs > 1` still takes the false
+arm for a singleton, even though its true arm permits descent.
+
 ### Recursion through a partial list helper
 
 Adding guarded `head` and `tail` to the [bootstrap](../self-host/README.md#list-traversal)

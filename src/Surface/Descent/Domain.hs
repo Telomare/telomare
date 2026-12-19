@@ -150,16 +150,24 @@ origin env vs = traverse strict vs >>= callOrigin
     strict _ = Nothing
 
 -- Spine length is zero exactly for the empty tree. Comparisons transmit
--- truth, never a projection. A sum is zero iff both operands are zero.
+-- truth, never a projection. Only the cut between zero and one determines
+-- the shape on both edges. Other thresholds can still prove nonemptiness.
 primitive :: Prim -> Value -> Value -> Value
-primitive PLt [(_,Literal 0)] v = opaque (outcome True v) (outcome False v)
-primitive PEq [(_,Literal 0)] v = opaque (outcome False v) (outcome True v)
-primitive PEq v [(_,Literal 0)] = opaque (outcome False v) (outcome True v)
+primitive PLt [(_,Literal k)] v =
+  opaque (outcome True v) (if k == 0 then outcome False v else Just empty)
+primitive PLt v [(_,Literal k)] | k > 0 =
+  opaque (if k == 1 then outcome False v else Just empty) (outcome True v)
+primitive PEq [(_,Literal k)] v = equalLiteral k v
+primitive PEq v [(_,Literal k)] = equalLiteral k v
 primitive PAdd a b = opaque positive zero
   where
     positive = join (outcome True a) (outcome True b)
     zero = meet (outcome False a) (outcome False b)
 primitive _ _ _ = unknown
+
+equalLiteral :: Natural -> Value -> Value
+equalLiteral 0 v = opaque (outcome False v) (outcome True v)
+equalLiteral _ v = opaque (outcome True v) (Just empty)
 
 -- Keep impossible outcomes distinct from outcomes without implications.
 -- In particular, never export a callee's local choice identifiers.
