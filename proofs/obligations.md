@@ -231,6 +231,33 @@ accumulator suffices. If the base arm discards the accumulator and returns
 zero, the accumulator hypothesis fails and later rounds can remove the
 input claim as well.
 
+### Additive spine lengths
+
+For some calls the length of the result's right spine equals the sum
+of the argument spine lengths. For example, a loop that moves one cell
+from a list to an accumulator preserves this sum on every iteration
+and returns the accumulator when the list is empty.
+
+The [prover](../src/Surface/Prove.hs) tries this equation once per
+instance, on demand. Check it independently of the Boolean summaries.
+A loop that replaces the accumulator with a singleton can satisfy every
+nonzero implication and still lose cells. Conversely, the equation can
+hold for a function like `length` whose arithmetic the Boolean rules
+treat as unknown.
+
+Check the erased body in a fresh world with arbitrary tree parameters.
+Require all free names to be parameters. Disable unfolding and Boolean
+summaries, and give only direct self-calls the candidate equation.
+The ordinary symbolic evaluator must establish both inequalities on
+every feasible return. An empty set of outcomes or exhaustion of the
+separate 512-statement budget discards the candidate.
+
+Induction on the height of a successful evaluation justifies the
+hypothesis at each self-call. The result remains an unknown tree with
+one extra linear equality. In particular, nothing follows about the
+contents of its head. Ordinary call-site and termination checks still
+apply.
+
 ### Propagating caller facts
 
 Start with the uncontracted instances that failed independent proof.

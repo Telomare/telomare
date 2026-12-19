@@ -882,6 +882,33 @@ digits time units. Replacing the folds with
 `firstOrLeaf` on the nested folds took 1,890. All three used 42 units
 of fresh space.
 
+### Taking the second element after reversal
+
+The seed now proves that reversing a list with two known cells leaves
+enough elements for both projections. Save this as `ReverseTwo.surface`.
+
+```haskell
+step (_, (s,i)) = (s,head (tail (reverse (s:s:forest i))))
+```
+
+At `8f6b095`, `newlang check ReverseTwo.surface` failed the `head`
+precondition at line 1, column 28. The [Boolean shape rule](../proofs/obligations.md#zero-results-of-folded-calls)
+established the first cell but left the tail unknown. The same failure
+occurred with `foldl (flip Cons) [s,s] (forest i)`.
+
+The proof IR prototype found a useful equation. Each iteration transfers
+one cell from the input to the accumulator, preserving their combined
+length. The [seed now checks that equation](../proofs/obligations.md#additive-spine-lengths)
+with its existing symbolic evaluator. [Tests](../test/cli/Typed.hs) cover
+a user-defined loop and reject both a one-cell prefix and an update
+that can reset the accumulator to a singleton.
+
+With state `7` and input `[1,2,…,32]`, the seed took 1,007 digits time
+units and 42 units of fresh space. Both compilers accept the alternative
+`firstOrLeaf (tailOrEmpty (reverse (s:s:forest i)))`. This took 954 time
+units in the seed and 951 in the bootstrap, with 39 units of fresh space
+in each.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

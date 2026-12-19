@@ -91,6 +91,7 @@ data Cx = Cx
   , cxGroup :: IM.IntMap Int          -- ^ recursive group of each instance
   , cxScrut :: IM.IntMap [Int]        -- ^ parameters each instance matches on
   , cxZero :: Shape.Claims             -- ^ arguments forced to zero by a zero result
+  , cxAdditive :: IM.IntMap Bool       -- ^ result spine length equals the sum of input lengths
   , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.5)
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
@@ -586,6 +587,8 @@ call cx i args0 = do
             r <- freshAtom
             modW (\w' -> w' { wStuck = Stuck i args r : wStuck w' })
             folded cx i args r
+            when (IM.findWithDefault False i (cxAdditive cx)) $
+              sumLengths args >>= assertEQ (lvar r)
             pure (SAt r)
 
 -- | A call that stays folded (rule 4). Inside an induction, a recursive
@@ -925,6 +928,35 @@ slice target n (Block ss r) = (Block kept result, inputs)
 emptyW :: W
 emptyW = W IM.empty [] [] [] [] [] Nothing
 
+sumLengths :: [SV] -> PM Lin
+sumLengths args = foldl' ladd (lconst 0) <$> mapM lenOf args
+
+-- Check one equation on the erased body, by induction on the height
+-- of a successful evaluation. Only direct self-calls get the hypothesis.
+-- Keep all calls folded and the proof budget separate from the caller's.
+additive :: Cx -> Int -> Inst -> Bool
+additive cx i inst =
+  freeVarsBlock body `S.isSubsetOf` S.fromList names &&
+  gBudget end > 0 && not (null cases) && all fst cases
+  where
+    names = instParams inst
+    body = instBody inst
+    trial = cx { cxAdditive = IM.singleton i True, cxZero = IM.empty }
+    start = G 0 S.empty 512 0 False IS.empty M.empty
+    (cases,end) = unPM check emptyW start
+    check = do
+      args <- mapM (const (SAt <$> freshAtom)) names
+      expected <- sumLengths args
+      result <- execBlock trial Inline i (M.fromList (zip names args)) body >>= lenOf
+      (&&) <$> entails (lsub result expected) <*> entails (lsub expected result)
+
+-- Share the lazy, per-instance checks across all worlds of this program.
+context :: IM.IntMap Inst -> IM.IntMap Int -> [SCC Int] -> IM.IntMap Inst -> Cx
+context insts groups sccs erased = cx
+  where
+    cx = Cx insts groups (IM.map scrutinized erased) (Shape.summaries sccs erased)
+            (IM.mapWithKey (additive cx) erased) IS.empty False Nothing False IM.empty
+
 -- | Both programs have already passed the ordinary, unconditional checks.
 -- Execute only erased code. No stream assumption can discharge a source
 -- obligation or affect the code that gets priced.
@@ -942,12 +974,11 @@ proveInvariant stateCap inputCap predicate step = do
       in if gBudget g <= 0 then Left "proof budget exhausted checking the state invariant"
          else if null cases then Left "no feasible cases for the state invariant"
          else Right (map fst cases)
-    context prog =
+    erasedContext prog =
       let insts = progInsts prog
-      in Cx insts IM.empty (IM.map scrutinized insts) (Shape.summaries (bodyGroups insts) insts)
-           IS.empty False Nothing False IM.empty
-    pc = context predicate
-    sc = context step
+      in context insts IM.empty (bodyGroups insts) insts
+    pc = erasedContext predicate
+    sc = erasedContext step
     run cx prog ns ni s i = do
       -- Instance numbers are local to one specialization. Forget folded
       -- calls when crossing between programs, retaining arithmetic facts.
@@ -1005,8 +1036,7 @@ prove prog =
                          | otherwise -> []
         | (k, scc) <- zip [0 :: Int ..] sccs ])
       insts = progInsts prog
-      cx0 = Cx insts groups (IM.map scrutinized einsts) (Shape.summaries sccs einsts)
-               IS.empty False Nothing False IM.empty
+      cx0 = context insts groups sccs einsts
       budget = 400000
       g0 = G 0 S.empty budget 2000 False IS.empty M.empty
       fresh g = g { gBudget = budget, gUnfolds = 2000, gNonLinear = False, gFails = S.empty }

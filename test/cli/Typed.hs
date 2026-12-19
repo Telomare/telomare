@@ -515,6 +515,25 @@ typedTests dir = do
   accept "NestedReverse" (nestedHead "reverse (Cons s (forest s))")
   reject "NestedEmpty" (nestedHead "foldr Cons [] (forest s)") "expected NonEmpty"
   reject "NestedReset" (nestedHead "foldr (\\_ _ -> []) [s] (forest s)") "expected NonEmpty"
+  let secondOf xs = ["step (_, (s,i)) = (s,head (tail (" ++ xs ++ ")))"]
+  accept "ReverseTwo" (secondOf "reverse (s:s:forest i)")
+  program (scratch "ReverseTwo") "[]\n[3]\n[4,2,1]\n" "0\n0\n2\n"
+  accept "SecondAfterTwoReversals" (secondOf "reverse (reverse (s:s:forest i))")
+  accept "SecondFromAccumulator" (secondOf "g (forest i) [s,s]" ++
+    ["g [] acc = acc", "g (x:xs) acc = g xs (x:acc)"])
+  reject "ReverseOne" (secondOf "reverse (s:forest i)") "expected NonEmpty"
+  -- The result is always nonempty, but one branch discards the accumulator.
+  reject "SecondAfterReset" (secondOf "foldl (\\a x -> if isPair x then x:a else [x]) [s,s] (forest i)")
+    "expected NonEmpty"
+  reject "UnknownChild" ["step (_, (s,i)) = (s,head (forest (head (reverse (s:s:forest i)))))"]
+    "expected NonEmpty"
+  let sameLength xs = ["step (_, (s,i)) = (s,assert (\\ys -> length ys == length (forest i)) (" ++ xs ++ "))"]
+  accept "ReverseLength" (sameLength "reverse (forest i)")
+  reject "DoubleLength" (sameLength "foldl (\\ys x -> x:x:ys) [] (forest i)")
+    "the value must satisfy its annotation"
+  -- Even a proven length equation cannot discharge the callback's own obligation.
+  reject "UnsafePrepend" (secondOf "foldl (\\ys x -> (assert (\\_ -> False) x):ys) [s,s] (forest i)")
+    "the value must satisfy its annotation"
   -- The original list stays nonempty for every callback. The traversal
   -- tail and an accumulator that drops an element need their own proof.
   let guardedFold body = ["step (_, (s,i)) =", "  let xs = forest i",
