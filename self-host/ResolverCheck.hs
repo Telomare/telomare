@@ -24,7 +24,7 @@ seed src = do
   -- Supply the builtins that typed elaboration would normally introduce.
   let pre = Module [] [DataDecl noPos "Builtin" [(x,[]) | x <- ["Unit","True","False","PackFix"]]]
                       [Def x noPos [] Nothing Nothing | x <-
-                        ["extendTree","trimTree","fewerChildren","forest","emptyTree","flip","foldl",
+                        ["extendTree","trimTree","fewerChildren","forest","emptyTree","flip","foldl","map",
                          "firstOrLeaf","tailOrEmpty","null","nonempty","head","tail"]]
   pure (modDefs m,resolveProgram pre (M.singleton "Input" m) "Input")
 
@@ -80,6 +80,7 @@ reference src = do
             | x == "fewerChildren" = [record q 13 zeroV]
             | x == "flip" = [record q 25 zeroV]
             | x == "foldl" = [record q 26 zeroV]
+            | x == "map" = [record q 30 zeroV]
             | x == "firstOrLeaf" = [record q 27 (listV [N 0])]
             | x == "tailOrEmpty" = [record q 27 (listV [N 1])]
             | x == "null" = [record q 28 (listV [N 0])]
@@ -217,7 +218,7 @@ main = do
   compiled <- loadStep "self-host/ResolveMain.surface"
   examples <- exampleSources
   let check = verify compiled
-      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++
+      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++ mapCallbacks ++
                  valid ++ shadowedProjections ++ projectedTails ++ guardedTails
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ invalid $ \(src,p,name,previous) -> do

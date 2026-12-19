@@ -18,7 +18,8 @@ path (side:rest) table = case intern (projection side) table of
   (i,next) -> case path rest next of
     (j,last) -> intern (Comp i j) last
 
-data Operator = MakePair | Sum (List Side) | Difference (List Side) | LessThan | Choose | Forward | Repeat (List Side)
+data Operator = MakePair | Sum (List Side) | Difference (List Side) | LessThan | Choose | Forward
+              | Repeat (List Side) | MapItems (List Side)
 
 -- Cache library roots in the table that owns them, only on first use.
 data Cache = Cache (Maybe Nat) (Maybe Nat) (Maybe Nat)
@@ -31,6 +32,7 @@ keep cache (i,table) = (i,State table cache)
 -- from that caller, but its tick always has its own argument.
 view (PackFix node,prefix,suffix) (State table cache) = case node of
   VOuter x -> Right (Continue (x,Second:Second:prefix,suffix))
+  VMap entry body -> Right (Children (MapItems suffix) (entry,prefix,[]) [(body,[],[])])
   Load sides -> Right (Leaf (keep cache (path (foldr Cons (foldr Cons suffix sides) prefix) table)))
   VUnit -> Right (Leaf (keep cache (intern Zero table)))
   VZero -> Right (Leaf (keep cache (intern Zero table)))
@@ -63,6 +65,10 @@ endPath sides table = case path sides table of
 
 generate Forward [x] state = Right (x,state)
 generate MakePair [a,b] (State table cache) = Right (keep cache (intern (Pair a b) table))
+generate (MapItems suffix) [entry,body] (State table cache) = case endPath suffix table of
+  (end,next) -> case mapLoop entry body end next of
+    Nothing -> Left InvalidPrimitive
+    Just result -> Right (keep cache result)
 generate (Sum []) [a,b] (State table (Cache add sub lt)) = apply addition add (\i -> Cache i sub lt) a b table
 generate (Difference []) [a,b] (State table (Cache add sub lt)) = apply subtraction sub (\i -> Cache add i lt) a b table
 generate (Sum sides) [a,b] state = projected additionThen sides a b state

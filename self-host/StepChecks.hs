@@ -1,6 +1,6 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
 module StepChecks (exampleSources, staticCallbacks, foldCallbacks, guardedFold, emptyFold, lastChildFold,
-                   stagedArithmetic, guardedLambda,
+                   mapCallbacks, identityMap, mappedGuard, directGuard, stagedArithmetic, guardedLambda,
                    flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
@@ -81,6 +81,44 @@ foldCallbacks =
   , "step (_, (s,i)) = (s,foldl visit s (forest i))\nvisit a x = foldl add a (forest x)\nadd a x = extendTree a x"
   , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (pick xs) s (forest s)) else (s,i)\npick (x:_) a y = extendTree a x"
   , emptyFold, lastChildFold ]
+
+identityMap :: String
+identityMap = "step (_, (s,i)) = (s,map (\\x -> x) (forest i))"
+
+-- Both guards establish the same empty-list fact inside the callback.
+mappedGuard, directGuard :: String
+mappedGuard = "step (_, (s,i)) = let xs = forest i in if null (map forest xs) then (s,map (pick xs) (forest s)) else (s,xs)\npick [] x = x"
+directGuard = "step (_, (s,i)) = let xs = forest i in if null xs then (s,map (pick xs) (forest s)) else (s,xs)\npick [] x = x"
+
+mapCallbacks :: [String]
+mapCallbacks =
+  [ identityMap
+  , "step (_, (s,i)) = (s,PackFix (map (extendTree s) (forest i)))"
+  , "step (_, (s,i)) = (s,map (\\x -> (s,x)) (forest i))"
+  , "step (_, (s,i)) = (s,map (fewerChildren s) (forest i))"
+  , "step (_, (s,i)) = (s,map forest (forest i))"
+  , "step (_, (s,i)) = (s,map fst (map (\\x -> (x,s)) (forest i)))"
+  , "step (_, (s,i)) = (s,map (bump s) (forest i))\nbump y x = extendTree y x"
+  , "step (_, (s,i)) = (s,map (\\x -> if fewerChildren x s then x else s) (forest i))"
+  , "step (_, (s,i)) = (s,map (map (extendTree s)) (map forest (forest i)))"
+  , "step (_, (s,i)) = (s,foldl extendTree s (map (trimTree s) (forest i)))"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,map (\\x -> extendTree (head xs) x) xs) else (s,xs)"
+  , "step (_, (s,i)) = let xs = map (extendTree s) (forest i) in (s,map (\\x -> firstOrLeaf xs) (forest s))"
+  , "step (_, (s,i)) = (s,map (foldl trimTree s) (map forest (forest i)))"
+  , "step (_, (s,i)) = (s,map inc (forest i))\ninc x = extendTree x x"
+  , "step (map,i) = (i,map)"
+  , "step (_, (s,i)) = (s,map s i)\nmap x y = trimTree x y"
+  , directGuard, mappedGuard
+  , "step (_, (s,i)) = let xs = forest i in case map (trimTree s) xs of [] -> (s,i); _:_ -> (s,head xs)"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,head (map (trimTree s) (map (extendTree s) xs))) else (s,i)"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,map (pick (map (trimTree s) xs)) (forest s)) else (s,xs)\npick (x:_) _ = x"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty (map forest xs) then (s,head xs) else (s,i)"
+  , "step (_, (s,i)) = let xs = forest i in if null (map forest xs) then (s,pick xs s) else (s,s)\npick [] x = x"
+  , "step (_, (s,i)) = (s,map (\\x -> (x,forest x)) (forest i))"
+  , "step (_, (s,i)) = (s,map (if fewerChildren s i then extendTree s else trimTree i) (forest s))"
+  , "step (_, (s,i)) = (s,map (\\x -> map (\\y -> trimTree x y) (forest x)) (forest i))"
+  , "step (_, (s,i)) = (s,map (\\(x,y) -> trimTree x y) (map (\\x -> (x,s)) (forest i)))"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,map (pick xs) (forest s)) else (s,xs)\npick (x:_) _ = x" ]
 
 -- Save the result after one argument. Both compilers should emit the
 -- same Core as applying both arguments in the selected branch.

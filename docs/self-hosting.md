@@ -737,6 +737,41 @@ With empty input and a state of
 32 elements all equal to `3`, the seed workaround took 874 digits time
 units and 7 units of fresh space. The bootstrap step took 962 and 8.
 
+### Capturing a list tested through map
+
+Both compilers now accept this [callback](../self-host/StepChecks.hs).
+Save it as `MappedGuard.surface`.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if null (map forest xs) then (s,map (pick xs) (forest s)) else (s,xs)
+pick [] x = x
+```
+
+`newlang types MappedGuard.surface` reports that `pick` requires a match
+on `Nil`. The guard proves that match because `map` produces one element
+per input element. The callback always sees the original `xs`, even as
+the second map consumes `forest s`. At `cf3f926`, `newlang check MappedGuard.surface`
+failed at [Prelude.surface:239](../lib/Prelude.surface#L239) even though
+the seed accepted a direct call to `pick xs s` in the same branch.
+
+The [seed prover](../src/Surface/Prove.hs) used to carry only nonzero
+results of folded calls into induction. Here `map forest xs` is known
+to be zero. The prover now records either shape when it can prove it
+and checks that shape again at each recursive call. The [seed tests](../test/Main.hs)
+reject a fold that changes an initially empty accumulator to a singleton
+and still expects it to match `[]`. The [CLI tests](../test/cli/Typed.hs)
+also reject the callback when the guard tests the result of a filter
+that can discard every element.
+
+The earlier workaround tested `null xs`. [CoreGenTest.hs](../self-host/CoreGenTest.hs)
+checks that the bootstrap emits identical Core for both guards and
+compares both versions with the seed on 25 inputs. With empty input and
+a state of 32 elements all equal to `3`, the seed took 2,292 digits time
+units with the mapped guard and 2,258 with the direct guard. Both took
+104 units of fresh space. The bootstrap step took 1,934 and 41 respectively.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

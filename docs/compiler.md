@@ -151,7 +151,9 @@ which arguments are known to be zero or nonzero by position and drops
 hypotheses that recursive calls break (rule 6, §9.5). A fold callback
 can therefore use a guard on a captured [empty](self-hosting.md#capturing-an-empty-list-in-a-named-fold-callback)
 or [nonempty](self-hosting.md#capturing-a-guarded-list-in-a-fold) list
-even as the loop consumes its input.
+even as the loop consumes its input. A guard may also constrain the
+result of a folded call such as [`map forest xs`](self-hosting.md#capturing-a-list-tested-through-map).
+The prover rechecks that result on the new arguments at each recursive call.
 The compiler erases obligations after proving them.
 The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run

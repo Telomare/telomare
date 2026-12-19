@@ -1,4 +1,4 @@
-export (addition, additionThen, subtraction, subtractionThen, lessThan, conditional, trueTerm, repeatLoop)
+export (addition, additionThen, subtraction, subtractionThen, lessThan, conditional, trueTerm, repeatLoop, mapLoop)
 import Core
 
 -- Build the library definitions and conditional in postorder.
@@ -79,3 +79,23 @@ repeatLoop entry tick suffix =
         Nothing -> secondTerm rest
         Just i -> thenDo secondTerm (ref i) rest
   in build (thenDo (ref entry) (repeatStep (ref tick) end) []) []
+
+-- Save (source,captures) once. Both loops have one tick per source cell
+-- and a final stop tick. The first carries (remaining,(reversed,captures))
+-- so the callback can use the same paths as in a left fold.
+mapLoop entry body suffix =
+  let fuel = pair zero firstTerm
+      item = thenDo firstTerm firstTerm
+      rest = thenDo firstTerm secondTerm
+      acc = thenDo secondTerm firstTerm
+      saved = thenDo secondTerm secondTerm
+      loop initial done next finish =
+        let tick = ifZero firstTerm (thenDo secondTerm (pair zero done)) (pair one (pair rest next))
+        in thenDo (pair fuel initial) (repeatStep tick finish)
+      start = pair firstTerm (pair zero secondTerm)
+      reversed = loop start acc (pair (pair (ref body) acc) saved) secondTerm
+      end pending = case suffix of
+        Nothing -> secondTerm pending
+        Just i -> thenDo secondTerm (ref i) pending
+      restore = loop (pair reversed zero) secondTerm (pair item secondTerm) end
+  in build (thenDo (ref entry) restore []) []

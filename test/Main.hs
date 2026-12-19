@@ -1764,16 +1764,22 @@ main = do
 
   -- Both positions start empty. Only the capture stays empty after
   -- the callback returns a singleton, even when both started as zero.
-  let emptyCapture xs pat = compileInstance
+  let emptyCapture xs guardList callback pat = compileInstance
         [ "step (_, (s,i)) ="
         , "  let xs = " ++ xs
-        , "  in if null xs then (s,foldl (pick xs) xs (forest i)) else (s,xs)"
+        , "  in if null " ++ guardList ++ " then (s,foldl " ++ callback ++ " xs (forest i)) else (s,xs)"
         , "pick " ++ pat ++ " _ = [emptyTree]" ]
-  forM_ ["forest s","forest (natTree (spine s))"] $ \xs -> do
-    fixed <- either fail pure (emptyCapture xs "[] _")
+  forM_ [("forest s","xs"), ("forest (natTree (spine s))","xs"),
+         ("forest s","(map forest xs)")] $ \(xs,guardList) -> do
+    let pick = emptyCapture xs guardList "(pick xs)"
+    fixed <- either fail pure (pick "[] _")
     checkResult fixed (listV [N 4,N 2]) 1
     rejectedFor "no clause of @Recursive.pick matches" "nonempty accumulator on the second iteration"
-      (emptyCapture xs "_ []")
+      (pick "_ []")
+  -- With no capture the folded fact applies to the accumulator alone.
+  -- It must be dropped when the next iteration receives a singleton.
+  rejectedFor "no clause of @Recursive.pick matches" "mapped accumulator changes shape"
+    (emptyCapture "forest s" "(map forest xs)" "pick" "[]")
 
   let alternating expr = compileInstance
         [ "step (_, (s,i)) ="

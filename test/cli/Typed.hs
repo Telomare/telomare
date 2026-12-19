@@ -523,6 +523,14 @@ typedTests dir = do
   accept "CapturedEmpty" (emptyCallback "null xs")
   reject "WrongEmptyGuard" (emptyCallback "nonempty xs") "no clause of @WrongEmptyGuard.pick matches"
   reject "UnknownEmpty" (emptyCallback "True") "no clause of @UnknownEmpty.pick matches"
+  let mappedCallback guard = ["step (_, (s,i)) =", "  let xs = forest i",
+        "  in if " ++ guard ++ " then (s,map (pick xs) (forest s)) else (s,xs)", "pick [] x = x"]
+  accept "MappedGuard" (mappedCallback "null (map forest xs)")
+  reject "WrongMappedGuard" (mappedCallback "nonempty (map forest xs)")
+    "no clause of @WrongMappedGuard.pick matches"
+  -- A filter can discard every element of a nonempty input.
+  reject "FilteredGuard" (mappedCallback "null (filter (\\_ -> False) xs)")
+    "no clause of @FilteredGuard.pick matches"
   reject "FreshCallback" ["use rank x requires rank x < 5","use rank x = x"] "cannot prove"
   let lists = concat [replicateM n [0,1,2 :: Int] | n <- [0..3]]
   program "test/prelude/Properties.surface" (unlines (map show lists)) (unlines (map (const "1") lists))

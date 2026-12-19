@@ -36,6 +36,9 @@ checkProgram compiler examples src = do
       reset = example "reset"
   reply <- runBoth compiler src (request src)
   emitted <- either fail pure (decodeStep reply)
+  when (src == directGuard) $ do
+    mapped <- runBoth compiler mappedGuard (request mappedGuard) >>= either fail pure . decodeStep
+    unless (mapped == emitted) (fail "testing a mapped list changed the empty-list guard")
   -- The guard lets the bootstrap remove the empty parameter completely.
   when (src == lastChildFold) $ do
     guarded <- runBoth compiler emptyFold (request emptyFold) >>= either fail pure . decodeStep
@@ -55,6 +58,11 @@ checkProgram compiler examples src = do
   -- on the step boundary but need not have the same syntax or cost.
   forM_ inputs $ \input -> do
     expected <- either fail pure (interp (cIR seed) input)
+    when (src == directGuard || src == mappedGuard) $ do
+      let state = fstV (sndV input)
+          xs = sndV (sndV input)
+      unless (expected == pairV state (if xs == zeroV then state else xs))
+        (fail "wrong branch for the mapped list")
     when (src == guardedFold) $ do
       let state = fstV (sndV input)
           xs = sndV (sndV input)
@@ -62,6 +70,11 @@ checkProgram compiler examples src = do
     unless (eval emitted input == expected && evalWith True emitted input == expected &&
             evalWith True (cStep seed) input == expected)
       (fail (src ++ " disagrees on " ++ showVal input ++ " with " ++ file))
+  when (src == identityMap) $ do
+    forM_ [[],[5],[3,1,4],[1..128]] $ \xs -> do
+      let children = listV (map N xs)
+      unless (eval emitted (boundary (N 7) children) == pairV (N 7) children)
+        (fail "map changed the order or length of its input")
   when (example "sum") $ do
     unless (emitted == cStep seed) (fail ("unexpected list sum " ++ file))
     forM_ [[],[5],[3,1,4],replicate 128 1] $ \xs -> do

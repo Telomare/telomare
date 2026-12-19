@@ -2,12 +2,13 @@ module StepCases (valid, invalid, unsupported, unchanged) where
 
 import Numeric.Natural (Natural)
 import Core.Value
-import StepChecks (flippedFold, staticCallbacks, foldCallbacks, text)
+import StepChecks (flippedFold, staticCallbacks, foldCallbacks, mapCallbacks, text)
 import Surface.Syntax (Pos(..))
 
 valid :: [String]
-valid = staticCallbacks ++ foldCallbacks ++
+valid = staticCallbacks ++ foldCallbacks ++ mapCallbacks ++
   [ "step (_, (s, i)) = (i, s)"
+  , "step (_, (s,i)) = (s,map ((if fewerChildren s i then flip trimTree else extendTree) s) (forest i))"
   , "step x = x"
   , "step (_, (s,i)) = (plus s i,i); plus a = extendTree a"
   , "step (sizes,_) = sizes"
@@ -171,6 +172,17 @@ invalid =
   , ("step (_, (s,i)) = (s,nonempty i)","Fix List with List",p 31,35,tree)
   , ("step (_, (s,i)) = (s,null s)","Fix List with List",p 27,35,tree)
   , ("step (_, (s,i)) = (s,nonempty)","cannot store",p 22,19,text "nonempty")
+  , ("step (_, (s,i)) = (s,map s (forest i))","Fix List with a -> b",p 26,22,tree)
+  , ("step (_, (s,i)) = (s,map (trimTree s) i)","Fix List with List",p 39,35,tree)
+  , ("step (_, (s,i)) = (s,map fst (forest i))","Fix List with (a, b)",p 26,16,tree)
+  , ("step (_, (s,i)) = (s,map extendTree (forest i))","cannot store",p 26,19,text "extendTree")
+  , ("step (_, (s,i)) = (s,PackFix (map (fewerChildren s) (forest i)))","Fix List with Bool",p 31,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,firstOrLeaf (map (fewerChildren i) (forest i)))","Bool with Fix List",p 35,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,foldl trimTree s (map (fewerChildren s) (forest i)))","Bool with Fix List",p 40,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,map (\\x -> trimTree x) (forest i))","cannot store",p 33,19,text "trimTree")
+  , ("step (_, (s,i)) = (s,map (\\() -> i) (forest s))","Fix List with Unit",p 28,17,tree)
+  , ("step (_, (s,i)) = (s,map (\\x -> trimTree x ()) (forest emptyTree))","Unit with Fix List",p 44,23,listV [N 2])
+  , ("step (_, (s,i)) = (s,null (map (\\x -> trimTree x ()) (forest i)))","Unit with Fix List",p 50,23,listV [N 2])
   , ("step (_, (s,i)) = (s,firstOrLeaf)","cannot store",p 22,19,text "firstOrLeaf")
   , ("step (_, (s,i)) = (s,tailOrEmpty)","cannot store",p 22,19,text "tailOrEmpty")
   , ("step (_, (s,i)) = (s,flip () s i)","Unit with a -> b",p 27,22,listV [N 2])
@@ -233,6 +245,11 @@ unsupported :: [(String,Pos,Natural,Val)]
 unsupported =
   [ ("step x = step x",p 10,24,zeroV)
   , ("step (_, (s,i)) = (s,head (forest i))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = (s,map (\\x -> (head (forest x))) (forest i))",p 34,42,zeroV)
+  , ("step (_, (s,i)) = (s,map head (map forest (forest i)))",p 26,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty (map s xs) then (s,head xs) else (s,i)\nmap x ys = forest x",p 71,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null (map forest xs) then (s,head xs) else (s,i)",p 72,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty (map forest xs) then (s,head (tail xs)) else (s,i)",p 76,42,zeroV)
   , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,tail xs) else (s,xs)",p 59,42,zeroV)
   , ("step (_, (s,i)) = let xs = forest i in if nonempty xs then let xs = forest s in (head xs,i) else (s,i)",p 82,42,zeroV)
   , ("step (_, (s,i)) = let xs = forest i; ys = forest s in if nonempty xs then (head ys,s) else (s,i)",p 76,42,zeroV)

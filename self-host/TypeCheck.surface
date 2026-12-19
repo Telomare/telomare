@@ -1,4 +1,4 @@
-export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VSub, VLess, VBool, VZero, VIf, VProject, VLoop, VOuter,
+export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VSub, VLess, VBool, VZero, VIf, VProject, VLoop, VOuter, VMap,
         CheckedStep, checkedBody, resultType,
         TypeError, WrongEntry, ExpectedPair, ExpectedUnit, ExpectedResult,
         FunctionValue, InvalidPath, NotFunction, ExpectedTree, RecursiveCall, EntryArity, Unused, HigherOrder,
@@ -25,7 +25,7 @@ data TypeError = WrongEntry Pos (List Nat) | ExpectedPair Pos Type
 -- Only saturated operations survive into the first-order body.
 data Value r = Load (List Side) | VUnit | VPair r r | VAdd r r
              | VLess r r | VBool Bool | VZero | VIf r r r | VProject Side r | VLoop r r | VSub r r
-             | VOuter r
+             | VOuter r | VMap r r
 data CheckedStep = CheckedStep (Fix Value) Type
 checkedBody (CheckedStep body _) = body
 resultType (CheckedStep _ t) = t
@@ -50,6 +50,7 @@ data Function = Select Side | SelectList Side | RequireList Side | TestList Bool
               | ToList | FromList | Flip | FoldLeft
               | User Callee Nat (List Actual)
               | FoldWith Pos Callee (List Actual) (Maybe Argument)
+              | MapList | Mapping Pos Function
 data Inferred = Data Pos Argument | Function Pos Function
 
 opName (Arithmetic _ name) = name
@@ -74,6 +75,8 @@ functionName (TestList True) = "nonempty"
 functionName (TestList False) = "null"
 functionName Flip = "flip"
 functionName FoldLeft = "foldl"
+functionName MapList = "map"
+functionName (Mapping _ _) = "map"
 functionName (FoldWith _ _ _ _) = "foldl"
 functionName (Operator (Binary op _)) = opName op
 functionName (Operator (Partial op _ _)) = opName op
@@ -117,9 +120,11 @@ data Job = Match (Fix Pattern) Type | Visit Scope (Fix Resolved)
          | BindLocal Pos Scope (List (Pos,Fix Resolved)) (Fix Resolved)
          | CloseLoop Pos Type (Fix Value) (Fix Value)
          | CloseFold Pos Pos Type (Fix Value)
+         | CloseMap Pos (Fix Value)
 -- A direct call returns to its caller. A fold checks the same body
 -- against the accumulator type before closing the loop.
 data Action = Yield Inferred | Invoke Pos Callee (List Actual) Job
+            | MapItems Pos Pos Function Type (Fix Value)
 
 -- A function parameter is known at specialization time. Save it with
 -- the other actuals until the callee has all its arguments.
@@ -131,8 +136,13 @@ supply p target n args x =
 -- the leaf or the empty tail. No source-level name lookup is needed.
 listField side item xs = Arg (choose side item (TList item)) (embed (VProject side xs))
 
+-- The callback is already checked. Testing the shape needs no traversal.
+shapeValue (PackFix (VMap (PackFix (VPair xs _)) _)) = shapeValue xs
+shapeValue xs = xs
+
 call p ToList _ (Arg (TFix ListF) x) _ = Right (Yield (Data p (Arg (TList (TFix ListF)) x)))
 call p FromList _ (Arg (TList (TFix ListF)) x) _ = Right (Yield (Data p (Arg (TFix ListF) x)))
+call _ FromList q (Arg (TList t) _) _ = Left (ArgumentMismatch q (TFix ListF) t)
 call _ FromList q (Arg t _) _ = Left (ExpectedList q t)
 call p (RequireList side) _ (Arg (TList item) xs) known =
   if fromMaybe False known then Right (Yield (Data p (listField side item xs)))
@@ -140,18 +150,22 @@ call p (RequireList side) _ (Arg (TList item) xs) known =
 call _ (RequireList _) q (Arg t _) _ = Left (ExpectedList q t)
 call p (SelectList First) _ (Arg (TList (TFix ListF)) xs) _ =
   Right (Yield (Data p (listField First (TFix ListF) xs)))
+call _ (SelectList First) q (Arg (TList t) _) _ = Left (ArgumentMismatch q (TFix ListF) t)
 call p (SelectList Second) _ (Arg (TList item) xs) _ =
   Right (Yield (Data p (listField Second item xs)))
 call _ (SelectList _) q (Arg t _) _ = Left (ExpectedList q t)
 -- A list can drive a branch directly, but a stored Bool must be 0 or 1.
 call p (TestList positive) _ (Arg (TList _) xs) _ =
-  let result = selectValue positive xs (embed (VBool True)) (embed (VBool False))
+  let result = selectValue positive (shapeValue xs) (embed (VBool True)) (embed (VBool False))
   in Right (Yield (Data p (Arg TBool result)))
 call _ (TestList _) q (Arg t _) _ = Left (ExpectedList q t)
 call p (Select side) q arg _ = mapRight (compose Yield (Data p)) (selectField q side arg)
 call p (User target n args) _ x known = supply p target n args (Actual known x)
 call _ Flip q (Arg t _) _ = Left (NotFunction q t)
 call _ FoldLeft q (Arg t _) _ = Left (NotFunction q t)
+call _ MapList q (Arg t _) _ = Left (NotFunction q t)
+call p (Mapping site f) _ (Arg (TList t) xs) _ = Right (MapItems p site f t xs)
+call _ (Mapping _ _) q (Arg t _) _ = Left (ExpectedList q t)
 call p (FoldWith site target args Nothing) _ x _ =
   Right (Yield (Function p (FoldWith site target args (Just x))))
 call p (FoldWith site target args (Just acc)) _ (Arg (TList item) xs) _ =
@@ -164,6 +178,7 @@ call p (Operator (Folding test swapped Nothing)) _ (Arg (TFix ListF) x) _ =
   Right (Yield (Function p (Operator (Folding test swapped (Just x)))))
 call p (Operator (Folding test swapped (Just acc))) _ (Arg (TList (TFix ListF)) xs) _ =
   Right (Yield (Data p (Arg (TFix ListF) (foldTrees test swapped acc xs))))
+call _ (Operator (Folding _ _ (Just _))) q (Arg (TList t) _) _ = Left (ArgumentMismatch q (TFix ListF) t)
 call _ (Operator (Folding _ _ (Just _))) q (Arg t _) _ = Left (ExpectedList q t)
 call _ _ q (Arg t _) _ = Left (ExpectedTree q t)
 
@@ -175,6 +190,7 @@ infer (Call _) (Data p (Arg t _)) _ = Left (NotFunction p t)
 infer (Call known) (Function p f) arg = case arg of
   Data q x -> call p f q x known
   Function q g -> case f of
+    MapList -> Right (Yield (Function p (Mapping q g)))
     Flip -> case g of
       Operator (Binary op swapped) ->
         let reversed = branchValue swapped (embed (VBool False)) (embed (VBool True))
@@ -199,8 +215,11 @@ samePos (Pos l c) (Pos a b) = l == a && c == b
 
 -- Facts belong to lexical binders. A shadowing variable, a cons tail
 -- and the arguments of a fresh helper call need their own evidence.
-localSite (PackFix (Local _ ref)) = Just (position ref)
-localSite _ = Nothing
+-- A saturated prelude map preserves emptiness in both directions.
+-- Follow only the list argument, and only after resolving shadowing.
+shapeSite (PackFix (Local _ ref)) = Just (position ref)
+shapeSite (PackFix (RApp (PackFix (RApp (PackFix (RMap _)) _)) xs)) = shapeSite xs
+shapeSite _ = Nothing
 
 -- True denotes a cons and False denotes []. The innermost test wins.
 assume (Scope arg active matches facts) (Just site) b =
@@ -211,7 +230,7 @@ knownShape facts (Just site) = lookupBy samePos site facts
 knownShape _ Nothing = Nothing
 
 guardScopes scope (PackFix (RApp (PackFix (ListTest _ positive)) x)) =
-  let site = localSite x
+  let site = shapeSite x
   in (assume scope site positive,assume scope site (not positive))
 guardScopes scope _ = (scope,scope)
 
@@ -247,6 +266,7 @@ leaf defs (Scope arg active matches facts) node = case node of
   Less p -> operator p LessThan
   RFlip p -> Right (Function p Flip)
   RFoldl p -> Right (Function p FoldLeft)
+  RMap p -> Right (Function p MapList)
   Truth p b -> Right (Data p (Arg TBool (embed (VBool b))))
   EmptyTree p -> Right (Data p (Arg (TFix ListF) (embed VZero)))
   RUnit p -> Right (Data p (Arg TUnit (embed VUnit)))
@@ -308,8 +328,7 @@ compareTypes p (TPair a b) (TPair x y) rest = Right (Compare p a x:Compare p b y
 compareTypes (AtBranch p) a b _ = Left (BranchMismatch p a b)
 compareTypes (AtCall p) a b _ = Left (ArgumentMismatch p a b)
 
--- For now only forest introduces a list. A case must cover both
--- shapes without relying on any proof that a branch is unreachable.
+-- A two-arm list case must cover both shapes.
 data Shape = Empty | Full (Fix Pattern) (Fix Pattern) | Any | Other
 shape (PackFix node) = case node of
   PNil _ -> Empty
@@ -500,6 +519,29 @@ outerTarget (Named name) = Named name
 outerTarget (Closure (Scope arg names captures facts) pat body) =
   Closure (Scope (outerArg arg) names (map outerBinding captures) facts) pat body
 
+-- Rebase captures when the callback runs inside a map iteration.
+outerFunction (User target n args) = User (outerTarget target) n (map outerActual args)
+outerFunction (Operator op) = Operator (outerCall op)
+outerFunction (FoldWith site target args acc) =
+  FoldWith site (outerTarget target) (map outerActual args) (fmapMaybe outerArg acc)
+outerFunction (Mapping site f) = Mapping site (outerFunction f)
+outerFunction f = f
+
+-- A partial arithmetic operation only needs its first operand and
+-- flags. Evaluate them in the caller, keeping literal flags static.
+mapFlag (PackFix (VBool b)) _ = embed (VBool b)
+mapFlag _ path = embed (Load path)
+mapCallback (Operator (Partial (Arithmetic test name) swap x)) =
+  let apply flag order path = Operator (Partial (Arithmetic flag name) order (embed (Load path)))
+  in case (test,swap) of
+    (PackFix (VBool _),PackFix (VBool _)) -> (x,apply test swap [Second,Second])
+    _ ->
+      let saved = embed (VPair x (embed (VPair test swap)))
+          flag = mapFlag test [Second,Second,Second,First]
+          order = mapFlag swap [Second,Second,Second,Second]
+      in (saved,apply flag order [Second,Second,First])
+mapCallback f = (embed (Load []),outerFunction f)
+
 foldCall p site target args (Arg t initial) item xs =
   let current = Actual Nothing (Arg t (embed (Load [Second,First])))
       child = Actual Nothing (Arg item (embed (Load [First,First])))
@@ -558,12 +600,12 @@ run (_:fuel) defs unused (job:rest) values = case job of
     let scope = Scope arg active matches facts
     in case node of
       RApp f x ->
-        let op = Call (knownShape facts (localSite x))
+        let op = Call (knownShape facts (shapeSite x))
         in run fuel defs unused (Visit scope f:Visit scope x:Combine op active:rest) values
       RPair a b -> run fuel defs unused (Visit scope a:Visit scope b:Combine Tuple active:rest) values
       RIf p c a b -> case guardScopes scope c of
         (yes,no) -> run fuel defs unused (Visit scope c:Guard:Visit yes a:Visit no b:Branch p True:rest) values
-      RCase p x arms -> run fuel defs unused (Visit scope x:Inspect p scope (localSite x) arms:rest) values
+      RCase p x arms -> run fuel defs unused (Visit scope x:Inspect p scope (shapeSite x) arms:rest) values
       RLet p bindings body -> case localOrder bindings of
         Nothing -> Left (RecursiveBinding p)
         Just ordered -> run fuel defs unused (localJobs scope ordered body rest) values
@@ -574,6 +616,11 @@ run (_:fuel) defs unused (job:rest) values = case job of
     y:x:stack -> case infer op x y of
       Left e -> Left e
       Right (Yield result) -> run fuel defs unused rest (result:stack)
+      Right (MapItems p site f t xs) -> case mapCallback f of
+        (captures,callback) ->
+          let item = Data site (Arg t (embed (Load [First,First])))
+              entry = embed (VPair xs captures)
+          in run fuel defs unused (Combine (Call Nothing) active:CloseMap p entry:rest) (item:Function site callback:stack)
       Right (Invoke p (Closure scope pat body) actuals resume) ->
         case lambdaJobs p scope pat body actuals (resume:rest) of
           Left e -> Left e
@@ -622,6 +669,12 @@ run (_:fuel) defs unused (job:rest) values = case job of
     result:stack -> case closeFold p site t entry result rest of
       Left e -> Left e
       Right (value,jobs) -> run fuel defs unused jobs (value:stack)
+    _ -> Left NoFuel
+  CloseMap p entry -> case values of
+    Data _ (Arg t result):stack ->
+      let mapped = Arg (TList t) (embed (VMap entry result))
+      in run fuel defs unused rest (Data p mapped:stack)
+    Function q f:_ -> Left (FunctionValue q (functionName f))
     _ -> Left NoFuel
   Compare p t u -> case compareTypes p t u rest of
     Left e -> Left e

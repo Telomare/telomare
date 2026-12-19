@@ -32,7 +32,7 @@ signature = string "step : ((Nat, Nat), (Fix List, Fix List)) -> " *> ty <* eof
      +++ (string "Unit" >> pure [N 2])
      +++ (string "Bool" >> pure [N 4])
      +++ ((N 5 :) <$> (string "List " *> ty))
-     +++ (string "(Fix List)" >> pure [N 1])
+     +++ (string "(" *> ty <* string ")")
      +++ do
        a <- string "(" *> ty
        b <- string ", " *> ty <* string ")"

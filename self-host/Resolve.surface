@@ -1,6 +1,6 @@
 export (Side, First, Second, Binding, constructor Binding, InPattern, InLet, position,
         Resolved, Local, Self, Global, Projection, ListProjection, CheckedProjection, ListTest, Addition, RPair, RApp, RUnit,
-        Subtraction, RFlip, RFoldl, Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
+        Subtraction, RFlip, RFoldl, RMap, Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
         ResolveError, Duplicate, Unbound, Multiple, Exhausted, resolve)
 import TreeFold
 import Recursion
@@ -18,7 +18,7 @@ data Resolved r = Local Pos Binding | Self Pos | Projection Pos Side
                 | RLet Pos (List (Pos,List Pos,r)) r
                 | RLambda Pos Nat (Fix Pattern) r
                 | Subtraction Pos | RFlip Pos | RFoldl Pos | ListProjection Pos Side | ListTest Pos Bool
-                | CheckedProjection Pos Side
+                | CheckedProjection Pos Side | RMap Pos
 data ResolveError = Duplicate Pos Pos (List Nat) | Unbound Pos (List Nat)
                   | Multiple Pos Pos (List Nat) | Exhausted
 
@@ -93,6 +93,7 @@ primitive p name =
   else if sameText name "null" then Right (ListTest p False)
   else if sameText name "flip" then Right (RFlip p)
   else if sameText name "foldl" then Right (RFoldl p)
+  else if sameText name "map" then Right (RMap p)
   else Left (Unbound p name)
 
 reference names top env p name = case lookupBy sameKey (key name) env of

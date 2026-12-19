@@ -255,6 +255,17 @@ positions. The prover checks each position separately on recursive
 calls. It can retain a fact about a captured list when a recursive
 call passes a shorter tail or a larger accumulator in another position.
 
+For a folded call, retain a result shape only when each input resolves
+to a candidate argument and the caller proves the result zero or nonzero
+by the same tests. Record the instance and the ordered argument positions.
+In the fresh proof replay that instance at those positions and constrain
+its result to the recorded shape. This does not assume anything about
+the inputs beyond what follows from the call. For example, a zero
+result for a filter is consistent with a nonempty input. At each recursive
+edge replay the call on the new arguments without the candidate induction
+hypothesis and require the recorded shape again. An unknown result
+cannot establish either shape.
+
 Verify the body under A. On a smaller invocation establish A again before
 using P. For each return prove P. Well-founded induction then proves
 the candidate. For a caller-dependent safety check the conclusion is

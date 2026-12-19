@@ -7,7 +7,8 @@ two-arm list cases and tail-recursive traversals. The primitives
 are `fst`, `snd`, `extendTree`, `trimTree`, `fewerChildren`, `emptyTree`,
 `forest`, `PackFix`, `firstOrLeaf`, `tailOrEmpty`, `nonempty` and `null`.
 The checker supports guarded calls to `head` and `tail` and specializes `flip` and `foldl`
-for [tree operations](#list-traversal). A fold can also take a lambda or a named helper.
+for [tree operations](#list-traversal). Both `foldl` and [`map`](#list-traversal)
+accept lambdas and named helpers.
 The supported fixed point is `Fix List`. Programs
 using `import Boundary` still need the seed's module and type checkers.
 The first [cost generator](#generating-a-digits-report) handles
@@ -229,7 +230,7 @@ validity of the rest of the source. Status 4 with no records would
 indicate that the adapter exhausted its tree traversal bound.
 
 [ParserCheck.hs](ParserCheck.hs) compares both Core and the IR
-interpreter with the typed seed parser on 122 modules, including 128
+interpreter with the typed seed parser on 173 modules, including 128
 nested pairs, a 128-field tuple, a chain of 128 names and 32 nested
 conditionals or lambdas. It checks 43 diagnostics and four malformed requests.
 The arena forecast for the swap above is
@@ -280,6 +281,7 @@ Tags 25 and 26 denote `flip` and `foldl`. Tag 27 carries the side of a
 list projection, 0 for `firstOrLeaf` and 1 for `tailOrEmpty`.
 Tag 28 carries the list test, 0 for `null` and 1 for `nonempty`.
 Tag 29 carries the partial list projection, 0 for `head` and 1 for `tail`.
+Tag 30 denotes `map`.
 Each reference record starts at the use position.
 
 On a duplicate, status 2 with tag 13 points to the second binder and
@@ -294,7 +296,7 @@ applications. A short budget returns status 4 and no partial records.
 
 [ResolverCheck.hs](ResolverCheck.hs) checks scope against the seed and
 derives paths independently from the parsed pattern. Both Core and the
-IR interpreter matched 119 modules and 21 name errors. The optional arena
+IR interpreter matched 170 modules and 21 name errors. The optional arena
 probe also checks the output. Before adding `trimTree`, the swap took
 26,195 forecast instructions.
 For a pattern `(x1,x2,...,xn)`, the following counts include lexing,
@@ -371,8 +373,8 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 | 26 | Wrong number of `step` parameters | Arity |
 | 31 | Non-Boolean guard | Outer type code |
 | 32 | `if` or `case` whose arms differ in type | First incompatible type codes in source order |
-| 35 | List case, list projection, list test, `PackFix` or final `foldl` argument requiring a list | Outer type code |
-| 37 | Tail call or fold changing a parameter type | Initial and recursive type codes at the first mismatch |
+| 35 | List case, list projection, list test, `PackFix` or final `map` or `foldl` argument requiring a list | Outer type code |
+| 37 | Tail call or fold changing a parameter type, or a list element of the wrong type | Expected and actual type codes at the first mismatch |
 
 Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
 the callee), unreachable helpers (27 with the name) and unsupported
@@ -536,7 +538,33 @@ It records the binding site of `xs` and any variable matching the entire
 nonempty list. A new binding with the same spelling needs its own test.
 So does the remaining list bound by a cons pattern. With that evidence,
 the calls compile to the same projections as `firstOrLeaf` and `tailOrEmpty`.
-Other proofs of nonemptiness remain outside the bootstrap subset.
+
+`map` checks its callback against the list's element type even for an
+empty input. It can change that type to any supported data type, including
+a pair or another list. For example, this step returns a list of the
+children of each input child.
+
+```haskell
+step (_, (s,i)) = (s,map forest (forest i))
+```
+
+A test or case on `map f xs` establishes the same empty or nonempty
+shape for `xs`. Conversely, a guard on `xs` also covers `head (map f xs)`.
+The rule follows only fully applied uses of the prelude definition.
+It says nothing about the shape of individual elements. The checker
+can discard the traversal in `null (map f xs)` and `nonempty (map f xs)`
+after checking `f`. Capturing `xs` under such a guard exposed a
+[seed proof failure](../docs/self-hosting.md#capturing-a-list-tested-through-map).
+
+The generated `map` saves its input list once. One loop applies the
+callback from left to right and prepends each result to an accumulator.
+A second loop restores source order. Both use the input spine plus one
+final tick as their bound. The first loop keeps captures alongside the
+accumulator so nested callbacks can refer to enclosing values. For a
+partially applied arithmetic operation, the compiler saves the first
+operand and any operation or argument order flags before iteration.
+This keeps the [cost report](#generating-a-digits-report) for a choice
+between `extendTree s` and `trimTree i` within the template work limit.
 
 `foldl` can take a binary tree operation, a `Fix List` accumulator and a
 `List (Fix List)`. The operation can be `extendTree`, `trimTree` or a
@@ -555,7 +583,7 @@ the two tests as data. This supports [deeply nested flips](../docs/self-hosting.
 without building a chain of closures.
 
 A lambda or named helper with two parameters left to supply can fold
-over a forest with any supported data accumulator. For example, these
+over a list with any supported data accumulator. For example, these
 two definitions of `step` both keep the last two values, starting with
 the saved state in both fields.
 
@@ -663,7 +691,8 @@ exact Core produced by both compilers from the same source. Both compilers handl
 same folds with twelve and thirteen flips. The test checks the exact terms
 for swap and all four counters and runs them across successive inputs.
 Uncons and sum match the seed's
-Core exactly. The sum test also checks a list of 128 ones. The last
+Core exactly. The sum test also checks a list of 128 ones. The identity
+map test checks order and length on lists of up to 128 elements. The last
 pair and history tests check state and output across four successive inputs.
 
 Before adding `trimTree`, the default arena ran the compiler at 31,673

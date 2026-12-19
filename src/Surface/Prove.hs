@@ -65,12 +65,15 @@ data G = G
   , gLemmas :: M.Map Lemma (Either (NE.NonEmpty Failure) ())
   }
 
+data Shape = Zero | Nonzero
+  deriving (Eq, Ord, Show)
+
 -- | A fact about the arguments of a call.
 data Fact
   = FNat Int                -- ^ this argument is a numeral
   | FZero Int               -- ^ this argument is zero, e.g. an empty list
   | FNonzero Int            -- ^ this argument is a pair, e.g. a nonempty list
-  | FPred Int [Int]         -- ^ this predicate instance holds of these arguments
+  | FCall Int [Int] Shape   -- ^ result of a folded call on these argument positions
   deriving (Eq, Ord, Show)
 
 -- | "If the facts hold of the arguments, every obligation in the body
@@ -594,9 +597,11 @@ factHolds cx args fact = case fact of
   FNat k -> isNumeral <$> resolve (args !! k)
   FZero k -> knownZero (args !! k)
   FNonzero k -> holds (args !! k)
-  FPred q idxs -> do
+  FCall q idxs shape -> do
     v <- call cx { cxSite = False, cxLemma = Nothing } q (map (args !!) idxs)
-    holds v
+    case shape of
+      Zero -> knownZero v
+      Nonzero -> holds v
 
 -- Failure to prove nonzero leaves the shape unknown. An empty-list
 -- branch resolves a tree to zero or constrains a numeral to zero.
@@ -617,14 +622,20 @@ factsAbout _ args = do
       nats = [ FNat k | (k, SNum l) <- indexed, isConst l == Nothing ]
   zeros <- filterM (knownZero . snd) indexed
   nonzero <- filterM (holds . snd) indexed
-  preds <- fmap concat $ forM (wStuck w) $ \s -> do
-    res <- resolve (SAt (stRes s))
+  calls <- fmap concat $ forM (wStuck w) $ \s -> do
     sargs <- mapM resolve (stArgs s)
-    ok <- holds res
-    pure (case mapM (`elemIndex` rargs) sargs of
-      Just idxs | ok, not (null idxs) -> [FPred (stInst s) idxs]
-      _ -> [])
-  pure (nats ++ map (FZero . fst) zeros ++ map (FNonzero . fst) nonzero ++ nub preds)
+    case mapM (`elemIndex` rargs) sargs of
+      Just idxs | not (null idxs) -> do
+        -- The guard can constrain a result (e.g. map f xs) while the
+        -- arguments of the folded call are still unknown.
+        let res = SAt (stRes s)
+            fact = FCall (stInst s) idxs
+        nz <- holds res
+        if nz then pure [fact Nonzero] else do
+          z <- knownZero res
+          pure [fact Zero | z]
+      _ -> pure []
+  pure (nats ++ map (FZero . fst) zeros ++ map (FNonzero . fst) nonzero ++ nub calls)
 
 -- | Rule 6. The obligation's value is a folded predicate call on the
 -- result of a folded recursive call: try once to verify the function's
@@ -726,9 +737,12 @@ tryLemma cx lm = do
           FNat _ -> pure ()
           FZero _ -> pure ()
           FNonzero k -> assumeNZ cx (params !! k)
-          FPred q idxs -> do
-            v <- call cx { cxSite = False, cxLemma = Nothing } q (map (params !!) idxs)
-            assumeNZ cx v
+          FCall q idxs shape -> do
+            let clean = cx { cxSite = False, cxLemma = Nothing }
+            v <- call clean q (map (params !!) idxs)
+            case shape of
+              Zero -> unify clean v zeroS
+              Nonzero -> assumeNZ clean v
         res <- execBlock cx { cxLemma = Just lm } Verify (lmInst lm) env (instBody inst)
         forM_ (lmPost lm) $ \post -> do
           v <- applyPost cx post params res
