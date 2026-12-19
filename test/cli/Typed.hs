@@ -526,6 +526,20 @@ typedTests dir = do
   let mappedCallback guard = ["step (_, (s,i)) =", "  let xs = forest i",
         "  in if " ++ guard ++ " then (s,map (pick xs) (forest s)) else (s,xs)", "pick [] x = x"]
   accept "MappedGuard" (mappedCallback "null (map forest xs)")
+  accept "ReversedGuard" (mappedCallback "null (reverse xs)")
+  accept "PrependGuard" (mappedCallback "null (foldl (flip Cons) [] xs)")
+  reject "WrongReverseGuard" (mappedCallback "nonempty (reverse xs)")
+    "no clause of @WrongReverseGuard.pick matches"
+  reject "ReverseTail" (mappedCallback "null (reverse (tailOrEmpty xs))")
+    "no clause of @ReverseTail.pick matches"
+  -- Neither the spelling of reverse nor a recursive prepend alone
+  -- guarantees that the base case returns the accumulated elements.
+  reject "ShadowReverse" (mappedCallback "null (reverse xs)" ++ ["reverse _ = forest emptyTree"])
+    "no clause of @ShadowReverse.pick matches"
+  reject "DiscardedAcc" (mappedCallback "null (go [] xs)" ++
+    ["go _ [] = []", "go a (x:xs) = go (x:a) xs"]) "no clause of @DiscardedAcc.pick matches"
+  reject "ResetAcc" (mappedCallback "null (foldl (\\ys x -> if isPair x then x:ys else []) [] xs)")
+    "no clause of @ResetAcc.pick matches"
   reject "WrongMappedGuard" (mappedCallback "nonempty (map forest xs)")
     "no clause of @WrongMappedGuard.pick matches"
   -- A filter can discard every element of a nonempty input.
@@ -688,6 +702,18 @@ typedTests dir = do
   fixture "NestedChoice" ["choose [] = extendTree", "choose (_:_) = trimTree",
     "step (_, (s,i)) = let f = if fewerChildren s i then choose (forest i) else extendTree in (i,f s i)"]
   program (scratch "NestedChoice") "2\n1\n3\n0\n" "0\n3\n0\n3\n"
+  fixture "ClauseCallback" ["step (_, (s,i)) = (s,map (choose (forest i)) [s,i])",
+    "choose [] = trimTree emptyTree", "choose (x:_) = extendTree x"]
+  program (scratch "ClauseCallback") "[]\n[2,1]\n[4]\n" "2\n[2, 4]\n[4, 5]\n"
+  fixture "StagedClauses" ["choose [] = extendTree", "choose (_:_) = trimTree",
+    "step (_, (s,i)) = let f = choose (forest i) s in (i,f i)"]
+  program (scratch "StagedClauses") "3\n1\n0\n2\n" "0\n2\n1\n0\n"
+  let unusedClauses lastClause = ["step (_, (s,i)) = let f = choose (forest i) in (s,i)",
+                                  "choose [] = extendTree emptyTree",lastClause]
+  reject "MissingClause" (unusedClauses "choose (x:y:_) = trimTree x")
+    "no clause of @MissingClause.choose matches"
+  reject "UnusedClauseCheck" (unusedClauses "choose (x:_) = trimTree (assert (\\_ -> False) x)")
+    "the value must satisfy its annotation"
   -- Each application may still leave a choice of functions. Keep the
   -- earlier arguments in order, including across recursive callbacks.
   fixture "StagedChoice" ["step (_, (s,i)) =",

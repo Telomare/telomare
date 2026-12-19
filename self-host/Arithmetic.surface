@@ -1,4 +1,4 @@
-export (addition, additionThen, subtraction, subtractionThen, lessThan, conditional, trueTerm, repeatLoop, mapLoop)
+export (addition, additionThen, subtraction, subtractionThen, lessThan, conditional, trueTerm, repeatLoop, mapLoop, reverseLoop)
 import Core
 
 -- Build the library definitions and conditional in postorder.
@@ -72,30 +72,34 @@ conditional test yes no table = case intern Id table of
     let onZero rest = if i == no then secondTerm rest else thenDo secondTerm (ref no) rest
     in build (ifZero (ref test) onZero (ref yes) []) [] next
 
+resultPath Nothing = secondTerm
+resultPath (Just i) = thenDo secondTerm (ref i)
+
 -- The entry is (fuel, initial arguments). A tagged step either returns
 -- the new arguments or stops with the final result.
 repeatLoop entry tick suffix =
-  let end rest = case suffix of
-        Nothing -> secondTerm rest
-        Just i -> thenDo secondTerm (ref i) rest
-  in build (thenDo (ref entry) (repeatStep (ref tick) end) []) []
+  build (thenDo (ref entry) (repeatStep (ref tick) (resultPath suffix)) []) []
 
--- Save (source,captures) once. Both loops have one tick per source cell
--- and a final stop tick. The first carries (remaining,(reversed,captures))
+-- The source spine supplies one tick per cell and one final stop tick.
+-- The first field of the state always holds the remaining list.
+listLoop fuel initial done next finish =
+  let rest = thenDo firstTerm secondTerm
+      tick = ifZero firstTerm (thenDo secondTerm (pair zero done)) (pair one (pair rest next))
+  in thenDo (pair fuel initial) (repeatStep tick finish)
+
+reverseStep fuel items suffix =
+  let item = thenDo firstTerm firstTerm
+  in listLoop fuel (pair items zero) secondTerm (pair item secondTerm) (resultPath suffix)
+
+-- Evaluate the input once. The tail of the fuel is the original list.
+reverseLoop xs suffix = build (thenDo (pair zero (ref xs)) (reverseStep identity secondTerm suffix) []) []
+
+-- Save (source,captures) once. The first loop carries (remaining,(reversed,captures))
 -- so the callback can use the same paths as in a left fold.
 mapLoop entry body suffix =
   let fuel = pair zero firstTerm
-      item = thenDo firstTerm firstTerm
-      rest = thenDo firstTerm secondTerm
       acc = thenDo secondTerm firstTerm
       saved = thenDo secondTerm secondTerm
-      loop initial done next finish =
-        let tick = ifZero firstTerm (thenDo secondTerm (pair zero done)) (pair one (pair rest next))
-        in thenDo (pair fuel initial) (repeatStep tick finish)
       start = pair firstTerm (pair zero secondTerm)
-      reversed = loop start acc (pair (pair (ref body) acc) saved) secondTerm
-      end pending = case suffix of
-        Nothing -> secondTerm pending
-        Just i -> thenDo secondTerm (ref i) pending
-      restore = loop (pair reversed zero) secondTerm (pair item secondTerm) end
-  in build (thenDo (ref entry) restore []) []
+      reversed = listLoop fuel start acc (pair (pair (ref body) acc) saved) secondTerm
+  in build (thenDo (ref entry) (reverseStep fuel reversed suffix) []) []

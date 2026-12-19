@@ -1,4 +1,4 @@
-export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VSub, VLess, VBool, VZero, VIf, VProject, VLoop, VOuter, VMap,
+export (Family, ListF, Type, TNat, TFix, TUnit, TBool, TList, TPair, Value, Load, VUnit, VPair, VAdd, VSub, VLess, VBool, VZero, VIf, VProject, VLoop, VOuter, VMap, VReverse,
         CheckedStep, checkedBody, resultType,
         TypeError, WrongEntry, ExpectedPair, ExpectedUnit, ExpectedResult,
         FunctionValue, InvalidPath, NotFunction, ExpectedTree, RecursiveCall, EntryArity, Unused, HigherOrder,
@@ -25,7 +25,7 @@ data TypeError = WrongEntry Pos (List Nat) | ExpectedPair Pos Type
 -- Only saturated operations survive into the first-order body.
 data Value r = Load (List Side) | VUnit | VPair r r | VAdd r r
              | VLess r r | VBool Bool | VZero | VIf r r r | VProject Side r | VLoop r r | VSub r r
-             | VOuter r | VMap r r
+             | VOuter r | VMap r r | VReverse r
 data CheckedStep = CheckedStep (Fix Value) Type
 checkedBody (CheckedStep body _) = body
 resultType (CheckedStep _ t) = t
@@ -50,7 +50,7 @@ data Function = Select Side | SelectList Side | RequireList Side | TestList Bool
               | ToList | FromList | Flip | FoldLeft
               | User Callee Nat (List Actual)
               | FoldWith Pos Callee (List Actual) (Maybe Argument)
-              | MapList | Mapping Pos Function
+              | MapList | Mapping Pos Function | ReverseList
 data Inferred = Data Pos Argument | Function Pos Function
 
 opName (Arithmetic _ name) = name
@@ -77,6 +77,7 @@ functionName Flip = "flip"
 functionName FoldLeft = "foldl"
 functionName MapList = "map"
 functionName (Mapping _ _) = "map"
+functionName ReverseList = "reverse"
 functionName (FoldWith _ _ _ _) = "foldl"
 functionName (Operator (Binary op _)) = opName op
 functionName (Operator (Partial op _ _)) = opName op
@@ -138,6 +139,7 @@ listField side item xs = Arg (choose side item (TList item)) (embed (VProject si
 
 -- The callback is already checked. Testing the shape needs no traversal.
 shapeValue (PackFix (VMap (PackFix (VPair xs _)) _)) = shapeValue xs
+shapeValue (PackFix (VReverse xs)) = shapeValue xs
 shapeValue xs = xs
 
 call p ToList _ (Arg (TFix ListF) x) _ = Right (Yield (Data p (Arg (TList (TFix ListF)) x)))
@@ -166,6 +168,9 @@ call _ FoldLeft q (Arg t _) _ = Left (NotFunction q t)
 call _ MapList q (Arg t _) _ = Left (NotFunction q t)
 call p (Mapping site f) _ (Arg (TList t) xs) _ = Right (MapItems p site f t xs)
 call _ (Mapping _ _) q (Arg t _) _ = Left (ExpectedList q t)
+call p ReverseList _ (Arg (TList t) xs) _ =
+  Right (Yield (Data p (Arg (TList t) (embed (VReverse xs)))))
+call _ ReverseList q (Arg t _) _ = Left (ExpectedList q t)
 call p (FoldWith site target args Nothing) _ x _ =
   Right (Yield (Function p (FoldWith site target args (Just x))))
 call p (FoldWith site target args (Just acc)) _ (Arg (TList item) xs) _ =
@@ -215,10 +220,11 @@ samePos (Pos l c) (Pos a b) = l == a && c == b
 
 -- Facts belong to lexical binders. A shadowing variable, a cons tail
 -- and the arguments of a fresh helper call need their own evidence.
--- A saturated prelude map preserves emptiness in both directions.
+-- Prelude map and reverse preserve emptiness in both directions.
 -- Follow only the list argument, and only after resolving shadowing.
 shapeSite (PackFix (Local _ ref)) = Just (position ref)
 shapeSite (PackFix (RApp (PackFix (RApp (PackFix (RMap _)) _)) xs)) = shapeSite xs
+shapeSite (PackFix (RApp (PackFix (RReverse _)) xs)) = shapeSite xs
 shapeSite _ = Nothing
 
 -- True denotes a cons and False denotes []. The innermost test wins.
@@ -267,6 +273,7 @@ leaf defs (Scope arg active matches facts) node = case node of
   RFlip p -> Right (Function p Flip)
   RFoldl p -> Right (Function p FoldLeft)
   RMap p -> Right (Function p MapList)
+  RReverse p -> Right (Function p ReverseList)
   Truth p b -> Right (Data p (Arg TBool (embed (VBool b))))
   EmptyTree p -> Right (Data p (Arg (TFix ListF) (embed VZero)))
   RUnit p -> Right (Data p (Arg TUnit (embed VUnit)))

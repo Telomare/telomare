@@ -1645,6 +1645,14 @@ main = do
   parserChecks check
 
   section "recursive callback specialization"
+  let chooseWith clauses = compileInstance
+        ("step (_, (s,i)) = (s,map (choose (forest i)) (forest s))" : clauses)
+  byClauses <- either fail pure (chooseWith ["choose [] = trimTree emptyTree", "choose (x:_) = extendTree x"])
+  byCase <- either fail pure (chooseWith ["choose xs = case xs of [] -> trimTree emptyTree; x:_ -> extendTree x"])
+  byArgument <- either fail pure (chooseWith ["choose [] y = trimTree emptyTree y", "choose (x:_) y = extendTree x y"])
+  check "all three callback choices specialize to the same Core"
+    (cStep byClauses == cStep byCase && cStep byCase == cStep byArgument) ""
+
   -- Each fold passes its callback unchanged. Increasing depths across
   -- sibling calls must not count as growth along a recursive path.
   let flipped n = concat (replicate n "(flip ") ++ "trimTree" ++ replicate n ')'
@@ -1770,7 +1778,7 @@ main = do
         , "  in if null " ++ guardList ++ " then (s,foldl " ++ callback ++ " xs (forest i)) else (s,xs)"
         , "pick " ++ pat ++ " _ = [emptyTree]" ]
   forM_ [("forest s","xs"), ("forest (natTree (spine s))","xs"),
-         ("forest s","(map forest xs)")] $ \(xs,guardList) -> do
+         ("forest s","(map forest xs)"), ("forest s","(reverse xs)")] $ \(xs,guardList) -> do
     let pick = emptyCapture xs guardList "(pick xs)"
     fixed <- either fail pure (pick "[] _")
     checkResult fixed (listV [N 4,N 2]) 1

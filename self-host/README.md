@@ -5,7 +5,7 @@ It supports variables, wildcards in patterns, unit, tuples, local
 values, lambdas, [tree callbacks](#tree-callbacks), Boolean conditionals, single-arm cases,
 two-arm list cases and tail-recursive traversals. The primitives
 are `fst`, `snd`, `extendTree`, `trimTree`, `fewerChildren`, `emptyTree`,
-`forest`, `PackFix`, `firstOrLeaf`, `tailOrEmpty`, `nonempty` and `null`.
+`forest`, `PackFix`, `firstOrLeaf`, `tailOrEmpty`, `reverse`, `nonempty` and `null`.
 The checker supports guarded calls to `head` and `tail` and specializes `flip` and `foldl`
 for [tree operations](#list-traversal). Both `foldl` and [`map`](#list-traversal)
 accept lambdas and named helpers.
@@ -230,7 +230,7 @@ validity of the rest of the source. Status 4 with no records would
 indicate that the adapter exhausted its tree traversal bound.
 
 [ParserCheck.hs](ParserCheck.hs) compares both Core and the IR
-interpreter with the typed seed parser on 173 modules, including 128
+interpreter with the typed seed parser on 196 modules, including 128
 nested pairs, a 128-field tuple, a chain of 128 names and 32 nested
 conditionals or lambdas. It checks 43 diagnostics and four malformed requests.
 The arena forecast for the swap above is
@@ -281,7 +281,7 @@ Tags 25 and 26 denote `flip` and `foldl`. Tag 27 carries the side of a
 list projection, 0 for `firstOrLeaf` and 1 for `tailOrEmpty`.
 Tag 28 carries the list test, 0 for `null` and 1 for `nonempty`.
 Tag 29 carries the partial list projection, 0 for `head` and 1 for `tail`.
-Tag 30 denotes `map`.
+Tags 30 and 31 denote `map` and `reverse`.
 Each reference record starts at the use position.
 
 On a duplicate, status 2 with tag 13 points to the second binder and
@@ -296,7 +296,7 @@ applications. A short budget returns status 4 and no partial records.
 
 [ResolverCheck.hs](ResolverCheck.hs) checks scope against the seed and
 derives paths independently from the parsed pattern. Both Core and the
-IR interpreter matched 170 modules and 21 name errors. The optional arena
+IR interpreter matched 193 modules and 21 name errors. The optional arena
 probe also checks the output. Before adding `trimTree`, the swap took
 26,195 forecast instructions.
 For a pattern `(x1,x2,...,xn)`, the following counts include lexing,
@@ -373,7 +373,7 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 | 26 | Wrong number of `step` parameters | Arity |
 | 31 | Non-Boolean guard | Outer type code |
 | 32 | `if` or `case` whose arms differ in type | First incompatible type codes in source order |
-| 35 | List case, list projection, list test, `PackFix` or final `map` or `foldl` argument requiring a list | Outer type code |
+| 35 | List case, list projection, list test, `PackFix`, `reverse` or final `map` or `foldl` argument requiring a list | Outer type code |
 | 37 | Tail call or fold changing a parameter type, or a list element of the wrong type | Expected and actual type codes at the first mismatch |
 
 Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
@@ -566,6 +566,27 @@ operand and any operation or argument order flags before iteration.
 This keeps the [cost report](#generating-a-digits-report) for a choice
 between `extendTree s` and `trimTree i` within the template work limit.
 
+`reverse` preserves the element type, including pairs and nested lists.
+It uses the same loop that restores source order in `map`. The compiler
+evaluates the input once and adds a cell to its spine for the final
+stop tick. The tail of that fuel supplies the initial list. Each tick
+prepends one element to the result until the remaining list is empty.
+The [loop builder](Arithmetic.surface) passes a function returned by
+`resultPath` to the loop. This exercises the seed's handling of
+[helpers with multiple clauses](../docs/self-hosting.md#passing-the-result-of-a-multi-clause-helper).
+
+The bootstrap checks `null (reverse xs)` and `nonempty (reverse xs)`
+directly on `xs`. As with `map`, evidence about emptiness works in
+both directions. For instance, this step returns the last child when
+one exists. The seed now [proves the empty case](../docs/self-hosting.md#testing-a-reversed-list-for-emptiness)
+from the specialized fold.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if nonempty xs then (s,head (reverse xs)) else (s,i)
+```
+
 `foldl` can take a binary tree operation, a `Fix List` accumulator and a
 `List (Fix List)`. The operation can be `extendTree`, `trimTree` or a
 choice between them. For example, the following step trims the current
@@ -692,7 +713,7 @@ same folds with twelve and thirteen flips. The test checks the exact terms
 for swap and all four counters and runs them across successive inputs.
 Uncons and sum match the seed's
 Core exactly. The sum test also checks a list of 128 ones. The identity
-map test checks order and length on lists of up to 128 elements. The last
+map and reversal tests check order and length on lists of up to 128 elements. The last
 pair and history tests check state and output across four successive inputs.
 
 Before adding `trimTree`, the default arena ran the compiler at 31,673

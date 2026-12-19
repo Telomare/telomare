@@ -19,7 +19,7 @@ path (side:rest) table = case intern (projection side) table of
     (j,last) -> intern (Comp i j) last
 
 data Operator = MakePair | Sum (List Side) | Difference (List Side) | LessThan | Choose | Forward
-              | Repeat (List Side) | MapItems (List Side)
+              | Repeat (List Side) | MapItems (List Side) | ReverseItems (List Side)
 
 -- Cache library roots in the table that owns them, only on first use.
 data Cache = Cache (Maybe Nat) (Maybe Nat) (Maybe Nat)
@@ -33,6 +33,7 @@ keep cache (i,table) = (i,State table cache)
 view (PackFix node,prefix,suffix) (State table cache) = case node of
   VOuter x -> Right (Continue (x,Second:Second:prefix,suffix))
   VMap entry body -> Right (Children (MapItems suffix) (entry,prefix,[]) [(body,[],[])])
+  VReverse xs -> Right (Children (ReverseItems suffix) (xs,prefix,[]) [])
   Load sides -> Right (Leaf (keep cache (path (foldr Cons (foldr Cons suffix sides) prefix) table)))
   VUnit -> Right (Leaf (keep cache (intern Zero table)))
   VZero -> Right (Leaf (keep cache (intern Zero table)))
@@ -63,12 +64,15 @@ endPath [] table = (Nothing,table)
 endPath sides table = case path sides table of
   (i,next) -> (Just i,next)
 
-generate Forward [x] state = Right (x,state)
-generate MakePair [a,b] (State table cache) = Right (keep cache (intern (Pair a b) table))
-generate (MapItems suffix) [entry,body] (State table cache) = case endPath suffix table of
-  (end,next) -> case mapLoop entry body end next of
+traversal build suffix (State table cache) = case endPath suffix table of
+  (end,next) -> case build end next of
     Nothing -> Left InvalidPrimitive
     Just result -> Right (keep cache result)
+
+generate Forward [x] state = Right (x,state)
+generate MakePair [a,b] (State table cache) = Right (keep cache (intern (Pair a b) table))
+generate (MapItems suffix) [entry,body] state = traversal (mapLoop entry body) suffix state
+generate (ReverseItems suffix) [xs] state = traversal (reverseLoop xs) suffix state
 generate (Sum []) [a,b] (State table (Cache add sub lt)) = apply addition add (\i -> Cache i sub lt) a b table
 generate (Difference []) [a,b] (State table (Cache add sub lt)) = apply subtraction sub (\i -> Cache add i lt) a b table
 generate (Sum sides) [a,b] state = projected additionThen sides a b state
@@ -77,10 +81,7 @@ generate LessThan [a,b] (State table (Cache add sub lt)) = apply lessThan lt (Ca
 generate Choose [test,yes,no] (State table cache) = case conditional test yes no table of
   Nothing -> Left InvalidPrimitive
   Just result -> Right (keep cache result)
-generate (Repeat sides) [entry,tick] (State table cache) = case endPath sides table of
-  (suffix,next) -> case repeatLoop entry tick suffix next of
-    Nothing -> Left InvalidPrimitive
-    Just result -> Right (keep cache result)
+generate (Repeat suffix) [entry,tick] state = traversal (repeatLoop entry tick) suffix state
 generate _ _ _ = Left InvalidPrimitive
 
 projected build sides a b (State table cache) = case path sides table of

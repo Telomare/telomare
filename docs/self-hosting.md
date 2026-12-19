@@ -772,6 +772,85 @@ a state of 32 elements all equal to `3`, the seed took 2,292 digits time
 units with the mapped guard and 2,258 with the direct guard. Both took
 104 units of fresh space. The bootstrap step took 1,934 and 41 respectively.
 
+### Passing the result of a multi-clause helper
+
+The seed can now pass a function selected by a helper's clauses to
+`map`. Save this example as `Choice.surface`.
+
+```haskell
+step (_, (s,i)) = (s,map (choose (forest i)) (forest s))
+choose [] = trimTree emptyTree
+choose (x:_) = extendTree x
+```
+
+`newlang types Choice.surface` infers
+`choose : List (Fix List) -> Fix List -> Fix List`.
+`newlang check Choice.surface` succeeds. At `e712946` it reported “a conditional
+chooses between functions where a runtime value is needed” at line 2, column 13. Both
+operations are known at compile time. The traversal needs only the
+choice and the captured tree as data ([spec §10](../spec.txt)).
+
+This blocked sharing the [loop builder](../self-host/Arithmetic.surface)
+between `map` and `reverse`. The builder now uses these clauses directly.
+Run `newlang check self-host/CoreMain.surface` to check it.
+
+```haskell
+resultPath Nothing = secondTerm
+resultPath (Just i) = thenDo secondTerm (ref i)
+```
+
+The [specializer](../src/Surface/Elab.hs) now keeps the original match
+checks and saves the definition with its evaluated arguments. When
+another argument arrives the selected clause can use all the arguments
+in order. The [CLI tests](../test/cli/Typed.hs) also check coverage and
+assertions when the returned function goes unused.
+
+One earlier workaround took the last argument explicitly, using
+`choose [] y = trimTree emptyTree y` and `choose (x:_) y = extendTree x y`.
+Another used a single clause with a `case` expression, which the
+bootstrap also supports.
+
+```haskell
+choose xs = case xs of [] -> trimTree emptyTree; x:_ -> extendTree x
+```
+
+The [seed tests](../test/Main.hs) check that all three definitions
+produce identical Core. With state containing 32 copies of `3`
+and input `[2,4]`, the seed took 2,828 digits time units and 135 units of
+fresh space. The bootstrap took 3,087 and 140 for the
+[`case` version](../self-host/StepChecks.hs).
+
+### Testing a reversed list for emptiness
+
+Both compilers accept this direct call. Save it as `ReverseGuard.surface`.
+
+```haskell
+step (_, (s,i)) = let xs = forest i in if null (reverse xs) then (s,pick xs) else (s,i)
+pick [] = emptyTree
+```
+
+`newlang types ReverseGuard.surface` identifies the required `Nil` match.
+`newlang check ReverseGuard.surface` succeeds. At `e712946` it reported
+“no clause of @ReverseGuard.pick matches its arguments” at line 1, column 69.
+The same problem occurred with a single-arm case on `xs` and with
+[`map (pick xs) (forest s)`](../self-host/StepChecks.hs) where
+`pick [] x = x`.
+
+The [prelude](../lib/Prelude.surface) defines `reverse xs` as
+`foldl (flip Cons) [] xs`. After one element the accumulator is
+nonempty, and every later step prepends another element. Thus an empty
+result implies an empty input. The seed now [checks this property](../proofs/obligations.md#empty-results-of-prepending-folds)
+on the specialized loop, so it also handles the expanded fold.
+[Negative tests](../test/cli/Typed.hs) cover a shadowing definition of
+`reverse`, a fold that can reset the accumulator and a helper that
+discards it at the end.
+
+With empty input and a state of 32 copies of `3`, the seed took 76 digits
+time units and 5 units of fresh space. The earlier workaround testing
+`null xs` directly took 53 and 4. The bootstrap took 32 and 4 for either guard.
+[CoreGenTest.hs](../self-host/CoreGenTest.hs) checks that the two guards
+give identical bootstrap Core in the callback example.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests

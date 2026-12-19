@@ -184,6 +184,29 @@ during lowering. Removing edges can split a component but cannot create
 a new cycle. A sum bound for all child ranks remains valid for a subset
 because ranks are nonnegative.
 
+### Empty results of prepending folds
+
+The prover recognizes a restricted form of tail recursion in the
+specialized computation. On zero input the function returns its
+accumulator. On a pair it returns the result of calling the same instance
+on the input's right child, with a new pair whose right child is the old
+accumulator. The element in the new pair and any other arguments can vary.
+
+By induction on the input's right spine, the length of the result is
+the sum of the input and accumulator lengths. The base case returns
+the accumulator. Each recursive step subtracts one cell from the input
+and adds one to the accumulator. Both lengths are natural and only zero
+has length zero. Thus the zero branch of a result test can equate both
+arguments to zero. This also applies when replaying a known zero result
+in a fresh induction proof.
+
+[`prependFold`](../src/Surface/Prove.hs) checks the returned values and
+argument positions in the erased instance. This summary concerns the
+value of a successful call. Every obligation in the original body and
+at the call site still requires its usual proof. A different base result,
+an update that may discard cells or a different recursive callee
+disqualifies the instance.
+
 ### Propagating caller facts
 
 Start with the uncontracted instances that failed independent proof.

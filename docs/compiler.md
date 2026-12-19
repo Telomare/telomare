@@ -75,13 +75,16 @@ never used. Further arguments cannot be applied on a failed path.
 The [bootstrap example](self-hosting.md#applying-the-result-of-a-match)
 exercises a helper with one argument left to supply.
 
-When an `if` or `case` selects between functions at runtime, the
+When an `if`, a `case` or a [helper's clauses](self-hosting.md#passing-the-result-of-a-multi-clause-helper)
+select between functions at runtime, the
 specializer keeps the statements from both arms under the original
 test. This checks match coverage, assertions and calls at the point
 where the function is bound, even if it is never applied. The branch
 returns a dummy zero on either path and disappears after verification.
 If the result is still a function, the specializer saves the tested
-value and any arguments already supplied. Each subsequent application
+value and any arguments already supplied. For a clause match it saves
+the definition and the evaluated arguments, including any supplied
+beyond the definition's arity. Each subsequent application
 adds its arguments after the saved ones. Recursive callbacks carry
 these arguments through the same specialization machinery as other
 partial applications. See the [eager match](self-hosting.md#eager-matches-that-return-functions)
@@ -154,6 +157,9 @@ or [nonempty](self-hosting.md#capturing-a-guarded-list-in-a-fold) list
 even as the loop consumes its input. A guard may also constrain the
 result of a folded call such as [`map forest xs`](self-hosting.md#capturing-a-list-tested-through-map).
 The prover rechecks that result on the new arguments at each recursive call.
+For [`reverse`](self-hosting.md#testing-a-reversed-list-for-emptiness), it
+recognizes a fold that prepends one cell on each step. An empty result
+requires both the input and initial accumulator to be empty.
 The compiler erases obligations after proving them.
 The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run

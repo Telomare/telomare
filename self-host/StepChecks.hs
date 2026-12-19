@@ -1,6 +1,7 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
 module StepChecks (exampleSources, staticCallbacks, foldCallbacks, guardedFold, emptyFold, lastChildFold,
                    mapCallbacks, identityMap, mappedGuard, directGuard, stagedArithmetic, guardedLambda,
+                   reversePrograms, reverseInput, reversedGuard,
                    flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
@@ -82,6 +83,37 @@ foldCallbacks =
   , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (pick xs) s (forest s)) else (s,i)\npick (x:_) a y = extendTree a x"
   , emptyFold, lastChildFold ]
 
+reverseInput :: String
+reverseInput = "step (_, (s,i)) = (s,reverse (forest i))"
+
+-- Reversing the list cannot change which branch calls pick.
+reversedGuard :: String
+reversedGuard = "step (_, (s,i)) = let xs = forest i in if null (reverse xs) then (s,map (pick xs) (forest s)) else (s,xs)\npick [] x = x"
+
+reversePrograms :: [String]
+reversePrograms =
+  [ reverseInput, reversedGuard
+  , "step (_, (s,i)) = let xs = forest i in if null (reverse xs) then (s,pick xs) else (s,i)\npick [] = emptyTree"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,case reverse xs of y:_ -> y) else (s,i)"
+  , "step (_, (s,i)) = (s,PackFix (reverse (forest i)))"
+  , "step (_, (s,i)) = (s,reverse (reverse (forest i)))"
+  , "step (_, (s,i)) = (s,reverse (map (extendTree s) (forest i)))"
+  , "step (_, (s,i)) = (s,map reverse (map forest (forest i)))"
+  , "step (_, (s,i)) = (s,reverse (map (\\x -> (x,s)) (forest i)))"
+  , "step (_, (s,i)) = (s,firstOrLeaf (reverse (forest i)))"
+  , "step (_, (s,i)) = (s,tailOrEmpty (reverse (forest i)))"
+  , "step (_, (s,i)) = (s,foldl trimTree s (reverse (forest i)))"
+  , "step (_, (s,i)) = (s,map (\\x -> reverse (forest x)) (forest i))"
+  , "step (_, (s,i)) = (s,reverse (map (fewerChildren s) (forest i)))"
+  , "step (_, (s,i)) = (s,reverse (forest emptyTree))"
+  , "step (reverse,i) = (i,reverse)"
+  , "step (_, (s,i)) = (s,reverse i)\nreverse x = extendTree x x"
+  , "step (_, (s,i)) = case reverse (forest i) of [] -> (s,i); x:xs -> (x,PackFix xs)"
+  , "step (_, (s,i)) = let xs = forest i in (nonempty (reverse xs),null (reverse xs))"
+  , "step (_, (s,i)) = let xs = forest i in if null xs then (s,xs) else (s,reverse xs)"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,head (reverse xs)) else (s,i)"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty (reverse xs) then (s,head xs) else (s,i)" ]
+
 identityMap :: String
 identityMap = "step (_, (s,i)) = (s,map (\\x -> x) (forest i))"
 
@@ -109,6 +141,7 @@ mapCallbacks =
   , "step (map,i) = (i,map)"
   , "step (_, (s,i)) = (s,map s i)\nmap x y = trimTree x y"
   , directGuard, mappedGuard
+  , "step (_, (s,i)) = (s,map (choose (forest i)) (forest s))\nchoose xs = case xs of [] -> trimTree emptyTree; x:_ -> extendTree x"
   , "step (_, (s,i)) = let xs = forest i in case map (trimTree s) xs of [] -> (s,i); _:_ -> (s,head xs)"
   , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,head (map (trimTree s) (map (extendTree s) xs))) else (s,i)"
   , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,map (pick (map (trimTree s) xs)) (forest s)) else (s,xs)\npick (x:_) _ = x"

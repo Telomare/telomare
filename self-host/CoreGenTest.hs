@@ -36,9 +36,9 @@ checkProgram compiler examples src = do
       reset = example "reset"
   reply <- runBoth compiler src (request src)
   emitted <- either fail pure (decodeStep reply)
-  when (src == directGuard) $ do
-    mapped <- runBoth compiler mappedGuard (request mappedGuard) >>= either fail pure . decodeStep
-    unless (mapped == emitted) (fail "testing a mapped list changed the empty-list guard")
+  when (src == directGuard) $ forM_ [mappedGuard,reversedGuard] $ \guarded -> do
+    equivalent <- runBoth compiler guarded (request guarded) >>= either fail pure . decodeStep
+    unless (equivalent == emitted) (fail ("changed the empty-list guard in " ++ guarded))
   -- The guard lets the bootstrap remove the empty parameter completely.
   when (src == lastChildFold) $ do
     guarded <- runBoth compiler emptyFold (request emptyFold) >>= either fail pure . decodeStep
@@ -58,7 +58,7 @@ checkProgram compiler examples src = do
   -- on the step boundary but need not have the same syntax or cost.
   forM_ inputs $ \input -> do
     expected <- either fail pure (interp (cIR seed) input)
-    when (src == directGuard || src == mappedGuard) $ do
+    when (src `elem` [directGuard,mappedGuard,reversedGuard]) $ do
       let state = fstV (sndV input)
           xs = sndV (sndV input)
       unless (expected == pairV state (if xs == zeroV then state else xs))
@@ -70,11 +70,12 @@ checkProgram compiler examples src = do
     unless (eval emitted input == expected && evalWith True emitted input == expected &&
             evalWith True (cStep seed) input == expected)
       (fail (src ++ " disagrees on " ++ showVal input ++ " with " ++ file))
-  when (src == identityMap) $ do
+  when (src == identityMap || src == reverseInput) $ do
     forM_ [[],[5],[3,1,4],[1..128]] $ \xs -> do
       let children = listV (map N xs)
-      unless (eval emitted (boundary (N 7) children) == pairV (N 7) children)
-        (fail "map changed the order or length of its input")
+          expected = if src == reverseInput then listV (map N (reverse xs)) else children
+      unless (eval emitted (boundary (N 7) children) == pairV (N 7) expected)
+        (fail ("incorrect element order or length in " ++ src))
   when (example "sum") $ do
     unless (emitted == cStep seed) (fail ("unexpected list sum " ++ file))
     forM_ [[],[5],[3,1,4],replicate 128 1] $ \xs -> do

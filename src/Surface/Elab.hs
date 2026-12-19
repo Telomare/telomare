@@ -36,7 +36,7 @@ data V
   | VPair V V (Maybe Name)
     -- ^ a pair whose parts are known; perhaps already built in a variable
   | VFun Code [V]                 -- ^ a function with some arguments applied
-  | VPending                      -- ^ function choice awaiting its enclosing case or if
+  | VPending                      -- ^ function choice awaiting its enclosing match or if
   | VUnreachable                  -- ^ no result on an impossible match
   | VUnset String                 -- ^ a definition not evaluated yet
 
@@ -882,7 +882,12 @@ callDef r args later
     inline = deeper $ do
       p <- gets esPos
       contractPre True p r args
-      res <- matchRows (defPos d) args (clauseRows r) (failedClause p d) later
+      -- A clause match can choose a function just like an explicit case.
+      -- Keep the eager checks above and in the arms. A later application
+      -- resumes the definition with its already evaluated arguments.
+      res <- suspendChoice
+        (matchRows (defPos d) args (clauseRows r) (failedClause p d) later)
+        (pure (VFun (CDef r) (map plain (args ++ later))))
       unless (isFun res) $
         contractPost True (defPos d) r (take (defArity d) args) res
       pure res
@@ -1022,7 +1027,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/22/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/23/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)

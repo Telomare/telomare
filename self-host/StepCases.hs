@@ -2,11 +2,11 @@ module StepCases (valid, invalid, unsupported, unchanged) where
 
 import Numeric.Natural (Natural)
 import Core.Value
-import StepChecks (flippedFold, staticCallbacks, foldCallbacks, mapCallbacks, text)
+import StepChecks (flippedFold, staticCallbacks, foldCallbacks, mapCallbacks, reversePrograms, text)
 import Surface.Syntax (Pos(..))
 
 valid :: [String]
-valid = staticCallbacks ++ foldCallbacks ++ mapCallbacks ++
+valid = staticCallbacks ++ foldCallbacks ++ mapCallbacks ++ reversePrograms ++
   [ "step (_, (s, i)) = (i, s)"
   , "step (_, (s,i)) = (s,map ((if fewerChildren s i then flip trimTree else extendTree) s) (forest i))"
   , "step x = x"
@@ -172,6 +172,10 @@ invalid =
   , ("step (_, (s,i)) = (s,nonempty i)","Fix List with List",p 31,35,tree)
   , ("step (_, (s,i)) = (s,null s)","Fix List with List",p 27,35,tree)
   , ("step (_, (s,i)) = (s,nonempty)","cannot store",p 22,19,text "nonempty")
+  , ("step (_, (s,i)) = (s,reverse i)","Fix List with List",p 30,35,tree)
+  , ("step (_, (s,i)) = (s,reverse)","cannot store",p 22,19,text "reverse")
+  , ("step (_, (s,i)) = (s,map reverse (forest i))","Fix List with List",p 26,35,tree)
+  , ("step (_, (s,i)) = (s,PackFix (reverse (map (fewerChildren s) (forest i))))","Fix List with Bool",p 31,37,listV [N 1,N 4])
   , ("step (_, (s,i)) = (s,map s (forest i))","Fix List with a -> b",p 26,22,tree)
   , ("step (_, (s,i)) = (s,map (trimTree s) i)","Fix List with List",p 39,35,tree)
   , ("step (_, (s,i)) = (s,map fst (forest i))","Fix List with (a, b)",p 26,16,tree)
@@ -245,6 +249,9 @@ unsupported :: [(String,Pos,Natural,Val)]
 unsupported =
   [ ("step x = step x",p 10,24,zeroV)
   , ("step (_, (s,i)) = (s,head (forest i))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if null (reverse xs) then (s,head xs) else (s,i)",p 69,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty (reverse xs) then (s,head xs) else (s,i)\nreverse x = x",p 73,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,head (reverse (tail xs))) else (s,i)",p 63,42,zeroV)
   , ("step (_, (s,i)) = (s,map (\\x -> (head (forest x))) (forest i))",p 34,42,zeroV)
   , ("step (_, (s,i)) = (s,map head (map forest (forest i)))",p 26,42,zeroV)
   , ("step (_, (s,i)) = let xs = forest i in if nonempty (map s xs) then (s,head xs) else (s,i)\nmap x ys = forest x",p 71,42,zeroV)

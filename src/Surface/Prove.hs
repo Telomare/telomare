@@ -89,6 +89,7 @@ data Cx = Cx
   { cxInsts :: IM.IntMap Inst
   , cxGroup :: IM.IntMap Int          -- ^ recursive group of each instance
   , cxScrut :: IM.IntMap [Int]        -- ^ parameters each instance matches on
+  , cxPrepend :: IM.IntMap (Int,Int)  -- ^ accumulator and list of a prepending fold
   , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.5)
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
@@ -227,9 +228,25 @@ testNZ cx v = do
   case v' of
     SP _ _ -> pure True
     SNum l -> decide (lsub l (lconst 1))
-    SAt a -> fork
+    SAt _ -> fork
       [ assumeNZ cx v' >> pure True
-      , bindAtom cx a zeroS >> pure False ]
+      , assumeZero cx v' >> pure False ]
+
+-- An empty result of a prepending fold requires both an empty
+-- accumulator and an empty input. Refine the arguments before waking
+-- the fold, so the ordinary unfolding rule can check the base case.
+assumeZero :: Cx -> SV -> PM ()
+assumeZero cx v = do
+  v' <- resolve v
+  case v' of
+    SAt a -> do
+      w <- getW
+      forM_ (wStuck w) $ \s -> when (stRes s == a) $
+        forM_ (IM.lookup (stInst s) (cxPrepend cx)) $ \(acc,xs) -> do
+          unify cx (stArgs s !! acc) zeroS
+          unify cx (stArgs s !! xs) zeroS
+    _ -> pure ()
+  unify cx v' zeroS
 
 -- | Learn that a value is nonzero.
 assumeNZ :: Cx -> SV -> PM ()
@@ -741,7 +758,7 @@ tryLemma cx lm = do
             let clean = cx { cxSite = False, cxLemma = Nothing }
             v <- call clean q (map (params !!) idxs)
             case shape of
-              Zero -> unify clean v zeroS
+              Zero -> assumeZero clean v
               Nonzero -> assumeNZ clean v
         res <- execBlock cx { cxLemma = Just lm } Verify (lmInst lm) env (instBody inst)
         forM_ (lmPost lm) $ \post -> do
@@ -926,6 +943,7 @@ proveInvariant stateCap inputCap predicate step = do
          else if null cases then Left "no feasible cases for the state invariant"
          else Right (map fst cases)
     context prog = Cx (progInsts prog) IM.empty (IM.map scrutinized (progInsts prog))
+                      (IM.mapMaybe prependFold (progInsts prog))
                       IS.empty False Nothing False IM.empty
     pc = context predicate
     sc = context step
@@ -982,7 +1000,8 @@ prove prog =
                          | otherwise -> []
         | (k, scc) <- zip [0 :: Int ..] sccs ])
       insts = progInsts prog
-      cx0 = Cx insts groups (IM.map scrutinized einsts) IS.empty False Nothing False IM.empty
+      cx0 = Cx insts groups (IM.map scrutinized einsts) (IM.mapMaybe prependFold einsts)
+               IS.empty False Nothing False IM.empty
       budget = 400000
       g0 = G 0 S.empty budget 2000 False IS.empty M.empty
       fresh g = g { gBudget = budget, gUnfolds = 2000, gNonLinear = False, gFails = S.empty }
@@ -1067,6 +1086,24 @@ prove prog =
         | gBudget g3 <= 0 = S.insert (Failure (progStepPos prog) "the prover gave up on step (too many cases)") (gFails g3)
         | otherwise = gFails g3
   in (S.toList (S.union fails2 mainFails), IS.difference linear (cxBad cx1))
+
+-- | Recognize the specialized loop by its erased data flow, independently
+-- of the name of the fold or its callback. The empty arm returns the
+-- accumulator. On every other path the same loop consumes the tail and
+-- prepends one cell, so its result cannot be empty.
+prependFold :: Inst -> Maybe (Int,Int)
+prependFold inst = do
+  Block [SLet result (RIf (AVar xs) (Block body out) (Block [] (AVar acc)))] final <- pure (instBody inst)
+  guard (final == AVar result)
+  let rhs a = lookup a [(AVar n,r) | SLet n r <- body]
+  RCall callee args _ _ <- rhs out
+  guard (callee == instId inst && length args == length (instParams inst))
+  i <- elemIndex acc (instParams inst)
+  j <- elemIndex xs (instParams inst)
+  RPair _ tailAcc <- rhs (args !! i)
+  RSnd source <- rhs (args !! j)
+  guard (tailAcc == AVar acc && source == AVar xs)
+  pure (i,j)
 
 -- | The parameters an instance tests, directly or through projections.
 scrutinized :: Inst -> [Int]

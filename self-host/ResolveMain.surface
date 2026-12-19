@@ -40,6 +40,7 @@ emit (_:fuel) (ResolvedBody (PackFix node):rest) out = case node of
   RFlip (Pos l c) -> emit fuel rest ((l,c,25,[]):out)
   RFoldl (Pos l c) -> emit fuel rest ((l,c,26,[]):out)
   RMap (Pos l c) -> emit fuel rest ((l,c,30,[]):out)
+  RReverse (Pos l c) -> emit fuel rest ((l,c,31,[]):out)
   Less (Pos l c) -> emit fuel rest ((l,c,13,[]):out)
   Truth (Pos l c) b -> emit fuel rest ((l,c,14,[if b then 1 else 0]):out)
   EmptyTree (Pos l c) -> emit fuel rest ((l,c,15,[]):out)
