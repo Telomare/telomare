@@ -217,7 +217,7 @@ main = do
   compiled <- loadStep "self-host/ResolveMain.surface"
   examples <- exampleSources
   let check = verify compiled
-      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++ lambdaFolds ++
+      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++
                  valid ++ shadowedProjections ++ projectedTails ++ guardedTails
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ invalid $ \(src,p,name,previous) -> do

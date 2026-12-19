@@ -1762,6 +1762,19 @@ main = do
   checkResult stable (listV [N 4,N 2,N 1]) 0
   rejectedFor "expected NonEmpty" "empty accumulator on the second iteration" (captured "ys")
 
+  -- Both positions start empty. Only the capture stays empty after
+  -- the callback returns a singleton, even when both started as zero.
+  let emptyCapture xs pat = compileInstance
+        [ "step (_, (s,i)) ="
+        , "  let xs = " ++ xs
+        , "  in if null xs then (s,foldl (pick xs) xs (forest i)) else (s,xs)"
+        , "pick " ++ pat ++ " _ = [emptyTree]" ]
+  forM_ ["forest s","forest (natTree (spine s))"] $ \xs -> do
+    fixed <- either fail pure (emptyCapture xs "[] _")
+    checkResult fixed (listV [N 4,N 2]) 1
+    rejectedFor "no clause of @Recursive.pick matches" "nonempty accumulator on the second iteration"
+      (emptyCapture xs "_ []")
+
   let alternating expr = compileInstance
         [ "step (_, (s,i)) ="
         , "  let odd [] = 0"

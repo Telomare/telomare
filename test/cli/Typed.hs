@@ -518,6 +518,11 @@ typedTests dir = do
     "expected NonEmpty"
   reject "UnguardedCapture" ["step (_, (s,i)) = let xs = forest i in (s,foldl (\\_ _ -> head xs) s (forest s))"]
     "expected NonEmpty"
+  let emptyCallback guard = ["step (_, (s,i)) =", "  let xs = forest i",
+        "  in if " ++ guard ++ " then (s,foldl (pick xs) s (forest s)) else (s,i)", "pick [] _ x = x"]
+  accept "CapturedEmpty" (emptyCallback "null xs")
+  reject "WrongEmptyGuard" (emptyCallback "nonempty xs") "no clause of @WrongEmptyGuard.pick matches"
+  reject "UnknownEmpty" (emptyCallback "True") "no clause of @UnknownEmpty.pick matches"
   reject "FreshCallback" ["use rank x requires rank x < 5","use rank x = x"] "cannot prove"
   let lists = concat [replicateM n [0,1,2 :: Int] | n <- [0..3]]
   program "test/prelude/Properties.surface" (unlines (map show lists)) (unlines (map (const "1") lists))

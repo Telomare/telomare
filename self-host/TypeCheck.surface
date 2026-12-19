@@ -45,12 +45,11 @@ data TreeCall = Binary TreeOp (Fix Value) | Partial TreeOp (Fix Value) (Fix Valu
               | Folding (Fix Value) (Fix Value) (Maybe (Fix Value))
 data Captured = Stored Argument | Static TreeCall
 data Scope = Scope Argument (List (List Nat)) (List (Pos,Captured)) (List (Pos,Bool))
-data Closure = Closure Scope (Fix Pattern) (Fix Resolved)
+data Callee = Named (List Nat) | Closure Scope (Fix Pattern) (Fix Resolved)
 data Function = Select Side | SelectList Side | RequireList Side | TestList Bool | Operator TreeCall
               | ToList | FromList | Flip | FoldLeft
-              | Helper (List Nat) Nat (List Actual)
-              | Lambda Closure Nat (List Actual)
-              | FoldLambda Pos Closure (List Actual) (Maybe Argument)
+              | User Callee Nat (List Actual)
+              | FoldWith Pos Callee (List Actual) (Maybe Argument)
 data Inferred = Data Pos Argument | Function Pos Function
 
 opName (Arithmetic _ name) = name
@@ -75,12 +74,12 @@ functionName (TestList True) = "nonempty"
 functionName (TestList False) = "null"
 functionName Flip = "flip"
 functionName FoldLeft = "foldl"
-functionName (FoldLambda _ _ _ _) = "foldl"
+functionName (FoldWith _ _ _ _) = "foldl"
 functionName (Operator (Binary op _)) = opName op
 functionName (Operator (Partial op _ _)) = opName op
 functionName (Operator (Folding _ _ _)) = "foldl"
-functionName (Helper name _ _) = name
-functionName (Lambda _ _ _) = "\\"
+functionName (User (Named name) _ _) = name
+functionName (User (Closure _ _ _) _ _) = "\\"
 
 choose First a b = a
 choose Second a b = b
@@ -118,17 +117,15 @@ data Job = Match (Fix Pattern) Type | Visit Scope (Fix Resolved)
          | BindLocal Pos Scope (List (Pos,Fix Resolved)) (Fix Resolved)
          | CloseLoop Pos Type (Fix Value) (Fix Value)
          | CloseFold Pos Pos Type (Fix Value)
-data Action = Yield Inferred | Enter Pos (List Nat) (List Actual) | Apply Pos Closure (List Actual)
-            | Reduce Pos Pos Closure (List Actual) Argument Type (Fix Value)
+-- A direct call returns to its caller. A fold checks the same body
+-- against the accumulator type before closing the loop.
+data Action = Yield Inferred | Invoke Pos Callee (List Actual) Job
 
 -- A function parameter is known at specialization time. Save it with
 -- the other actuals until the callee has all its arguments.
-supply p enter build n args x =
-  if n == 1 then Right (enter (x:args))
-  else Right (Yield (Function p (build (n - 1) (x:args))))
-
-callback accept q (Operator op) = accept (Callback q op)
-callback _ q g = Left (HigherOrder q (functionName g))
+supply p target n args x =
+  if n == 1 then Right (Invoke p target (x:args) (Return p))
+  else Right (Yield (Function p (User target (n - 1) (x:args))))
 
 -- On the empty list both Core projections return zero, representing
 -- the leaf or the empty tail. No source-level name lookup is needed.
@@ -152,15 +149,14 @@ call p (TestList positive) _ (Arg (TList _) xs) _ =
   in Right (Yield (Data p (Arg TBool result)))
 call _ (TestList _) q (Arg t _) _ = Left (ExpectedList q t)
 call p (Select side) q arg _ = mapRight (compose Yield (Data p)) (selectField q side arg)
-call p (Helper name n args) _ x known = supply p (Enter p name) (Helper name) n args (Actual known x)
-call p (Lambda closure n args) _ x known = supply p (Apply p closure) (Lambda closure) n args (Actual known x)
+call p (User target n args) _ x known = supply p target n args (Actual known x)
 call _ Flip q (Arg t _) _ = Left (NotFunction q t)
 call _ FoldLeft q (Arg t _) _ = Left (NotFunction q t)
-call p (FoldLambda site closure args Nothing) _ x _ =
-  Right (Yield (Function p (FoldLambda site closure args (Just x))))
-call p (FoldLambda site closure args (Just acc)) _ (Arg (TList item) xs) _ =
-  Right (Reduce p site closure args acc item xs)
-call _ (FoldLambda _ _ _ (Just _)) q (Arg t _) _ = Left (ExpectedList q t)
+call p (FoldWith site target args Nothing) _ x _ =
+  Right (Yield (Function p (FoldWith site target args (Just x))))
+call p (FoldWith site target args (Just acc)) _ (Arg (TList item) xs) _ =
+  Right (foldCall p site target args acc item xs)
+call _ (FoldWith _ _ _ (Just _)) q (Arg t _) _ = Left (ExpectedList q t)
 call p (Operator (Binary op swapped)) _ (Arg (TFix ListF) x) _ =
   Right (Yield (Function p (Operator (Partial op swapped x))))
 call p (Operator (Partial op swapped a)) _ (Arg (TFix ListF) x) _ = Right (Yield (Data p (binary op swapped a x)))
@@ -185,17 +181,18 @@ infer (Call known) (Function p f) arg = case arg of
         in Right (Yield (Function p (Operator (Binary op reversed))))
       _ -> Left (HigherOrder q (functionName g))
     FoldLeft -> case g of
-      Lambda closure 2 args -> Right (Yield (Function p (FoldLambda q closure args Nothing)))
+      User target 2 args -> Right (Yield (Function p (FoldWith q target args Nothing)))
       Operator (Binary (Arithmetic test _) swapped) ->
         Right (Yield (Function p (Operator (Folding test swapped Nothing))))
       Operator (Binary LessThan _) -> Left (ArgumentMismatch q (TFix ListF) TBool)
       _ -> Left (HigherOrder q (functionName g))
-    Helper name n args -> callback (supply p (Enter p name) (Helper name) n args) q g
-    Lambda closure n args -> callback (supply p (Apply p closure) (Lambda closure) n args) q g
+    User target n args -> case g of
+      Operator op -> supply p target n args (Callback q op)
+      _ -> Left (HigherOrder q (functionName g))
     _ -> Left (FunctionValue q (functionName g))
 
 helper defs p name = case lookupBy sameText name defs of
-  Just (Definition _ _ n _ _) -> Right (Function p (Helper name n []))
+  Just (Definition _ _ n _ _) -> Right (Function p (User (Named name) n []))
   Nothing -> Left (InvalidPath p)
 
 samePos (Pos l c) (Pos a b) = l == a && c == b
@@ -224,7 +221,7 @@ arithmetic p add name = operator p (Arithmetic (embed (VBool add)) name)
 leaf defs (Scope arg active matches facts) node = case node of
   RLambda p n pat body ->
     let closure = Closure (Scope arg active matches facts) pat body
-    in Right (Function p (Lambda closure n []))
+    in Right (Function p (User closure n []))
   Local p ref -> case lookupBy samePos (position ref) matches of
     Just (Static op) -> Right (Function p (Operator op))
     binding -> case ref of
@@ -475,14 +472,14 @@ foldTrees test swapped initial xs =
           result = arithmeticValue add swap acc item
       in loop start acc (embed (VPair result flags))
 
-lambdaJobs p (Closure (Scope arg names captures facts) pat body) actuals rest =
+lambdaJobs p (Scope arg names captures facts) pat body actuals rest =
   case parameters pat actuals (captures,facts) of
     Left e -> Left e
     Right (checked,Arg t value,(matches,known)) ->
       let inner = Scope arg names ((p,Stored (Arg t value)):matches) known
       in Right (Match checked t:Visit inner body:rest)
 
--- A fold lambda sees (remaining,(accumulator,caller)). Keep references
+-- A fold callback sees (remaining,(accumulator,caller)). Keep references
 -- to the caller relative to that last field, including values captured
 -- by a partially applied operation. Literal flags stay static.
 outer (PackFix (VBool b)) = embed (VBool b)
@@ -499,14 +496,17 @@ outerActual (Callback p op) = Callback p (outerCall op)
 outerBinding (p,Stored x) = (p,Stored (outerArg x))
 outerBinding (p,Static op) = (p,Static (outerCall op))
 
-foldJobs p site (Closure (Scope arg names captures facts) pat body) args (Arg t initial) item xs rest =
-  let scope = Scope (outerArg arg) names (map outerBinding captures) facts
-      current = Actual Nothing (Arg t (embed (Load [Second,First])))
+outerTarget (Named name) = Named name
+outerTarget (Closure (Scope arg names captures facts) pat body) =
+  Closure (Scope (outerArg arg) names (map outerBinding captures) facts) pat body
+
+foldCall p site target args (Arg t initial) item xs =
+  let current = Actual Nothing (Arg t (embed (Load [Second,First])))
       child = Actual Nothing (Arg item (embed (Load [First,First])))
       actuals = child:current:map outerActual args
       start = embed (VPair initial (embed (Load [])))
       entry = loopEntry xs (embed (VPair xs start))
-  in lambdaJobs site (Closure scope pat body) actuals (CloseFold p site t entry:rest)
+  in Invoke site (outerTarget target) actuals (CloseFold p site t entry)
 
 closeFold p site t entry (Data _ (Arg u result)) rest =
   let current = embed (Load [First])
@@ -574,19 +574,15 @@ run (_:fuel) defs unused (job:rest) values = case job of
     y:x:stack -> case infer op x y of
       Left e -> Left e
       Right (Yield result) -> run fuel defs unused rest (result:stack)
-      Right (Apply p closure actuals) ->
-        case lambdaJobs p closure actuals (Return p:rest) of
+      Right (Invoke p (Closure scope pat body) actuals resume) ->
+        case lambdaJobs p scope pat body actuals (resume:rest) of
           Left e -> Left e
           Right jobs -> run fuel defs unused jobs stack
-      Right (Reduce p site closure args acc item xs) ->
-        case foldJobs p site closure args acc item xs rest of
-          Left e -> Left e
-          Right jobs -> run fuel defs unused jobs stack
-      Right (Enter p name actuals) ->
+      Right (Invoke p (Named name) actuals resume) ->
         if elemBy sameText name active then Left (RecursiveCall p)
         else case lookupBy sameText name defs of
           Nothing -> Left (InvalidPath p)
-          Just (Definition _ _ n pat body) -> case enter n pat actuals (name:active) body (Return p:rest) of
+          Just (Definition _ _ n pat body) -> case enter n pat actuals (name:active) body (resume:rest) of
             Left e -> Left e
             Right jobs -> run fuel defs (mark name unused) jobs stack
     _ -> Left NoFuel

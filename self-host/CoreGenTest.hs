@@ -36,6 +36,10 @@ checkProgram compiler examples src = do
       reset = example "reset"
   reply <- runBoth compiler src (request src)
   emitted <- either fail pure (decodeStep reply)
+  -- The guard lets the bootstrap remove the empty parameter completely.
+  when (src == lastChildFold) $ do
+    guarded <- runBoth compiler emptyFold (request emptyFold) >>= either fail pure . decodeStep
+    unless (guarded == emitted) (fail "guarded empty parameter changed foldl")
   let rows = drop 2 (fromListV reply)
   unless (length rows == dagSize emitted) (fail (src ++ " emitted duplicate or unused rows"))
   let file = printTerm "step" emitted

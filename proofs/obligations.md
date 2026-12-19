@@ -241,14 +241,19 @@ only if its arguments satisfy A. Repeated argument positions and all
 parameters of P must refer to those same arguments or the actual result.
 No unrelated caller facts may enter the fresh proof.
 
+A zero fact for argument k requires a numeral provably at most zero.
+Numerals are natural, so the only possible value is zero. Use that
+exact value at position k in the fresh proof. An unknown tree gives
+no zero fact. In particular, failing to prove nonzero is insufficient.
+
 A nonzero fact for argument k requires a known pair or a numeral
 provably at least one at that position. In the fresh proof, give an
 arbitrary nonzero tree two fresh fields. For an argument also known
 to be a numeral, constrain its fresh length to be at least one.
 Equal actual arguments may give rise to separate facts at different
-positions. Their fresh fields are independent. The proof can therefore
-retain a fact about a captured list when a recursive call passes a
-possibly empty tail in another position.
+positions. The prover checks each position separately on recursive
+calls. It can retain a fact about a captured list when a recursive
+call passes a shorter tail or a larger accumulator in another position.
 
 Verify the body under A. On a smaller invocation establish A again before
 using P. For each return prove P. Well-founded induction then proves

@@ -7,7 +7,7 @@ two-arm list cases and tail-recursive traversals. The primitives
 are `fst`, `snd`, `extendTree`, `trimTree`, `fewerChildren`, `emptyTree`,
 `forest`, `PackFix`, `firstOrLeaf`, `tailOrEmpty`, `nonempty` and `null`.
 The checker supports guarded calls to `head` and `tail` and specializes `flip` and `foldl`
-for [tree operations](#list-traversal). A fold can also take a lambda.
+for [tree operations](#list-traversal). A fold can also take a lambda or a named helper.
 The supported fixed point is `Fix List`. Programs
 using `import Boundary` still need the seed's module and type checkers.
 The first [cost generator](#generating-a-digits-report) handles
@@ -377,7 +377,7 @@ the third comma. It returns `[2, [1, 12, 16, 1]]`.
 Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
 the callee), unreachable helpers (27 with the name) and unsupported
 function uses (28 with the function name). These include passing a
-named helper as a callback and returning arbitrary closures.
+named helper to another user-defined function and returning arbitrary closures.
 Helpers and lambdas can take and return the same tree operations and
 partially applied folds that locals can bind. A lambda
 uses the backslash as its diagnostic name. Tag 36 covers patterns that require
@@ -554,22 +554,33 @@ If the operation or order depends on the caller, the loop also carries
 the two tests as data. This supports [deeply nested flips](../docs/self-hosting.md#fixed-callbacks-at-the-specialization-depth-limit)
 without building a chain of closures.
 
-A lambda with two parameters left to supply can fold over a forest
-with any supported data accumulator. For example, this step keeps the
-last two values, starting with the saved state in both fields.
+A lambda or named helper with two parameters left to supply can fold
+over a forest with any supported data accumulator. For example, these
+two definitions of `step` both keep the last two values, starting with
+the saved state in both fields.
 
 ```haskell
 step (_, (s,i)) = foldl (\(a,_) x -> (x,a)) (s,s) (forest i)
 ```
 
+```haskell
+step (_, (s,i)) = foldl advance (s,s) (forest i)
+advance (a,_) x = (x,a)
+```
+
 The checker matches the parameters against the accumulator and item,
 then compares the full result type with the initial accumulator type.
-The loop carries the caller's input alongside the accumulator so a
-lambda can refer to outer bindings. The remaining list shrinks each
-iteration. A captured list stays fixed, including any
-[evidence that it is nonempty](../docs/self-hosting.md#capturing-a-guarded-list-in-a-fold).
-Named helpers as fold callbacks and storing a partially applied lambda
-fold in a local binding remain unsupported.
+A named callback follows the same recursion and pattern checks as a
+direct call. It can take earlier arguments, including a tree operation
+as in `foldl (use (flip trimTree)) s (forest i)` with `use f a x = f a x`.
+The loop carries the caller's input alongside the accumulator so
+earlier arguments and lambda captures keep their original bindings.
+Only these fixed arguments keep evidence that a list is
+[nonempty](../docs/self-hosting.md#capturing-a-guarded-list-in-a-fold)
+or [empty](../docs/self-hosting.md#capturing-an-empty-list-in-a-named-fold-callback).
+The accumulator and item can change on each iteration. A fold with
+a named or lambda callback still needs both data arguments before it
+can be bound to a local value.
 
 [Traversal.surface](Traversal.surface) recognizes two-argument helpers
 whose body matches one parameter against `[]` and `x:xs` in either order.

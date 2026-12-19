@@ -155,7 +155,7 @@ main = do
   let check = verify compiled
       deep = "step x = " ++ concat (replicate 128 "(x,") ++ "x" ++ replicate 128 ')'
       wide = "step (" ++ intercalate "," (replicate 128 "_") ++ ") = ()"
-      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++ lambdaFolds ++ deep:wide:valid
+      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++ deep:wide:valid
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ errors $ \(src,status,l,c,k,payload) -> do
     -- The seed also accepts the empty module. This entry needs one definition.

@@ -147,9 +147,11 @@ The prover processes callees first and retries a mutually recursive group
 when another member needs caller facts. This lets a guard justify an
 assertion through several [recursive helpers](../experiments/caller-facts/README.md).
 Explicit contracts still require independent proof. Induction tracks
-nonzero arguments by position and drops hypotheses that recursive
-calls break (rule 6, §9.5). This lets a [fold callback](self-hosting.md#capturing-a-guarded-list-in-a-fold)
-use a guard on a captured list even as the loop consumes its input.
+which arguments are known to be zero or nonzero by position and drops
+hypotheses that recursive calls break (rule 6, §9.5). A fold callback
+can therefore use a guard on a captured [empty](self-hosting.md#capturing-an-empty-list-in-a-named-fold-callback)
+or [nonempty](self-hosting.md#capturing-a-guarded-list-in-a-fold) list
+even as the loop consumes its input.
 The compiler erases obligations after proving them.
 The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run

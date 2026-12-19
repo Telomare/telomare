@@ -1,5 +1,6 @@
 -- Shared single-file protocol for the self-hosted front-end tests.
-module StepChecks (exampleSources, staticCallbacks, lambdaFolds, guardedFold, stagedArithmetic, guardedLambda,
+module StepChecks (exampleSources, staticCallbacks, foldCallbacks, guardedFold, emptyFold, lastChildFold,
+                   stagedArithmetic, guardedLambda,
                    flippedFold, shadowedProjections, projectedTails, guardedTails, guardedMatches,
                    loadStep, loadClient, request, text, record, boundary, runBoth, verify) where
 
@@ -50,8 +51,14 @@ staticCallbacks =
 guardedFold :: String
 guardedFold = "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (\\_ _ -> head xs) s xs) else (s,i)"
 
-lambdaFolds :: [String]
-lambdaFolds =
+-- An empty captured list stays empty as the traversal advances.
+-- Removing this redundant parameter should preserve the generated step.
+emptyFold, lastChildFold :: String
+emptyFold = "step (_, (s,i)) = let xs = forest i in if null xs then (s,foldl (pick xs) s (forest s)) else (s,i)\npick [] _ x = x"
+lastChildFold = "step (_, (s,i)) = let xs = forest i in if null xs then (s,foldl lastChild s (forest s)) else (s,i)\nlastChild _ x = x"
+
+foldCallbacks :: [String]
+foldCallbacks =
   [ "step (_, (s,i)) = (s,foldl (\\a b -> a) s (forest i))"
   , "step (_, (s,i)) = (s,foldl (\\a x -> trimTree a x) s (forest i))"
   , "step (_, (s,i)) = foldl (\\(a,b) x -> (x,a)) (s,i) (forest i)"
@@ -64,7 +71,16 @@ lambdaFolds =
   , guardedFold
   , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (\\_ _ -> head xs) s (forest s)) else (s,i)"
   , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (let h = head xs in (s,foldl (\\_ _ -> h) s xs)) else (s,i)"
-  , "step (_, (s,i)) = (s,foldl (\\a x -> extendTree a (f x)) s (forest i))\nf x = trimTree x x" ]
+  , "step (_, (s,i)) = (s,foldl (\\a x -> extendTree a (f x)) s (forest i))\nf x = trimTree x x"
+  , "step (_, (s,i)) = (s,foldl add s (forest i))\nadd a x = extendTree a x"
+  , "advance (a,_) x = (x,a)\nstep (_, (s,i)) = foldl advance (s,s) (forest i)"
+  , "step (_, (s,i)) = (s,foldl (use (trimTree i s)) s (forest i))\nuse limit a x = if fewerChildren limit x then a else x"
+  , "step (_, (s,i)) = (s,foldl (use (flip trimTree)) s (forest i))\nuse f a x = f a x"
+  , "step (_, (s,i)) = (s,foldl (use (if fewerChildren s i then trimTree else extendTree)) s (forest i))\nuse f a x = f a x"
+  , "step (_, (s,i)) = (s,foldl count True (forest i))\ncount b x = if b then null (forest x) else False"
+  , "step (_, (s,i)) = (s,foldl visit s (forest i))\nvisit a x = foldl add a (forest x)\nadd a x = extendTree a x"
+  , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (pick xs) s (forest s)) else (s,i)\npick (x:_) a y = extendTree a x"
+  , emptyFold, lastChildFold ]
 
 -- Save the result after one argument. Both compilers should emit the
 -- same Core as applying both arguments in the selected branch.

@@ -2,11 +2,11 @@ module StepCases (valid, invalid, unsupported, unchanged) where
 
 import Numeric.Natural (Natural)
 import Core.Value
-import StepChecks (flippedFold, staticCallbacks, lambdaFolds, text)
+import StepChecks (flippedFold, staticCallbacks, foldCallbacks, text)
 import Surface.Syntax (Pos(..))
 
 valid :: [String]
-valid = staticCallbacks ++ lambdaFolds ++
+valid = staticCallbacks ++ foldCallbacks ++
   [ "step (_, (s, i)) = (i, s)"
   , "step x = x"
   , "step (_, (s,i)) = (plus s i,i); plus a = extendTree a"
@@ -179,6 +179,8 @@ invalid =
   , ("step (_, (s,i)) = (s,foldl fewerChildren s (forest i))","Bool with Fix List",p 28,37,listV [N 1,N 4])
   , ("step (_, (s,i)) = (s,foldl trimTree () (forest i))","Unit with Fix List",p 37,23,listV [N 2])
   , ("step (_, (s,i)) = (s,foldl trimTree s i)","Fix List with List",p 39,35,tree)
+  , ("step (_, (s,i)) = (s,foldl bad s (forest i))\nbad a x = fewerChildren a x","Bool with Fix List",p 28,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,foldl bad s (forest i))\nbad () x = x","Fix List with Unit",Pos "" 2 5,17,tree)
   , ("step (_, (s,i)) = (s,foldl (\\a x -> fewerChildren a x) s (forest i))","Bool with Fix List",p 29,37,listV [N 1,N 4])
   , ("step (_, (s,i)) = (s,foldl (\\a x -> extendTree a x) s i)","Fix List with List",p 55,35,tree)
   , ("step (_, (s,i)) = (s,foldl (\\a x -> (x,())) (s,s) (forest i))","Fix List with Unit",p 29,37,listV [N 1,N 2])
@@ -253,6 +255,10 @@ unsupported =
   , ("step x = (x,()); foo y = y",p 18,27,text "foo")
   , ("step x = (x,()); foo y = y y",p 18,27,text "foo")
   , ("step (_, (s,i)) = let xs = forest i in (s,foldl (\\_ _ -> head xs) s (forest s))",p 58,42,zeroV)
+  , ("step (_, (s,i)) = (s,foldl bad s (forest i))\nbad a x = foldl bad a (forest x)",Pos "" 2 17,24,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (pick xs) s (forest s)) else (s,i)\npick [] _ x = x",Pos "" 2 6,36,zeroV)
+  , ("step (_, (s,i)) = (s,foldl bad (forest i) (forest s))\nbad (x:xs) y = xs",Pos "" 2 6,36,zeroV)
+  , ("step (_, (s,i)) = (s,foldl bad s (forest i))\nbad x = x",p 28,28,text "bad")
   , ("step (_, (s,i)) = let xs = forest i in use extendTree xs\nuse f (x:_) = (x,f x x)",Pos "" 2 8,36,zeroV)
   , ("step (_, (s,i)) = (s,bad trimTree i)\nbad () x = x",p 26,28,text "trimTree")
   , ("step (_, (s,i)) = (s,apply (\\x -> x) i)\napply f x = f x",p 29,28,text "\\")

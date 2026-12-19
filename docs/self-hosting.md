@@ -701,6 +701,42 @@ digits time units and 10 units of fresh space. The bootstrap step took
 now compares both forms with the seed and checks the guarded callback
 against the first input child, including empty input.
 
+### Capturing an empty list in a named fold callback
+
+Both compilers accept this [named callback](../self-host/StepChecks.hs).
+Save it as `EmptyFold.surface`.
+
+```haskell
+step (_, (s,i)) =
+  let xs = forest i
+  in if null xs then (s,foldl (pick xs) s (forest s)) else (s,i)
+pick [] _ x = x
+```
+
+`newlang types EmptyFold.surface` reports that `pick` requires a match
+on `Nil`. The guard establishes that condition at every call. The
+traversal consumes `forest s` while `xs` stays empty. At `fb2bc75`,
+`newlang check EmptyFold.surface` failed at the callback application
+in [Prelude.surface](../lib/Prelude.surface) even though calling
+`pick xs s i` directly in the same branch succeeded.
+
+The [seed prover](../src/Surface/Prove.hs) now carries known zero
+arguments into induction. Each recursive call must establish zero
+again at the same argument position. The [seed tests](../test/Main.hs)
+start both the capture and the accumulator empty, then return a
+singleton from the callback. Only the captured list still matches
+`[]` on the second iteration. The [CLI tests](../test/cli/Typed.hs)
+also reject the original callback under `nonempty xs` or without a guard.
+
+For this example the empty parameter can be removed under the guard.
+Replace `pick [] _ x = x` with `lastChild _ x = x` and use
+`foldl lastChild s (forest s)`.
+[CoreGenTest.hs](../self-host/CoreGenTest.hs) compares both versions
+with the seed and checks that they produce identical bootstrap Core.
+With empty input and a state of
+32 elements all equal to `3`, the seed workaround took 874 digits time
+units and 7 units of fresh space. The bootstrap step took 962 and 8.
+
 ### What does a branch add?
 
 The [reset counter](../examples/surface/ResetCounter.surface) tests
