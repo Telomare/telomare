@@ -1,8 +1,8 @@
 -- | Decision procedure for finite conjunctions of linear inequalities.
 module Surface.Linear
-  ( Lin, lconst, lvar, ladd, lsub, lscale, lvars, isConst, polynomialZero, unsat, cone ) where
+  ( Lin, lconst, lvar, ladd, lsub, lscale, lsubst, lvars, isConst, polynomialZero, unsat, cone ) where
 
-import Control.Monad (guard)
+import Control.Monad (foldM, guard)
 import Control.Monad.State.Strict (StateT, evalStateT, get, put)
 import qualified Data.IntSet as IS
 import qualified Data.IntMap.Strict as IM
@@ -26,6 +26,13 @@ lsub a b = ladd a (lscale (-1) b)
 lscale :: Integer -> Lin -> Lin
 lscale 0 _ = lconst 0
 lscale k (Lin a c) = Lin (M.map (* k) a) (k * c)
+
+-- Simultaneous substitution. A partial lookup can reject a row
+-- containing local variables that have no corresponding parameter.
+lsubst :: Monad m => (Int -> m Lin) -> Lin -> m Lin
+lsubst f (Lin terms c) = foldM add (lconst c) (M.toList terms)
+  where
+    add acc (v,k) = ladd acc . lscale k <$> f v
 
 isConst :: Lin -> Maybe Integer
 isConst (Lin a c) | M.null a = Just c

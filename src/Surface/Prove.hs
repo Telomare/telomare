@@ -3,7 +3,8 @@
 -- Every obligation has one shape: given some facts, show that a value is
 -- nonzero. The prover runs each function body symbolically. A state of the
 -- run is a "world": what is known about each unknown tree, plus linear
--- constraints on numerals and spine lengths. The floor rules map onto it:
+-- constraints on numerals, spine lengths and logical node counts.
+-- The floor rules map onto it:
 --
 --   1. Compute     known values are evaluated; a recursive function is
 --                  unfolded when the constructors it matches on are known
@@ -16,10 +17,12 @@
 module Surface.Prove (Failure (..), prove, totalLength, proveInvariant) where
 
 import Control.Monad
-import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
+import Data.Containers.ListUtils (nubOrd)
+import Data.Graph (SCC, flattenSCC)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
-import Data.List (elemIndex, intersect, nub)
+import Data.List (elemIndex, find)
+import Data.Maybe (listToMaybe, mapMaybe)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -28,6 +31,7 @@ import Numeric.Natural (Natural)
 import Core.Library (Prim (..))
 import Surface.IR
 import Surface.Linear
+import qualified Surface.Transition as T
 import qualified Surface.Shape as Shape
 import Surface.Syntax (Pos (..))
 
@@ -48,6 +52,7 @@ data Stuck = Stuck { stInst :: Int, stArgs :: [SV], stRes :: Int }
 
 data W = W
   { wBind :: IM.IntMap SV
+  , wNodes :: IM.IntMap Int          -- ^ spine variable to node count variable
   , wCons :: [Lin]
   , wStuck :: [Stuck]
   , wPrims :: [(Prim, SV, SV, SV)] -- exact applications with abstract results
@@ -72,8 +77,8 @@ data Shape = Zero | Nonzero
 -- | A fact about the arguments of a call.
 data Fact
   = FNat Int                -- ^ this argument is a numeral
-  | FMinLength Int Integer  -- ^ lower bound on this argument's right spine
-  | FMaxLength Int Integer  -- ^ upper bound on this argument's right spine
+  | FShape Int Shape        -- ^ empty or nonempty argument
+  | FLinear Lin             -- ^ nonnegative expression over argument lengths
   | FCall Int [Int] Shape   -- ^ result of a folded call on these argument positions
   deriving (Eq, Ord, Show)
 
@@ -86,22 +91,21 @@ data Post = Predicate Int [Maybe Int] | Expression Block [(Name, Maybe Int)]
 data Lemma = Lemma { lmInst :: Int, lmPre :: [Fact], lmPost :: Maybe Post }
   deriving (Eq, Ord, Show)
 
--- Each relation concerns just one argument and the result.
-data Relation = AtMost | NotBothEmpty | EmptyIfZero
-data SpineSummary = AlwaysEmpty | ByArgument [Maybe Relation]
+-- An exact affine length or a bound relative to one argument.
+-- Each member of a recursive group uses its own parameter positions.
+data SpineClaim = Exact Lin | At Int Relation
+data Relation = Upper Integer | Lower Integer | NotBothEmpty | EmptyIfZero
 
 data Cx = Cx
   { cxInsts :: IM.IntMap Inst
-  , cxGroup :: IM.IntMap Int          -- ^ recursive group of each instance
+  , cxLoops :: IM.IntMap T.Loop        -- ^ recursive groups and their fixed environments
   , cxScrut :: IM.IntMap [Int]        -- ^ parameters each instance matches on
   , cxZero :: Shape.Claims             -- ^ arguments forced to zero by a zero result
-  , cxAdditive :: IM.IntMap Bool       -- ^ result spine length equals the sum of input lengths
-  , cxSpine :: IM.IntMap SpineSummary
-  , cxBad :: IS.IntSet                -- ^ instances to check at each call (9.5)
+  , cxSpine :: IM.IntMap [SpineClaim]
+  , cxBad :: IM.IntMap [Lin]           -- ^ caller-dependent instances and candidate invariants
   , cxSite :: Bool                    -- ^ running code that is being verified
   , cxLemma :: Maybe Lemma            -- ^ the induction in progress
   , cxIntervals :: Bool               -- ^ literal alternatives in the first step proof
-  , cxReplay :: Maybe Int             -- ^ guard being retried with partial inputs
   , cxUnfolded :: IM.IntMap Int       -- ^ known constructors on the current unfolding path
   }
 
@@ -182,21 +186,55 @@ lenOf v = do
       SP _ b -> ladd (lconst 1) (len b)
       SAt a -> lvar a
 
--- A product may have been computed before the guard on its factors.
--- Derive its lower bound in the current world, without splitting on
--- either factor. Follow only variables in the expression itself. Each
--- factor predates its product, whereas the linear constraints can cycle.
-constraints :: W -> Lin -> [Lin]
-constraints w
-  | null (wProducts w) = cone (wCons w) . lvars
-  | otherwise = facts
+-- Logical size counts each occurrence, including a shared child twice.
+-- Only trees whose size is observed need a second variable. An unknown
+-- has at least its spine length in nodes. Binding it refines this bound
+-- to the equation for its constructor, before any suspended call wakes.
+nodesOf :: SV -> PM Lin
+nodesOf v = resolve v >>= count
   where
-    facts l = cone (wCons w) vars ++
-      [lsub (lvar v) (lconst 1) | v <- IS.toList vars, IM.lookup v products == Just True]
-      where vars = lvars l
-    -- The lazy map shares subproofs for repeated factors such as x*x.
+    count (SNum l) = pure l
+    count (SP x y) = ladd (lconst 1) <$> (ladd <$> count x <*> count y)
+    count (SAt a) = do
+      w <- getW
+      case IM.lookup a (wNodes w) of
+        Just n -> pure (lvar n)
+        Nothing -> do
+          n <- freshAtom
+          assertGE (lsub (lvar n) (lvar a))
+          modW (\u -> u { wNodes = IM.insert a n (wNodes u) })
+          pure (lvar n)
+
+-- The host supplies the exact node count of each boundary tree (§8.4).
+-- When the proof ignores that number, leave the two inputs independent
+-- so that matching the tree never builds unused size equations.
+boundaryTree :: Bool -> PM (Lin,SV)
+boundaryTree observed = do
+  tree <- SAt <$> freshAtom
+  size <- if observed then nodesOf tree else lvar <$> freshAtom
+  pure (size,tree)
+
+-- Test additional inequalities over the variables of a query. A zero
+-- spine forces a zero node count. Check this under the proposed branch,
+-- since several trees can be forced empty by the same comparison.
+refute :: W -> Lin -> [Lin] -> Bool
+refute w = check
+  where
+    check l =
+      let vars = lvars l
+          prior = cone (wCons w) vars ++
+            [nonzero v | v <- IS.toList vars, IM.lookup v products == Just True]
+          observed = [(a,n) | (a,n) <- IM.toList (wNodes w), IS.member a vars || IS.member n vars]
+      in \extra ->
+        let rows = extra ++ prior
+            zeros = [lscale (-1) (lvar n) | (a,n) <- observed, unsat (nonzero a : rows)]
+        in unsat rows || (not (null zeros) && unsat (zeros ++ rows))
+    nonzero a = lsub (lvar a) (lconst 1)
+    -- A guard may constrain a factor after multiplication. Follow only
+    -- variables in the expression itself. Each factor predates its
+    -- product, whereas the linear constraints can cycle.
     products = IM.fromList [(v, positive a && positive b) | ((a,b),v) <- wProducts w]
-    positive a = unsat (lscale (-1) a : facts a)
+    positive a = check a [lscale (-1) a]
 
 entails :: Lin -> PM Bool
 entails l = case isConst l of
@@ -204,7 +242,7 @@ entails l = case isConst l of
   Nothing -> do
     w <- getW
     let goal = lsub (lconst (-1)) l
-    pure (unsat (goal : constraints w l))
+    pure (refute w l [goal])
 
 -- | Add @l >= 0@; the world dies if that is impossible.
 assertGE :: Lin -> PM ()
@@ -212,7 +250,7 @@ assertGE l = case isConst l of
   Just c -> unless (c >= 0) dead
   Nothing -> do
     w <- getW
-    if unsat (l : constraints w l) then dead
+    if refute w l [l] then dead
       else modW (\w' -> w' { wCons = l : wCons w' })
 
 assertEQ :: Lin -> Lin -> PM ()
@@ -221,7 +259,7 @@ assertEQ a b = case isConst diff of
   Nothing -> do
     w <- getW
     let rev = lscale (-1) diff
-    if unsat (diff : rev : constraints w diff) then dead
+    if refute w diff [diff,rev] then dead
       else modW (\u -> u { wCons = rev : diff : wCons u })
   where diff = lsub a b
 
@@ -232,17 +270,21 @@ decide l = case isConst l of
   Nothing -> do
     w <- getW
     let neg = lsub (lconst (-1)) l
-        prior = constraints w l
+        reject = refute w l
         record t = modW (\u -> u { wCons = t : wCons u })
-    if unsat (neg : prior) then pure True
-      else if unsat (l : prior) then pure False
-      else fork [record l >> pure True, record neg >> pure False]
+    case (reject [neg], reject [l]) of
+      (True,True) -> dead
+      (True,_) -> pure True
+      (_,True) -> pure False
+      _ -> fork [record l >> pure True, record neg >> pure False]
 
 bindAtom :: Cx -> Int -> SV -> PM ()
 bindAtom cx a v = do
-  modW (\w -> w { wBind = IM.insert a v (wBind w) })
+  size <- IM.lookup a . wNodes <$> getW
+  modW (\w -> w { wBind = IM.insert a v (wBind w), wNodes = IM.delete a (wNodes w) })
   l <- lenOf v
   unless (l == lvar a) $ assertEQ (lvar a) l
+  forM_ size $ \n -> nodesOf v >>= assertEQ (lvar n)
   wake cx
 
 -- | Is the value nonzero? Forks when unknown.
@@ -299,9 +341,7 @@ makeNat cx v = do
   v' <- resolve v
   case v' of
     SNum _ -> pure ()
-    SAt b -> do
-      modW (\w -> w { wBind = IM.insert b (SNum (lvar b)) (wBind w) })
-      wake cx
+    SAt b -> bindAtom cx b (SNum (lvar b))
     SP a b -> do
       unify cx a zeroS
       makeNat cx b
@@ -450,8 +490,9 @@ prim cx p x0 y0 = do
           Nothing -> pure ()
         pure (mkPair (SNum lq) (if isNumeral x then SNum lr else SAt r))
 
-data Mode = Verify | Inline
-  deriving Eq
+-- At a loop header the induction premise supplies safety. The usual
+-- independently proved summaries still constrain the returned value.
+data Mode = Direct | Verify | Inline | Visit T.Loop IS.IntSet Lemma
 
 spend :: PM ()
 spend = do
@@ -470,8 +511,14 @@ holds v = do
 execBlock :: Cx -> Mode -> Int -> Env -> Block -> PM SV
 execBlock cx0 mode self env0 (Block ss r) = go env0 ss
   where
-    cx = cx0 { cxSite = mode == Verify }
-    approximate = cxIntervals cx && self == -1 && mode == Verify
+    checking = case mode of
+      Inline -> False
+      _ -> True
+    direct = case mode of
+      Direct -> True
+      _ -> False
+    cx = cx0 { cxSite = checking }
+    approximate = cxIntervals cx && self == -1 && checking
     -- Both literal arms are statement-free. Each use gets a fresh
     -- variable so unrelated conditionals cannot imply equal results.
     interval a b = do
@@ -501,20 +548,21 @@ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
           assumeNZ cx v
           go env rest
         SOblig ob b
-          | mode == Inline -> go env rest       -- checked where the instance is verified
+          | not checking -> go env rest       -- checked where the instance is verified
           | otherwise -> do
               -- Prove it in every case the condition's own code splits
               -- into. Those splits are dropped afterwards, unless there
               -- was just one case, whose facts are kept.
               outcomes <- sandbox (do v <- execBlock cx mode self env b
                                       ok <- holds v
-                                      ok' <- if ok then pure True else induction cx v
+                                      ok' <- if ok || direct then pure ok else induction cx v
                                       when ok' (assumeNZ cx v)
                                       w <- getW
                                       pure (ok', w))
               case outcomes of
                 [(True, w)] -> modW (const w)
                 _ | all fst outcomes -> pure ()
+                  | direct -> failure ob "" >> dead
                   | otherwise -> do
                       -- Comparison may have split away the folded result.
                       -- Retry from the unsplit world with the original goal.
@@ -524,12 +572,12 @@ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
                       assumeNZ cx v
               go env rest
         SFail ob -> do
-          when (mode == Verify) $ failure ob " (this case is not shown to be unreachable)"
+          when checking $ failure ob " (this case is not shown to be unreachable)"
           dead
         SDecr p caller callee m' m
-          | mode == Verify && caller == self
-            , Just group <- IM.lookup caller (cxGroup cx)
-            , Just group == IM.lookup callee (cxGroup cx) -> do
+          | checking && caller == self
+            , Just loop <- IM.lookup caller (cxLoops cx)
+            , IS.member callee (T.members loop) -> do
               lm' <- lenOf (atomV env m')
               lm <- lenOf (atomV env m)
               ok <- entails (lsub (lsub lm lm') (lconst 1))
@@ -547,7 +595,17 @@ execBlock cx0 mode self env0 (Block ss r) = go env0 ss
       RIf c a b -> do
         nz <- testNZ cx (atomV env c)
         execBlock cx mode self env (if nz then a else b)
-      RCall i as _ _ -> call cx i (map (atomV env) as)
+      RCall i as _ _ -> case mode of
+        Visit loop headers lm
+          | IS.member i headers -> do
+              args <- mapM (resolve . atomV env) as
+              when (i == lmInst lm) (preserve cx lm args)
+              summarize cx { cxSite = False, cxLemma = Nothing } i args
+          | IS.member i (T.members loop) ->
+              let f = cxInsts cx IM.! i
+                  bindings = M.fromList (zip (instParams f) (map (atomV env) as))
+              in execBlock cx mode i bindings (instBody f)
+        _ -> call cx i (map (atomV env) as)
 
 -- | Arithmetic guards can hide which parameters a function tests.
 -- A fully concrete argument list also permits bounded evaluation.
@@ -572,8 +630,7 @@ shouldUnfold cx i args = do
         SAt _ -> False
       ground (SP a b) = ground a && ground b
       ground v = known v
-      ready = if cxReplay cx == Just i then any else all
-      knownTests = not (null scrut) && ready (\k -> known (args !! k)) scrut
+      knownTests = not (null scrut) && all (\k -> known (args !! k)) scrut
       smaller = maybe True (knownSize args <) (IM.lookup i (cxUnfolded cx))
   pure (gUnfolds g > 0 && ((knownTests && smaller) || all ground args))
 
@@ -598,28 +655,29 @@ call cx i args0 = do
     [a, b] | instIsSame inst, sameValue world a b -> pure (SNum (lconst 1))
     _ -> do
       unf <- shouldUnfold cx i args
-      if unf then unfold cx i args else do
-        w <- getW
-        case [ stRes s | s <- wStuck w, stInst s == i, stArgs s == args ] of
-          r : _ -> do
-            -- The value may have been computed while replaying a predicate
-            -- with checks disabled. Sharing it does not discharge this call.
-            when (cxSite cx && i `IS.member` cxBad cx) (folded cx i args r)
-            pure (SAt r)
-          [] -> do
-            r <- freshAtom
-            modW (\w' -> w' { wStuck = Stuck i args r : wStuck w' })
-            folded cx i args r
-            if IM.findWithDefault False i (cxAdditive cx)
-              then sumLengths args >>= assertEQ (lvar r)
-              else case IM.lookup i (cxSpine cx) of
-                Just AlwaysEmpty -> assertEQ (lvar r) (lconst 0)
-                Just (ByArgument claims) -> forM_ (zip args claims) $ \(arg,claim) ->
-                  forM_ claim $ \rel -> do
-                    a <- lenOf arg
-                    relation rel a (lvar r) >>= assertGE
-                Nothing -> pure ()
-            pure (SAt r)
+      if unf then unfold cx i args else summarize cx i args
+
+-- Share the result and its proved shape even when the safety premise
+-- has already been discharged at a loop edge.
+summarize :: Cx -> Int -> [SV] -> PM SV
+summarize cx i args = do
+  w <- getW
+  case [ stRes s | s <- wStuck w, stInst s == i, stArgs s == args ] of
+    r : _ -> do
+      -- The value may have been computed while replaying a predicate
+      -- with checks disabled. Sharing it does not discharge this call.
+      when (cxSite cx && i `IM.member` cxBad cx) (folded cx i args r)
+      pure (SAt r)
+    [] -> do
+      r <- freshAtom
+      modW (\w' -> w' { wStuck = Stuck i args r : wStuck w' })
+      folded cx i args r
+      forM_ (IM.findWithDefault [] i (cxSpine cx)) $ \claim -> case claim of
+        Exact l -> instantiate args l >>= assertEQ (lvar r)
+        At k rel -> do
+          a <- lenOf (args !! k)
+          relation rel a (lvar r) >>= assertGE
+      pure (SAt r)
 
 -- | A call that stays folded (rule 4). Inside an induction, a recursive
 -- call must re-establish the hypothesis and may then use the conclusion.
@@ -628,57 +686,72 @@ call cx i args0 = do
 folded :: Cx -> Int -> [SV] -> Int -> PM ()
 folded cx i args r = case cxLemma cx of
   Just lm | lmInst lm == i -> do
-    forM_ (zip [0 ..] (lmPre lm)) $ \(k, fact) -> do
-      ok <- factHolds cx args fact
-      unless ok $ modG (\g -> g { gDropped = IS.insert k (gDropped g) })
+    preserve cx lm args
     forM_ (lmPost lm) $ \post -> do
       v <- applyPost cx post args (SAt r)
       assumeNZ cx v
-  _ | cxSite cx && i `IS.member` cxBad cx -> do
-        facts <- factsAbout cx args
-        res <- tryLemma cx (Lemma i facts Nothing)
-        case res of
-          Right () -> pure ()
-          Left fs -> do
-            extra <- guardBounds cx args
-            let stronger = nub (facts ++ extra)
-            retry <- if stronger == facts then pure res else tryLemma cx (Lemma i stronger Nothing)
-            case retry of
-              Right () -> pure ()
-              Left _ -> modG (\g -> g { gFails = S.union (S.fromList (NE.toList fs)) (gFails g) })
+  _ | cxSite cx, Just candidates <- IM.lookup i (cxBad cx) -> do
+      let scope = case IM.lookup i (cxLoops cx) of
+            Just loop -> Local loop args r
+            _ -> Independent
+          fixed = IM.keysSet (captures scope i i)
+      facts <- factsAbout fixed args
+      extra <- filterM (factHolds cx args)
+        [FLinear l | l <- candidates, not (lvars l `IS.isSubsetOf` fixed)]
+      res <- proveUnder cx scope (Lemma i (nubOrd (facts ++ extra)) Nothing)
+      case res of
+        Right () -> pure ()
+        Left fs -> do
+          ok <- checkEntry cx i args r
+          unless ok $ modG (\g -> g { gFails = S.union (S.fromList (NE.toList fs)) (gFails g) })
     | otherwise -> pure ()
 
--- A guard may involve a value the callback never receives. Replay it
--- in the caller, without the candidate hypothesis or fresh obligations.
--- Each observed guard gets its own copy of the caller's world.
--- Only bounds common to every feasible outcome follow from that guard.
--- Different guards may establish bounds for different captures.
-guardBounds :: Cx -> [SV] -> PM [Fact]
-guardBounds cx args = do
-  guards <- wStuck <$> getW
-  let shared s = any (`elem` args) (stArgs s)
-  fmap concat $ forM (filter shared guards) $ \s -> do
-    let result = SAt (stRes s)
-        i = stInst s
-        clean = cx { cxSite = False, cxLemma = Nothing, cxReplay = Just i }
-    known <- (||) <$> knownZero result <*> holds result
-    if not known then pure [] else do
-      paths <- sandbox $ do
-        v <- call clean i (stArgs s)
-        if v == result then pure [] else do
-          unify clean result v
-          boundsAbout args
-      -- A spent budget can cut off a branch. Never use a partial set.
-      g <- getG
-      pure $ case paths of
-        first:rest | gBudget g > 0 -> foldl' intersect first rest
-        _ -> []
+-- The entry may have a stronger guard than subsequent visits. Check it
+-- once with actual arguments, including all calls it makes. The ordinary
+-- unfolding stack prevents another entry attempt along the same path.
+-- Keep the original diagnostic on failure. Never use a partial search.
+checkEntry :: Cx -> Int -> [SV] -> Int -> PM Bool
+checkEntry cx i args r = PM $ \w g ->
+  if IM.member i (cxUnfolded cx) || gUnfolds g <= 0 || gBudget g <= 0
+  then ([(False,w)],g)
+  else
+    let entry = unfold cx { cxLemma = Nothing } i args
+        end = snd (unPM entry (callerWorld r w) g { gFails = S.empty })
+        ok = gBudget end > 0 && S.null (gFails end)
+    in ([(ok,w)],g { gNext = gNext end, gBudget = gBudget end, gUnfolds = gUnfolds end })
+
+-- Facts at the call precede the result. A nested invocation cannot
+-- contribute ranks to its caller's sum or replace its parent rank.
+callerWorld :: Int -> W -> W
+callerWorld r w = w { wStuck = filter ((/= r) . stRes) (wStuck w)
+                    , wMeasures = [], wCallerM = Nothing }
+
+preserve :: Cx -> Lemma -> [SV] -> PM ()
+preserve cx lm args =
+  forM_ (zip [0 ..] (lmPre lm)) $ \(k, fact) -> do
+    ok <- factHolds cx args fact
+    unless ok $ modG (\g -> g { gDropped = IS.insert k (gDropped g) })
+
+-- A local proof is valid only at this call, in this particular world.
+-- Each environment slot identifies one formal in every group member.
+data Scope = Independent | Local T.Loop [SV] Int
+
+captures :: Scope -> Int -> Int -> IM.IntMap SV
+captures Independent _ _ = IM.empty
+captures (Local loop args _) entry member = IM.fromList
+  [(slots IM.! member, args !! (slots IM.! entry)) | slots <- T.environment loop]
+
+-- Candidate variables are argument positions, never caller atom IDs.
+-- Substitute simultaneously, even when two actuals are the same value.
+instantiate :: [SV] -> Lin -> PM Lin
+instantiate args = lsubst (lenOf . (args !!))
 
 factHolds :: Cx -> [SV] -> Fact -> PM Bool
 factHolds cx args fact = case fact of
+  FLinear l -> instantiate args l >>= entails
   FNat k -> isNumeral <$> resolve (args !! k)
-  FMinLength k n -> lenOf (args !! k) >>= \l -> entails (lsub l (lconst n))
-  FMaxLength k n -> lenOf (args !! k) >>= \l -> entails (lsub (lconst n) l)
+  FShape k Zero -> knownZero (args !! k)
+  FShape k Nonzero -> holds (args !! k)
   FCall q idxs shape -> do
     v <- call cx { cxSite = False, cxLemma = Nothing } q (map (args !!) idxs)
     case shape of
@@ -691,37 +764,39 @@ knownZero v = lenOf v >>= entails . lscale (-1)
 
 -- A nonempty argument may have more than one guaranteed cell, even
 -- when it is an opaque result. Find the minimum feasible spine length
--- with logarithmically many entailment tests. Live worlds are feasible,
--- so some finite upper probe must fail.
+-- with logarithmically many entailment tests. The query can bring
+-- together shape implications that make this path impossible. Check
+-- feasibility before searching, or every lower bound could succeed.
 minimumSpine :: Lin -> PM Integer
 minimumSpine l
   | Just n <- isConst l = pure n
-  | otherwise = grow 1
-  where
-    atLeast n = entails (lsub l (lconst n))
-    grow n = do
-      ok <- atLeast (2*n)
-      if ok then grow (2*n) else search n (2*n)
-    search lo hi
-      | hi == lo + 1 = pure lo
-      | otherwise = do
-          let mid = (lo + hi) `div` 2
-          ok <- atLeast mid
-          if ok then search mid hi else search lo mid
+  | otherwise = do
+      w <- getW
+      let reject = refute w l
+          atLeast n = reject [lsub (lconst (n-1)) l]
+          grow n | atLeast (2*n) = grow (2*n)
+                 | otherwise = search n (2*n)
+          search lo hi
+            | hi == lo + 1 = lo
+            | atLeast mid = search mid hi
+            | otherwise = search lo mid
+            where mid = (lo + hi) `div` 2
+      when (reject []) dead
+      pure (grow 1)
 
 -- | Keep shape facts by argument position. A captured list and the
 -- initial traversal argument can coincide, then differ on the next call.
-factsAbout :: Cx -> [SV] -> PM [Fact]
-factsAbout _ args = do
+factsAbout :: IS.IntSet -> [SV] -> PM [Fact]
+factsAbout fixed args = do
   w <- getW
   rargs <- mapM resolve args
-  let indexed = zip [0 ..] rargs
+  let indexed = [(k,v) | (k,v) <- zip [0 ..] rargs, IS.notMember k fixed]
       nats = [ FNat k | (k, SNum l) <- indexed, isConst l == Nothing ]
-  bounds <- boundsAbout rargs
+  bounds <- boundsAbout indexed
   calls <- fmap concat $ forM (wStuck w) $ \s -> do
     sargs <- mapM resolve (stArgs s)
     case mapM (`elemIndex` rargs) sargs of
-      Just idxs | not (null idxs) -> do
+      Just idxs | any (`IS.notMember` fixed) idxs -> do
         -- The guard can constrain a result (e.g. map f xs) while the
         -- arguments of the folded call are still unknown.
         let res = SAt (stRes s)
@@ -731,11 +806,10 @@ factsAbout _ args = do
           z <- knownZero res
           pure [fact Zero | z]
       _ -> pure []
-  pure (nats ++ bounds ++ nub calls)
+  pure (nats ++ bounds ++ nubOrd calls)
 
-boundsAbout :: [SV] -> PM [Fact]
-boundsAbout args = do
-  let indexed = zip [0 ..] args
+boundsAbout :: [(Int,SV)] -> PM [Fact]
+boundsAbout indexed = do
   bounds <- forM indexed $ \(k,v) -> do
     l <- lenOf v
     nz <- holds v
@@ -743,7 +817,9 @@ boundsAbout args = do
     exact <- entails (lsub (lconst n) l)
     -- A recursive update may break only one side of an exact length,
     -- or preserve only the first cell.
-    pure ([FMinLength k 1 | nz] ++ [FMinLength k n | n > 1] ++ [FMaxLength k n | exact])
+    let lower = lsub (lvar k) (lconst n)
+    pure ([FShape k Nonzero | nz] ++ [FShape k Zero | exact && n == 0] ++
+          [FLinear lower | n > 1] ++ [FLinear (lscale (-1) lower) | exact && n > 0])
   pure (concat bounds)
 
 -- | Rule 6. The obligation's value is a folded predicate call on the
@@ -768,7 +844,7 @@ induction cx v = do
           case mapM slot pargs of
             Nothing -> pure False
             Just slots -> do
-              facts <- factsAbout cx fargs
+              facts <- factsAbout IS.empty fargs
               res <- tryLemma cx (Lemma (stInst sf) facts (Just (Predicate (stInst sp) slots)))
               pure (either (const False) (const True) res)
         [] -> pure False
@@ -805,7 +881,7 @@ expressionInduction cx env original
                        | otherwise = Just <$> lookup a (zip args [0..])
             case mapM slot inputs of
               Just slots | Nothing `elem` slots -> do
-                facts <- factsAbout cx args
+                facts <- factsAbout IS.empty args
                 let post = Expression b (zip names slots)
                 proof <- tryLemma cx (Lemma (stInst s) facts (Just post))
                 pure (either (const False) (const True) proof)
@@ -826,39 +902,63 @@ totalLength f = (instName f,posFile (instPos f)) `elem`
 -- | Verify an instance's body against a lemma. Hypotheses that recursive
 -- calls fail to re-establish are dropped and the proof is retried.
 tryLemma :: Cx -> Lemma -> PM (Either (NE.NonEmpty Failure) ())
-tryLemma cx lm = do
+tryLemma cx = proveUnder cx Independent
+
+-- Independent lemmas start from a fresh world and can be cached. Local
+-- proofs retain the caller's world but neither its rank accumulator nor
+-- the pending result. Each header starts from that same snapshot. Only
+-- the entry gets state hypotheses, checked on every edge back to it.
+proveUnder :: Cx -> Scope -> Lemma -> PM (Either (NE.NonEmpty Failure) ())
+proveUnder cx scope lm = do
   g <- getG
-  case M.lookup lm (gLemmas g) of
-    Just r -> pure r
-    Nothing -> do
-      let inst = cxInsts cx IM.! lmInst lm
-      -- while it is being proven, the lemma may be used: that is the
-      -- induction, and it is sound because the recursion terminates
-      modG (\g' -> g' { gLemmas = M.insert lm (Right ()) (gLemmas g'), gFails = S.empty, gDropped = IS.empty })
-      _ <- isolated $ do
-        atoms <- mapM (const freshAtom) (instParams inst)
-        let val k a | FMaxLength k 0 `elem` lmPre lm = zeroS
-                    | FNat k `elem` lmPre lm = SNum (lvar a)
-                    | otherwise = SAt a
-            params = zipWith val [0 ..] atoms
-            env = M.fromList (zip (instParams inst) params)
-        forM_ (lmPre lm) $ \fact -> case fact of
+  let entry = lmInst lm
+      inst = cxInsts cx IM.! entry
+      cached = case scope of
+        Independent -> M.lookup lm (gLemmas g)
+        Local{} -> Nothing
+      publish r = case scope of
+        Independent -> M.insert lm r
+        Local{} -> id
+      check mode j = do
+        let f = cxInsts cx IM.! j
+            pre = if j == entry then lmPre lm else []
+            fixed = captures scope entry j
+        params <- forM (zip [0..] (instParams f)) $ \(k,_) -> case IM.lookup k fixed of
+          Just v -> pure v
+          Nothing | FShape k Zero `elem` pre -> pure zeroS
+                  | FNat k `elem` pre -> SNum . lvar <$> freshAtom
+                  | otherwise -> SAt <$> freshAtom
+        forM_ pre $ \fact -> case fact of
+          FLinear l -> instantiate params l >>= assertGE
           FNat _ -> pure ()
-          FMaxLength _ 0 -> pure ()
-          FMinLength k 1 -> assumeNZ cx (params !! k)
-          FMinLength k n -> lenOf (params !! k) >>= \l -> assertGE (lsub l (lconst n))
-          FMaxLength k n -> lenOf (params !! k) >>= \l -> assertGE (lsub (lconst n) l)
+          FShape _ Zero -> pure ()
+          FShape k Nonzero -> assumeNZ cx (params !! k)
           FCall q idxs shape -> do
             let clean = cx { cxSite = False, cxLemma = Nothing }
             v <- call clean q (map (params !!) idxs)
             case shape of
               Zero -> assumeZero clean v
               Nonzero -> assumeNZ clean v
-        res <- execBlock cx { cxLemma = Just lm } Verify (lmInst lm) env (instBody inst)
+        let env = M.fromList (zip (instParams f) params)
+            active = case scope of
+              Independent -> Just lm
+              Local{} -> Nothing
+        res <- execBlock cx { cxLemma = active } mode j env (instBody f)
         forM_ (lmPost lm) $ \post -> do
           v <- applyPost cx post params res
           ok <- holds v
           unless ok $ failure (Oblig (instPos inst) ("induction over " ++ instName inst ++ " does not establish the property")) ""
+  case cached of
+    Just r -> pure r
+    Nothing -> do
+      modG (\g' -> g' { gLemmas = publish (Right ()) (gLemmas g), gFails = S.empty, gDropped = IS.empty })
+      case scope of
+        Independent -> void (isolated (check Verify entry))
+        Local loop _ r -> do
+          let headers = T.headers (cxInsts cx) loop entry
+          forM_ (IS.toList headers) $ \j -> void $ sandbox $ do
+            modW (callerWorld r)
+            check (Visit loop headers lm) j
       g' <- getG
       let fails = NE.nonEmpty (S.toList (gFails g'))
           dropped = gDropped g'
@@ -867,7 +967,7 @@ tryLemma cx lm = do
           -- Nested proofs may rely on this provisional hypothesis. They
           -- cannot escape to another caller if it fails or is weakened.
           restore r = modG (\gg -> gg { gFails = gFails g, gDropped = gDropped g
-                                      , gLemmas = M.insert lm r (gLemmas g) })
+                                      , gLemmas = publish r (gLemmas g) })
       if gaveUp then do
         let r = reject "the prover gave up on "
         restore r
@@ -877,8 +977,8 @@ tryLemma cx lm = do
         -- a hypothesis can be the only failure of the abandoned attempt.
         restore (maybe (reject "cannot re-establish the induction hypothesis for ") Left fails)
         let pre' = [ f | (k, f) <- zip [0 ..] (lmPre lm), not (k `IS.member` dropped) ]
-        r <- tryLemma cx lm { lmPre = pre' }
-        modG (\gg -> gg { gLemmas = M.insert lm r (gLemmas gg) })
+        r <- proveUnder cx scope lm { lmPre = pre' }
+        modG (\gg -> gg { gLemmas = publish r (gLemmas gg) })
         pure r
       else do
         let r = maybe (Right ()) Left fails
@@ -890,34 +990,30 @@ unfold cx i args = do
   modG (\g -> g { gUnfolds = gUnfolds g - 1 })
   let inst = cxInsts cx IM.! i
       -- a callee that relies on its caller is checked in place
-      mode = if cxSite cx && i `IS.member` cxBad cx then Verify else Inline
+      mode = if cxSite cx && i `IM.member` cxBad cx then Verify else Inline
       inside = cx { cxUnfolded = IM.insert i (knownSize args) (cxUnfolded cx) }
   execBlock inside mode i (M.fromList (zip (instParams inst) args)) (instBody inst)
 
 -- | After a world learns something, folded calls may become computable.
 wake :: Cx -> PM ()
-wake outer = do
-  -- A wake can revisit a call after its unfolding stack has unwound.
-  -- Keep the stricter rule here even during a retry.
-  let cx = outer { cxReplay = Nothing }
-  w <- getW
-  ready <- filterM (\s -> do
-    args <- mapM resolve (stArgs s)
-    let nat = instIsNat (cxInsts cx IM.! stInst s) && all isNumeral args
-    unf <- shouldUnfold cx (stInst s) args
-    pure (nat || unf)) (wStuck w)
-  case ready of
-    [] -> do
-      -- keep the arguments of folded calls up to date, for rule 4's lookup
-      stuck' <- forM (wStuck w) $ \s -> do
-        args <- mapM resolve (stArgs s)
-        pure s { stArgs = args }
-      modW (\w' -> w' { wStuck = stuck' })
-    s : _ -> do
-      modW (\w' -> w' { wStuck = [ t | t <- wStuck w', stRes t /= stRes s ] })
-      v <- call cx { cxSite = False } (stInst s) (stArgs s)
-      unify cx (SAt (stRes s)) v
-      wake cx
+wake cx = getW >>= scan [] . wStuck
+  where
+    -- Remember the arguments even when the unfolding limit blocks a
+    -- retry. Returning from an unfold can lift that limit, but only a
+    -- new refinement of this call's inputs should trigger another try.
+    scan seen [] = modW (\w -> w { wStuck = reverse seen })
+    scan seen (s:rest) = do
+      args <- mapM resolve (stArgs s)
+      if args == stArgs s then scan (s:seen) rest else do
+        let i = stInst s
+            nat = instIsNat (cxInsts cx IM.! i) && all isNumeral args
+        unf <- shouldUnfold cx i args
+        if nat || unf then do
+          modW (\w -> w { wStuck = reverse seen ++ rest })
+          v <- call cx { cxSite = False } i args
+          unify cx (SAt (stRes s)) v
+          wake cx
+        else scan (s { stArgs = args } : seen) rest
 
 -- Skip the main block's trailing pure computations, preserving every
 -- call and nested proof statement.
@@ -938,7 +1034,7 @@ alwaysPositive (Block ss (AVar x)) = case reverse ss of
   SLet y (RIf _ a b) : rest -> x == y && all plain rest && alwaysPositive a && alwaysPositive b
   _ -> False
 
--- The entry result is discarded. An assumption supplies facts to other
+-- The block result is discarded. An assumption supplies facts to other
 -- checks, but is not itself a goal. Inspect its computation for nested
 -- checks, including calls that still need facts from their caller.
 needsProof :: IS.IntSet -> Block -> Bool
@@ -1020,25 +1116,21 @@ slice target n (Block ss r) = (Block kept result, inputs)
 -- Driver ---------------------------------------------------------------------
 
 emptyW :: W
-emptyW = W IM.empty [] [] [] [] [] Nothing
-
-sumLengths :: [SV] -> PM Lin
-sumLengths args = foldl' ladd (lconst 0) <$> mapM lenOf args
-
-data SpineClaim = Additive | Empty | At Int Relation
+emptyW = W IM.empty IM.empty [] [] [] [] [] Nothing
 
 -- The same inequalities are checked on returns and assumed on calls.
 -- Lengths are natural, so a + r >= 1 says at least one is nonempty.
 relation :: Relation -> Lin -> Lin -> PM Lin
-relation AtMost a r = pure (lsub a r)
+relation (Upper d) a r = pure (ladd (lsub a r) (lconst d))
+relation (Lower d) a r = pure (ladd (lsub r a) (lconst d))
 relation NotBothEmpty a r = pure (lsub (ladd a r) (lconst 1))
 relation EmptyIfZero a r = do
   empty <- entails (lscale (-1) a)
   pure (if empty then lscale (-1) r else lconst 0)
 
--- Induct on the height of a successful evaluation. Only direct self-calls
--- get the hypothesis. An emptiness proof may also use independently
--- checked sum equations for other functions (e.g. append [] in concatMap).
+-- Check one conclusion under the current induction hypotheses.
+-- Each completed subcall has a smaller evaluation tree, including
+-- calls to other members of the group.
 checkSpine :: Cx -> SpineClaim -> Int -> Inst -> Bool
 checkSpine cx claim i inst =
   freeVarsBlock body `S.isSubsetOf` S.fromList names &&
@@ -1046,44 +1138,112 @@ checkSpine cx claim i inst =
   where
     names = instParams inst
     body = instBody inst
-    trial = cx { cxZero = IM.empty, cxAdditive = adds, cxSpine = summaries }
-    self summary = (IM.delete i (cxAdditive cx), IM.singleton i summary)
-    (adds,summaries) = case claim of
-      Additive -> (IM.singleton i True, IM.empty)
-      Empty -> self AlwaysEmpty
-      At k rel -> self (ByArgument (replicate k Nothing ++ [Just rel]))
     start = G 0 S.empty 512 0 False IS.empty M.empty
     (cases,end) = unPM check emptyW start
     check = do
       args <- forM (zip [0..] names) $ \(j,_) -> case claim of
         At k EmptyIfZero | j == k -> pure zeroS
         _ -> SAt <$> freshAtom
-      result <- execBlock trial Inline i (M.fromList (zip names args)) body >>= lenOf
+      result <- execBlock cx Inline i (M.fromList (zip names args)) body >>= lenOf
       case claim of
-        Additive -> do
-          expected <- sumLengths args
+        Exact l -> do
+          expected <- instantiate args l
           (&&) <$> entails (lsub result expected) <*> entails (lsub expected result)
-        Empty -> entails (lscale (-1) result)
         At k rel -> do
           a <- lenOf (args !! k)
           relation rel a result >>= entails
 
--- Share the lazy, per-instance checks across all worlds of this program.
-context :: IM.IntMap Inst -> IM.IntMap Int -> [SCC Int] -> IM.IntMap Inst -> Cx
-context insts groups sccs erased = cx
+-- An affine function is determined by its values at zero and each
+-- unit vector. Use short executions on numerals to propose an equation.
+-- Nothing about these executions is assumed by checkSpine.
+guessLength :: Cx -> Int -> [Int] -> Maybe Lin
+guessLength cx i slots =
+  case unPM probe emptyW (G 0 S.empty 512 0 False IS.empty M.empty) of
+    ([(l,_)],g) | gBudget g > 0 -> Just l
+    _ -> Nothing
   where
-    cx = Cx insts groups (IM.map scrutinized erased) (Shape.summaries sccs erased)
-            (IM.mapWithKey (checkSpine cx Additive) erased) (IM.mapWithKey summaries erased)
-            IS.empty False Nothing False Nothing IM.empty
-    summaries i f
-      | checkSpine cx Empty i f = AlwaysEmpty
-      | otherwise = ByArgument [bound k | (k,_) <- zip [0..] (instParams f)]
-      where
-        bound k
-          | checkSpine cx (At k AtMost) i f = Just AtMost
-          | checkSpine cx (At k NotBothEmpty) i f = Just NotBothEmpty
-          | checkSpine cx (At k EmptyIfZero) i f = Just EmptyIfZero
-          | otherwise = Nothing
+    sample k = do
+      modG (\g -> g { gUnfolds = 8 })
+      results <- isolated $ do
+        v <- unfold cx i [if k == Just j then SNum (lconst 1) else zeroS | j <- slots]
+        isConst <$> lenOf v
+      case results of
+        [Just n] -> pure n
+        _ -> dead
+    probe = do
+      base <- sample Nothing
+      terms <- forM slots $ \j -> do
+        n <- sample (Just j)
+        pure (lscale (n - base) (lvar j))
+      pure (foldl' ladd (lconst base) terms)
+
+-- Share the lazy summaries across worlds. Give a group access only to
+-- earlier groups, even when erasure has removed some of its edges.
+context :: IM.IntMap Inst -> [SCC Int] -> IM.IntMap Inst -> Cx
+context insts sccs erased = cx
+  where
+    cx = Cx insts (T.loops insts sccs) (IM.map scrutinized erased) (Shape.summaries sccs erased)
+            (foldl' add IM.empty sccs) IM.empty False Nothing False IM.empty
+    bare = cx { cxInsts = erased, cxZero = IM.empty, cxSpine = IM.empty }
+    add known group =
+      let local = IM.restrictKeys erased (IS.fromList (flattenSCC group))
+          earlier = bare { cxSpine = known }
+          -- Keep the shared proof lazy until a caller needs a member.
+          joint = mutualSpines earlier local
+          solve i f
+            | IM.size local > 1 = joint IM.! i
+            | otherwise = singleSpines earlier i f
+      in IM.union (IM.mapWithKey solve local) known
+
+parameterIndices :: Inst -> [Int]
+parameterIndices f = [0 .. length (instParams f) - 1]
+
+equations :: Cx -> Int -> Inst -> [SpineClaim]
+equations cx i f = case guessLength cx { cxSpine = IM.empty } i (parameterIndices f) of
+  Just l -> [Exact l]
+  Nothing -> [Exact (foldl' ladd (lconst 0) (map lvar (parameterIndices f))), Exact (lconst 0)]
+
+-- A single body can check one relation at a time. Avoid coupling all
+-- its parameters in every arithmetic query, especially on wide loops.
+singleSpines :: Cx -> Int -> Inst -> [SpineClaim]
+singleSpines cx i f =
+  let valid c = checkSpine cx { cxSpine = IM.insert i [c] (cxSpine cx) } c i f
+      bound k = find valid (map (At k) [Upper 0,NotBothEmpty,EmptyIfZero])
+  in case find valid (equations cx i f) of
+    Just eq -> [eq]
+    Nothing -> mapMaybe bound (parameterIndices f)
+
+-- Try the equations together. A member without an equation can still
+-- have one-sided bounds. Allow one cell of slack per other member:
+-- alternating zero and two outputs gives r <= a here and r <= a+1
+-- at the next function. The offset limit only affects search.
+mutualSpines :: Cx -> IM.IntMap Inst -> IM.IntMap [SpineClaim]
+mutualSpines cx local = IM.unionWith (++) exact bounds
+  where
+    exact = establish cx (IM.mapWithKey (\i f -> [equations cx i f]) local)
+    bounds = establish cx { cxSpine = IM.union exact (cxSpine cx) }
+                       (IM.mapWithKey candidates local)
+    candidates i f
+      | null (exact IM.! i) = concatMap choices (parameterIndices f)
+      | otherwise = []
+    choices k = [map (At k) (map Upper offsets ++ [EmptyIfZero]),
+                 map (At k) (map Lower offsets ++ [NotBothEmpty])]
+    offsets = [0 .. toInteger (IM.size local) - 1]
+
+    -- The front of each list is one proposed fact. After any failure
+    -- advance that list and replay every surviving proof. A discarded
+    -- hypothesis may have hidden a reachable return in another body.
+    establish base options =
+      let claims = IM.map (mapMaybe listToMaybe) options
+          trial = base { cxSpine = IM.unionWith (++) claims (cxSpine base) }
+          test i opts@(c:cs)
+            | checkSpine trial c i (local IM.! i) = (False,opts)
+            | otherwise = (True,cs)
+          test _ [] = (False,[])
+          results = IM.mapWithKey (map . test) options
+      in if any (any fst) results
+         then establish base (IM.map (map snd) results)
+         else claims
 
 -- | Both programs have already passed the ordinary, unconditional checks.
 -- Execute only erased code. No stream assumption can discharge a source
@@ -1104,7 +1264,7 @@ proveInvariant stateCap inputCap predicate step = do
          else Right (map fst cases)
     erasedContext prog =
       let insts = progInsts prog
-      in context insts IM.empty (bodyGroups insts) insts
+      in context insts (T.bodyGroups insts) insts
     pc = erasedContext predicate
     sc = erasedContext step
     run cx prog ns ni s i = do
@@ -1116,38 +1276,43 @@ proveInvariant stateCap inputCap predicate step = do
     valid s = run pc predicate zeroS zeroS s zeroS
     limit = lconst . toInteger
     transition = do
-      ns <- lvar <$> freshAtom
-      ni <- lvar <$> freshAtom
-      s <- SAt <$> freshAtom
-      i <- SAt <$> freshAtom
+      (ns,s) <- boundaryTree True
+      (ni,i) <- boundaryTree True
       assertGE (lsub (limit stateCap) ns)
       assertGE (lsub (limit inputCap) ni)
       valid s >>= assumeNZ pc
       result <- run sc step (SNum ns) (SNum ni) s i
       next <- proj sc False result
       post <- valid next
-      -- Count after all pattern splits, so an unknown subtree reused
-      -- in the result has the same size as in the original boundary.
-      resolve s >>= nodes >>= assertEQ ns
-      resolve i >>= nodes >>= assertEQ ni
-      size <- resolve next >>= nodes
+      size <- nodesOf next
       (,) <$> holds post <*> entails (lsub (limit stateCap) size)
-    nodes (SNum l) = pure l
-    nodes (SP x y) = ladd (lconst 1) <$> (ladd <$> nodes x <*> nodes y)
-    nodes (SAt a) = do
-      -- Fresh atoms have nonnegative IDs and denote spine lengths.
-      -- Use disjoint negative IDs for their logical node counts.
-      let size = lvar (-1-a)
-      assertGE (lsub size (lvar a))
-      pure size
 
 -- | Run a computation in a world of its own.
 isolated :: PM a -> PM [a]
 isolated (PM m) = PM (\w g -> let (rs, g') = m emptyW g in ([(map fst rs, w)], g'))
 
-bodyGroups :: IM.IntMap Inst -> [SCC Int]
-bodyGroups insts = stronglyConnComp
-  [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
+-- A return path suggests comparisons the body uses. Rebind only rows
+-- expressed entirely in terms of its formal arguments. Both directions
+-- are useful when an equality allows swapping the arguments. Even a
+-- failed assertion can suggest a row, so prove it afresh at the call
+-- and on every edge that uses the hypothesis.
+linearCandidates :: [([Int], W)] -> [Lin]
+linearCandidates paths = S.toList $ S.fromList
+  [ candidate
+  | (atoms,w) <- paths, let slots = IM.fromList (zip atoms (map lvar [0..]))
+  , row <- wCons w, Just l <- [lsubst (`IM.lookup` slots) row]
+  , candidate <- [l, lscale (-1) l] ]
+
+-- Most independent checks need only explicit contracts, shared calls
+-- and ordinary evaluation. Limit the cost of overlooking a useful
+-- summary. A miss retries the same slice with the original proof state.
+runReduced :: Cx -> G -> (Cx -> Mode -> PM a) -> ([(a, W)], G)
+runReduced cx start action
+  | IM.null (cxBad cx), gBudget end > 0, S.null (gFails end), not (gNonLinear end) = trial
+  | otherwise = unPM (action cx Verify) emptyW start
+  where
+    basic = cx { cxZero = IM.empty, cxSpine = IM.empty }
+    trial@(_,end) = unPM (action basic Direct) emptyW start { gBudget = 4096 }
 
 -- | Check every obligation of a program. Returns what could not be proven,
 -- and the instances whose recursive calls' measures were shown to sum to at
@@ -1156,15 +1321,9 @@ prove :: Program -> ([Failure], IS.IntSet)
 prove prog =
   let erased = eraseProgram prog
       einsts = progInsts erased
-      sccs = bodyGroups insts
-      groups = IM.fromList (concat
-        [ case scc of
-            CyclicSCC ms -> [ (m, k) | m <- ms ]
-            AcyclicSCC m | m `IS.member` blockCalls (instBody (insts IM.! m)) -> [(m, k)]
-                         | otherwise -> []
-        | (k, scc) <- zip [0 :: Int ..] sccs ])
+      sccs = T.bodyGroups insts
       insts = progInsts prog
-      cx0 = context insts groups sccs einsts
+      cx0 = context insts sccs einsts
       budget = 400000
       g0 = G 0 S.empty budget 2000 False IS.empty M.empty
       fresh g = g { gBudget = budget, gUnfolds = 2000, gNonLinear = False, gFails = S.empty }
@@ -1173,82 +1332,96 @@ prove prog =
             ("the prover gave up on " ++ instName inst ++ " (too many cases)")) (gFails g)
         | otherwise = gFails g
       verify cx g (i, inst) =
-        let start block = do
+        let start block ctx mode = do
               atoms <- mapM (const freshAtom) (instParams inst)
               let env = M.fromList (zip (instParams inst) (map SAt atoms))
-              _ <- execBlock cx Verify i env block
+              _ <- execBlock ctx mode i env block
               w <- getW
               case wCallerM w of
                 Nothing -> pure ()
                 Just m -> do
                   ok <- entails (lsub m (foldr ladd (lconst 0) (wMeasures w)))
                   unless ok $ modG (\g' -> g' { gNonLinear = True })
-            runBody block = snd (unPM (start block) emptyW (fresh g))
+              pure atoms
             body = instBody inst
             -- Slicing may lose facts from a match. Retry from the same
             -- incoming lemma cache and fresh budgets. A failed retry for
             -- a tighter measure bound cannot invalidate a safe proof.
-            reduced = runBody (fst (slice (InstanceProof (cxBad cx)) Unused body))
-            full = runBody body
-            succeeds result = S.null (gaveUp inst result)
-            g' | not (succeeds reduced) = full
-               | gNonLinear reduced && succeeds full = full
-               | otherwise = reduced
-        in (g', gaveUp inst g')
+            dutiesHere = IM.keysSet (cxBad cx)
+            reduced
+              | needsProof dutiesHere body = runReduced cx (fresh g) (start sliced)
+              | otherwise = ([],fresh g)
+            sliced = fst (slice (InstanceProof dutiesHere) Unused body)
+            full = unPM (start body cx Verify) emptyW (fresh g)
+            succeeds (_,result) = S.null (gaveUp inst result)
+            (paths,g')
+              | not (succeeds reduced) = full
+              | gNonLinear (snd reduced) && succeeds full = full
+              | otherwise = reduced
+            -- Release the symbolic worlds before verifying the next
+            -- instance. Only a caller-dependent failure needs candidates.
+            fs = gaveUp inst g'
+            candidates
+              | S.null fs || instContract inst = []
+              | otherwise = linearCandidates paths
+        in candidates `seq` (g', fs, candidates)
       -- first, every instance on its own
       pass1 (g, acc) (i, inst) =
-        let (g', fs) = verify cx0 g (i, inst) in (g', (i, fs, gNonLinear g') : acc)
-      (g1, results) = foldl pass1 (g0, []) (IM.toList insts)
+        case verify cx0 g (i, inst) of
+          (g', fs, cs) -> (g', (i, fs, gNonLinear g', cs) : acc)
+      (g1, results) = foldl' pass1 (g0, []) (IM.toList insts)
       -- A failed verification can stop before checking the path sum.
       -- Caller-specific retries establish safety, not a uniform sum.
-      linear = IS.fromList [ i | (i, fs, False) <- results, S.null fs ]
+      linear = IS.fromList [ i | (i, fs, False, _) <- results, S.null fs ]
       -- Instances without a contract whose obligations depend on the
       -- caller are checked again at each call with the facts in scope there.
-      bad = IS.fromList [ i | (i, fs, _) <- results, not (S.null fs)
-                            , not (instContract (insts IM.! i)) ]
+      bad = IM.fromList
+        [ (i,cs) | (i,fs,_,cs) <- results, not (S.null fs), not (instContract (insts IM.! i)) ]
       -- Pass one alone supplies linear bounds. A caller-dependent helper
       -- can update wCallerM and wMeasures when checked inside its caller.
       -- Pass two proves safety only, processing callees before their callers.
       component (cx,g,failures) group =
-        settle cx g (filter (\i -> IS.notMember i (cxBad cx)) (flattenSCC group))
+        settle cx g (filter (\i -> IM.notMember i (cxBad cx)) (flattenSCC group))
         where
           settle ctx start members =
             let visit (state,added,errs) i =
                   let inst = insts IM.! i
-                      (next,fs) = verify ctx state (i,inst)
+                      (next,fs,cs) = verify ctx state (i,inst)
                   in if S.null fs || instContract inst
                      then (next,added,S.union errs fs)
-                     else (next,IS.insert i added,errs)
-                (end,extra,errors) = foldl' visit (start,IS.empty,failures) members
+                     else (next,IM.insert i cs added,errs)
+                (end,extra,errors) = foldl' visit (start,IM.empty,failures) members
             -- A new caller-dependent member can change other proofs in
             -- its cycle. Discard provisional results and the lemma cache.
-            in if IS.null extra then (ctx,end,errors)
-               else settle ctx { cxBad = IS.union extra (cxBad ctx) } g0
-                       (filter (`IS.notMember` extra) members)
+            in if IM.null extra then (ctx,end,errors)
+               else settle ctx { cxBad = IM.union extra (cxBad ctx) } g0
+                       (filter (`IM.notMember` extra) members)
       (cx1,g2,fails2)
-        | IS.null bad = (cx0,g1,S.unions [fs | (_,fs,_) <- results])
+        | IM.null bad = (cx0,g1,S.unions [fs | (_,fs,_,_) <- results])
         | otherwise = foldl' component (cx0 { cxBad = bad },g0,S.empty) sccs
       (ins, ini, iss, ii) = progInputs prog
-      mainRun intervals block = do
-        a <- freshAtom; b <- freshAtom; c <- freshAtom; d <- freshAtom
-        -- the host supplies sizes as numerals (8.4)
-        let env = M.fromList [ (ins, SNum (lvar a)), (ini, SNum (lvar b)), (iss, SAt c), (ii, SAt d) ]
-        _ <- execBlock cx1 { cxIntervals = intervals } Verify (-1) env block
+      mainRun block cx mode = do
+        let inputs = freeVarsBlock block
+        (ns,s) <- boundaryTree (S.member ins inputs)
+        (ni,i) <- boundaryTree (S.member ini inputs)
+        let env = M.fromList [(ins,SNum ns), (ini,SNum ni), (iss,s), (ii,i)]
+        _ <- execBlock cx mode (-1) env block
         pure ()
       -- An interval may forget a relation between the guard and result.
       -- Retry from the same verified instances, without any trial facts,
       -- provisional lemmas, diagnostics or budget consumption.
-      run intervals block = snd (unPM (mainRun intervals block) emptyW (fresh g2))
       original = proofPrefix (progMain prog)
-      trial = run True (fst (slice MainProof Unused (progMain prog)))
+      slicedMain = fst (slice MainProof Unused (progMain prog))
+      trial = snd (runReduced cx1 { cxIntervals = True } (fresh g2) (mainRun slicedMain))
       g3 | S.null (gFails trial) && gBudget trial > 0 = trial
-         | otherwise = run False original
+         | otherwise = snd (unPM (mainRun original cx1 Verify) emptyW (fresh g2))
+      duties = IM.keysSet (cxBad cx1)
       mainFails
         -- If any goal remains, keep all potentially useful assumptions.
-        | not (needsProof (cxBad cx1) (progMain prog)) = S.empty
+        | not (needsProof duties (progMain prog)) = S.empty
         | gBudget g3 <= 0 = S.insert (Failure (progStepPos prog) "the prover gave up on step (too many cases)") (gFails g3)
         | otherwise = gFails g3
-  in (S.toList (S.union fails2 mainFails), IS.difference linear (cxBad cx1))
+  in (S.toList (S.union fails2 mainFails), IS.difference linear duties)
 
 -- | The parameters an instance tests, directly or through projections.
 scrutinized :: Inst -> [Int]

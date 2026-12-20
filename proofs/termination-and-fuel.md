@@ -23,6 +23,13 @@ internal measure edge. Thus measures and calls to other components can
 be evaluated using induction in dependency order. Adding measure edges
 cannot merge body components without placing a measure edge on a cycle.
 
+[Surface.Transition](../src/Surface/Transition.hs) projects each invocation
+onto calls within the component, retaining the two arms of a branch and
+their shared continuation. A proof block contributes calls to descent and
+[fixed environment](obligations.md#rule-6) checks. Its calls disappear
+from the executable path cost. Both checks use the same search for
+parameter positions, with different requirements on the incoming edges.
+
 For structural descent, pick a member of the component and try each of
 its parameters in turn. At a call from f to g, suppose g's selected
 parameter is j. Argument j must have a recorded origin (i, P) with a
@@ -129,6 +136,9 @@ result proves zero only when `k = 0`. For positive `k`, a false
 `k = 1`. Equality with zero determines both outcomes. Equality with a
 positive literal proves nonzero on success and leaves both shapes
 possible on failure. A sum is zero exactly when both operands are zero.
+For general operands, a false `a < b` requires either a nonzero `a` or
+a zero `b`. Keep the common consequences of these alternatives. If
+`b = n + 1`, the second is impossible, so `a` must be nonzero.
 These transfers likewise give no projection identity.
 
 ### Proving that a helper returns a suffix

@@ -7,16 +7,16 @@ module Surface.Termination
   , Kind(..), Group(..), runtimeGroups, groupCalls
   ) where
 
-import Control.Monad (foldM, forM, guard)
+import Control.Monad (foldM)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe (mapMaybe)
 
 import qualified Core.Growth as G
 import qualified Surface.Descent.Returns as Returns
 import Surface.IR
+import Surface.Transition (Flow(..), Edge(..), groupCalls, bodyGroups, component, assignments)
 
 -- | How a recursive group's number of calls is bounded.
 data Kind
@@ -107,8 +107,7 @@ terminationFailures prog =
   [ (ms,msg) | CyclicSCC ms <- sccs, Left msg <- [classify IS.empty insts ms] ]
   where
     insts = progInsts prog
-    sccs = stronglyConnComp
-      [ (i, i, IS.toList (blockCalls (instBody inst))) | (i, inst) <- IM.toList insts ]
+    sccs = bodyGroups insts
 
 instCalls :: Inst -> IS.IntSet
 instCalls i = IS.union (blockCalls (instBody i)) (maybe IS.empty blockCalls (instMeasure i))
@@ -125,18 +124,6 @@ reachable p = go IS.empty (IS.toList (blockCalls (progMain p)))
 
 -- Classification (11.2, 11.3) ------------------------------------------------
 
--- | Calls into the group made by a block, with the origins of their
--- arguments.
-groupCalls :: IS.IntSet -> Block -> [(Int, [Maybe CallOrigin])]
-groupCalls grp (Block ss _) = concatMap stmt ss
-  where
-    stmt s = case s of
-      SLet _ (RCall g _ orgs _) | g `IS.member` grp -> [(g, orgs)]
-      SLet _ (RIf _ a b) -> groupCalls grp a ++ groupCalls grp b
-      SOblig _ b -> groupCalls grp b
-      SAssume b -> groupCalls grp b
-      _ -> []
-
 classify :: IS.IntSet -> IM.IntMap Inst -> [Int] -> Either String Kind
 classify linear insts ms =
   case [ k | k@(KStruct _ True True) <- structural ] of
@@ -152,39 +139,26 @@ classify linear insts ms =
     first = insts IM.! root
     grp = IS.fromList ms
     hasMeasure i = maybe False (const True) (instMeasure (insts IM.! i))
-    -- On a call f -> g, choosing g's decreasing parameter forces f's:
-    -- all possible paths for that argument start at one caller parameter.
-    -- Every member can reach root, so following incoming calls from root
-    -- determines the whole assignment, or finds a conflict. Trying root's
-    -- parameters in order preserves the order of valid assignments.
-    incoming = IM.fromListWith (++)
-      [ (g, [(f, orgs)]) | f <- ms, (g, orgs) <- groupCalls grp (instBody (insts IM.! f)) ]
-    arity g = length (instParams (insts IM.! g))
-    structural = sortBest (mapMaybe try [0 .. arity root - 1])
+    flows = component insts grp
+    source _ e k = do
+      Just (CallOrigin j _) : _ <- pure (drop k (origins e))
+      pure j
+    pathsAt pos e = case drop (pos IM.! target e) (origins e) of
+      Just (CallOrigin _ paths) : _ -> NE.toList paths
+      _ -> [] -- excluded by source
+    spineOnly pos = all (all and . pathsAt pos)
+    disjoint pos = (<= 1) . G.maxWeight . usage pos
+    structural = sortBest
+      [ KStruct pos (all (spineOnly pos) flows) (all (disjoint pos) flows)
+      | pos <- assignments insts flows root source ]
     sortBest ks = [ k | k@(KStruct _ True True) <- ks ] ++ [ k | k@(KStruct _ False True) <- ks ]
                ++ [ k | k@(KStruct _ _ False) <- ks ]
-    try k = follow IM.empty True [(root,k)]
-    follow pos spine [] = do
-      guard (IM.size pos == IS.size grp)
-      pure (KStruct pos spine (all (disjoint pos) ms))
-    follow pos spine ((g,k):todo) = case IM.lookup g pos of
-      Just j -> guard (j == k) >> follow pos spine todo
-      Nothing -> do
-        guard (k >= 0 && k < arity g)
-        callers <- forM (IM.findWithDefault [] g incoming) $ \(f,orgs) ->
-          case drop k orgs of
-            Just (CallOrigin j paths) : _ -> Just ((f,j), all and paths)
-            _ -> Nothing
-        follow (IM.insert g k pos) (spine && all snd callers) (map fst callers ++ todo)
-    -- Count positions, including zero leaves. A call visits just one
-    -- candidate subtree. Separate calls can visit the same subtree.
-    disjoint pos f = G.maxWeight (usage pos (instBody (insts IM.! f))) <= 1
-    usage pos (Block ss _) = foldr (G.together . stmt) G.none ss
+    -- Require strict descent even in proofs, but price only executable
+    -- calls. A common continuation runs once after the chosen arm.
+    usage pos = go
       where
-        stmt s = case s of
-          SLet _ (RCall g _ orgs _) | g `IS.member` grp -> case drop (pos IM.! g) orgs of
-            Just (CallOrigin _ paths) : _ ->
-              foldr (G.alternative . G.subtree . NE.toList) G.none paths
-            _ -> G.none
-          SLet _ (RIf _ a b) -> G.alternative (usage pos a) (usage pos b)
-          _ -> G.none
+        go (Return _) = G.none
+        go (Invoke _ e rest) = G.together
+          (foldr (G.alternative . G.subtree . NE.toList) G.none (pathsAt pos e)) (go rest)
+        go (Branch _ a b rest) = G.together (G.alternative (go a) (go b)) (go rest)
+        go (Proof _ rest) = go rest

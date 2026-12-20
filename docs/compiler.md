@@ -146,20 +146,29 @@ prover runs each body symbolically, forking on tests of unknown values,
 unfolding calls with known constructors or fully concrete inputs within
 the proof budget, and checking arithmetic by [integer elimination](../proofs/linear-arithmetic.md).
 Each branch remembers abstract primitive results so repeated tests can
-use earlier facts. When proving `step` or checking a recursive function
+use earlier facts. A [folded call](../proofs/obligations.md#resuming-folded-calls)
+can resume when a binding refines its arguments. Other bindings leave
+it alone. When proving `step` or checking a recursive function
 on its own, the compiler works backwards from obligations to determine
 which values need their whole tree, only a spine length or no computation.
 The `step` proof can also bound a choice between two numeral literals by
 their interval. Recursive function checks keep exact branches and can
-skip calls whose results and caller facts are unnecessary. If the smaller
-proof fails, exhausts its statement budget or misses a linear measure
-bound, the prover retries with the original bindings and exact splits.
-Before running the entry proof, the prover looks for any remaining
-checks in `step`, including calls that need facts from their caller.
+skip calls whose results and caller facts are unnecessary.
+
+When no callee needs caller facts, a [direct proof](../proofs/obligations.md#direct-proof-of-a-slice)
+first tries the reduced block with explicit contracts and ordinary
+symbolic evaluation. If it fails, runs out of statements or misses
+a linear measure bound, the prover tries the same block with inferred
+shape and length facts and induction. This keeps useful interval bounds
+available during the retry. The last attempt restores the original
+bindings and exact splits.
+
+Before starting a proof, the prover looks for remaining checks
+in the body, including calls that need facts from their caller.
 A postcondition such as the length guarantee on `append` supplies a
 fact at the call site. The prover checks for obligations inside that
 predicate too. If no checks remain, it skips symbolic execution of the
-entry block, avoiding combinations of lexer and parser results.
+body. It repeats the scan when a callee starts requiring caller facts.
 The same rule applies to the synthetic entry for an explicit signature.
 A symbolic input is retained only if a remaining check or computation
 uses it.
@@ -172,17 +181,36 @@ on its caller, it is verified at each call against the facts known there.
 The prover processes callees first and retries a mutually recursive group
 when another member needs caller facts. This lets a guard justify an
 assertion through several [recursive helpers](../experiments/caller-facts/README.md).
-Explicit contracts still require independent proof. Induction tracks
-lower and upper bounds on the right spine by argument position and
-drops each bound that a recursive call breaks
-([rule 6](../proofs/obligations.md#rule-6), §9.5). This lets a callback
-match a [captured singleton](self-hosting.md#matching-a-captured-singleton)
-exactly. A fold callback
-can therefore use a guard on a captured [empty](self-hosting.md#capturing-an-empty-list-in-a-named-fold-callback)
-or [nonempty](self-hosting.md#capturing-a-guarded-list-in-a-fold) list
-even as the loop consumes its input. A guard may also constrain the
-result of a folded call such as [`map forest xs`](self-hosting.md#capturing-a-list-tested-through-map).
-The prover rechecks that result on the new arguments at each recursive call.
+Explicit contracts still require independent proof.
+
+The [size inputs](../proofs/obligations.md#boundary-sizes) to `step`
+count every pair in the state and input trees. The prover tracks a
+count when the proof reads it. For example, if the state count is
+positive, `head (forest s)` is safe. A count of two still allows just
+one element whose own count is one. Matching the pair gives the
+equation `count = 1 + leftCount + rightCount`. A numeral's count
+equals its spine length. Stream invariant checks use these same rules.
+
+[Surface.Transition](../src/Surface/Transition.hs) identifies parameters
+forwarded unchanged on every recursive edge, including calls inside
+proofs. They form a fixed environment. For example, in the branch
+`a < b`, a callback in `map` can rely on that comparison throughout
+the traversal if it captures both values. The same rule preserves a
+[captured singleton](self-hosting.md#matching-a-captured-singleton)
+even if the initial accumulator happens to be the very same list.
+
+For changing state, induction tracks spine bounds, linear relationships
+between arguments and the shape of folded results such as
+[`map forest xs`](self-hosting.md#capturing-a-list-tested-through-map).
+For example, if a loop tests `x < y`, the prover can try `y - x >= 1`
+over the integers. The caller must establish it. An update to
+`(x+1,y+1)` preserves the difference. An update to `(x+1,y)` can
+make the arguments equal.
+
+Every edge back to the entry must re-establish the proposed facts.
+The prover drops each fact that fails and retries. If the initial
+visit needs its own guard, the prover can check it separately and prove
+safety from the calls it makes ([rule 6](../proofs/obligations.md#rule-6), §9.5).
 
 When a folded result is zero, the prover uses
 [shape summaries](../proofs/obligations.md#zero-results-of-folded-calls)
@@ -196,14 +224,23 @@ argument independently and replays the proposed implications before
 the prover uses them. For example, an empty result of `zip xs ys`
 alone cannot establish which list is empty.
 
-The prover also checks whether the [result length is the sum of the
-argument lengths](../proofs/obligations.md#additive-spine-lengths).
-If that fails, it checks whether the result is
-[always empty](../proofs/obligations.md#an-unconditionally-empty-result)
-or whether an [empty argument guarantees an empty result](../proofs/obligations.md#preserving-an-empty-argument).
-For example, `filter (\_ -> False) xs` returns an empty list for any
-source. The fold behind `concatMap (\_ -> []) xs` also needs its
-initial accumulator to be empty.
+The prover also looks for an [exact result length](../proofs/obligations.md#affine-spine-lengths).
+For example, the result of `map (\_ -> i) xs` has the length of `xs`
+regardless of the size of `i`. A fold that prepends two cells per step
+returns the initial accumulator length plus twice the input length.
+Short executions suggest coefficients. Induction on arbitrary trees
+must prove the equation before a caller can use it. An
+[always empty result](../proofs/obligations.md#an-unconditionally-empty-result)
+has the constant equation zero. Even without an exact equation the prover
+can check whether an [empty argument guarantees an empty result](../proofs/obligations.md#preserving-an-empty-argument).
+
+For [mutually recursive functions](../proofs/obligations.md#mutually-recursive-results)
+the prover checks the proposed equations together. If one fails, the
+other functions must justify their equations again without it. Functions
+with no exact equation can still establish different bounds. For example,
+two functions that alternate emitting zero and two cells per visit
+can establish that the first returns at most the input length and the
+second returns at most one more.
 
 The prover can also [bound an input from a folded result](../proofs/obligations.md#bounding-an-argument-from-the-result).
 For example, if `takeWhile p xs` has two cells, `xs` has at least two.
@@ -281,6 +318,9 @@ The same analysis infers that a false `all p xs`, a nonempty
 The guards `length xs >= 1` and `length xs > 0` both reduce to a list
 test. A stronger guard such as `length xs >= 2` permits descent on the
 true branch but must still distinguish a singleton from a longer list.
+A [computed bound](self-hosting.md#descent-under-a-positive-computed-bound)
+such as `length xs >= n + 1` also guarantees a cell. The comparison
+still runs with its original threshold.
 The analysis uses the specialized bodies, so user-defined helpers work too.
 Every member of a recursive group must obtain a bound before the
 group can supply summaries to its callers. The guard analysis treats
@@ -720,6 +760,7 @@ modules check the source and lower it to [Core](../src/Core). The
 | `Surface.Prove` | 12 | symbolic execution with linear arithmetic, the six floor rules |
 | `Surface.Linear` | 12.2 rule 5 | exact feasibility of linear inequalities over naturals |
 | `Surface.Descent` | 11.2 | track projection paths and branch facts at recursive calls |
+| `Surface.Transition` | 9, 11 | recursive calls, fixed environments and parameter assignments |
 | `Surface.Termination` | 11 | measure dependencies, recursive groups and structural descent |
 | `Surface.Lower` | 11 | recursion to `repeat` with fuel, explicit stacks, threaded size bounds |
 | `Surface.Interp` | | direct interpreter of the intermediate form, for testing |

@@ -1374,6 +1374,10 @@ main = do
   -- Nonliteral arms need slicing. Inspecting every flag needs intervals.
   verifyErasure "spine-only proof" (flags "natTree a else natTree b") "\\xs -> spine (PackFix xs) == 32"
   verifyErasure "element intervals" (flags "1 else 0") "all (\\h -> h < 2)"
+  -- The first conjunct needs intervals and the second needs an inferred
+  -- length. Retrying just the unsliced program loses the first proof.
+  verifyErasure "intervals and an inferred length" (flags "1 else 0")
+    "\\xs -> all (\\h -> h < 2) xs && length (map (\\_ -> i) (forest s)) == spine s"
   verifyErasure "guard correlation" "if a > 0 then 1 else 0"
     "\\v -> if a > 0 then v == 1 else v == 0"
   forM_ ["assert (\\v -> False) 1 else 0", "1 else assert (\\v -> False) 0"] $ \arms ->
@@ -1387,9 +1391,28 @@ main = do
       helper = IR.Inst 0 "helper" noPos ["x"] (IR.Block [bad] (IR.ANat 1)) Nothing False False False
       call = IR.SLet "y" (IR.RCall 0 [IR.AVar "i"] [Nothing] Nothing)
       entry stmt = IR.Block [IR.SAssume (IR.Block [stmt] (IR.ANat 1))] (IR.ANat 0)
+      -- The direct pass can exhaust its budget before seeing a failure.
+      prefix = replicate 4096 (IR.SAssume (IR.Block [] (IR.ANat 1)))
+      late = IR.Program IM.empty (IR.Block (prefix ++ [bad]) (IR.ANat 0)) ("ns","ni","s","i") noPos
+  check "retry after exhausting the direct proof budget"
+    ("nested check" `isInfixOf` show (fst (prove late))) "lost the final obligation"
   forM_ [(IM.empty,bad),(IM.singleton 0 helper,call)] $ \(insts,stmt) -> do
     let (errors,_) = prove (IR.Program insts (entry stmt) ("ns","ni","s","i") noPos)
     check "checks inside an assumption" ("nested check" `isInfixOf` show errors) (show errors)
+    let wrapper = IR.Inst 1 "wrapper" noPos ["i"] (entry stmt) Nothing False False True
+        host = IR.Program (IM.insert 1 wrapper insts) (IR.Block [] (IR.ANat 0)) ("ns","ni","s","i") noPos
+        (nested,_) = prove host
+    check "checks inside an instance assumption" ("nested check" `isInfixOf` show nested) (show nested)
+
+  -- Each assumption holds on both arms. Exploring all combinations
+  -- would exceed the case budget, but there is no verification goal.
+  let params = ["p" ++ show j | j <- [1..20 :: Int]]
+      premise x = IR.SAssume (IR.Block [IR.SLet ("v" ++ x) (IR.RIf (IR.AVar x)
+        (IR.Block [] (IR.AVar x)) (IR.Block [] (IR.ANat 1)))] (IR.AVar ("v" ++ x)))
+      body = IR.Block (map premise params) (IR.ANat 1)
+      idle = IR.Inst 0 "idle" noPos params body Nothing False False True
+      (errors,_) = prove (IR.Program (IM.singleton 0 idle) (IR.Block [] (IR.ANat 0)) ("ns","ni","s","i") noPos)
+  check "assumptions alone need no instance proof" (null errors) (show errors)
 
   section "recursive instance proof demand and retry"
   let compileInstance src = do
@@ -1412,6 +1435,19 @@ main = do
   checkedCount <- either fail pure (counter "assert (\\n -> n <= 1) (value a)")
   check "local assertion preserves Core" (cStep plainCount == cStep checkedCount) ""
   checkResult checkedCount (listV (map N [1,0,1,1,1])) 3
+
+  -- Both children decrease using just the guard. Their sum also fits
+  -- when the length of map establishes k = length xs.
+  let splitFuel offset = compileInstance
+        [ "step ((a,_),(s,i)) ="
+        , "  let f n xs decreasing n"
+        , "      f n xs = let k = " ++ offset ++ "length (map (\\_ -> 1) xs)"
+        , "               in if k < n && length xs > 0 then f k xs + f (n - length xs) xs else 0"
+        , "  in (s,f a (forest i))" ]
+  forM_ [("",False),("1 + ",True)] $ \(offset,overlap) -> do
+    c <- either fail pure (splitFuel offset)
+    check "retry a missing linear sum bound"
+      (any (isInfixOf "exponential") (cWarnings c) == overlap) (show (offset,cWarnings c))
 
   section "lexical scope of list projections"
   forM_ [("fst","firstOrLeaf (forest i)",N 3),
@@ -1565,6 +1601,8 @@ main = do
   let keep body = compileInstance
         [ "step ((n,_),(_,i)) = ((),keep n (forest i))", "keep n xs = " ++ body ]
   forM_ [ "if n < length xs then keep n (tail xs) else xs"
+        , "if length xs >= n + 1 then keep n (tail xs) else xs"
+        , "if length xs < 1 + n then xs else keep n (tailOrEmpty xs)"
         , "if length xs > n then keep n (tailOrEmpty xs) else xs"
         , "if length xs <= n then xs else keep n (tail xs)"
         ] $ \body -> do
@@ -1577,6 +1615,8 @@ main = do
         (interp (cIR c) input == Right expected && evalWith True (cStep c) input == expected)
         (show (body,n,xs))
   forM_ [ "if n < length xs then keep n xs else xs"
+        , "if length xs >= n + 1 then keep n xs else xs"
+        , "if length xs >= n + n then keep n (tailOrEmpty xs) else xs"
         , "if n <= length xs then keep n (tailOrEmpty xs) else xs"
         , "if length xs < n then keep n (tailOrEmpty xs) else xs"
         , "if n < length xs + 1 then keep n (tailOrEmpty xs) else xs"
@@ -1819,6 +1859,224 @@ main = do
   rejected "invalid later list" (nestedLists False "4" "[ns,[4]]")
   rejected "contract must hold independently" (nestedLists True "4" "[ns]")
 
+  section "fixed environments and loop state"
+  let loop guard body = compileInstance
+        ["step ((a,b),(s,i)) = if " ++ guard ++ " then (s," ++ body ++ ") else (s,[])"]
+      compareSizes = "map (\\_ -> assert (\\x -> x < b) a) (forest s)"
+      mixed update = compileInstance
+        [ "step ((a,b),(s,i)) = if a < b"
+        , "  then (s,foldl (\\x _ -> " ++ update ++ " (assert (\\y -> y > 0 && a < b) x)) 1 (forest s))"
+        , "  else (s,0)" ]
+      checkLoop c s i result = do
+        let x = pairV (pairV (N (nodeCount s)) (N (nodeCount i))) (pairV s i)
+            expected = pairV s result
+        check "loop agrees with checked IR"
+          (interp (cIR c) x == Right expected && evalWith True (cStep c) x == expected) (show x)
+  sizes <- either fail pure (loop "a < b" compareSizes)
+  checkLoop sizes (N 2) (N 3) (listV [N 2,N 2])
+  rejected "equality is possible" (loop "a <= b" compareSizes)
+  child <- either fail pure (loop "isPair (firstOrLeaf (forest i))"
+    "map (\\_ -> assert isPair (firstOrLeaf (forest i))) (forest s)")
+  checkLoop child (N 2) (listV [N 1]) (listV [N 1,N 1])
+  growing <- either fail pure (mixed "1 +")
+  checkLoop growing (N 2) (N 3) (N 3)
+  rejected "a later iteration sees zero" (mixed "0 *")
+  -- The guard protects the first visit. A later visit has a new list
+  -- whose head must be justified independently of the original test.
+  let initial list = compileInstance
+        [ "step (_, (s,i)) = let xs = forest i"
+        , "  in if equalBy fewerChildren xs [] then (s,[])"
+        , "     else (s,foldl (\\ys v -> let h = head ys in " ++ list ++ ") xs (forest s))" ]
+  initialGuard <- either fail pure (initial "[h,v]")
+  checkLoop initialGuard (N 2) (listV [N 3]) (listV [N 3,N 0])
+  rejectedFor "expected NonEmpty" "entry guard cannot protect a reset" (initial "[]")
+  -- The second caller cannot use the proof established under the first guard.
+  rejected "capture facts must stay local" $ compileInstance
+    [ "step ((a,b),(s,i)) ="
+    , "  let f x y [] = []"
+    , "      f x y (_:xs) = assert (\\z -> z < y) x : f x y xs"
+    , "  in if a < b then (s,f a b (forest s)) else (s,f a b (forest i))" ]
+  -- The same slots occupy different positions in the two functions.
+  let mutualLoop update = compileInstance
+        [ "step ((a,b),(s,i)) ="
+        , "  let f x y [] = []"
+        , "      f x y (_:xs) = assert (\\z -> z < y) x : g xs y x"
+        , "      g [] y x = []"
+        , "      g (_:xs) y x = f " ++ update ++ " xs"
+        , "  in if a < b then (s,f a b (forest s)) else (s,[])" ]
+  permuted <- either fail pure (mutualLoop "x y")
+  checkLoop permuted (N 3) (N 4) (listV [N 3,N 3])
+  rejected "mutual update changes the capture" (mutualLoop "y y")
+  -- The self-call in g can repeat without returning to f.
+  let innerCycle update = compileInstance
+        [ "step ((a,b),(s,i)) ="
+        , "  let f x y [] = []"
+        , "      f x y (_:xs) = g x y xs"
+        , "      g x y [] = []"
+        , "      g x y (v:xs) = assert (\\z -> z < y) x : if isPair v then g " ++ update ++ " xs else f x y xs"
+        , "  in if a < b then (s,f a b (forest s)) else (s,[])" ]
+  nestedCycle <- either fail pure (innerCycle "x y")
+  checkLoop nestedCycle (N 3) (N 4) (listV [N 3])
+  rejectedFor "must satisfy its annotation" "update within inner cycle" (innerCycle "y y")
+  -- Only the assertion calls f. Erasing it before identifying the
+  -- environment would hide the change to x on the second visit.
+  let proofEdge update = compileInstance
+        [ "step ((a,b),(s,i)) ="
+        , "  let f x y [] = True"
+        , "      f x y (_:xs) = assert (\\_ -> if f " ++ update ++ " xs then True else True)"
+        , "                       (assert (\\_ -> x < y) True)"
+        , "  in (s,if a < b then f a b (forest s) else False)" ]
+  proofLoop <- either fail pure (proofEdge "x y")
+  checkLoop proofLoop (N 2) (N 3) (N 1)
+  rejectedFor "must satisfy its annotation" "proof-only update" (proofEdge "y y")
+  -- After the call, the proof needs both the fixed list and an
+  -- independently proved length bound on the recursive result.
+  let afterCall cmp = compileInstance
+        [ "step (_, (s,i)) ="
+        , "  let f x [] = []"
+        , "      f x (_:xs) = let ys = f x xs"
+        , "                   in assert (\\_ -> length ys " ++ cmp ++ " length xs) (head x) : ys"
+        , "      items = forest i"
+        , "  in if nonempty items then (s,f items (forest s)) else (s,[])" ]
+  childBound <- either fail pure (afterCall "<=")
+  checkLoop childBound (N 2) (listV [N 3]) (listV [N 3,N 3])
+  rejectedFor "must satisfy its annotation" "child need not be shorter" (afterCall "<")
+
+  section "affine lengths of folded results"
+  let lengthClaim expr goal = compileInstance
+        [ "step (_, (s,i)) ="
+        , "  let xs = forest s"
+        , "  in (s,assert (\\n -> n == " ++ goal ++ ") (length (" ++ expr ++ ")))" ]
+      items = listV [N 4,zeroV,N 1]
+  mapped <- either fail pure (lengthClaim "map (\\_ -> i) xs" "length xs")
+  checkLoop mapped items (N 6) (N 3)
+  doubled <- either fail pure (lengthClaim "concatMap (\\x -> [x,i]) xs" "2 * length xs")
+  checkLoop doubled items (N 6) (N 6)
+  offset <- either fail pure $ compileInstance
+    [ "step (_, (s,i)) ="
+    , "  let f [] = [i]"
+    , "      f (x:xs) = x:x:f xs"
+    , "  in (s,assert (\\n -> n == 1 + 2 * spine s) (length (f (forest s))))" ]
+  checkLoop offset items (N 6) (N 7)
+  checkLoop offset zeroV (N 6) (N 1)
+  -- The probes see only [] and [0]. A different head or a second cell
+  -- can change the result. The induction must catch both.
+  rejected "element-dependent length" (lengthClaim "filter (\\x -> not (isPair x)) xs" "length xs")
+  rejected "later update changes length" (lengthClaim "foldl (\\_ x -> [x]) [] xs" "length xs")
+  rejected "a captured tree is not part of the length"
+    (lengthClaim "map (\\_ -> i) xs" "length xs + spine i")
+  rejected "length proof still checks callback"
+    (lengthClaim "map (\\x -> assert (\\_ -> not (isPair x)) x) xs" "length xs")
+
+  section "result lengths across a recursive group"
+  let alternatingLength first repeatStep back cmp = compileInstance
+        [ "step (_, (s,i)) ="
+        , "  let f [] = []"
+        , "      f (x:xs) = " ++ first
+        , "      g [] = []"
+        , "      g (x:xs) = if isPair x then " ++ repeatStep ++ " else " ++ back
+        , "  in (s,assert (\\n -> n " ++ cmp ++ " spine s) (length (f (forest s))))" ]
+      visits = listV [N 0,N 1,N 0]
+  -- The first visit consumes one cell without emitting any. The inner
+  -- loop preserves a one-cell allowance until it emits two and returns.
+  atMost <- either fail pure (alternatingLength "g xs" "x:g xs" "x:x:f xs" "<=")
+  checkLoop atMost visits zeroV (N 3)
+  checkLoop atMost (N 1) zeroV zeroV
+  rejected "inner loop can overspend"
+    (alternatingLength "g xs" "x:x:g xs" "x:x:f xs" "<=")
+  atLeast <- either fail pure (alternatingLength "x:x:g xs" "x:g xs" "f xs" ">=")
+  checkLoop atLeast visits zeroV (N 3)
+  checkLoop atLeast (N 1) zeroV (N 2)
+  rejected "inner loop can skip too many cells"
+    (alternatingLength "x:x:g xs" "g xs" "f xs" ">=")
+  -- Both probes predict identity. Only g initially fails that proof.
+  -- Rechecking f without g's equation must invalidate it too.
+  rejected "lost peer equation"
+    (alternatingLength "x:g xs" "f xs" "x:f xs" "==")
+  rejected "summary cannot discharge an unsafe peer"
+    (alternatingLength "x:g xs" "assert (\\_ -> False) x:f xs" "x:f xs" "==")
+  differentPositions <- either fail pure $ compileInstance
+    [ "step (_, (s,i)) ="
+    , "  let ping ys [] = ys"
+    , "      ping ys (x:xs) = pong xs (x:x:ys)"
+    , "      pong [] ys = ys"
+    , "      pong (x:xs) ys = ping (x:x:ys) xs"
+    , "  in (s,assert (\\n -> n == 2 * spine s + spine i) (length (ping (forest i) (forest s))))" ]
+  checkLoop differentPositions visits (N 6) (N 12)
+  -- For f to stay within its input length, g needs one extra cell
+  -- and h needs two. An unsupported bound can take several rounds
+  -- to propagate back to f.
+  let triples emits = compileInstance
+        [ "step (_, (s,i)) ="
+        , "  let f [] = []"
+        , "      f (_:xs) = g xs"
+        , "      g [] = []"
+        , "      g (_:xs) = h xs"
+        , "      h [] = []"
+        , "      h (x:xs) = " ++ emits
+        , "  in (s,assert (\\n -> n <= spine s) (length (f (forest s))))" ]
+  chunks <- either fail pure (triples "x:x:x:f xs")
+  checkLoop chunks (N 5) zeroV (N 3)
+  rejected "four cells for three inputs" (triples "x:x:x:x:f xs")
+
+  section "resuming folded calls"
+  let sample name next base =
+        [ name ++ " xs ensures \\result -> result || nonempty xs"
+        , name ++ " [] = " ++ base
+        , name ++ " (x:xs) = x && " ++ next ++ " xs" ]
+      withinBudget src = do
+        answer <- timeout 5000000 (evaluate (compileInstance (src ++ ["step _ = (0,0)"])))
+        maybe (fail ("repeated unfolding in " ++ unlines src)) pure answer
+  direct <- withinBudget (sample "sample" "sample" "True")
+  either fail (const (pure ())) direct
+  mutual <- withinBudget (sample "sample" "other" "True" ++ sample "other" "sample" "True")
+  either fail (const (pure ())) mutual
+  rejectedFor "postcondition" "false on the empty list" =<<
+    withinBudget (sample "sample" "sample" "False")
+  -- Trying the empty case of nonempty must wake the earlier call to f.
+  let refine base = compileInstance
+        [ "step (_, (s,i)) ="
+        , "  let f [] = " ++ base
+        , "      f (x:xs) = if isPair x then 2 else f xs"
+        , "      ys = forest i"
+        , "  in if f ys == 7 then (s,[]) else (s,assert nonempty ys)" ]
+  resumed <- either fail pure (refine "7")
+  checkLoop resumed zeroV zeroV zeroV
+  checkLoop resumed zeroV (listV [N 1]) (listV [N 1])
+  rejected "empty input reaches the assertion" (refine "8")
+
+  section "linear invariants of changing arguments"
+  let counters guard goal start next = compileInstance
+        [ "step ((a,b),(s,i)) ="
+        , "  let f x y [] = []"
+        , "      f x y (z:zs) = assert (\\_ -> " ++ goal ++ ") x : " ++ next
+        , "  in if " ++ guard ++ " then (s,f " ++ start ++ " (forest s)) else (s,[])" ]
+      increment = "f (x+1) (y+1) zs"
+      ordered = counters "a < b" "x < y" "a b"
+  both <- either fail pure (ordered increment)
+  checkLoop both (N 3) (N 4) (listV [N 3,N 4,N 5])
+  checkLoop both (N 4) (N 4) zeroV
+  literal <- either fail pure (counters "True" "x < y" "0 1" increment)
+  checkLoop literal (N 3) zeroV (listV [N 0,N 1,N 2])
+  rejected "entry must establish the inequality" (counters "a <= b" "x < y" "a b" increment)
+  rejected "one edge closes the gap" (ordered ("if isPair z then " ++ increment ++ " else f (x+1) y zs"))
+  rejected "failure after several visits" (counters "a+2 < b" "x < y" "a b" "f (x+2) (y+1) zs")
+  -- The comparison alone is not inductive under a swap. Its two
+  -- directions together establish equality, when justified at entry.
+  swapped <- either fail pure (counters "a == b" "x <= y" "a b" "f y x zs")
+  checkLoop swapped (N 3) (N 3) (listV [N 3,N 3,N 3])
+  rejected "swap requires equality" (counters "a <= b" "x <= y" "a b" "f y x zs")
+  rejected "equal actuals can diverge" (counters "True" "x == y" "a a" "f (x+1) (y+2) zs")
+  let scaled = counters "2*a < b" "2*x < y" "a b"
+  twice <- either fail pure (scaled "f (x+1) (y+2) zs")
+  checkLoop twice (N 3) (N 7) (listV [N 3,N 4,N 5])
+  rejected "different rates" (scaled increment)
+  -- x starts at the state's node count. Only a nonempty state visits f.
+  visited <- either fail pure (counters "a <= b" "x > 0" "a b" increment)
+  checkLoop visited zeroV zeroV zeroV
+  checkLoop visited (listV [N 2,N 0]) (N 4) (listV [N 4,N 5])
+  rejected "input size can be zero on a visit" (counters "True" "y > 0" "a b" increment)
+
   -- xs and the accumulator ys start equal. Dropping the hypothesis
   -- about ys must preserve the one about xs, even on a later iteration.
   let captured source = compileInstance
@@ -1849,6 +2107,50 @@ main = do
   -- It must be dropped when the next iteration receives a singleton.
   rejectedFor "no clause of @Recursive.pick matches" "mapped accumulator changes shape"
     (emptyCapture "forest s" "(map forest xs)" "pick" "[]")
+
+  section "boundary node counts"
+  let sized expr = compileInstance ["step ((a,b),(s,i)) = (s," ++ expr ++ ")"]
+      branched = pairV (N 3) (N 2)
+  forM_ [ ("if isPair s then assert (\\x -> x > 0) a else 0",6)
+        , ("assert (\\x -> x <= a) (spine s)",3)
+        , ("if isPair s then assert (\\x -> x < a) (spine (firstTree s)) else 0",3)
+        , ("if isPair s then assert (\\x -> x <= a) (1 + spine (firstTree s) + spine (restTree s)) else 0",6)
+        , ("if isNumeral s then assert (\\x -> x == a) (spine s) else 0",0)
+        , ("if spine s == 0 then assert (\\x -> x == 0) a else 0",0)
+        , ("if a > 0 then assert (\\x -> x > 0) (spine s) else 0",3)
+        ] $ \(expr,n) -> do
+    c <- either fail pure (sized expr)
+    checkLoop c branched zeroV (N n)
+    checkLoop c zeroV branched zeroV
+  guardedNat <- either fail pure (sized "if isNumeral s then assert (\\x -> x == a) (spine s) else 0")
+  checkLoop guardedNat (N 4) branched (N 4)
+  first <- either fail pure (sized "if b > 0 then head (forest i) else emptyTree")
+  checkLoop first zeroV branched (N 3)
+  rejected "independent counts" (sized "if isPair s then assert (\\x -> x > 0) b else 0")
+  rejected "left children need not be empty" (sized "assert (\\x -> x == a) (spine s)")
+  rejectedFor "expected NonEmpty" "two nodes can have a one-cell spine"
+    (sized "if a >= 2 then head (tail (forest s)) else emptyTree")
+  -- Neither tree alone is known to be empty before the second test.
+  -- Together their empty spines contradict a positive total count.
+  emptySum <- either fail pure
+    (sized "if a+b > 0 && spine s + spine i == 0 then assert (\\_ -> False) a else 0")
+  checkLoop emptySum branched zeroV zeroV
+  -- There is no finite minimum spine length on an impossible path.
+  impossible <- timeout 5000000 $ evaluate $ compileInstance
+    [ "step ((a,b),(s,i)) ="
+    , "  let f x [] = 0"
+    , "      f x (_:zs) = assert (\\_ -> x > 0) x + f (x+1) zs"
+    , "  in if a+b > 0 && spine s + spine i == 0 then (s,f (a+b) (forest s)) else (s,0)" ]
+  case impossible of
+    Just (Right c) -> checkLoop c zeroV zeroV zeroV
+    Just (Left e) -> fail e
+    Nothing -> fail "search for a lower bound on an impossible path did not terminate"
+  -- The same subtree is counted once for each occurrence in the successor.
+  shared <- either fail pure $ compileInstance
+    [ "valid :: Fix List -> Bool", "valid _ = True", "step (_,(_,i)) = (treeCons i i,i)" ]
+  either fail pure (checkStateInvariant "valid" 7 3 shared)
+  rejectedFor "successor nodes <= 6" "shared child counted only once"
+    (checkStateInvariant "valid" 6 3 shared)
 
   section "empty arguments of folded calls"
   let fromEmpty guardList defs = compileInstance $

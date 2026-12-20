@@ -161,7 +161,9 @@ primitive PLt [(_,Literal 0)] v = opaque (outcome True v) (outcome False v)
 primitive PLt v [(_,Literal k)] | k > 0 =
   opaque (if k == 1 then outcome False v else Just empty) (outcome True v)
 -- Even with a variable lower bound, a < b implies b has a cell.
-primitive PLt _ b = opaque (outcome True b) (Just empty)
+-- Conversely a >= b requires a cell in a or an empty b. Keep the
+-- common consequences even when b is a computed bound.
+primitive PLt a b = opaque (outcome True b) (join (outcome True a) (outcome False b))
 primitive PEq [(_,Literal k)] v = equalLiteral k v
 primitive PEq v [(_,Literal k)] = equalLiteral k v
 primitive PAdd a b = opaque positive zero

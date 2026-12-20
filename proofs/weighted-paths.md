@@ -98,12 +98,13 @@ its length is also its node count. Folded calls are local to their program
 because predicate and step can assign the same instance number to
 different functions.
 
-After the splits, count each known pair as one plus the two child counts.
-Give each unknown subtree a separate size variable at least as large as
-its spine length. Reuse the variable at every occurrence of that subtree,
-adding it twice if both children contain it. Equate the two boundary
-counts to their host size variables. These constraints include every
-concrete execution on the path. On each feasible path, prove Q of the
+Use the same [boundary size rules](obligations.md#boundary-sizes) as
+the ordinary step proof. Observe both counts at entry because the
+limits constrain them even when the step ignores the size arguments.
+Each split refines the measured tree's count. The successor reuses
+the counts of its shared subtrees, adding each occurrence separately.
+These constraints include every concrete execution on the path.
+On each feasible path, prove Q of the
 successor and prove that its count is at most S. Exhausting the symbolic
 execution budget fails certification.
 

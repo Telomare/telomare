@@ -34,6 +34,7 @@ library internal
                       Core.PredictorHelper
                       Surface.Descent.Domain
                       Surface.Descent.Returns
+                      Surface.Transition
     build-depends:    array, binary, bytestring, process, transformers
     exposed-modules:  Backend.Arena
                       Backend.Arena.Checked
