@@ -1562,6 +1562,27 @@ main = do
         ] $ \(guard,expected) -> do
     c <- either fail pure $ walk ("if " ++ guard ++ " then 1 + f (tail xs) else 0")
     forM_ (zip [0..] expected) $ \(n,result) -> checkResult c (N n) result
+  let keep body = compileInstance
+        [ "step ((n,_),(_,i)) = ((),keep n (forest i))", "keep n xs = " ++ body ]
+  forM_ [ "if n < length xs then keep n (tail xs) else xs"
+        , "if length xs > n then keep n (tailOrEmpty xs) else xs"
+        , "if length xs <= n then xs else keep n (tail xs)"
+        ] $ \body -> do
+    c <- either fail pure (keep body)
+    forM_ [[],[N 4,N 0,N 7]] $ \xs -> forM_ [0..4] $ \n -> do
+      let i = listV xs
+          input = pairV (pairV (N (fromIntegral n)) (N (nodeCount i))) (pairV (N (fromIntegral n)) i)
+          expected = pairV zeroV (listV (drop (length xs - n) xs))
+      check "variable length guard keeps the requested suffix"
+        (interp (cIR c) input == Right expected && evalWith True (cStep c) input == expected)
+        (show (body,n,xs))
+  forM_ [ "if n < length xs then keep n xs else xs"
+        , "if n <= length xs then keep n (tailOrEmpty xs) else xs"
+        , "if length xs < n then keep n (tailOrEmpty xs) else xs"
+        , "if n < length xs + 1 then keep n (tailOrEmpty xs) else xs"
+        ] $ \body -> case keep body of
+    Left msg -> check "reject nondecreasing variable guard" ("cannot bound the recursion" `isInfixOf` msg) msg
+    Right _ -> check "reject nondecreasing variable guard" False body
   case walk "if length xs > 0 then assert (\\_ -> False) 1 + f (tailOrEmpty xs) else 0" of
     Left msg -> check "summarized guard keeps obligations" ("cannot prove" `isInfixOf` msg) msg
     Right _ -> check "summarized guard keeps obligations" False "discarded a failing assertion"

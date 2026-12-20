@@ -1318,6 +1318,33 @@ The [regressions](../test/Main.hs) compare the generated Core with a
 list match. They also check that `length xs > 1` still takes the false
 arm for a singleton, even though its true arm permits descent.
 
+### Descent under a variable length bound
+
+Trying a second argument as the stopping threshold exposed a gap at
+`f241dae`. Save this as `Keep.surface`. The helper keeps the last
+`n` elements, or all of them if the list is shorter.
+
+```haskell
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if n < length xs then keep n (tail xs) else xs
+```
+
+That seed rejected the recursion under §11.2 even though the same
+guard justified `tail xs` alone. Using `1 < length xs` or adding a
+redundant `&& nonempty xs` made the recursion pass.
+
+The [descent analysis](../src/Surface/Descent/Domain.hs) now uses
+the fact that `a < b` implies `b` is positive for any natural `a`.
+Here that proves the list has a cell to consume. The false edge
+leaves the list's shape open, so the generated code still compares
+the lengths and can stop on a nonempty list.
+
+`newlang check Keep.surface` now succeeds. The [regressions](../test/Main.hs)
+check the returned suffix for both `tail` and `tailOrEmpty`, including
+the false arm of `length xs <= n`. Recursing on the unchanged list still
+fails, as does taking `tailOrEmpty xs` under `n <= length xs` since both
+numbers could be zero.
+
 ### Positive products as divisors
 
 Adding division and remainder for the scanner's packed character classes

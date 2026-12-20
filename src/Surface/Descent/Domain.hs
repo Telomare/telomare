@@ -157,10 +157,11 @@ origin env vs = (traverse strict vs >>= callOrigin)
 -- truth, never a projection. Only the cut between zero and one determines
 -- the shape on both edges. Other thresholds can still prove nonemptiness.
 primitive :: Prim -> Value -> Value -> Value
-primitive PLt [(_,Literal k)] v =
-  opaque (outcome True v) (if k == 0 then outcome False v else Just empty)
+primitive PLt [(_,Literal 0)] v = opaque (outcome True v) (outcome False v)
 primitive PLt v [(_,Literal k)] | k > 0 =
   opaque (if k == 1 then outcome False v else Just empty) (outcome True v)
+-- Even with a variable lower bound, a < b implies b has a cell.
+primitive PLt _ b = opaque (outcome True b) (Just empty)
 primitive PEq [(_,Literal k)] v = equalLiteral k v
 primitive PEq v [(_,Literal k)] = equalLiteral k v
 primitive PAdd a b = opaque positive zero
