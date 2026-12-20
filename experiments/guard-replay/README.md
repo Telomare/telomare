@@ -10,7 +10,12 @@ to `equalBy` are known. Evaluating it contradicts the guard and rules
 out that case. The callback proof starts in a fresh world. Neither the
 guard nor a lower bound on `xs` has reached that world.
 
-## Integrated rule
+## Rule at `8c012a2`
+
+The measurements below describe the original retry. The current
+[loop proof](../ProveCore.md#the-integrated-pass) keeps the caller's
+guard for fixed parameters. The test driver still calls the current
+compiler `retry`.
 
 Try the ordinary callback proof first. On failure, [the prover](../../src/Surface/Prove.hs)
 revisits folded calls with a known result shape and an argument shared

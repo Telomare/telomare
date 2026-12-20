@@ -1,0 +1,28 @@
+export (erase)
+import Proof
+import Recursion
+import FirstOrder
+import Resolve
+
+-- Both entry and tick use (counter,focus). Only entry reads the boundary.
+source _ _ ZeroSlot = embed VZero
+source n x Counter = n
+source n x Focus = x
+readPath n x (Path slot d k) =
+  let rest = foldl (\v _ -> embed (VProject Second v)) (source n x slot) (replicate d ())
+  in if k == 0 then rest else embed (VAdd rest (embed (VNat k)))
+
+readSlot = readPath (embed (Load [First])) (embed (Load [Second]))
+buildPair a b = embed (VPair a b)
+tick (PackFix (Check _ _ body)) = tick body
+tick (PackFix (Split a b yes no)) =
+  embed (VIf (embed (VLess (readSlot a) (readSlot b))) (tick yes) (tick no))
+tick (PackFix (Stop x)) = buildPair (embed VZero) (readSlot x)
+tick (PackFix (Next _ n x)) = buildPair (embed (VNat 1)) (buildPair (readSlot n) (readSlot x))
+
+erase checked = case unpackLoop checked of
+  Loop fuel body ->
+    let n = embed (Load [First,First])
+        x = embed (Load [Second,Second])
+        entry = buildPair (readPath n x fuel) (buildPair n x)
+    in buildPair (embed VUnit) (embed (VLoop 0 entry (tick body)))

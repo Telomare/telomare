@@ -1,0 +1,23 @@
+import Proof
+import Erase
+import Fragment
+import ResolveMain
+import Core
+import Lower
+import Tokens
+
+issue (Pos l c) k = (3,[(l,c,k,[])])
+failure (Unsafe p) = issue p 42
+failure (Stalled p) = issue p 24
+failure Short = issue (Pos 0 0) 50
+failure Outside = issue (Pos 0 0) 51
+
+compile budget defs = case fragment budget defs of
+  Left e -> failure e
+  Right (Pos l c,loop) -> case verify loop of
+    Left e -> failure e
+    Right checked -> case lowerWith budget (\_ entry -> Just entry) (erase checked) of
+      Left _ -> (4,[])
+      Right (Program root table) -> (0,(l,c,7,[root]):map row (tableRows table))
+
+step ((_,size), (_,input)) = (0,resolveRequest compile size input)

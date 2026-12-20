@@ -1,0 +1,66 @@
+export (Slot, ZeroSlot, Counter, Focus, Path, constructor Path, zeroPath, rank,
+        Tick, Check, Split, Stop, Next, Loop, constructor Loop,
+        Failure, Unsafe, Stalled, Short, Outside, Certified, verify, unpackLoop)
+import Tokens
+
+-- A path pops d right edges (staying at zero), then pushes k zeroes.
+-- A comparison observes spine lengths. A result keeps the entire tree.
+data Slot = ZeroSlot | Counter | Focus
+data Path = Path Slot Nat Nat
+zeroPath = Path ZeroSlot 0 0
+rank = Path Focus 0 0
+
+data Tick r = Check Pos Path r | Split Path Path r r | Stop Path | Next Pos Path Path
+data Loop = Loop Path (Fix Tick)
+data Failure = Unsafe Pos | Stalled Pos | Short | Outside
+data Certified = Certified Loop
+unpackLoop (Certified loop) = loop
+
+-- Lower bounds on the two loop registers, refined along a branch.
+minimumAt _ ZeroSlot = 0
+minimumAt (n,_) Counter = n
+minimumAt (_,x) Focus = x
+valueAt bounds (Path slot d k) = minimumAt bounds slot - d + k
+
+-- Invert max(0,s-d)+k >= lower. At equality s might be zero.
+raise bounds (Path slot d k) lower =
+  let need = if lower > k then lower - k + d else 0
+      stronger old = if need > old then need else old
+  in case slot of
+    ZeroSlot -> bounds
+    Counter -> (stronger (fst bounds),snd bounds)
+    Focus -> (fst bounds,stronger (snd bounds))
+
+-- For the same base the difference is monotone between the two
+-- saturation points and constant outside. Check the minimum and infinity.
+strict bounds (Path a d k) (Path b e j) =
+  let atMinimum = valueAt bounds (Path a d k) < valueAt bounds (Path b e j)
+      atInfinity = k + e < j + d
+  in atMinimum && case (a,b) of
+    (ZeroSlot,_) -> True
+    (Counter,Counter) -> atInfinity
+    (Focus,Focus) -> atInfinity
+    _ -> False
+
+-- A branch adds a + gap <= b. Revisit older comparisons once in
+-- reverse order. This is bounded even on contradictory paths.
+propagate bounds (a,gap,b) = raise bounds b (valueAt bounds a + gap)
+assume (bounds,facts) fact =
+  let path = fact:facts
+  in (foldl propagate bounds path,path)
+
+-- One tick must remain for Stop. Each Next consumes a tick and
+-- re-establishes remaining > rank with fresh registers.
+visit context (PackFix (Check p x body)) =
+  if strict (fst context) zeroPath x then visit context body else Left (Unsafe p)
+visit context (PackFix (Split a b yes no)) =
+  case visit (assume context (a,1,b)) yes of
+    Left e -> Left e
+    Right _ -> visit (assume context (b,0,a)) no
+visit context (PackFix (Next p _ x)) =
+  if strict (fst context) x rank then Right () else Left (Stalled p)
+visit _ (PackFix (Stop _)) = Right ()
+
+verify (Loop fuel body) =
+  if strict (0,0) rank fuel then mapRight (\_ -> Certified (Loop fuel body)) (visit ((0,0),[]) body)
+  else Left Short
