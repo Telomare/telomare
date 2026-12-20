@@ -11,6 +11,6 @@ emit budget (Pos l c) checked = case lower budget checked of
     Left UnsupportedIteration -> (3,[(l,c,38,[])])
     Left InvalidReport -> (2,[(l,c,39,[])])
     Left NoFuel -> (4,[])
-    Right (Program root nodes) -> (0,(l,c,8,[root]):map row nodes)
+    Right (Program root table) -> (0,(l,c,8,[root]):map row (tableRows table))
 
 step ((_,size), (_,input)) = (0,checkRequest emit size input)

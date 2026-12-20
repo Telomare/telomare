@@ -18,14 +18,18 @@ import Surface.Parser (parseTyped, typedBody)
 import Surface.Resolve (Resolved(..), resolveProgram)
 import Surface.Syntax
 
+numeric :: [String]
+numeric = ["+","-","*","/","%","<","<=",">",">=","==","/="]
+
 seed :: String -> IO ([Def], Resolved)
 seed src = do
   m <- typedBody <$> either fail pure (parseTyped "Input.surface" src)
   -- Supply the builtins that typed elaboration would normally introduce.
-  let pre = Module [] [DataDecl noPos "Builtin" [(x,[]) | x <- ["Unit","True","False","PackFix"]]]
-                      [Def x noPos [] Nothing Nothing | x <-
-                        ["extendTree","trimTree","fewerChildren","forest","emptyTree","flip","foldl","map","reverse",
-                         "firstOrLeaf","tailOrEmpty","null","nonempty","head","tail"]]
+  let pre = Module [] [DataDecl noPos "Builtin" [(x,[]) | x <- ["Unit","True","False","PackFix","Cons","Nil"]]]
+                      [Def x noPos [] Nothing Nothing | x <- numeric ++
+                        ["@literal","length","extendTree","trimTree","fewerChildren","forest","emptyTree","flip","foldl","foldr","map","reverse","append","concat","concatMap",
+                         "firstOrLeaf","tailOrEmpty","null","nonempty","head","tail",
+                         "filter","any","all","takeWhile","dropWhile","span","break","not","elem","elemBy","equalBy"]]
   pure (modDefs m,resolveProgram pre (M.singleton "Input" m) "Input")
 
 -- Construct paths from the leaves up, independently of the resolver's stack.
@@ -34,6 +38,7 @@ paths (PVar p n) = M.singleton n (p,[])
 paths (PPair x y) = M.union (under 0 x) (under 1 y)
   where under k = M.map (\(p,path) -> (p,k:path)) . paths
 paths PWild = M.empty
+paths (PNat _) = M.empty
 paths (PCon _ "Unit" []) = M.empty
 paths (PCon _ "Nil" []) = M.empty
 paths (PCon _ "Cons" [x,xs]) = paths (PPair x xs)
@@ -48,12 +53,15 @@ reference src = do
   unless (null (resErrors result)) (fail (show (resErrors result)))
   let tops = M.fromList [(defName d, defPos d) | d <- defs]
   records <- forM defs $ \def -> case def of
-    Def name p [Clause _ (pat:pats) body] Nothing Nothing -> do
+    Def name p clauses Nothing Nothing -> do
       let scope loc = M.map (use loc) . paths
           use loc (binder,path) q =
             let payload = position binder (listV (map N path))
             in maybe (record q 5 payload) (\r -> record q 17 (position r payload)) loc
           nodes env (EPair a b) = record noPos 6 zeroV : nodes env a ++ nodes env b
+          nodes _ (EApp (EVar q "@literal") (ENat n)) = [record q 46 (listV [N n])]
+          nodes env (EApp f@(EVar q "Cons") (ENat n)) =
+            record noPos 11 zeroV : nodes env f ++ [record q 46 (listV [N n])]
           nodes env (EApp f x) = record noPos 11 zeroV : nodes env f ++ nodes env x
           nodes env (ELam q (a:as) body') =
             record q 23 (listV [N (fromIntegral (1 + length as))]) :
@@ -80,6 +88,7 @@ reference src = do
             | x == "fewerChildren" = [record q 13 zeroV]
             | x == "flip" = [record q 25 zeroV]
             | x == "foldl" = [record q 26 zeroV]
+            | x == "foldr" = [record q 32 zeroV]
             | x == "map" = [record q 30 zeroV]
             | x == "reverse" = [record q 31 zeroV]
             | x == "firstOrLeaf" = [record q 27 (listV [N 0])]
@@ -90,17 +99,52 @@ reference src = do
             | x == "tail" = [record q 29 (listV [N 1])]
             | x == "forest" = [record q 18 zeroV]
             | x == "PackFix" = [record q 19 zeroV]
+            | x == "Cons" = [record q 33 zeroV]
+            | x == "Nil" = [record q 34 zeroV]
+            | x == "append" = [record q 35 zeroV]
+            | x == "concat" = [record q 36 zeroV]
+            | x == "concatMap" = [record q 37 zeroV]
+            | x == "filter" = [record q 38 zeroV]
+            | x == "any" = [record q 39 zeroV]
+            | x == "all" = [record q 40 zeroV]
+            | x == "takeWhile" = [record q 41 zeroV]
+            | x == "dropWhile" = [record q 42 zeroV]
+            | x == "span" = [record q 43 zeroV]
+            | x == "break" = [record q 44 zeroV]
+            | x `elem` numeric = [record q 47 (text x)]
+            | x == "length" = [record q 48 zeroV]
+            | x == "elem" = [record q 49 zeroV]
+            | x == "elemBy" = [record q 50 zeroV]
+            | x == "equalBy" = [record q 51 zeroV]
+            | x == "not" = [record q 45 zeroV]
             | x == "True" = [record q 14 (listV [N 1])]
             | x == "False" = [record q 14 (listV [N 0])]
             | x == "emptyTree" = [record q 15 zeroV]
           nodes _ e = error ("unexpected expression " ++ show e)
-      pure (record p 0 (pairV (N (fromIntegral (defArity def))) (text name)) : nodes (scope Nothing (foldl PPair pat pats)) body)
+          params [] = M.empty
+          params (pat:rest) = scope Nothing (foldl PPair pat rest)
+          plain PWild = True
+          plain (PVar _ _) = True
+          plain _ = False
+          rows = case clauses of
+            [Clause _ ps e] -> nodes (params ps) e
+            Clause _ ps _ : _ ->
+              let col = length (takeWhile plain ps)
+                  path = [N (fromIntegral col) | length ps == 2]
+                  subject = record p 5 (position p (listV path))
+                  row (Clause _ args e) =
+                    nodes (M.union (scope (Just p) (args !! col)) (params args)) e
+              in record p 20 (listV [N (fromIntegral (length clauses))]) : subject : concatMap row clauses
+            [] -> error "missing clauses"
+      pure (record p 0 (pairV (N (fromIntegral (defArity def))) (text name)) : rows)
     _ -> fail ("unexpected definition " ++ show def)
   pure (listV (concat records))
 
 valid :: [String]
 valid =
   [ "step (_, (s, i)) = (i, s)"
+  , "step [x,(a,b),y:ys] = ([x,a,y],Cons b ys)"
+  , "step x = case x of [[a],b] -> (a,b); _ -> ([],Nil)"
   , "step (firstOrLeaf,tailOrEmpty) = (tailOrEmpty,firstOrLeaf)"
   , "step (null,nonempty) = (nonempty,null)"
   , flippedFold 12
@@ -158,6 +202,8 @@ invalid =
   , ("step (_,x) = (x,a)",p 1 17,"a",Nothing)
   , ("step x = (y,z)",p 1 11,"y",Nothing)
   , ("step x = f x\nf y = x",p 2 7,"x",Nothing)
+  , ("f x (x:_) = x; f _ [] = ()",p 1 6,"x",Just (p 1 3))
+  , ("f x [] = x; f _ (_:_) = x",p 1 25,"x",Nothing)
   , ("step x = x\nf y = z",p 2 7,"z",Nothing)
   , ("step x = extendTree y x",p 1 21,"y",Nothing)
   , ("step x = if True then x else y",p 1 30,"y",Nothing)
@@ -219,8 +265,8 @@ main = do
   compiled <- loadStep "self-host/ResolveMain.surface"
   examples <- exampleSources
   let check = verify compiled
-      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++ mapCallbacks ++
-                 reversePrograms ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails
+      programs = map snd examples ++ naturalPrograms ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++ mapCallbacks ++
+                 consPrograms ++ rightFolds ++ reversePrograms ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ invalid $ \(src,p,name,previous) -> do
     (_,result) <- seed src
@@ -234,7 +280,7 @@ main = do
   -- An earlier pass takes precedence even when the pattern repeats a name.
   check "invalid request" (request "'\xd800") 1 zeroV
   check "missing body" (request "step (x,x) =") 2 (listV [record (Pos "" 1 13) 8 (listV [N 8])])
-  check "unsupported" (request "step x = 1") 3 (listV [record (Pos "" 1 10) 0 (listV [N 2,N 1])])
+  check "unsupported" (request "step \"a\" = x") 3 (listV [record (Pos "" 1 6) 0 (listV [N 3,N 97])])
   checkBudget
   putStrLn ("Matched " ++ show (length programs) ++ " resolved trees and " ++ show (length invalid)
             ++ " name errors. Core tree size " ++ show (termSize (cStep compiled)))

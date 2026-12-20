@@ -62,9 +62,12 @@ swap, the [counter](../examples/counter.surface), a
 [tail-recursive list sum](../examples/surface/SumList.surface),
 [a lambda over a traversal result](../examples/surface/LastPair.surface) and
 [a call through a single-arm case](../examples/surface/History.surface) from
-source to executable steps. Run
-`cabal test lexer-test parser-test resolver-test typecheck-test coregen-test report-test`
-to compare the passes with the seed. The seed also builds both standard
+source to executable steps. For routine comparisons with the seed, run
+`cabal test lexer-test parser-test resolver-test typecheck-test coregen-test`.
+Reserve the slower `report-test` for changes that warrant checking the
+generated cost reports or for major milestones.
+
+The seed also builds both standard
 predictors for the Core generator. Preserve sharing as the predictor
 translation grows. The [measurements](../experiments/predictor-sharing/README.md)
 show why this matters even for a relatively small step file.
@@ -144,10 +147,30 @@ Every ordinary module gets a checked [Prelude.surface](../lib/Prelude.surface).
 It already uses interfaces, implementation builders and laws. Even a
 compiler written entirely with simple equations inherits this dependency.
 
-As the compiler grows, consider adding generally useful functions and
-types to the [standard library](../lib). For example, other programs
-could use parser combinators, while newlang's grammar belongs in the
-compiler.
+Keep generally useful functions and types in the [standard library](../lib).
+For example, other programs can use parser combinators, while newlang's
+grammar belongs in the compiler.
+
+The [collection modules](../prelude.md#collections) cover the seed's
+common containers. Use `Map Nat v` and `Set Nat` with `compare` for
+nonnegative IDs, and `compareList compare` for names. `Queue` covers
+the FIFO operations on `Data.Sequence` in the plan search. `Graph`
+provides dependency groups for recursive definitions. Arrays use
+persistent updates and bytes use lists of checked naturals. Packed
+storage and in-place updates in the host runtime remain host concerns.
+
+Count whole-step costs as well as tree visits. For example, with the
+keys 0 through 511 in ascending order, this probe exceeded the default
+arena instruction limit and passed with `--instructions 20000000`.
+The interpreter with `--model digits` also returned 512.
+
+```haskell
+import Map
+step (_, (s,i)) =
+  let xs = map spine (forest i)
+      m = mapFromList compare (zip xs xs)
+  in (s,mapSize m)
+```
 
 For the first self-build, define a documented subset of today's language.
 Use the existing [primitive environment](../src/Surface/Typed/Environment.hs)
@@ -176,6 +199,51 @@ compiler can handle it, or via an explicit rebuild from stage 0. Keep the
 last working compiler and the matching sources for each such transition.
 
 ## Design questions to settle with experiments
+
+### Core row lookup
+
+The [Unicode classifier](../self-host/README.md#lexer-protocol) produced
+3,635 rows. Linear lookup examined 1.38 billion entries across 525,515
+searches. Two changes helped independently. [Lower](../self-host/Lower.surface)
+reuses small numerals and the arithmetic definitions for hexadecimal digits.
+[Core](../self-host/Core.surface) uses the report generator's hash index
+for the remaining lookups. All rows matched a reference run that replaced
+only the linear search with an equivalent Haskell implementation.
+
+These are CPU seconds for a complete request in the seed IR interpreter,
+excluding startup. The arithmetic sample returns `(n + 4 * m, n - m)`
+for the two boundary sizes. The literal sample returns `(32,65535)`.
+
+| Lookup and literal handling | Arithmetic | Literals | First 12 buckets | Full classifier |
+| --- | ---: | ---: | ---: | ---: |
+| Linear search | 0.078 | 0.397 | 67.9 | Timed out at 720 |
+| Ordered map | 0.116 | 0.289 | 9.7 | 338 |
+| Linear search with cache | 0.077 | 0.063 | 10.6 | Timed out |
+| Ordered map with cache | 0.113 | 0.134 | 3.6 | 35.9 |
+| Shared hash index with cache | 0.054 | 0.037 | 2.3 | 22.4 |
+
+The ordered map compared tags and then child IDs. It helped on larger
+tables but slowed down small arithmetic programs. Caching alone left
+linear searches for list cells and other compound nodes. The shared
+index keeps insertion order independent of lookup and also lets the
+predictor extend the step table without rebuilding it. Its 512 buckets
+can still develop long chains as the compiler grows.
+
+Running the compiled bootstrap with `evalWith True` and GHC's `-A64m`,
+the first 12 buckets fell from 27.7 to 2.5 CPU seconds. The full
+classifier took 65.9 seconds with that allocation area and 708 seconds
+with the GHC default. Both runs emitted identical rows. To isolate
+lowering, a temporary client built a right-nested pair of `VNat` nodes
+from the first 1,204 numbers in `Classes.surface`'s bucket definition.
+The same 1,614 rows took 43.1 seconds with linear search and 0.16 with
+the index and cache.
+
+There is a cost on small tables. Although the compiled arithmetic
+sample ran faster, its measured `digits` work rose from 16.7 to 42.0
+million units. The literal sample fell from 66.9 to 32.7 million.
+The bootstrap compiler's own Core tree grew from 46.2 to 49.9 million
+nodes. The fixed nine-level lookup pays off most when the alternative
+is scanning many rows or rebuilding the same definition many times.
 
 ### Can a parser use the suffix returned by another parser?
 
@@ -213,13 +281,15 @@ The test adapter also traverses the finished trees. The first version
 with direct recursion took over 35 seconds to produce a reply locally.
 The [adapter](../self-host/Parse.surface) uses a structural bound for a
 preorder traversal. A call like `f x y` has five nodes and only three
-tokens. Each leaf still has its own token and every internal node has
-at least two children. Two units per token therefore cover both trees.
+tokens. Apart from strings, each leaf has its own token and there
+are fewer branches than leaves. The parser reserves two units per
+token. A string token pays for `Nil`, then each decoded character
+adds four units for `Cons`, a natural and two applications.
 
-The fold in [Syntax.surface](../self-host/Syntax.surface) produces the
+The fold in [Parse.surface](../self-host/Parse.surface) produces the
 `List Unit` budget that [TypeMain.surface](../self-host/TypeMain.surface)
-expects. For the parser alone, `treeBudget tokens = append tokens tokens`
-gives the same number of steps with a `List Token` budget. The seed
+expects. Before strings, `treeBudget tokens = append tokens tokens`
+gave the parser the same number of steps with a `List Token` budget. The seed
 prover used to hit its case limit exploring lexer and parser branches
 to compute the length guarantee on `append`. It now skips that work
 when no entry check remains. Both versions of `Parse.surface` checked
@@ -898,7 +968,7 @@ occurred with `foldl (flip Cons) [s,s] (forest i)`.
 
 The proof IR prototype found a useful equation. Each iteration transfers
 one cell from the input to the accumulator, preserving their combined
-length. The [seed now checks that equation](../proofs/obligations.md#additive-spine-lengths)
+length. The [seed now checks that equation](../proofs/obligations.md#affine-spine-lengths)
 with its existing symbolic evaluator. [Tests](../test/cli/Typed.hs) cover
 a user-defined loop and reject both a one-cell prefix and an update
 that can reset the accumulator to a singleton.
@@ -1149,13 +1219,13 @@ on the second list. A useful test for a more general rule is to keep
 rejecting `head xs` after a failed comparison with a singleton.
 An empty list also fails that comparison.
 
-The seed now [replays the guard in the caller](../proofs/obligations.md#rule-6)
-after a callback proof fails. It keeps only length bounds common to
-every surviving branch. For the example above that gives the callback
-`FMinLength 0 1`. It accepts both safe examples and rejects the unsafe
-one. The [guard replay study](../experiments/guard-replay/README.md)
-shows why the retry considers guards independently and waits until
-the original proof fails.
+At `8c012a2` the seed [replayed guards](../experiments/guard-replay/README.md)
+after a callback proof failed to extract a common length bound.
+The [loop proof](../experiments/ProveCore.md#the-integrated-pass)
+now keeps the caller's world for fixed captures. Trying the empty
+case for `head xs` makes both arguments to the comparison known,
+just as in the direct proof. A changing accumulator needs a separate
+[proof of preservation](../proofs/obligations.md#rule-6).
 
 ### Slow check of a recursive Boolean postcondition
 
@@ -1172,7 +1242,17 @@ sample (x:xs) = x && sample xs
 Both versions finished within the timeout with `length xs > 0` in
 place of `nonempty xs`. Keeping the original postcondition and
 changing the last clause to `sample (_:xs) = sample xs` also worked.
-The cause is still open.
+
+The postcondition on a recursive call can expose a cell of its
+argument. While unfolding `sample`, the prover correctly stopped
+at a tail with just as many visible constructors as the input.
+After returning, an unrelated binding prompted it to try the
+same tail again, this time outside the unfolding limit. Each
+repetition introduced another unknown tail.
+
+The prover now [retries a folded call](../proofs/obligations.md#resuming-folded-calls)
+only when its own arguments change. Both versions check in about
+0.13 seconds locally, including startup and the prelude.
 
 ### What does a branch add?
 
@@ -1345,6 +1425,70 @@ the false arm of `length xs <= n`. Recursing on the unchanged list still
 fails, as does taking `tailOrEmpty xs` under `n <= length xs` since both
 numbers could be zero.
 
+### Descent under a positive computed bound
+
+Testing equivalent guards in the bootstrap found another gap at
+`8c012a2`. Save this as `AtLeast.surface`.
+
+```haskell
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if length xs >= n + 1 then keep n (tail xs) else xs
+```
+
+At that revision `newlang check AtLeast.surface` rejected the recursion
+under §11.2. The equivalent `n < length xs` passed. The seed also accepted
+the original guard on `tail xs` alone. Switching to `tailOrEmpty` still
+failed, as did `n + 1 <= length xs` and the false arm of
+`length xs < n + 1`.
+
+The [specializer](../src/Surface/Elab.hs) negates `lt (length xs) (n + 1)`.
+On the false edge of `lt a b`, the [descent analysis](../src/Surface/Descent/Domain.hs)
+now takes the common consequences of a positive `a` or a zero `b`.
+Addition rules out zero for `n + 1`, so the list has a cell.
+The seed accepts the example and keeps the comparison at runtime,
+since the helper must stop with up to `n` cells left. The weaker
+guard `length xs >= n` still permits the empty list when `n` is zero.
+
+The self-hosted compiler now handles the same example through its
+[proof Core](../self-host/ProofCore.surface). The
+[first-order translation](../self-host/Obligations.surface) preserves
+the offset in `n + 1`. A non-strict lower bound on the other side of
+that comparison now proves a cell. Rewriting just this guard to
+`n < length xs` would miss the two-cell case `length xs >= n + 2`.
+The [prototype](../experiments/proof-core/README.md) used a fixed
+second argument. Production intersects the possible list ranks over
+all recursive calls, which also handles the reversed argument order.
+
+The [bootstrap tests](../self-host/StepChecks.hs) include a guard
+split across two conditionals in either order. The seed's termination
+check can reject those workers, so the tests use an independent suffix
+calculation. A loop that leaves the list fixed and increments `n`
+towards its length still needs a different measure. The bootstrap
+rejects that plan as well as loops that make no progress at all.
+
+One counterexample during migration was
+`if m > 0 then map (\x -> x / m) ns else []`. The guard sees the
+caller's `m`. The lambda reaches it through the saved caller in the
+loop state. Using the runtime path for both identity and addressing
+lost the proof. [FirstOrder](../self-host/FirstOrder.surface) keeps
+the same input field inside `VOuter`, and lowering adds the runtime
+prefix. Opaque values have a separate identity comprising a binding
+site and a specialization frame. Using the site alone would risk
+sharing evidence between two calls to the same helper.
+
+The production change also shifts the cost of the compiler itself. Using
+the same seed on `CoreMain.surface` immediately before and after the
+restructuring gave the following counts.
+
+| Representation | Before | After |
+| --- | ---: | ---: |
+| Expanded Core tree (`Core.Term.termSize`) | 49,853,160 | 41,998,401 |
+| Distinct Core nodes (`Core.Text.dagSize`) | 321,660 | 346,675 |
+
+Sharing makes the distinction significant. A consumer that stores the
+graph has more distinct nodes to handle even though the expanded tree
+is smaller. These counts alone do not predict execution time.
+
 ### Positive products as divisors
 
 Adding division and remainder for the scanner's packed character classes
@@ -1444,7 +1588,7 @@ another 428,011 conditionals inside proof checks in the last-tag case.
 The seed now skips the coverage proof for an explicit catch-all and
 [shares the remaining clauses](compiler.md#sharing-the-remaining-clauses)
 on failure of selected nested patterns. Both orders of `guardFacts`
-check successfully. The bootstrap still tests `spineTest` first.
+check successfully. The bootstrap still checks numeric comparisons first.
 
 ### Recursion through a partial list helper
 

@@ -6,6 +6,16 @@ import Tokens
 side First = 0
 side Second = 1
 
+mapTag Each = 30
+mapTag Flatten = 37
+mapTag (Predicate Filter) = 38
+mapTag (Predicate Exists) = 39
+mapTag (Predicate ForAll) = 40
+mapTag (Predicate TakeWhile) = 41
+mapTag (Predicate DropWhile) = 42
+mapTag (Predicate Span) = 43
+mapTag (Predicate Break) = 44
+
 -- Use the same preorder and token bound as the parser adapter.
 data Output = ResolvedDef (Definition (Fix Resolved)) | ResolvedBody (Fix Resolved)
 emit _ [] out = (0,reverse out)
@@ -38,9 +48,21 @@ emit (_:fuel) (ResolvedBody (PackFix node):rest) out = case node of
   Addition (Pos l c) -> emit fuel rest ((l,c,10,[]):out)
   Subtraction (Pos l c) -> emit fuel rest ((l,c,24,[]):out)
   RFlip (Pos l c) -> emit fuel rest ((l,c,25,[]):out)
-  RFoldl (Pos l c) -> emit fuel rest ((l,c,26,[]):out)
-  RMap (Pos l c) -> emit fuel rest ((l,c,30,[]):out)
+  RFold (Pos l c) FromLeft -> emit fuel rest ((l,c,26,[]):out)
+  RFold (Pos l c) FromRight -> emit fuel rest ((l,c,32,[]):out)
+  RMap (Pos l c) mode -> emit fuel rest ((l,c,mapTag mode,[]):out)
   RReverse (Pos l c) -> emit fuel rest ((l,c,31,[]):out)
+  RCons (Pos l c) -> emit fuel rest ((l,c,33,[]):out)
+  RNil (Pos l c) -> emit fuel rest ((l,c,34,[]):out)
+  RAppend (Pos l c) -> emit fuel rest ((l,c,35,[]):out)
+  RConcat (Pos l c) -> emit fuel rest ((l,c,36,[]):out)
+  RNat (Pos l c) n -> emit fuel rest ((l,c,46,[n]):out)
+  RNatOp (Pos l c) op -> emit fuel rest ((l,c,47,natName op):out)
+  RLength (Pos l c) -> emit fuel rest ((l,c,48,[]):out)
+  RElem (Pos l c) -> emit fuel rest ((l,c,49,[]):out)
+  RElemBy (Pos l c) -> emit fuel rest ((l,c,50,[]):out)
+  REqualBy (Pos l c) -> emit fuel rest ((l,c,51,[]):out)
+  RNot (Pos l c) -> emit fuel rest ((l,c,45,[]):out)
   Less (Pos l c) -> emit fuel rest ((l,c,13,[]):out)
   Truth (Pos l c) b -> emit fuel rest ((l,c,14,[if b then 1 else 0]):out)
   EmptyTree (Pos l c) -> emit fuel rest ((l,c,15,[]):out)

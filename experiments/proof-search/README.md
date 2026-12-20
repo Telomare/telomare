@@ -94,7 +94,7 @@ checks diagnostics on rejected programs and Core IDs, proof failures
 and linear-fuel instance sets on accepted programs.
 
 * All 95 reports agreed across 87 compiler cases, seven examples and
-  the current lexer. The reordered lexer matched the seed on 31,395
+  the lexer at `e4685a3`. The reordered lexer matched the seed on 31,395
   tokens across 163 files.
 * Both compilers accepted the same 126 of 664 generated programs.
   The interpreter checked 18,144 executions for each compiler.

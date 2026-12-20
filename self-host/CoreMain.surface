@@ -6,6 +6,6 @@ import TypeMain
 generate budget (Pos l c) checked = case lower budget checked of
   Left OutOfFuel -> (4,[])
   Left InvalidPrimitive -> (2,[(l,c,21,[])])
-  Right (Program root nodes) -> (0,(l,c,7,[root]):map row nodes)
+  Right (Program root table) -> (0,(l,c,7,[root]):map row (tableRows table))
 
 step ((_,size), (_,input)) = (0,checkRequest generate size input)

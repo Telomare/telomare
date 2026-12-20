@@ -1,6 +1,8 @@
 export (Side, First, Second, Binding, constructor Binding, InPattern, InLet, position,
         Resolved, Local, Self, Global, Projection, ListProjection, CheckedProjection, ListTest, Addition, RPair, RApp, RUnit,
-        Subtraction, RFlip, RFoldl, RMap, RReverse, Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
+        Subtraction, RFlip, RFold, Direction, FromLeft, FromRight, RMap, RReverse, RCons, RNil, RAppend, RConcat, RNot, RNat, RNatOp, RLength, Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
+        MapMode, Each, Flatten, Predicate, Query, Filter, Exists, ForAll, TakeWhile, DropWhile, Span, Break, mapName,
+        RElem, RElemBy, REqualBy,
         ResolveError, Duplicate, Unbound, Multiple, Exhausted, resolve)
 import TreeFold
 import Recursion
@@ -8,6 +10,9 @@ import Syntax
 import Tokens
 
 data Side = First | Second
+data Direction = FromLeft | FromRight
+data MapMode = Each | Flatten | Predicate Query
+data Query = Filter | Exists | ForAll | TakeWhile | DropWhile | Span | Break
 data Operation = Tuple | Call | Conditional Pos | Cases Pos (List (Fix Pattern)) | Locals Pos (List Pos)
                | Lambda Pos Nat (Fix Pattern)
 data Binding = Binding Pos (List Side) | InPattern Pos Pos (List Side) | InLet Pos
@@ -17,8 +22,10 @@ data Resolved r = Local Pos Binding | Self Pos | Projection Pos Side
                 | Forest Pos | Pack Pos | RCase Pos r (List (Fix Pattern,r))
                 | RLet Pos (List (Pos,List Pos,r)) r
                 | RLambda Pos Nat (Fix Pattern) r
-                | Subtraction Pos | RFlip Pos | RFoldl Pos | ListProjection Pos Side | ListTest Pos Bool
-                | CheckedProjection Pos Side | RMap Pos | RReverse Pos
+                | Subtraction Pos | RFlip Pos | RFold Pos Direction | ListProjection Pos Side | ListTest Pos Bool
+                | CheckedProjection Pos Side | RMap Pos MapMode | RReverse Pos | RCons Pos | RNil Pos
+                | RAppend Pos | RConcat Pos | RNot Pos | RNat Pos Nat | RNatOp Pos NatOp | RLength Pos
+                | RElem Pos | RElemBy Pos | REqualBy Pos
 data ResolveError = Duplicate Pos Pos (List Nat) | Unbound Pos (List Nat)
                   | Multiple Pos Pos (List Nat) | Exhausted
 
@@ -32,12 +39,18 @@ sameKey (a,x) (b,y) = a == b && sameText x y
 -- the matched value and the path selects a field within that value.
 data Env = Env (List ((Nat,List Nat),Binding))
 data Work = Body Env (Fix Expr)
-          | Bind (Maybe Pos) Env (Fix Expr) Env (List (Fix Pattern,List Side))
+          | Bind (Maybe (Pos,List Side)) Env (Fix Expr) Env (List (Fix Pattern,List Side))
+          | Rows Pos (List Side) (List (Fix Pattern,Fix Expr))
+          | Subject Pos (List Side)
 
 scope origin outer (pat,body) = Bind origin outer body (Env []) [(pat,[])]
 
-binding Nothing p path = Binding p path
-binding (Just q) p path = InPattern q p path
+-- Visit the entire row in one scope so duplicate names still conflict.
+-- Only the tested argument is rebound by the case.
+binding (Just (q,[])) p path = InPattern q p path
+binding (Just (q,[First])) p (First:path) = InPattern q p path
+binding (Just (q,[Second])) p (Second:path) = InPattern q p path
+binding _ p path = Binding p path
 position (Binding p _) = p
 position (InPattern _ p _) = p
 position (InLet p) = p
@@ -60,12 +73,59 @@ bind origin outer body (Env env) ((PackFix node,path):rest) =
     _ -> Right (next rest)
 bind _ _ _ _ [] = Left Exhausted
 
--- Collect the whole module before visiting bodies, including forward
--- references. Repeated names need multi-clause matching.
-globals env [] = Right env
-globals env (Definition p name _ _ _:defs) = case lookupBy sameText name env of
-  Just earlier -> Left (Multiple p earlier name)
-  Nothing -> globals ((name,p):env) defs
+-- Keep definitions in first-occurrence order and collect later clauses
+-- in reverse, even when other definitions intervene.
+refutable (PackFix (PNat _ _)) = True
+refutable (PackFix (PNil _)) = True
+refutable (PackFix (PCons _ _ _)) = True
+refutable _ = False
+
+plain (PackFix (PVar _ _)) = True
+plain (PackFix PWild) = True
+plain _ = False
+
+-- Pick one column for the whole group. Other arguments are passed
+-- through unchanged, with a fresh name or wildcard in each row.
+column 1 pat = if refutable pat then Just [] else Nothing
+column 2 (PackFix (PPair _ a b)) =
+  if refutable a && plain b then Just [First]
+  else if plain a && refutable b then Just [Second]
+  else Nothing
+column _ _ = Nothing
+
+compatible [] _ = True
+compatible [First] (PackFix (PPair _ _ b)) = plain b
+compatible [Second] (PackFix (PPair _ a _)) = plain a
+compatible _ _ = False
+
+tested [First] (PackFix (PPair _ a _)) = a
+tested [Second] (PackFix (PPair _ _ b)) = b
+tested _ pat = pat
+
+-- Several clauses can give the same untouched parameter different
+-- names. A static callback must be available at all their binding sites.
+sites side (pat,_) rest = case tested [side] pat of
+  PackFix (PVar p _) -> p:rest
+  _ -> rest
+
+rowParams p [First] rows = embed (PPair p (embed PWild) (embed (PAliases (foldr (sites Second) [] rows))))
+rowParams p [Second] rows = embed (PPair p (embed (PAliases (foldr (sites First) [] rows))) (embed PWild))
+rowParams _ _ _ = embed PWild
+
+insertClause d [] = Right [(d,[])]
+insertClause (Definition p name n pat body) ((Definition q other m first x,arms):groups) =
+  let prior = Definition q other m first x
+  in if sameText name other then
+       if n == m && maybe False (\path -> compatible path pat) (column m first)
+       then Right ((prior,(pat,body):arms):groups) else Left (Multiple p q name)
+     else mapRight (Cons (prior,arms)) (insertClause (Definition p name n pat body) groups)
+
+equations (Definition p name n pat body,[]) =
+  Definition p name n pat (scope Nothing (Env []) (pat,body))
+equations (Definition p name n pat body,arms) =
+  let path = maybe [] id (column n pat)
+      rows = (pat,body):reverse arms
+  in Definition p name n (rowParams p path rows) (Rows p path rows)
 
 -- Collect the whole let group before resolving any right-hand side.
 -- Only names in this group can conflict. Outer names may be shadowed.
@@ -73,6 +133,19 @@ locals env [] = Right env
 locals env ((p,name,_):defs) = case lookupBy sameKey (key name) env of
   Just prior -> Left (Multiple p (position prior) name)
   Nothing -> locals ((key name,InLet p):env) defs
+
+mapName Each = "map"
+mapName Flatten = "concatMap"
+mapName (Predicate Filter) = "filter"
+mapName (Predicate Exists) = "any"
+mapName (Predicate ForAll) = "all"
+mapName (Predicate TakeWhile) = "takeWhile"
+mapName (Predicate DropWhile) = "dropWhile"
+mapName (Predicate Span) = "span"
+mapName (Predicate Break) = "break"
+
+traversals = map (\mode -> (mapName mode,mode))
+  (Each:Flatten:map Predicate [Filter,Exists,ForAll,TakeWhile,DropWhile,Span,Break])
 
 primitive p name =
   if sameText name "fst" then Right (Projection p First)
@@ -85,6 +158,11 @@ primitive p name =
   else if sameText name "emptyTree" then Right (EmptyTree p)
   else if sameText name "forest" then Right (Forest p)
   else if sameText name "PackFix" then Right (Pack p)
+  else if sameText name "Cons" then Right (RCons p)
+  else if sameText name "Nil" then Right (RNil p)
+  else if sameText name "append" then Right (RAppend p)
+  else if sameText name "concat" then Right (RConcat p)
+  else if sameText name "not" then Right (RNot p)
   else if sameText name "firstOrLeaf" then Right (ListProjection p First)
   else if sameText name "tailOrEmpty" then Right (ListProjection p Second)
   else if sameText name "head" then Right (CheckedProjection p First)
@@ -92,10 +170,18 @@ primitive p name =
   else if sameText name "nonempty" then Right (ListTest p True)
   else if sameText name "null" then Right (ListTest p False)
   else if sameText name "flip" then Right (RFlip p)
-  else if sameText name "foldl" then Right (RFoldl p)
-  else if sameText name "map" then Right (RMap p)
+  else if sameText name "foldl" then Right (RFold p FromLeft)
+  else if sameText name "foldr" then Right (RFold p FromRight)
   else if sameText name "reverse" then Right (RReverse p)
-  else Left (Unbound p name)
+  else if sameText name "length" then Right (RLength p)
+  else if sameText name "elem" then Right (RElem p)
+  else if sameText name "elemBy" then Right (RElemBy p)
+  else if sameText name "equalBy" then Right (REqualBy p)
+  else case lookupBy sameText name traversals of
+    Just mode -> Right (RMap p mode)
+    Nothing -> case natOp name of
+      Just op -> Right (RNatOp p op)
+      Nothing -> Left (Unbound p name)
 
 reference names top env p name = case lookupBy sameKey (key name) env of
   Just binding -> Right (Local p binding)
@@ -109,18 +195,23 @@ resolved (Local p (InLet site)) = Leaf (embed (Local p (InLet site)),[site])
 resolved node = Leaf (embed node,[])
 
 view names top (Bind origin outer body env pending) = bind origin outer body env pending
+view names top (Subject p path) = Right (resolved (Local p (Binding p path)))
+view names top (Rows p path arms) =
+  let patterns = map (compose (tested path) fst) arms
+  in Right (Children (Cases p patterns) (Subject p path) (map (scope (Just (p,path)) (Env [])) arms))
 view names top (Body (Env env) (PackFix node)) =
   let child = Body (Env env)
   in case node of
+    ENat p n -> Right (resolved (RNat p n))
     EVar p name -> mapRight resolved (reference names top env p name)
     EUnit p -> Right (resolved (RUnit p))
     EPair a b -> Right (Children Tuple (child a) [child b])
     EApp f x -> Right (Children Call (child f) [child x])
     ELambda p n pat body ->
-      Right (Children (Lambda p n pat) (scope (Just p) (Env env) (pat,body)) [])
+      Right (Children (Lambda p n pat) (scope (Just (p,[])) (Env env) (pat,body)) [])
     EIf p test yes no -> Right (Children (Conditional p) (child test) [child yes,child no])
     ECase p x arms ->
-      Right (Children (Cases p (map fst arms)) (child x) (map (scope (Just p) (Env env)) arms))
+      Right (Children (Cases p (map fst arms)) (child x) (map (scope (Just (p,[])) (Env env)) arms))
     ELet p defs body -> case locals [] defs of
       Left e -> Left e
       Right local ->
@@ -146,13 +237,14 @@ combine op children =
   in mapRight (\node -> (embed node,uses)) (combineExpr op children)
 
 bodies fuel names acc [] = Right (reverse acc)
-bodies fuel names acc (Definition p name n pat body:defs) =
-  let root = scope Nothing (Env []) (pat,body)
-  in case foldTree (view names name) combine Exhausted fuel root of
+bodies fuel names acc (Definition p name n pat root:defs) =
+  case foldTree (view names name) combine Exhausted fuel root of
     Left e -> Left e
     Right (tree,_) -> bodies fuel names (Definition p name n pat tree:acc) defs
 
 resolve :: List a -> List (Definition (Fix Expr)) -> Either ResolveError (List (Definition (Fix Resolved)))
-resolve fuel defs = case globals [] defs of
+resolve fuel defs = case foldl (\acc d -> bindRight acc (insertClause d)) (Right []) defs of
   Left e -> Left e
-  Right names -> bodies fuel names [] defs
+  Right groups ->
+    let names = map (\(Definition p name _ _ _,_) -> (name,p)) groups
+    in bodies fuel names [] (map equations groups)

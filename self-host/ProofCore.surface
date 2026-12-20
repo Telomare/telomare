@@ -1,0 +1,109 @@
+-- Verification works on natural measures and control flow. There are no
+-- applications, patterns, names or executable trees in the proof language.
+export (Key, constructor Key, Site, Measure, Count, Offset, Product, SumOf,
+        Edge, Le, Event, Define, Assume, Otherwise, Merge, Require, Begin, Again, EndLoop,
+        verify, Plans, selected)
+import FirstOrder
+import Resolve
+import Tokens
+
+-- Offset k d n denotes max(0, k - d) + n. The final bit records whether
+-- this is exact. A sublist has only the upper bound, so finding a cell in
+-- it proves a cell in its source, but its emptiness proves nothing there.
+-- Count tracks a constant or a known minimum.
+data Key = Key Nat (List Side) | Site Nat Pos
+data Measure = Count Nat Bool | Offset Key Nat Nat Bool
+             | Product Measure Measure | SumOf Measure Measure
+data Edge = Le Measure Nat Measure
+data Event = Define (List Edge) | Assume (List Edge) (List Edge) | Otherwise | Merge
+           | Require TypeError Bool Measure
+           | Begin Nat (List (List Side)) | Again Pos (List (List Side,Measure)) | EndLoop
+data Plans = Plans (List (Nat,List Side))
+selected (Plans plans) k = lookup k plans
+
+sameSide First First = True
+sameSide Second Second = True
+sameSide _ _ = False
+sameKey (Key i a) (Key j b) = i == j && equalBy sameSide a b
+sameKey (Site i (Pos l c)) (Site j (Pos a b)) = i == j && l == a && c == b
+sameKey _ _ = False
+
+data Range = Range Nat (Maybe Nat)
+range bounds k = fromMaybe (Range 0 Nothing) (lookupBy sameKey k bounds)
+lower _ (Count n _) = n
+lower bounds (Offset k d n True) = case range bounds k of
+  Range lo _ -> lo - d + n
+lower _ (Offset _ _ _ False) = 0
+-- Positivity is enough for compound arithmetic. Avoid representing
+-- arbitrarily large products during verification.
+lower bounds (Product x y) = if lower bounds x > 0 && lower bounds y > 0 then 1 else 0
+lower bounds (SumOf x y) = max (lower bounds x) (lower bounds y)
+upper _ (Count n True) = Just n
+upper bounds (Offset k d n _) = case range bounds k of
+  Range _ hi -> fmapMaybe (\h -> h - d + n) hi
+upper _ _ = Nothing
+
+-- Invert a + gap <= b in both directions. Inverting a positive
+-- lower bound through a saturated pop requires a strict test.
+raise bounds (Offset k d n _) x =
+  if x <= n then bounds else case range bounds k of
+    Range lo hi -> if x - n + d <= lo then bounds
+      else (k,Range (x - n + d) hi):bounds
+raise bounds _ _ = bounds
+cap bounds (Offset k d n True) (Just x) = case range bounds k of
+  Range lo hi ->
+    let limit = x - n + d
+    in if maybe False (\y -> y <= limit) hi then bounds
+       else (k,Range lo (Just limit)):bounds
+cap bounds _ _ = bounds
+
+propagate bounds (Le a gap b) =
+  let raised = raise bounds b (lower bounds a + gap)
+  in cap raised a (fmapMaybe (\n -> n - gap) (upper raised b))
+
+-- A newly discovered lower bound can strengthen an older comparison.
+-- One replay is bounded even on a contradictory path.
+extend (bounds,facts) edges =
+  let allFacts = append edges facts
+  in (foldl propagate bounds allFacts,allFacts)
+
+-- The invariant is remaining ticks > rank. Lower supplies exactly
+-- rank + 1 on entry. A back edge spends one tick, so every successor
+-- must have a strictly smaller rank. Test both the smallest possible
+-- input and the eventual offset after saturation.
+smaller bounds k (Offset source d n _) =
+  sameKey k source && n < d && case range bounds k of
+    Range lo _ -> lo - d + n < lo
+smaller bounds k value = case range bounds k of
+  Range lo _ -> maybe False (\n -> n < lo) (upper bounds value)
+
+progress bounds frame next path = case lookupBy (equalBy sameSide) path next of
+  Nothing -> False
+  Just value -> smaller bounds (Key frame path) value
+
+-- Branches save facts. A loop instead starts with arbitrary registers
+-- and intersects the candidate fields across *all* its back edges.
+data Loop = Loop Nat (List (List Side))
+walk [] _ [] [] plans = Right (Plans plans)
+walk (Define edges:rest) ctx stack loops plans = walk rest (extend ctx edges) stack loops plans
+walk (Assume yes no:rest) ctx stack loops plans =
+  walk rest (extend ctx yes) ((ctx,no):stack) loops plans
+walk (Otherwise:rest) _ ((ctx,no):stack) loops plans =
+  walk rest (extend ctx no) ((ctx,[]):stack) loops plans
+walk (Merge:rest) _ ((ctx,_):stack) loops plans =
+  walk rest ctx stack loops plans
+walk (Require e positive x:rest) ctx stack loops plans =
+  let ok = if positive then lower (fst ctx) x > 0
+           else maybe False (\n -> n == 0) (upper (fst ctx) x)
+  in if ok then walk rest ctx stack loops plans else Left e
+walk (Begin k fields:rest) ctx stack loops plans =
+  walk rest ([],[]) ((ctx,[]):stack) (Loop k fields:loops) plans
+walk (Again p next:rest) ctx stack (Loop k fields:loops) plans =
+  case filter (progress (fst ctx) k next) fields of
+    [] -> Left (RecursiveCall p)
+    valid -> walk rest ctx stack (Loop k valid:loops) plans
+walk (EndLoop:rest) _ ((ctx,_):stack) (Loop k (path:_):loops) plans =
+  walk rest ctx stack loops ((k,path):plans)
+walk _ _ _ _ _ = Left NoFuel
+
+verify events = walk (reverse events) ([],[]) [] [] []

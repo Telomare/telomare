@@ -1,0 +1,242 @@
+-- Saturated data operations shared by specialization, verification and
+-- erasure. No unresolved names, applications or closures live here.
+import Recursion
+import Resolve
+import Syntax
+import Tokens
+
+-- The current subset has one unary type constructor for fixed points.
+data Family = ListF
+data Type = TNat | TFix Family | TUnit | TBool | TList Type | TPair Type Type | TVar Nat
+data TypeError = WrongEntry Pos (List Nat) | ExpectedPair Pos Type
+               | ExpectedUnit Pos Type | ExpectedResult Pos Type
+               | FunctionValue Pos (List Nat) | InvalidPath Pos | NoFuel
+               | NotFunction Pos Type | ExpectedTree Pos Type | RecursiveCall Pos
+               | EntryArity Pos Nat | Unused Pos (List Nat) | HigherOrder Pos (List Nat)
+               | ExpectedBool Pos Type | BranchMismatch Pos Type Type
+               | ExpectedList Pos Type | NeedsNonempty Pos | NeedsPositive Pos | UnsupportedPattern Pos
+               | ArgumentMismatch Pos Type Type | RecursiveBinding Pos | InfiniteType Pos
+
+-- Each use of Nil introduces a fresh element type. Follow only the
+-- outermost links here. Compare and the output encoder visit children
+-- under their own work bounds, even for a large shared product.
+data Types = Types Nat (List (Nat,Type))
+advanceTypes (Types n links) = Types (n + 1) links
+bindType (Types n links) k t = Types n ((k,t):links)
+follow (_:fuel) links (TVar k) = case lookup k links of
+  Just t -> follow fuel links t
+  Nothing -> TVar k
+follow _ _ t = t
+root (Types _ links) t = follow links links t
+
+-- Input identifies a fresh tuple of arbitrary values. Its identity is
+-- stable when a callback captures the tuple through VOuter. Load is
+-- reserved for implementation paths with no proof identity.
+-- VLoop contains its initial arguments and one tagged transition.
+-- Only verification chooses the field that pays for its iterations.
+data Value r = Load (List Side) | Input Nat (List Side)
+             | VUnit | VPair r r | VAdd r r | VSub r r
+             | VNat Nat | VMul r r | VDivMod r r | VEqual r r
+             | VLess r r | VBool Bool | VZero | VIf r r r | VProject Side r
+             | VLoop Nat r r | VOuter r | VMap r r | VReverse r | VFold r r r | VScan r r
+             | VSpine Nat Bool r | VMeasure r | VSubset r r | VWitness Bool r r
+             | VNamed Nat Pos r
+
+boundary = TPair (TPair TNat TNat) (TPair (TFix ListF) (TFix ListF))
+
+data Argument = Arg Type (Fix Value)
+
+choose First a b = a
+choose Second a b = b
+
+-- Project through the saved caller without losing the identity of
+-- the selected register. The runtime path gains a prefix at erasure.
+field side (PackFix (VOuter x)) = embed (VOuter (field side x))
+field side (PackFix (Input k path)) = embed (Input k (foldr Cons [side] path))
+field side (PackFix (Load path)) = embed (Load (foldr Cons [side] path))
+field side (PackFix (VPair a b)) = choose side a b
+field side x = embed (VProject side x)
+
+-- Defer a selection on a conditional to lowering, where it can be
+-- applied to both arms without expanding the checked tree here.
+selectField _ side (Arg (TPair a b) value) =
+  Right (Arg (choose side a b) (field side value))
+selectField p _ (Arg t _) = Left (ExpectedPair p t)
+
+atPath types p (Arg t value) [] = Right (Arg (root types t) value)
+atPath types p (Arg t value) (side:rest) = case selectField p side (Arg (root types t) value) of
+  Left _ -> Left (InvalidPath p)
+  Right sub -> atPath types p sub rest
+
+pair (Arg a x) (Arg b y) = Arg (TPair a b) (embed (VPair x y))
+
+-- Keep a constructed tail visible to subsequent shape checks. For
+-- unknown lists both Core projections still return zero on empty input.
+listField side item xs =
+  let projection = case xs of
+        PackFix (VPair x rest) -> choose side x rest
+        _ -> embed (VProject side xs)
+  in Arg (choose side item (TList item)) projection
+
+-- The callback is already checked. Testing the shape needs no traversal.
+shapeValue (PackFix (VMap (PackFix (VPair xs _)) _)) = shapeValue xs
+shapeValue (PackFix (VReverse xs)) = shapeValue xs
+shapeValue (PackFix (VSpine _ _ xs)) = shapeValue xs
+shapeValue xs = xs
+
+-- A lower bound and whether it is exact. Map and reverse preserve
+-- length without preserving the values in the original positions.
+cells (PackFix (VNamed _ _ x)) = cells x
+cells (PackFix (VMeasure x)) = cells x
+cells (PackFix (VProject Second xs)) = case cells xs of
+  (n,exact) -> (n - 1,exact)
+cells (PackFix (VMap (PackFix (VPair xs _)) _)) = cells xs
+cells (PackFix (VReverse xs)) = cells xs
+cells (PackFix (VOuter xs)) = cells xs
+cells (PackFix (VPair _ xs)) = case cells xs of
+  (n,exact) -> (n + 1,exact)
+cells (PackFix (VSpine n exact _)) = (n,exact)
+cells (PackFix (VNat n)) = (n,True)
+cells (PackFix VZero) = (0,True)
+cells _ = (0,False)
+
+natBinary Plus x y = Arg TNat (embed (VAdd x y))
+natBinary Minus x y = Arg TNat (embed (VSub x y))
+natBinary Times x y = Arg TNat (embed (VMul x y))
+natBinary Divide x y = Arg TNat (embed (VProject First (embed (VDivMod x y))))
+natBinary Remainder x y = Arg TNat (embed (VProject Second (embed (VDivMod x y))))
+natBinary Below x y = Arg TBool (embed (VLess x y))
+natBinary Above x y = Arg TBool (embed (VLess y x))
+natBinary AtMost x y = Arg TBool (toggle (embed (VLess y x)))
+natBinary AtLeast x y = Arg TBool (toggle (embed (VLess x y)))
+natBinary Equal x y = Arg TBool (embed (VEqual x y))
+natBinary Unequal x y = Arg TBool (toggle (embed (VEqual x y)))
+
+toggle swapped = branchValue swapped (embed (VBool False)) (embed (VBool True))
+
+-- Both arms have been visited even when the guard is a literal.
+branchValue (PackFix (VBool b)) yes no = if b then yes else no
+branchValue test yes no = embed (VIf test yes no)
+
+-- Preserve source order for diagnostics, including an empty-list first arm.
+selectValue True test a b = branchValue test a b
+selectValue False test a b = branchValue test b a
+
+continueWith next = embed (VPair (embed (VBool True)) next)
+stopWith done = embed (VPair (embed VZero) done)
+
+-- Right folds visit the list in reverse and take the item first.
+foldInput FromLeft xs = xs
+foldInput FromRight xs = embed (VReverse xs)
+
+-- A right fold with a static Cons callback needs no caller environment.
+appendValue xs ys =
+  let acc = embed (Load [Second])
+      item = embed (Load [First,First])
+      entry = embed (VPair (foldInput FromRight xs) ys)
+  in embed (VFold entry acc (embed (VPair item acc)))
+
+-- Cache the bound so shared operands are never expanded just to
+-- answer a shape question. Cap it at the remaining work budget.
+withSpine fuel count exact value =
+  let limit = length fuel
+  in if count > limit then embed (VSpine limit False value)
+     else embed (VSpine count exact value)
+
+joinLists fuel xs ys = case (cells xs,cells ys) of
+  ((0,True),_) -> ys
+  (_,(0,True)) -> xs
+  ((n,a),(m,b)) -> withSpine fuel (n + m) (a && b) (appendValue xs ys)
+
+capturingFold entry result =
+  let done = embed (Load [Second,First])
+      caller = embed (Load [Second,Second])
+  in embed (VFold entry done (embed (VPair result caller)))
+
+-- A list fold returns the initial list or the result of its last
+-- callback. The callback was checked with an arbitrary accumulator.
+foldValue (TList _) (PackFix (VPair xs (PackFix (VPair initial _)))) result loop =
+  case (cells xs,result) of
+    ((0,True),_) -> initial
+    (_,PackFix (Input _ [Second,First])) -> initial
+    _ -> case (cells initial,cells result) of
+      ((0,True),(0,True)) -> embed VZero
+      ((n,a),(m,b)) -> embed (VSpine (min n m) (a && b && n == m) loop)
+foldValue _ _ _ loop = loop
+
+-- concatMap uses the same callback environment as map. Visit right to
+-- left and prepend each result directly to the accumulated suffix.
+-- Check the callback and its result type even if a zero removes the loop.
+flattenValue fuel xs captures result =
+  case (cells xs,cells result) of
+    ((0,True),_) -> embed VZero
+    (_,(0,True)) -> embed VZero
+    ((n,a),(m,b)) ->
+      let start = embed (VPair (embed VZero) captures)
+          joined = appendValue result (embed (Load [Second,First]))
+          loop = capturingFold (embed (VPair (foldInput FromRight xs) start)) joined
+      in withSpine fuel (n * m) (a && b) loop
+
+-- A constant predicate partitions the entire source at one end.
+-- CloseMap still checks the predicate's result against Bool.
+queryValue query item xs _ (PackFix (VBool b)) =
+  let nil = embed VZero
+      list = TList item
+      kept = if b then xs else nil
+      skipped = if b then nil else xs
+      split a c = Arg (TPair list list) (embed (VPair a c))
+      quantify empty = Arg TBool (branchValue (shapeValue xs) (embed (VBool b)) (embed (VBool empty)))
+  in case query of
+    Exists -> quantify False
+    ForAll -> quantify True
+    Filter -> Arg list kept
+    TakeWhile -> Arg list kept
+    DropWhile -> Arg list skipped
+    Span -> split kept skipped
+    Break -> split skipped kept
+
+-- Keep the map callback paths. A scan sees (remaining,(reversed prefix,
+-- caller)). Only a nonempty suffix may enter the predicate. Stopping
+-- leaves the first rejected cell in place for dropWhile, span and break.
+queryValue query item xs captures test =
+  let nil = embed VZero
+      list = TList item
+      entry = embed (VPair xs (embed (VPair nil captures)))
+      remaining = embed (Load [First])
+      acc = embed (Load [Second,First])
+      saved = embed (Load [Second,Second])
+      keep = embed (VPair (embed (Load [First,First])) acc)
+      advance updated = continueWith (embed (VPair (embed (Load [First,Second])) (embed (VPair updated saved))))
+      scan t empty step done = case cells xs of
+        (0,True) -> Arg t empty
+        _ -> Arg t (embed (VScan entry (embed (VIf remaining step (stopWith done)))))
+      quantify hit =
+        let end = embed (VBool (not hit))
+            step = selectValue hit test (stopWith (embed (VBool hit))) (advance nil)
+        in case scan TBool end step end of
+          Arg t value -> Arg t (embed (VWitness hit xs value))
+      prefix positive t empty next done =
+        scan t empty (selectValue positive test (advance next) (stopWith done)) done
+      subset (Arg t result) = Arg t (embed (VSubset xs result))
+      taken = embed (VReverse acc)
+      split positive = prefix positive (TPair list list) (embed (VPair nil nil)) keep (embed (VPair taken remaining))
+  in case query of
+    Exists -> quantify True
+    ForAll -> quantify False
+    Filter -> subset (scan list nil (advance (branchValue test keep acc)) taken)
+    TakeWhile -> subset (prefix True list nil keep taken)
+    DropWhile -> subset (prefix True list nil nil remaining)
+    Span -> split True
+    Break -> split False
+
+-- Scan (left,(right,caller)). Only compare two live heads. When either
+-- input ends, the other must also be empty for the lists to match.
+equalValue entry test =
+  let left = embed (Load [First])
+      right = embed (Load [Second,First])
+      tails = embed (VPair (embed (Load [First,Second]))
+                (embed (VPair (embed (Load [Second,First,Second])) (embed (Load [Second,Second])))))
+      no = stopWith (embed (VBool False))
+      yes = stopWith (embed (VBool True))
+      both = branchValue test (continueWith tails) no
+  in embed (VScan entry (branchValue left (branchValue right both no) (branchValue right no yes)))

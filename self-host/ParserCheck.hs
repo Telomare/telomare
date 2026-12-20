@@ -2,7 +2,7 @@
 module Main (main) where
 
 import Control.Monad (forM_)
-import Data.List (intercalate, isPrefixOf)
+import Data.List (intercalate, isPrefixOf, sortOn)
 import Numeric.Natural (Natural)
 
 import Core.Term (termSize)
@@ -12,10 +12,11 @@ import Surface.Parser (parseTyped, typedBody)
 import Surface.Syntax
 import StepChecks
 
--- The seed has no positions on pair nodes or wildcard patterns.
+-- The seed has no positions on pairs, wildcards or natural patterns.
 patternNodes :: Pat -> [Val]
 patternNodes (PVar p name) = [record p 1 (text name)]
 patternNodes PWild = [record noPos 2 zeroV]
+patternNodes (PNat n) = [record noPos 17 (listV [N n])]
 patternNodes (PPair x y) = record noPos 3 zeroV : patternNodes x ++ patternNodes y
 patternNodes (PCon p "Unit" []) = [record p 4 zeroV]
 patternNodes (PCon p "Nil" []) = [record p 10 zeroV]
@@ -25,6 +26,9 @@ patternNodes other = error ("unexpected seed pattern " ++ show other)
 exprNodes :: Expr -> [Val]
 exprNodes (EVar p "Unit") = [record p 7 zeroV]
 exprNodes (EVar p name) = [record p 5 (text name)]
+exprNodes (EApp (EVar p "@literal") (ENat n)) = [record p 16 (listV [N n])]
+-- The seed attaches the quote position to Cons, leaving the character unlocated.
+exprNodes (EApp f@(EVar p "Cons") (ENat n)) = record noPos 8 zeroV : exprNodes f ++ [record p 16 (listV [N n])]
 exprNodes (EApp f x) = record noPos 8 zeroV : exprNodes f ++ exprNodes x
 exprNodes (ELam p (pat:pats) body) = record p 15 (listV [N (fromIntegral (1 + length pats))]) :
   patternNodes (foldl PPair pat pats) ++ exprNodes body
@@ -42,17 +46,19 @@ exprNodes other = error ("unexpected seed expression " ++ show other)
 reference :: String -> IO Val
 reference src = do
   m <- either fail pure (parseTyped "Input.surface" src)
-  let nodes (Def name _ clauses Nothing Nothing) = concatMap (clause name) clauses
-      nodes other = error ("unexpected definition " ++ show other)
+  -- The seed groups equations by name. The bootstrap groups them in
+  -- resolution, so compare the parser's rows in source order.
+  let rows = [(defName d,c) | d <- modDefs (typedBody m), c <- defClauses d]
       clause name (Clause p (pat:pats) body) =
         record p 0 (pairV (N (fromIntegral (1 + length pats))) (text name)) :
         patternNodes (foldl PPair pat pats) ++ exprNodes body
-      clause _ other = error ("expected a parameter, got " ++ show other)
-  pure (listV (concatMap nodes (modDefs (typedBody m))))
+      clause name (Clause p [] body) = record p 0 (pairV zeroV (text name)) : exprNodes body
+  pure (listV (concatMap (uncurry clause) (sortOn (clPos . snd) rows)))
 
 valid :: [String]
 valid =
   [ "step (_, (s, i)) = (i, s)"
+  , "f x 1 (2,y) = [x,y]"
   , "step ((ns,ni),(s,i)) = ((i,ns),(s,ni))"
   , ";; swap (first,second) = (second,first);;"
   , "-- input\nstep (_,\n  (σ,ι)) = {- output -}\n  (ι,σ)"
@@ -61,6 +67,19 @@ valid =
   , "step x = f x"
   , "step x = case x of [] -> x; y:ys -> ys"
   , "step x = case x of a:b:rest -> b; _ -> x"
+  , "step x = [x,[],x:xs,[x,x],(x,x),if x then x else y]"
+  , "step [x,(a,b),y:ys] = f [a,b] [x] Nil"
+  , "step x = case x of [[a],b] -> (a,b); _ -> ([],[])"
+  , "step x = [" ++ intercalate "," (replicate 128 "x") ++ "]"
+  , "step x = " ++ concat (replicate 128 "x:") ++ "xs"
+  , "step x = (f x:y:z,g (a:b) (x:y:ys))"
+  , "step x = a:b:c && d || e && f:g || h"
+  , "step x = if a || b && c then f x && g y else d || e"
+  , "step x = a && let y = b || c in y && d"
+  , "step x = a || if b then c && d else e || f"
+  , "step x = " ++ intercalate " && " (replicate 128 "x")
+  , "step x = let ys = x:y:zs in x:ys"
+  , "step x = x:case xs of [] -> ys; y:zs -> y:zs"
   , "step x = case x of ((a,b):_) -> a; [] -> b"
   , "step x = case x of\n  [] -> x\n  _:xs -> case xs of\n    [] -> x\n    y:_ -> y"
   , "step x = (case x of [] -> (); (y:ys) -> y, x)"
@@ -115,6 +134,17 @@ errors =
   , ("step x = {-",2,1,10,1,[])
   , ("one x = x\nstep x =",2,2,9,8,[8])
   , ("step x = f (x,)",2,1,15,8,[6,41])
+  , ("step x = :x",2,1,10,8,[4,58])
+  , ("step x = x:",2,1,12,8,[8])
+  , ("step x = && x",2,1,10,8,[4,38,38])
+  , ("step x = x ||",2,1,14,8,[8])
+  , ("step x = x && || y",2,1,15,8,[4,124,124])
+  , ("step x = (x:,x)",2,1,13,8,[6,44])
+  , ("step x = [x,]",2,1,13,8,[6,93])
+  , ("step x = [x)",2,1,12,9,[6,41])
+  , ("step x = [x",2,1,12,9,[8])
+  , ("step x = [,x]",2,1,11,8,[6,44])
+  , ("step [x,] = x",2,1,9,6,[6,93])
   , ("step x = f (x",2,1,14,9,[8])
   , ("step x = x div x",3,1,12,0,[0,100,105,118])
   , ("step x = (x mod x,x)",3,1,13,0,[0,109,111,100])
@@ -126,9 +156,7 @@ errors =
   , ("step x = f if x then x else x",2,1,12,10,[5,105,102])
   , ("step x = (f x) if x then x else x",2,1,16,10,[5,105,102])
   , ("step x = Just x",3,1,10,0,[1,74,117,115,116])
-  , ("step x = if x < x then x else x",3,1,15,0,[4,60])
-  , ("step x = if True then x + x else x",3,1,25,0,[4,43])
-  , ("step x = 1",3,1,10,0,[2,1])
+  , ("step \"a\" = x",3,1,6,0,[3,97])
   , ("step x = case x",2,1,16,33,[8])
   , ("step x = case x of",2,1,19,4,[8])
   , ("step x = case x of [] ->",2,1,25,8,[8])
@@ -155,8 +183,8 @@ main = do
   let check = verify compiled
       deep = "step x = " ++ concat (replicate 128 "(x,") ++ "x" ++ replicate 128 ')'
       wide = "step (" ++ intercalate "," (replicate 128 "_") ++ ") = ()"
-      programs = map snd examples ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++ mapCallbacks ++
-                 reversePrograms ++ deep:wide:valid
+      programs = map snd examples ++ naturalPrograms ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++ mapCallbacks ++
+                 consPrograms ++ rightFolds ++ reversePrograms ++ deep:wide:valid
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ errors $ \(src,status,l,c,k,payload) -> do
     -- The seed also accepts the empty module. This entry needs one definition.

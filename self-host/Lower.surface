@@ -4,6 +4,9 @@ import Arithmetic
 import TreeFold
 import Resolve
 import TypeCheck
+import FirstOrder
+import ProofCore
+import Recursion
 
 data LowerError = OutOfFuel | InvalidPrimitive
 
@@ -18,39 +21,108 @@ path (side:rest) table = case intern (projection side) table of
   (i,next) -> case path rest next of
     (j,last) -> intern (Comp i j) last
 
-data Operator = MakePair | Sum (List Side) | Difference (List Side) | LessThan | Choose | Forward
-              | Repeat (List Side) | MapItems (List Side) | ReverseItems (List Side)
+data Operator = MakePair | Sum (List Side) | Difference (List Side) | DivMod (List Side) | Multiply | EqualTo | LessThan | Choose | Forward
+              | Repeat (List Side) | Scan (List Side) | MapItems (List Side) | ReverseItems (List Side) | FoldItems (List Side)
 
 -- Cache library roots in the table that owns them, only on first use.
-data Cache = Cache (Maybe Nat) (Maybe Nat) (Maybe Nat)
+data Cache = Cache (List Nat) (Maybe Nat) (Maybe Nat) (Maybe Nat) (Maybe Nat) (Maybe Nat)
 data State = State Table Cache
 keep cache (i,table) = (i,State table cache)
+
+-- Keep the roots for 0 through the largest small numeral in order.
+small n (State table (Cache nums add sub lt mul eq)) =
+  let done i rows t = (i,State t (Cache rows add sub lt mul eq))
+  in case atMay n nums of
+    Just i -> done i nums table
+    Nothing -> case intern Zero table of
+      (z,t) ->
+        let push (i,rows,u) _ = case intern (Pair z i) u of
+              (j,v) -> (j,j:rows,v)
+            initial = if null nums then [z] else nums
+            prev = fromMaybe z (lastMaybe initial)
+        in case foldl push (prev,[],t) (replicate (n + 1 - length initial) ()) of
+          (i,newest,last) -> done i (append initial (reverse newest)) last
+
+-- Reuse the same arithmetic roots as source operators. Keep the
+-- base-16 expansion inside a single visit of the source literal.
+digits n rest =
+  if n <= 32 then (n,rest)
+  else digits (n / 16) ((Multiply,16):(Sum [],n % 16):rest)
+
+digit (Left e) _ = Left e
+digit (Right (a,state)) (op,n) = case small n state of
+  (b,next) -> generate op [a,b] next
+
+literal n state = case digits n [] of
+  (k,rest) -> foldl digit (Right (small k state)) rest
+
+-- Only a verified field can supply a user loop's fuel. The field is
+-- projected from the very arguments passed to the first iteration.
+-- Prefix one cell for the final stop, including on an empty input.
+bounded plans key args = case selected plans key of
+  Nothing -> Nothing
+  Just sides ->
+    let rank = foldl (\x side -> embed (VProject side x)) args sides
+        fuel = embed (VPair (embed VZero) rank)
+    in Just (embed (VPair fuel args))
+
+-- Comparisons observe spines directly. Normalize the polarity here so
+-- converted guards and case tests emit the same conditional.
+spine (PackFix (VMeasure x)) = x
+spine x = x
+condition (PackFix (VIf test (PackFix (VBool True)) (PackFix (VBool False)))) a b =
+  condition test a b
+condition (PackFix (VIf test (PackFix (VBool False)) (PackFix (VBool True)))) a b =
+  condition test b a
+condition (PackFix (VEqual (PackFix (VMeasure x)) (PackFix (VNat 0)))) a b = (x,b,a)
+condition (PackFix (VEqual (PackFix (VNat 0)) (PackFix (VMeasure x)))) a b = (x,b,a)
+condition (PackFix (VLess (PackFix (VNat 0)) (PackFix (VMeasure x)))) a b = (x,a,b)
+condition (PackFix (VLess (PackFix (VMeasure x)) (PackFix (VNat 1)))) a b = (x,b,a)
+condition test a b = (test,a,b)
+
+-- Only the loop header uses the direct spine test convention. Elsewhere
+-- preserve the ordinary Boolean value and its existing cost report.
+header (PackFix (VIf c a b)) = case condition c a b of
+  (test,yes,no) -> embed (VIf test yes no)
+header tick = tick
 
 -- Push outstanding projections through each branch. Selecting a field
 -- this way avoids emitting unused siblings or composing after a chain.
 -- Each VOuter crosses a fold's saved caller. A nested loop starts
 -- from that caller, but its tick always has its own argument.
-view (PackFix node,prefix,suffix) (State table cache) = case node of
+view entryFor (PackFix node,prefix,suffix) (State table cache) = case node of
+  VNamed _ _ x -> Right (Continue (x,prefix,suffix))
+  VSubset _ x -> Right (Continue (x,prefix,suffix))
+  VWitness _ _ x -> Right (Continue (x,prefix,suffix))
+  VMeasure x -> Right (Children (Sum suffix) (embed VZero,prefix,[]) [(x,prefix,[])])
+  VSpine _ _ x -> Right (Continue (x,prefix,suffix))
   VOuter x -> Right (Continue (x,Second:Second:prefix,suffix))
   VMap entry body -> Right (Children (MapItems suffix) (entry,prefix,[]) [(body,[],[])])
+  VFold entry done next -> Right (Children (FoldItems suffix) (entry,prefix,[]) [(done,[],[]),(next,[],[])])
   VReverse xs -> Right (Children (ReverseItems suffix) (xs,prefix,[]) [])
+  Input _ sides -> Right (Leaf (keep cache (path (foldr Cons (foldr Cons suffix sides) prefix) table)))
   Load sides -> Right (Leaf (keep cache (path (foldr Cons (foldr Cons suffix sides) prefix) table)))
-  VUnit -> Right (Leaf (keep cache (intern Zero table)))
-  VZero -> Right (Leaf (keep cache (intern Zero table)))
-  VBool False -> Right (Leaf (keep cache (intern Zero table)))
-  VBool True -> case trueTerm table of
-    Nothing -> Left InvalidPrimitive
-    Just result -> Right (Leaf (keep cache result))
+  VUnit -> Right (Leaf (small 0 (State table cache)))
+  VZero -> Right (Leaf (small 0 (State table cache)))
+  VBool False -> Right (Leaf (small 0 (State table cache)))
+  VBool True -> Right (Leaf (small 1 (State table cache)))
+  VNat n -> mapRight Leaf (literal n (State table cache))
   VPair a b -> case suffix of
     [] -> Right (Children MakePair (a,prefix,[]) [(b,prefix,[])])
     First:rest -> Right (Children Forward (a,prefix,rest) [])
     Second:rest -> Right (Children Forward (b,prefix,rest) [])
   VAdd a b -> Right (Children (Sum suffix) (a,prefix,[]) [(b,prefix,[])])
   VSub a b -> Right (Children (Difference suffix) (a,prefix,[]) [(b,prefix,[])])
-  VLess a b -> Right (Children LessThan (a,prefix,[]) [(b,prefix,[])])
+  VMul a b -> Right (Children Multiply (a,prefix,[]) [(b,prefix,[])])
+  VDivMod a b -> Right (Children (DivMod suffix) (a,prefix,[]) [(b,prefix,[])])
+  VEqual a b -> Right (Children EqualTo (spine a,prefix,[]) [(spine b,prefix,[])])
+  VLess a b -> Right (Children LessThan (spine a,prefix,[]) [(spine b,prefix,[])])
   VIf c a b -> Right (Children Choose (c,prefix,[]) [(a,prefix,suffix),(b,prefix,suffix)])
   VProject side x -> Right (Children Forward (x,prefix,side:suffix) [])
-  VLoop entry tick -> Right (Children (Repeat suffix) (entry,prefix,[]) [(tick,[],[])])
+  VLoop key args tick -> case entryFor key args of
+    Nothing -> Left InvalidPrimitive
+    Just entry -> Right (Children (Repeat suffix) (entry,prefix,[]) [(header tick,[],[])])
+  VScan entry tick -> Right (Children (Scan suffix) (entry,prefix,[]) [(tick,[],[])])
 
 library build (Just i) table = Just (i,table)
 library build Nothing table = build table
@@ -72,24 +144,31 @@ traversal build suffix (State table cache) = case endPath suffix table of
 generate Forward [x] state = Right (x,state)
 generate MakePair [a,b] (State table cache) = Right (keep cache (intern (Pair a b) table))
 generate (MapItems suffix) [entry,body] state = traversal (mapLoop entry body) suffix state
+generate (FoldItems suffix) [entry,done,next] state = traversal (foldLoop entry done next) suffix state
 generate (ReverseItems suffix) [xs] state = traversal (reverseLoop xs) suffix state
-generate (Sum []) [a,b] (State table (Cache add sub lt)) = apply addition add (\i -> Cache i sub lt) a b table
-generate (Difference []) [a,b] (State table (Cache add sub lt)) = apply subtraction sub (\i -> Cache add i lt) a b table
+generate (Sum []) [a,b] (State table (Cache nums add sub lt mul eq)) = apply addition add (\i -> Cache nums i sub lt mul eq) a b table
+generate (Difference []) [a,b] (State table (Cache nums add sub lt mul eq)) = apply subtraction sub (\i -> Cache nums add i lt mul eq) a b table
 generate (Sum sides) [a,b] state = projected additionThen sides a b state
 generate (Difference sides) [a,b] state = projected subtractionThen sides a b state
-generate LessThan [a,b] (State table (Cache add sub lt)) = apply lessThan lt (Cache add sub) a b table
+generate (DivMod sides) [a,b] state = projected divisionThen sides a b state
+generate LessThan [a,b] (State table (Cache nums add sub lt mul eq)) = apply lessThan lt (\i -> Cache nums add sub i mul eq) a b table
+generate Multiply [a,b] (State table (Cache nums add sub lt mul eq)) = apply multiplication mul (\i -> Cache nums add sub lt i eq) a b table
+generate EqualTo [a,b] (State table (Cache nums add sub lt mul eq)) = apply equality eq (Cache nums add sub lt mul) a b table
 generate Choose [test,yes,no] (State table cache) = case conditional test yes no table of
   Nothing -> Left InvalidPrimitive
   Just result -> Right (keep cache result)
 generate (Repeat suffix) [entry,tick] state = traversal (repeatLoop entry tick) suffix state
+generate (Scan suffix) [entry,tick] state = traversal (scanLoop entry tick) suffix state
 generate _ _ _ = Left InvalidPrimitive
 
 projected build sides a b (State table cache) = case path sides table of
   (suffix,next) -> apply (build suffix) Nothing (\_ -> cache) a b next
 
-program (root,State table _) = finish (root,table)
+program (root,State table _) = Program root table
 
 lower :: List a -> CheckedStep -> Either LowerError Program
-lower fuel checked =
-  let initial = State emptyTable (Cache Nothing Nothing Nothing)
-  in mapRight program (foldTreeWith view generate OutOfFuel fuel (checkedBody checked,[],[]) initial)
+lower fuel checked = lowerWith fuel (bounded (checkedPlans checked)) (checkedBody checked)
+
+lowerWith fuel entryFor body =
+  let initial = State emptyTable (Cache [] Nothing Nothing Nothing Nothing Nothing)
+  in mapRight program (foldTreeWith (view entryFor) generate OutOfFuel fuel (body,[],[]) initial)

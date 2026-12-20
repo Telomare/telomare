@@ -95,7 +95,7 @@ both the specialization and the proof of `walk` on the second run.
 
 ## Where it arose
 
-The bootstrap origin analysis
+The bootstrap [origin analysis](../../self-host/ReportOrigins.surface)
 visits a nested loop body repeatedly until joining the next set of facts
 stops changing the current one. [Nested](Nested.surface) isolates the
 shape of that recursion. `walk` goes down a tree while `repeatN` counts
@@ -136,3 +136,28 @@ sufficiently large inputs. This contradicts the bound above for any
 single Core term, by [spec §3.7](../../spec.txt). A rule accepting
 arbitrary nested callbacks on the strength of those two local decreases
 would therefore change what the language can express.
+
+### A budget for the compiler
+
+The bootstrap stores continuations and loop states as data. Each
+candidate group gets 4,096 transitions, including visits to nested
+loops. Exhaustion reports status 4 before publishing a predictor.
+An alternative for this particular analysis would need a Core-computable
+bound on all those visits together. The diagonal argument concerns
+`Nested` and leaves room for such specialized bounds.
+
+## Checking the workaround
+
+[GroupChecks.hs](GroupChecks.hs) compiles the bootstrap examples and
+valid step cases through the newlang front end. It extracts distinct
+loop bodies from the seed's execution plans and compares the inferred
+groups, including which fields need their whole storage. With zero fuel,
+only the immediate decision for a one-shot arm can succeed.
+
+```sh
+cabal exec -- runghc -package-id=newlang-0.1.0.0-inplace-internal -iself-host experiments/recursive-callbacks/GroupChecks.hs
+cabal test report-test
+```
+
+The first check covers 58 distinct loop bodies. The second compares
+the complete cost terms for the recursive list sum and other examples.

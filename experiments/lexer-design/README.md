@@ -152,7 +152,7 @@ Keep the arena limits explicit for compiler workloads. Even the best
 prelude run exceeds the default two million instructions.
 
 The [driver](Compare.hs) checks all four variants against the seed on
-the current 163 files, checks 5,566 range endpoints and 1,252 raw
+the lexer test corpus, checks 5,566 range endpoints and 1,252 raw
 boundary cases per variant, and runs each file benchmark in the arena
 at its forecast count. The test includes the exact sizes of shared
 occurrences and nonzero old state.

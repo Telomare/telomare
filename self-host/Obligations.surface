@@ -1,0 +1,87 @@
+-- Project first-order operands onto the part of their semantics needed
+-- by the prover. In particular a length comparison observes only spines.
+export (decision, demand, divisor, transition, bindValue)
+import FirstOrder
+import ProofCore
+import Resolve
+import Syntax
+
+constant n = Count n True
+unknown = Count 0 False
+shift n (Count k exact) = Count (k + n) exact
+shift n (Offset key d k exact) = Offset key d (k + n) exact
+shift n x = SumOf (constant n) x
+
+pop (Count n exact) = Count (n - 1) exact
+pop (Offset key d 0 exact) = Offset key (d + 1) 0 exact
+pop (Offset key d k exact) = Offset key d (k - 1) exact
+pop _ = unknown
+
+subset (Count 0 True) = constant 0
+subset (Offset k d n _) = Offset k d n False
+subset _ = unknown
+
+measure (PackFix node) = case node of
+  Input k path -> Offset (Key k path) 0 0 True
+  VNamed k p _ -> Offset (Site k p) 0 0 True
+  VSpine n exact _ -> Count n exact
+  VOuter x -> measure x
+  VMeasure x -> measure x
+  VReverse x -> measure x
+  VMap (PackFix (VPair x _)) _ -> measure x
+  VSubset x _ -> subset (measure x)
+  VPair _ xs -> shift 1 (measure xs)
+  VProject Second xs -> pop (measure xs)
+  VAdd (PackFix (VNat n)) y -> shift n (measure y)
+  VAdd x (PackFix (VNat n)) -> shift n (measure x)
+  VAdd x y -> SumOf (measure x) (measure y)
+  VMul x y -> Product (measure x) (measure y)
+  VNat n -> constant n
+  VZero -> constant 0
+  _ -> unknown
+
+-- Preserve visible paths, but name opaque and compound values once.
+-- A use of a shared arithmetic expression must not re-expand its tree.
+nameValue k p (Arg t x) trace = case measure x of
+  Count _ True -> (Arg t x,trace)
+  Offset _ _ _ True -> (Arg t x,trace)
+  size ->
+    let slot = Offset (Site k p) 0 0 True
+    in (Arg t (PackFix (VNamed k p x)),Define [Le size 0 slot,Le slot 0 size]:trace)
+bindValue k p (Arg (TList t) x) trace = nameValue k p (Arg (TList t) x) trace
+bindValue k p (Arg TNat x) trace = nameValue k p (Arg TNat x) trace
+bindValue _ _ arg trace = (arg,trace)
+
+positive x = Le (constant 0) 1 x
+empty x = Le x 0 (constant 0)
+unequal (Count 0 True) x = [positive x]
+unequal x (Count 0 True) = [positive x]
+unequal _ _ = []
+
+-- Recover only facts entailed by the selected outcome. For example
+-- a successful conjunction must have evaluated both operands.
+facts outcome (PackFix node) = case node of
+  VIf test (PackFix (VBool True)) (PackFix (VBool False)) -> facts outcome test
+  VIf test (PackFix (VBool False)) (PackFix (VBool True)) -> facts (not outcome) test
+  VIf test yes (PackFix (VBool False)) ->
+    if outcome then append (facts True test) (facts True yes) else []
+  VIf test (PackFix (VBool True)) no ->
+    if outcome then [] else append (facts False test) (facts False no)
+  VLess a b -> if outcome then [Le (measure a) 1 (measure b)]
+               else [Le (measure b) 0 (measure a)]
+  VEqual a b ->
+    let x = measure a
+        y = measure b
+    in if outcome then [Le x 0 y,Le y 0 x] else unequal x y
+  VWitness hit xs _ -> if (if hit then outcome else not outcome) then [positive (measure xs)] else []
+  VOuter x -> facts outcome x
+  _ -> [if outcome then positive (measure (PackFix node)) else empty (measure (PackFix node))]
+
+decision first test = Assume (facts first test) (facts (not first) test)
+demand e nonempty x = Require e nonempty (measure x)
+divisor Divide p x trace = demand (NeedsPositive p) True x:trace
+divisor Remainder p x trace = demand (NeedsPositive p) True x:trace
+divisor _ _ _ trace = trace
+
+transition p 2 (PackFix (VPair a b)) = Again p [([First],measure a),([Second],measure b)]
+transition p _ arg = Again p [([],measure arg)]

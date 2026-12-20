@@ -1,68 +1,30 @@
-export (Traversal, Traverse, traversal)
+-- Isolate tail positions before specialization. This pass only identifies
+-- call boundaries. The rank, guard and successor are determined later
+-- from the saturated operands of every back edge.
+export (recursive, tailCall, fields)
+import FirstOrder
 import Recursion
 import Resolve
-import Syntax
-import Tokens
 
--- A two-argument tail loop. The empty arm supplies the result and the
--- nonempty arm supplies the next pair of arguments. Keep the case and
--- call positions for binding and diagnostics.
-data Traversal = Traverse Pos Pos Side (Fix Pattern) (Fix Resolved) Pos (Fix Resolved)
+tailCall 1 (PackFix (RApp (PackFix (Self p)) x)) = Just (p,x)
+tailCall 2 (PackFix (RApp (PackFix (RApp (PackFix (Self p)) x)) y)) =
+  Just (p,embed (RPair x y))
+tailCall _ _ = Nothing
 
-sameCase (Pos l c) (Pos a b) = l == a && c == b
+search _ _ [] = False
+search [] _ _ = False
+search (_:fuel) n (PackFix node:pending) = case node of
+  RIf _ _ a b -> search fuel n (a:b:pending)
+  RLet _ _ x -> search fuel n (x:pending)
+  RCase _ _ arms -> search fuel n (foldr (\arm rest -> snd arm:rest) pending arms)
+  _ -> case tailCall n (PackFix node) of
+    Nothing -> search fuel n pending
+    Just _ -> True
 
--- In the nonempty arm, the original parameter and a variable bound
--- to the whole scrutinee both denote the list we just tested.
-scrutinee _ First (Binding _ [First]) = True
-scrutinee _ Second (Binding _ [Second]) = True
-scrutinee p _ (InPattern q _ []) = sameCase p q
-scrutinee _ _ _ = False
+recursive fuel n body = search fuel n [body]
 
--- Both projections witness strict descent only under that test.
-tailProjection (PackFix (ListProjection _ Second)) = True
-tailProjection (PackFix (CheckedProjection _ Second)) = True
-tailProjection _ = False
-
-tailOf p _ (PackFix (Local _ (InPattern q _ [Second]))) = sameCase p q
-tailOf p side (PackFix (RApp f (PackFix (Local _ ref)))) =
-  tailProjection f && scrutinee p side ref
-tailOf _ _ _ = False
-
-decreases p First a _ = tailOf p First a
-decreases p Second _ b = tailOf p Second b
-
-loop p (site,side) pat done (PackFix (RApp (PackFix (RApp (PackFix (Self call)) a)) b)) =
-  if decreases p side a b then Just (Traverse p site side pat done call (embed (RPair a b)))
-  else Nothing
-loop _ _ _ _ _ = Nothing
-
--- A catch-all excludes the empty list only when [] comes first.
-nonemptyArm _ (PackFix (PCons _ _ _)) = True
-nonemptyArm afterEmpty (PackFix (PVar _ _)) = afterEmpty
-nonemptyArm afterEmpty (PackFix PWild) = afterEmpty
-nonemptyArm _ _ = False
-
-arms p param (PackFix (PNil _),done) (pat,next) =
-  if nonemptyArm True pat then loop p param pat done next else Nothing
-arms p param (pat,next) (PackFix (PNil _),done) =
-  if nonemptyArm False pat then loop p param pat done next else Nothing
-arms _ _ _ _ = Nothing
-
--- A guarded cons match can bind the tail for the recursive call. Only
--- peel the case when it destructures the parameter tested by the guard.
-guarded _ (site,side) done (PackFix (RCase p (PackFix (Local _ (Binding q [_]))) [(pat,next)])) =
-  if sameCase site q && nonemptyArm False pat then loop p (site,side) pat done next
-  else Nothing
-guarded q param done next = loop q param (embed PWild) done next
-
-traversal :: Nat -> Fix Resolved -> Maybe Traversal
-traversal 2 (PackFix (RCase p (PackFix (Local _ (Binding site [side]))) [a,b])) =
-  arms p (site,side) a b
--- A direct list test binds no fields. In the nonempty branch the
--- same tail check and fuel bound apply as for an explicit list case.
-traversal 2 (PackFix (RIf _ (PackFix (RApp (PackFix (ListTest _ positive))
-                                         (PackFix (Local q (Binding site [side]))))) yes no)) =
-  let done = if positive then no else yes
-      next = if positive then yes else no
-  in guarded q (site,side) done next
-traversal _ _ = Nothing
+candidate path (TList _) = [path]
+candidate _ _ = []
+fields types 2 (TPair a b) =
+  append (candidate [First] (root types a)) (candidate [Second] (root types b))
+fields types _ t = candidate [] (root types t)

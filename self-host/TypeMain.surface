@@ -1,7 +1,7 @@
 import ResolveMain
-import Syntax
 import Tokens
 import TypeCheck
+import FirstOrder
 
 tag TNat = 0
 tag (TFix _) = 1
@@ -9,6 +9,7 @@ tag TUnit = 2
 tag TBool = 4
 tag (TList _) = 5
 tag (TPair _ _) = 3
+tag (TVar _) = 6
 
 diagnostic (Pos l c) k payload = (2,[(l,c,k,payload)])
 report (WrongEntry p name) = diagnostic p 15 name
@@ -30,20 +31,29 @@ report (UnsupportedPattern (Pos l c)) = (3,[(l,c,36,[])])
 report (ArgumentMismatch p t u) = diagnostic p 37 [tag t,tag u]
 report (RecursiveBinding (Pos l c)) = (3,[(l,c,41,[])])
 report (NeedsNonempty (Pos l c)) = (3,[(l,c,42,[])])
+report (InfiniteType p) = diagnostic p 43 []
+report (NeedsPositive (Pos l c)) = (3,[(l,c,44,[])])
 report NoFuel = (4,[])
 
 -- Encode the inferred result type in preorder. A single use of the
 -- whole input can contribute all seven nodes of the boundary type.
-encodeType (Pos l c) _ [] out = (0,[(l,c,0,reverse out)])
-encodeType _ 0 _ _ = (4,[])
-encodeType p n (t:rest) out = case t of
-  TPair a b -> encodeType p (n - 1) (a:b:rest) (3:out)
-  TList a -> encodeType p (n - 1) (a:rest) (5:out)
-  _ -> encodeType p (n - 1) rest (tag t:out)
+-- Number free variables by first occurrence, independently of the
+-- order in which the checker visited helpers and local definitions.
+encodeType (Pos l c) _ _ _ [] out = (0,[(l,c,0,reverse out)])
+encodeType _ _ _ 0 _ _ = (4,[])
+encodeType p result names n (t:rest) out = case resolveType result t of
+  TPair a b -> encodeType p result names (n - 1) (a:b:rest) (3:out)
+  TList a -> encodeType p result names (n - 1) (a:rest) (5:out)
+  TVar k -> case lookup k names of
+    Just i -> encodeType p result names (n - 1) rest (i:6:out)
+    Nothing ->
+      let i = length names
+      in encodeType p result ((k,i):names) (n - 1) rest (i:6:out)
+  other -> encodeType p result names (n - 1) rest (tag other:out)
 
 -- Visiting a branch also schedules a combine. With helpers reserve four
 -- times that allowance for repeated calls and expanded products.
-work budget [_] = treeBudget budget
+work budget [_] = foldr (\_ xs -> ():():xs) [] budget
 work budget _ = foldr (\_ xs -> ():():():():():():():():xs) [] budget
 
 withChecked accept budget defs =
@@ -54,6 +64,6 @@ withChecked accept budget defs =
 
 checkRequest accept = resolveRequest (withChecked accept)
 
-checked budget p result = encodeType p (7 * length budget) [resultType result] []
+checked budget p result = encodeType p result [] (7 * length budget) [resultType result] []
 
 step ((_,size), (_,input)) = (0,checkRequest checked size input)

@@ -201,6 +201,8 @@ test-suite resolver-test
 test-suite typecheck-test
     import:           shared
     type:             exitcode-stdio-1.0
+    -- The proof trace produces short-lived values like the Core generator.
+    ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host
     main-is:          TypeCheckTest.hs
     other-modules:    StepChecks, StepCases
@@ -209,6 +211,8 @@ test-suite typecheck-test
 test-suite coregen-test
     import:           shared
     type:             exitcode-stdio-1.0
+    -- Keep short-lived values from triggering frequent collections of the compiler.
+    ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host
     main-is:          CoreGenTest.hs
     other-modules:    StepChecks, StepCases, CoreReply

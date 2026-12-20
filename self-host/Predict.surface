@@ -2,7 +2,6 @@ export (predict, ReportError, UnsupportedIteration, InvalidReport, NoFuel)
 import Arithmetic
 import Core
 import ReportBuild
-import ReportIndex
 import ReportBlocks
 import ReportDemand
 import ReportLoop
@@ -101,15 +100,15 @@ plan rows (add,sub,lt) ((i,node):rest) needed out =
          Iter _ -> Left UnsupportedIteration
          _ -> next needed more
 
-instructions program = case program of
-  Program root rows -> case addition (reopen program) of
+instructions root input = case addition input of
+  Nothing -> Left InvalidReport
+  Just (add,t) -> case subtraction t of
     Nothing -> Left InvalidReport
-    Just (add,t) -> case subtraction t of
+    Just (sub,u) -> case lessThan u of
       Nothing -> Left InvalidReport
-      Just (sub,u) -> case lessThan u of
-        Nothing -> Left InvalidReport
-        Just (lt,table) -> case finish (lt,table) of
-          Program _ extended -> plan extended (add,sub,lt) (reverse (zip (indices (length rows)) rows)) [root] []
+      Just (lt,table) ->
+        let rows = tableRows input
+        in plan (tableRows table) (add,sub,lt) (reverse (zip (indices (length rows)) rows)) [root] []
 
 paired (_,Ordinary (Pair _ _)) = True
 paired _ = False
@@ -198,7 +197,8 @@ rowsOf fuel lib root [] env table = case lookupBy (==) root env of
   Nothing -> Left InvalidReport
   Just (_,expr) -> case build fuel lib (standard expr) table of
     Left e -> Left (failure e)
-    Right (result,next) -> Right (finishReport (seal result next))
+    Right (result,next) -> case seal result next of
+      (i,t) -> Right (Program i t)
 rowsOf fuel lib root ((i,node):rest) env table = case translate node env of
   Left e -> Left e
   Right (flow,expr) -> case build fuel lib expr table of
@@ -208,11 +208,10 @@ rowsOf fuel lib root ((i,node):rest) env table = case translate node env of
 -- Source subterms use compiled chains. Allow additional visits for
 -- the two bounded trim trees in a conditional.
 predict :: Program -> Either ReportError Program
-predict program = case instructions program of
+predict (Program root input) = case instructions root input of
   Left e -> Left e
-  Right rows -> case program of
-    Program root _ ->
-      let fuel = replicate 4096 ()
-      in case compileBlocks fuel (blocks rows) [] reportTable of
-        Left e -> Left (failure e)
-        Right (lib,t) -> rowsOf fuel lib root rows [] t
+  Right rows ->
+    let fuel = replicate 4096 ()
+    in case compileBlocks fuel (blocks rows) [] emptyTable of
+      Left e -> Left (failure e)
+      Right (lib,t) -> rowsOf fuel lib root rows [] t

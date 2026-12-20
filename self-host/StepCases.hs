@@ -2,12 +2,19 @@ module StepCases (valid, invalid, unsupported, unchanged) where
 
 import Numeric.Natural (Natural)
 import Core.Value
-import StepChecks (flippedFold, staticCallbacks, foldCallbacks, mapCallbacks, reversePrograms, text)
+import StepChecks (naturalPrograms, flippedFold, staticCallbacks, foldCallbacks, mapCallbacks, reversePrograms, rightFolds, consPrograms, text)
 import Surface.Syntax (Pos(..))
 
 valid :: [String]
-valid = staticCallbacks ++ foldCallbacks ++ mapCallbacks ++ reversePrograms ++
-  [ "step (_, (s, i)) = (i, s)"
+valid = naturalPrograms ++ consPrograms ++ rightFolds ++ staticCallbacks ++ foldCallbacks ++ mapCallbacks ++ reversePrograms ++
+  -- A guard and a use may see different runtime paths for the same
+  -- caller field. Case-bound elements also need independent identities.
+  [ "step ((n,m),_) = if m > 0 then (map (\\x -> x / m) [n],m) else ([],m)"
+  , "step (_, (s,i)) = let xs = map forest (forest i) in (s,case xs of [] -> s; y:_ -> if nonempty y then head y else s)"
+  , "step (_, (s,i)) = (s,case (if fewerChildren s i then forest i else forest s) of [] -> s; xs -> head xs)"
+  , "step (_, (s,i)) = (s,pick (filter (fewerChildren s) (forest i)) s)\npick xs y = if nonempty xs then head xs else y"
+  , "step (_, (s,i)) = (s,pick (forest i) s)\npick xs y = if nonempty xs then foldl (\\a _ -> head xs) y xs else y"
+  , "step (_, (s, i)) = (i, s)"
   , "step (_, (s,i)) = (s,map ((if fewerChildren s i then flip trimTree else extendTree) s) (forest i))"
   , "step x = x"
   , "step (_, (s,i)) = (plus s i,i); plus a = extendTree a"
@@ -153,6 +160,22 @@ invalid =
   , ("step ((),_) = ((),())","(Nat, Nat) with Unit",p 7,17,listV [N 3])
   , ("step (((),_),_) = ((),())","Nat with Unit",p 8,17,nat)
   , ("step (_,(_,())) = ((),())","Fix List with Unit",p 12,17,tree)
+  , ("step _ = (False + 1,())","Bool with Nat",p 11,37,listV [N 0,N 4])
+  , ("step ((n,m),_) = (n / True,m)","Bool with Positive",p 23,37,listV [N 0,N 4])
+  , ("step ((n,m),_) = (case True of 1 -> n; _ -> 0,m)","Bool with Nat",p 24,37,listV [N 0,N 4])
+  , ("step ((n,m),_) = (f n,f m); f 0 = 2; f _ = True","Bool with Nat",p 29,32,listV [N 0,N 4])
+  , ("step ((n,m),_) = (f n [m],m); f a [] = a; f n (x:xs) = if x == 0 then f n xs else True","Nat with Bool",p 56,32,listV [N 0,N 4])
+  , ("step ((n,m),_) = (f n [m],m); f a [] = a; f n (x:xs) = if x == 0 then f True xs else n","Nat with Bool",p 71,37,listV [N 0,N 4])
+  , ("step (_, (s,i)) = (s,f extendTree (forest i)); f op [] = op; f x (_:_) = x","cannot store",p 48,19,text "extendTree/trimTree")
+  , ("step (_, (s,i)) = (s == i,())","Fix List with Nat",p 20,37,listV [N 0,N 1])
+  , ("step _ = (length True,())","Bool with List",p 18,35,listV [N 4])
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if length xs > True then keep n (tail xs) else xs","Bool with Nat",Pos "" 2 28,37,listV [N 0,N 4])
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if xs > 1 then keep n (tail xs) else xs","Nat with NonEmpty",Pos "" 2 16,37,listV [N 0,N 5])
+  , ("step _ = (elem True [],())","Bool with Nat",p 16,37,listV [N 0,N 4])
+  , ("step _ = (equalBy (+) [] [],())","Nat with Bool",p 19,37,listV [N 4,N 0])
+  , ("step _ = (equalBy (==) [False] [],())","Bool with Nat",p 19,37,listV [N 0,N 4])
+  , ("step = ((),())","(Unit, Unit) with ((Nat, Nat)",p 9,22,listV [N 3])
+  , ("step _ = (foldl (+) 1 [True],())","Bool with Nat",p 17,37,listV [N 0,N 4])
   , ("step ((n,_),_) = n","Nat with (a, b)",p 18,18,nat)
   , ("step (_,(_,i)) = ((i))","Fix List with (a, b)",p 20,18,tree)
   , ("step _ =\n  ()","Unit with (a, b)",Pos "" 2 3,18,listV [N 2])
@@ -192,6 +215,37 @@ invalid =
   , ("step (_, (s,i)) = (s,flip () s i)","Unit with a -> b",p 27,22,listV [N 2])
   , ("step (_, (s,i)) = bad trimTree s\nbad f x = (x,f)","cannot store",Pos "" 2 14,19,text "trimTree")
   , ("step (_, (s,i)) = (s,(\\f -> f ()) (trimTree i))","Unit with Fix List",p 31,23,listV [N 2])
+  , ("step (_, (s,i)) = (s,Cons False (forest i))","Fix List with Bool",p 22,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,append s [i])","Fix List with List",p 22,37,listV [N 5,N 1])
+  , ("step (_, (s,i)) = (s,append [i] s)","Fix List with List",p 22,35,tree)
+  , ("step (_, (s,i)) = (s,append [s] [True])","Bool with Fix List",p 22,37,listV [N 4,N 1])
+  , ("step (_, (s,i)) = (s,concat [s,i])","Fix List with List",p 22,37,listV [N 5,N 1])
+  , ("step (_, (s,i)) = (s,concatMap (extendTree s) [])","Fix List with List",p 33,37,listV [N 5,N 1])
+  , ("step (_, (s,i)) = (s,concatMap forest i)","Fix List with List",p 39,35,tree)
+  , ("step (_, (s,i)) = (s,filter (extendTree s) [])","Fix List with Bool",p 30,37,listV [N 4,N 1])
+  , ("step (_, (s,i)) = (s,any forest (forest i))","List (Fix List) with Bool",p 26,37,listV [N 4,N 5])
+  , ("step (_, (s,i)) = (s,all i [])","Fix List with a -> Bool",p 26,22,tree)
+  , ("step (_, (s,i)) = (s,span (fewerChildren s) i)","Fix List with List",p 45,35,tree)
+  , ("step (_, (s,i)) = (s,not i)","Fix List with Bool",p 26,31,tree)
+  , ("step (_, (s,i)) = (s,s || True)","Bool with Fix List",p 22,31,tree)
+  , ("step (_, (s,i)) = (s,False && i)","Fix List with Bool",p 28,32,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,True || s)","Bool with Fix List",p 27,32,listV [N 4,N 1])
+  , ("step (_, (s,i)) = (s,[s,False])","Bool with Fix List",p 22,37,listV [N 4,N 1])
+  , ("step (_, (s,i)) = (s,[[],[s],[True]])","Bool with Fix List",p 22,37,listV [N 4,N 1])
+  , ("step (_, (s,i)) = (s,[(s,False),(i,s)])","Fix List with Bool",p 22,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,g [])\ng xs = (emptyTree:xs,False:xs)","Fix List with Bool",Pos "" 2 27,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,map (\\x -> x:x) [])","infinite type",p 34,43,zeroV)
+  , ("step (_, (s,i)) = (s,foldl (\\a _ -> [a]) [] (forest i))","infinite type",p 29,43,zeroV)
+  , ("step (_, (s,i)) = (s,Cons (s,False) (map (\\x -> (s,x)) (forest i)))","Fix List with Bool",p 22,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,Cons trimTree (forest i))","cannot store",p 27,19,text "trimTree")
+  , ("step (_, (s,i)) = (s,Cons i s)","Fix List with List",p 22,35,tree)
+  , ("step (_, (s,i)) = (s,s:i)","Fix List with List",p 23,35,tree)
+  , ("step (_, (s,i)) = (s,True:forest s)","Fix List with Bool",p 26,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,foldr Cons s (forest i))","Fix List with List",p 28,35,tree)
+  , ("step (_, (s,i)) = (s,foldr Cons (forest s) (map (fewerChildren s) (forest i)))","Bool with Fix List",p 28,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,foldr trimTree s i)","Fix List with List",p 39,35,tree)
+  , ("step (_, (s,i)) = (s,foldr bad s (forest i))\nbad x a = fewerChildren x a","Bool with Fix List",p 28,37,listV [N 1,N 4])
+  , ("step (_, (s,i)) = (s,foldr trimTree s)","cannot store",p 22,19,text "foldr")
   , ("step (_, (s,i)) = (s,foldl fewerChildren s (forest i))","Bool with Fix List",p 28,37,listV [N 1,N 4])
   , ("step (_, (s,i)) = (s,foldl trimTree () (forest i))","Unit with Fix List",p 37,23,listV [N 2])
   , ("step (_, (s,i)) = (s,foldl trimTree s i)","Fix List with List",p 39,35,tree)
@@ -246,11 +300,58 @@ invalid =
     tree = listV [N 1]
 
 unsupported :: [(String,Pos,Natural,Val)]
-unsupported =
+unsupported = proofFailures ++
   [ ("step x = step x",p 10,24,zeroV)
+  , ("step ((n,m),_) = (f n [m],m); f a [] = a; f n (x:xs) = if x == 0 then f n xs else f n (x:xs)",p 83,24,zeroV)
+  , ("step ((n,m),_) = (n / m,n % 3)",p 21,44,zeroV)
+  , ("step ((n,m),_) = (n,m % 0)",p 23,44,zeroV)
+  , ("step ((n,m),_) = (m,flip (%) 0 n)",p 21,44,zeroV)
+  , ("step ((n,m),_) = (foldl (/) n [m],m)",p 25,44,zeroV)
+  , ("step ((n,m),_) = if m == 0 then (n / m,0) else (n,m)",p 36,44,zeroV)
+  , ("step ((n,m),_) = (n / (m * 1),m)",p 21,44,zeroV)
+  , ("step (_,(_,i)) = ((),f (forest i))\nf xs = if nonempty xs then f (tail (tail xs)) else xs",Pos "" 2 31,42,zeroV)
+  , ("step ((n,m),_) = (f n,f m); f 0 = 2; f 1 = 3",p 40,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in (s,case length xs of 1 -> i; _ -> head xs)",p 74,42,zeroV)
+  , ("step _ = (bad,()); bad = bad",p 26,24,zeroV)
+  , ("step _ = (bad,()); bad = other; other = bad",p 41,24,zeroV)
   , ("step (_, (s,i)) = (s,head (forest i))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = (s,head (tail (s:forest i)))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in (s,if length xs >= 1 then head (tail xs) else s)",p 66,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in (s,if length xs /= 1 then head (tail xs) else s)",p 72,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in (s,if length xs <= 2 then head (tail xs) else s)",p 72,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in (s,if length xs == 0 then head (tail xs) else s)",p 72,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in (s,if length xs == 1 then head xs else s)\nlength _ = 1",p 66,42,zeroV)
+  , ("step (_, (s,i)) = (s,head [])",p 22,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if any (fewerChildren i) xs then (s,i) else (s,head xs)",p 102,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if all (fewerChildren i) xs then (s,head xs) else (s,i)",p 91,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if null (filter (fewerChildren i) xs) then (s,case xs of [] -> s) else (s,i)",p 101,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if null (takeWhile (fewerChildren i) xs) then (s,case xs of [] -> s) else (s,i)",p 104,36,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (dropWhile (fewerChildren i) xs) then (s,head (tail xs)) else (s,i)",p 108,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty xs || nonempty ys then (s,head xs) else (s,i)",p 93,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if null xs && null ys then (s,i) else (s,head ys)",p 96,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in (null xs && fewerChildren (head xs) i,null ys)",p 82,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in (nonempty xs || fewerChildren (head xs) i,null ys)",p 86,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty xs && nonempty (tail xs) then (s,head (tail (tail xs))) else (s,i)",p 100,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty xs) then (s,head (tail ys)) else (s,i)",p 98,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty xs) then (s,head xs) else (s,i)\ntailOrEmpty _ = [emptyTree]",p 92,42,zeroV)
+  , ("step (_, (s,i)) = (s,head (tail (append [s] (forest i))))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = (s,head (append (forest i) []))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = (s,head (filter (fewerChildren s) [i]))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = (s,case takeWhile (fewerChildren s) (forest i) of [] -> s)",p 22,36,zeroV)
+  , ("step (_, (s,i)) = (s,filter (\\x -> nonempty (head x)) [])",p 46,42,zeroV)
+  , ("step (_, (s,i)) = (s,case append [s] (forest i) of [x] -> x)",p 52,36,zeroV)
+  , ("step (_, (s,i)) = (s,case concatMap (\\x -> if fewerChildren s x then [x] else []) (forest i) of [] -> s)",p 22,36,zeroV)
+  , ("step (_, (s,i)) = (s,case foldl (\\_ x -> [x]) [] (forest i) of [] -> s)",p 22,36,zeroV)
+  , ("step (_, (s,i)) = (s,head (tail [s]))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = let xs = s:forest i in (s,map (\\_ -> case xs of [x] -> x) (forest i))",p 67,36,zeroV)
+  , ("step (_, (s,i)) = let xs = [s,i] in (s,map (\\_ -> case xs of [x] -> x) (forest i))",p 62,36,zeroV)
+  , ("step (_, (s,i)) = (s,case [s] of [x,y] -> x)",p 34,36,zeroV)
+  , ("step (_, (s,i)) = (s,head (tail (reverse (s:forest i))))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = (s,head (tail (tail (reverse (s:i:forest i)))))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = (s,head (head (map forest (s:i:forest i))))",p 22,42,zeroV)
+  , ("step (_, (s,i)) = let xs = reverse (s:forest i) in (s,map (\\_ -> head (tail xs)) (forest s))",p 66,42,zeroV)
   , ("step (_, (s,i)) = let xs = forest i in if null (reverse xs) then (s,head xs) else (s,i)",p 69,42,zeroV)
-  , ("step (_, (s,i)) = let xs = forest i in if nonempty (reverse xs) then (s,head xs) else (s,i)\nreverse x = x",p 73,42,zeroV)
+  , ("step (_, (s,i)) = let xs = forest i in if nonempty (reverse xs) then (s,head xs) else (s,i)\nreverse _ = [emptyTree]",p 73,42,zeroV)
   , ("step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,head (reverse (tail xs))) else (s,i)",p 63,42,zeroV)
   , ("step (_, (s,i)) = (s,map (\\x -> (head (forest x))) (forest i))",p 34,42,zeroV)
   , ("step (_, (s,i)) = (s,map head (map forest (forest i)))",p 26,42,zeroV)
@@ -267,6 +368,7 @@ unsupported =
   , ("step x = (h x,x); h x = h x",p 25,24,zeroV)
   , ("step x = h x; h y = g y; g y = h y",p 32,24,zeroV)
   , ("step x = x; step y = y",p 13,25,pairV (N 1) (pairV (N 1) (text "step")))
+  , ("step ((n,m),_) = (f n [m],m); f 0 [] = 0; f n _ = n",p 43,25,pairV (N 1) (pairV (N 31) (text "f")))
   , ("step x = let y = x; y = () in y",p 21,25,pairV (N 1) (pairV (N 14) (text "y")))
   , ("step x = let y = fst in y x",p 18,28,text "fst")
   , ("step (_, (s,i)) = let f = if True then trimTree s else extendTree in (s,i)",p 27,28,text "trimTree")
@@ -281,6 +383,7 @@ unsupported =
   , ("step (_, (s,i)) = let xs = forest i in (s,foldl (\\_ _ -> head xs) s (forest s))",p 58,42,zeroV)
   , ("step (_, (s,i)) = (s,foldl bad s (forest i))\nbad a x = foldl bad a (forest x)",Pos "" 2 17,24,zeroV)
   , ("step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (pick xs) s (forest s)) else (s,i)\npick [] _ x = x",Pos "" 2 6,36,zeroV)
+  , ("step (_, (s,i)) = (s,foldr bad (forest i) (forest s))\nbad x (y:ys) = ys",Pos "" 2 8,36,zeroV)
   , ("step (_, (s,i)) = (s,foldl bad (forest i) (forest s))\nbad (x:xs) y = xs",Pos "" 2 6,36,zeroV)
   , ("step (_, (s,i)) = (s,foldl bad s (forest i))\nbad x = x",p 28,28,text "bad")
   , ("step (_, (s,i)) = let xs = forest i in use extendTree xs\nuse f (x:_) = (x,f x x)",Pos "" 2 8,36,zeroV)
@@ -306,6 +409,21 @@ unsupported =
   , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,walk xs xs)\nwalk ys (a:_) = case ys of [] -> a; _:zs -> walk zs zs",Pos "" 2 10,36,zeroV)
   , ("step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,walk xs xs)\nwalk ys zs = case ys of [] -> head zs; _:rest -> walk rest rest",Pos "" 2 31,42,zeroV)
   , (unchanged,Pos "" 2 38,24,zeroV)
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if length xs >= n then keep n (tailOrEmpty xs) else xs",Pos "" 2 36,24,zeroV)
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if n < length xs then keep n xs else xs",Pos "" 2 35,24,zeroV)
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if length xs > length (tail xs) then keep n (tail xs) else xs",Pos "" 2 36,42,zeroV)
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if n < length xs then keep n (tail (tail xs)) else xs",Pos "" 2 43,42,zeroV)
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if n < length xs then keep n (tail xs) else xs\nlength _ = 1",Pos "" 2 43,42,zeroV)
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if n < length xs then keep n (tail xs) else [head xs]",Pos "" 2 58,42,zeroV)
+  , ("step ((n,_),(_,i)) = ((),keep n (forest i))\nkeep n xs = if n < length xs then keep n (tail xs) else case xs of [] -> []",Pos "" 2 57,36,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if length xs >= 1 then f xs a else a",Pos "" 2 33,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if length xs < 2 then f (tailOrEmpty xs) a else a",Pos "" 2 32,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if length xs /= 1 then f (tailOrEmpty xs) a else a",Pos "" 2 33,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if length xs >= 0 then f (tailOrEmpty xs) a else a",Pos "" 2 33,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if length xs >= 1 then f (tailOrEmpty xs) a else a\nlength _ = 1",Pos "" 2 33,24,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if length xs >= 2 then f (tail xs) a else (case xs of [] -> a)",Pos "" 2 53,36,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if length xs == 2 then f (tail xs) a else head xs",Pos "" 2 52,42,zeroV)
+  , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if length xs >= 1 then f (tail xs) (head (tail xs)) else a",Pos "" 2 46,42,zeroV)
   , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if nonempty xs then a else f (tailOrEmpty xs) a",Pos "" 2 37,24,zeroV)
   , ("step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if null xs then f (tailOrEmpty xs) a else a",Pos "" 2 26,24,zeroV)
   , ("step (_, (s,i)) = (s,f (forest i) (forest s))\nf xs a = if nonempty xs then f (tailOrEmpty a) a else a",Pos "" 2 30,24,zeroV)
@@ -322,6 +440,31 @@ unsupported =
   , ("step x = if True then fst else snd",p 23,28,text "fst")
   ]
   where p = Pos "" 1
+
+-- The location belongs to the failing operation after specialization.
+-- Back edges must all decrease the same register, and a call site
+-- cannot lend its initial shape to later iterations.
+proofFailures :: [(String,Pos,Natural,Val)]
+proofFailures =
+  [ bad 42 "step (_,(_,i)) = let ignored = " "head (forest i) in (i,i)"
+  , bad 42 "step (_,(_,i)) = (i,if True then i else " "head (forest i))"
+  , bad 44 "step ((n,m),_) = (n,let unused = n " "/ m in n)"
+  , bad 42 "step (_, (s,i)) = (s,case forest i of [] -> s; x:_ -> " "head (forest x))"
+  , bad 42 "step (_, (s,i)) = if nonempty (pick (forest s)) then (s," "head (pick (forest i))) else (s,i); pick xs = let ys = filter (fewerChildren emptyTree) xs in ys"
+  , bad 42 (worker ++ "if length xs >= n then keep n (") "tail xs) else xs"
+  , bad 42 (worker ++ "if length xs >= n+1 then keep n (") "tail (tail xs)) else xs"
+  , bad 42 (worker ++ "if length xs >= n then (if n > 0 then xs else ") "tail xs) else xs"
+  , bad 42 (worker ++ "if length (") "tail xs) >= n + 1 then keep n (tail xs) else xs"
+  , bad 24 (worker ++ "if n < length xs then ") "keep (n+1) xs else xs"
+  , bad 24 (worker ++ "if nonempty xs then ") "keep n (head xs:tail xs) else xs"
+  , bad 24 ("step (_, (s,i)) = ((),f (forest s) (forest i)); f xs ys = " ++
+            "if nonempty xs then f (tail xs) ys else if nonempty ys then ") "f xs (tail ys) else xs"
+  , bad 42 "step (_,(_,i)) = ((),f [i]); f xs = if nonempty xs then f (tail xs) else [" "head xs]"
+  , bad 42 "step (_, (s,i)) = if nonempty (forest s) then (s,map (\\x -> " "head (forest x)) (forest i)) else (s,[])"
+  ]
+  where
+    worker = "step ((n,_),(_,i)) = ((),keep n (forest i)); keep n xs = "
+    bad code prefix body = (prefix ++ body,Pos "" 1 (length prefix + 1),code,zeroV)
 
 unchanged :: String
 unchanged = "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = case xs of [] -> a; x:ys -> f xs (extendTree a x)"

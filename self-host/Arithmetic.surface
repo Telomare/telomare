@@ -1,4 +1,4 @@
-export (addition, additionThen, subtraction, subtractionThen, lessThan, conditional, trueTerm, repeatLoop, mapLoop, reverseLoop)
+export (multiplication, equality, divisionThen, addition, additionThen, subtraction, subtractionThen, lessThan, conditional, repeatLoop, scanLoop, foldLoop, mapLoop, reverseLoop)
 import Core
 
 -- Build the library definitions and conditional in postorder.
@@ -18,11 +18,12 @@ successor = pair zero identity
 
 -- The zero arm runs on the payload of a tagged state. Its builder
 -- includes that initial snd, so an identity arm needs just snd.
-ifZero test onZero onNonzero =
+ifZero test onZero onNonzero = branch test onZero (iterateTerm onNonzero)
+branch test onZero end =
   let flag = thenDo (pair test one) (iterateTerm zero)
       start = pair flag (pair one identity)
       stop = iterateTerm (pair zero onZero)
-  in thenDo start (thenDo stop (iterateTerm onNonzero))
+  in thenDo start (thenDo stop end)
 
 -- Keep the continuation inside the builder to right-associate composition.
 repeatStep body end =
@@ -37,6 +38,31 @@ add end = thenDo swap (repeatStep (pair one successor) end)
 boolTerm = ifZero identity (thenDo secondTerm zero) one
 monus end = thenDo swap (repeatStep (pair one secondTerm) end)
 less = thenDo swap (monus (thenDo secondTerm boolTerm))
+
+multiply = thenDo (pair secondTerm (pair firstTerm zero))
+  (repeatStep (pair one (pair firstTerm (thenDo swap (add secondTerm)))) (thenDo secondTerm secondTerm))
+
+equalTerm =
+  let differences = pair (monus secondTerm) (thenDo swap (monus secondTerm))
+      check = ifZero secondTerm (thenDo secondTerm one) zero
+  in thenDo differences (ifZero firstTerm (thenDo secondTerm check) zero)
+
+-- Core.Library.divmodT carries (quotient,(remaining,divisor)).
+-- Keep the final projection in the composition chain so the library
+-- recognizer can use the same intrinsic for both operators.
+divisionThen suffix =
+  let reduce = thenDo secondTerm (pair (monus secondTerm) secondTerm)
+      advance = pair one (pair (thenDo firstTerm successor) reduce)
+      tick = ifZero (thenDo secondTerm less) (thenDo secondTerm advance) (pair zero identity)
+      start = pair firstTerm (pair zero identity)
+      result = pair firstTerm (thenDo secondTerm firstTerm)
+      divide = thenDo start (repeatStep tick (thenDo secondTerm result))
+      end = thenDo (iterateTerm divide) (ref suffix)
+      term = branch secondTerm (thenDo secondTerm (pair zero firstTerm)) end
+  in build (term []) []
+
+multiplication = build (multiply []) []
+equality = build (equalTerm []) []
 
 execute (Push node) stack = Just (node,stack)
 execute MakePair (b:a:rest) = Just (Pair a b,rest)
@@ -63,8 +89,6 @@ subtractionThen suffix = build (monus (thenDo secondTerm (ref suffix)) []) []
 lessThan :: Table -> Maybe (Nat,Table)
 lessThan = build (less []) []
 
-trueTerm = build (one []) []
-
 -- Source order is test, then, else. Core selects its first arm on zero.
 -- The initial state always needs Id, so reuse its index for this check.
 conditional test yes no table = case intern Id table of
@@ -80,12 +104,22 @@ resultPath (Just i) = thenDo secondTerm (ref i)
 repeatLoop entry tick suffix =
   build (thenDo (ref entry) (repeatStep (ref tick) (resultPath suffix)) []) []
 
+-- Derive fuel from the saved list so a computed source runs only once.
+scanLoop entry tick suffix =
+  let start = pair (pair zero firstTerm) identity
+  in build (thenDo (ref entry) (thenDo start (repeatStep (ref tick) (resultPath suffix))) []) []
+
 -- The source spine supplies one tick per cell and one final stop tick.
 -- The first field of the state always holds the remaining list.
 listLoop fuel initial done next finish =
   let rest = thenDo firstTerm secondTerm
       tick = ifZero firstTerm (thenDo secondTerm (pair zero done)) (pair one (pair rest next))
   in thenDo (pair fuel initial) (repeatStep tick finish)
+
+-- Evaluate (list,initial) once, even when the list needs reversing.
+foldLoop entry done next suffix =
+  let loop = listLoop (pair zero firstTerm) identity (ref done) (ref next) (resultPath suffix)
+  in build (thenDo (ref entry) loop []) []
 
 reverseStep fuel items suffix =
   let item = thenDo firstTerm firstTerm

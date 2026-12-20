@@ -1,11 +1,9 @@
 export (Node, Id, Zero, Fst, Snd, Comp, Pair, Iter,
-        Table, emptyTable, intern, reopen, Program, constructor Program, finish, row, sameNode)
+        Table, emptyTable, intern, Program, constructor Program, tableRows, row)
 
 -- References are zero-based row numbers. A node refers only to earlier
 -- rows, so equality needs just a tag and at most two numbers.
 data Node = Id | Zero | Fst | Snd | Comp Nat Nat | Pair Nat Nat | Iter Nat
-data Table = Table Nat (List (Node,Nat))
-data Program = Program Nat (List Node)
 
 sameNode Id Id = True
 sameNode Zero Zero = True
@@ -16,28 +14,52 @@ sameNode (Pair a b) (Pair x y) = a == x && b == y
 sameNode (Iter a) (Iter b) = a == b
 sameNode _ _ = False
 
-emptyTable = Table 0 []
+-- Steps and reports emit rows in insertion order. Keep a separate
+-- index for duplicates and a short list for the four nullary nodes.
+data Index = Empty | Branch (List (Node,Nat)) Index Index
+data Change = Found Nat | Added Index
+data Table = Table Nat (List Node) (List (Node,Nat)) Index
+data Program = Program Nat Table
 
--- No existing row can mention the most recently allocated row.
--- This skips a table scan at every level of a fresh chain of pairs.
-fresh next (Pair a b) = a + 1 == next || b + 1 == next
-fresh next (Comp a b) = a + 1 == next || b + 1 == next
-fresh next (Iter a) = a + 1 == next
-fresh _ _ = False
+emptyTable = Table 0 [] [] Empty
+
+-- Mix both row numbers before taking the low bits. Collisions only
+-- affect lookup time. The bucket still compares each complete node.
+key (Iter a) = Just (a + 5)
+key (Comp a b) = Just (a * 31 + b)
+key (Pair a b) = Just (a * 31 + b + 17)
+key _ = Nothing
+
+unpack Empty = ([],Empty,Empty)
+unpack (Branch rows l r) = (rows,l,r)
+
+-- Allocate paths on demand and rebuild them only on a miss. An explicit
+-- spine bounds descent independently of the number of rows in the index.
+insert node n h fuel tree = case unpack tree of
+  (rows,l,r) -> case fuel of
+    [] -> case lookupBy sameNode node rows of
+      Just i -> Found i
+      Nothing -> Added (Branch ((node,n):rows) l r)
+    _:rest ->
+      let left = even h
+      in case insert node n (h / 2) rest (if left then l else r) of
+        Found i -> Found i
+        Added child -> Added (if left then Branch rows child r else Branch rows l child)
 
 intern :: Node -> Table -> (Nat,Table)
-intern node (Table next rows) =
-  let add = (next,Table (next + 1) ((node,next):rows))
-  in if fresh next node then add else case lookupBy sameNode node rows of
-    Just i -> (i,Table next rows)
-    Nothing -> add
+intern node (Table n rows atoms index) =
+  let old = Table n rows atoms index
+      add = node:rows
+  in case key node of
+    Nothing -> case lookupBy sameNode node atoms of
+      Just i -> (i,old)
+      Nothing -> (n,Table (n + 1) add ((node,n):atoms) index)
+    Just h -> case insert node n h (replicate 9 ()) index of
+      Found i -> (i,old)
+      Added updated -> (n,Table (n + 1) add atoms updated)
 
-finish (root,Table _ rows) = Program root (reverse (map fst rows))
-
--- Reuse the row numbers of a program produced by finish.
-reopen (Program _ rows) =
-  let n = length rows
-  in Table n (reverse (zip rows (indices n)))
+-- Keep the index available to the predictor until serialization.
+tableRows (Table _ rows _ _) = reverse rows
 
 -- Keep the wire tags independent of the constructor order.
 row Id = (0,0,0,[])

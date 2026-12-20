@@ -1,5 +1,4 @@
 import Core
-import ReportIndex
 import TreeFold
 
 -- A closed term is a reversed chain of row indices. Delay composition
@@ -38,8 +37,8 @@ loop fuel initial body =
       tick = Then (Both (Under body) right) result
   in fs (Then (Both fuel (Both initial here)) (repeatTerm tick))
 
-prepend (i,table) j = recordNode (Comp j i) table
-seal [] table = recordNode Id table
+prepend (i,table) j = intern (Comp j i) table
+seal [] table = intern Id table
 seal (i:rest) table = foldl prepend (i,table) rest
 
 data Action = Compose | Post Node | PostTwo Node Node | PairUp | Iterate
@@ -50,14 +49,14 @@ data Failure = NoWork | InvalidExpression
 variable depth n table =
   if depth < n then Left InvalidExpression
   else if depth == 0 then Right (Leaf ([],table))
-  else case recordNode Snd table of
+  else case intern Snd table of
     (s,t) ->
       let path = replicate (depth - n) s
-      in if n == 0 then Right (Leaf (path,t)) else case recordNode Fst t of
+      in if n == 0 then Right (Leaf (path,t)) else case intern Fst t of
         (f,u) -> Right (Leaf (f:path,u))
 
 view lib (Arg n,d) table = variable d n table
-view lib (Atom op,_) table = case recordNode op table of
+view lib (Atom op,_) table = case intern op table of
   (i,t) -> Right (Leaf ([i],t))
 view lib (Call name,_) table = case lookupBy (==) name lib of
   Nothing -> Left InvalidExpression
@@ -76,17 +75,17 @@ view lib (Closed a,_) _ = Right (Continue (a,0))
 
 single (i,t) = Right ([i],t)
 combineTerm Compose [a,b] table = Right (append b a,table)
-combineTerm (Post op) [a] table = case recordNode op table of
+combineTerm (Post op) [a] table = case intern op table of
   (i,t) -> Right (i:a,t)
 -- Intern in source order, then prepend to the reversed chain.
-combineTerm (PostTwo x y) [a] table = case recordNode x table of
-  (i,t) -> case recordNode y t of
+combineTerm (PostTwo x y) [a] table = case intern x table of
+  (i,t) -> case intern y t of
     (j,u) -> Right (j:i:a,u)
 combineTerm PairUp [a,b] table = case seal a table of
   (i,t) -> case seal b t of
-    (j,u) -> single (recordNode (Pair i j) u)
+    (j,u) -> single (intern (Pair i j) u)
 combineTerm Iterate [a] table = case seal a table of
-  (i,t) -> single (recordNode (Iter i) t)
+  (i,t) -> single (intern (Iter i) t)
 combineTerm _ _ _ = Left InvalidExpression
 
 build fuel lib expr table =

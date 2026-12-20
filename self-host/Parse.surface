@@ -10,17 +10,22 @@ data Pending = Def (Definition (Fix Expr)) | Pat (Fix Pattern) | Exp (Fix Expr)
 write _ [] out = (0,reverse out)
 write [] _ _ = (4,[])
 write (_:fuel) (Def (Definition (Pos l c) name n pat body):rest) out =
-  write fuel (Pat pat:Exp body:rest) ((l,c,0,n:name):out)
+  let next = Exp body:rest
+  in write fuel (if n == 0 then next else Pat pat:next) ((l,c,0,n:name):out)
 write (_:fuel) (LocalDef (Pos l c) name value:rest) out =
   write fuel (Exp value:rest) ((l,c,14,name):out)
 write (_:fuel) (Pat (PackFix node):rest) out = case node of
   PVar (Pos l c) w -> write fuel rest ((l,c,1,w):out)
   PWild -> write fuel rest ((0,0,2,[]):out)
+  -- Only the resolver produces a parameter shared by several clauses.
+  PAliases _ -> (4,[])
+  PNat _ n -> write fuel rest ((0,0,17,[n]):out)
   PPair _ a b -> write fuel (Pat a:Pat b:rest) ((0,0,3,[]):out)
   PUnit (Pos l c) -> write fuel rest ((l,c,4,[]):out)
   PNil (Pos l c) -> write fuel rest ((l,c,10,[]):out)
   PCons (Pos l c) x xs -> write fuel (Pat x:Pat xs:rest) ((l,c,11,[]):out)
 write (_:fuel) (Exp (PackFix node):rest) out = case node of
+  ENat (Pos l c) n -> write fuel rest ((l,c,16,[n]):out)
   EVar (Pos l c) w -> write fuel rest ((l,c,5,w):out)
   EApp f x -> write fuel (Exp f:Exp x:rest) ((0,0,8,[]):out)
   EPair a b -> write fuel (Exp a:Exp b:rest) ((0,0,6,[]):out)
@@ -57,9 +62,14 @@ diagnose (ExpectedAt want Nothing) = (2,[(0,0,reason want,[])])
 diagnose (Qualified (Pos l c)) = (2,[(l,c,12,[])])
 diagnose (Unsupported t) = found 3 0 t
 
+-- Count two nodes per token for implicit applications and pairs.
+-- A string token covers Nil. Each character adds Cons, a natural and two applications.
+treeSpace (Token _ (Str word)) rest = foldr (\_ xs -> ():():():():xs) (():():rest) word
+treeSpace _ rest = ():():rest
+
 withDefinitions accept tokens = case parseTokens tokens of
   Left e -> diagnose e
-  Right defs -> accept (treeBudget tokens) defs
+  Right defs -> accept (foldr treeSpace [] tokens) defs
 
 parseRequest accept = requestWith (withDefinitions accept)
 

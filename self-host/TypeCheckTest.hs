@@ -3,7 +3,7 @@ module Main (main) where
 import Control.Monad (forM_)
 import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Map as M
-import Text.ParserCombinators.ReadP (ReadP, eof, readP_to_S, string, (+++))
+import Text.ParserCombinators.ReadP (ReadP, eof, readP_to_S, satisfy, string, (+++))
 
 import Core.Term (termSize)
 import Core.Value
@@ -31,6 +31,9 @@ signature = string "step : ((Nat, Nat), (Fix List, Fix List)) -> " *> ty <* eof
      +++ (string "Fix List" >> pure [N 1])
      +++ (string "Unit" >> pure [N 2])
      +++ (string "Bool" >> pure [N 4])
+     +++ do
+       name <- satisfy (\c -> c >= 'a' && c <= 'z')
+       pure [N 6,N (fromIntegral (fromEnum name - fromEnum 'a'))]
      +++ ((N 5 :) <$> (string "List " *> ty))
      +++ (string "(" *> ty <* string ")")
      +++ do
@@ -43,7 +46,7 @@ signature = string "step : ((Nat, Nat), (Fix List, Fix List)) -> " *> ty <* eof
 checkBudget :: IO ()
 checkBudget = do
   client <- loadClient "self-host/TypeCheck.surface"
-      [ "import TypeCheck", "import Resolve", "import Syntax", "import Tokens"
+      [ "import TypeCheck", "import FirstOrder", "import Resolve", "import Syntax", "import Tokens"
       , "probe fuel path ="
       , "  let p = Pos 1 1"
       , "      x = PackFix (PVar p \"x\")"
@@ -72,11 +75,13 @@ main = do
     Right (p,[sig]) | [(tags,"")] <- readP_to_S signature sig ->
       check src (request src) 0 (listV [record p 0 (listV tags)])
     other -> fail (src ++ " unexpected seed result " ++ show other)
+  forM_ proofPrograms $ \(src,_) ->
+    check src (request src) 0 (listV [record (Pos "" 1 1) 0 (listV (map N [3,2,5,1]))])
   forM_ invalid $ \(src,reason,p,k,payload) -> case seed src of
     Left e | reason `isInfixOf` e -> check src (request src) 2 (listV [record p k payload])
     other -> fail (src ++ " unexpected seed result " ++ show other)
   check "invalid request" (request "'\xd800") 1 zeroV
-  check "unsupported" (request "step x = 1") 3 (listV [record (Pos "" 1 10) 0 (listV [N 2,N 1])])
+  check "unsupported" (request "step \"a\" = x") 3 (listV [record (Pos "" 1 6) 0 (listV [N 3,N 97])])
   forM_ unsupported $ \(src,p,k,payload) -> check src (request src) 3 (listV [record p k payload])
   case seed unchanged of
     Left e | "cannot bound the recursion" `isInfixOf` e -> pure ()
