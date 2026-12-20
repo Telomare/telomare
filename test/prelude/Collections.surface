@@ -1,0 +1,88 @@
+import Map
+import Order
+import Set
+import Array
+import Queue
+import Bytes
+
+same = equalBy (==)
+unique xs = foldr (\x ys -> if elem x ys then ys else x:ys) [] xs
+
+ordered xs =
+  let keys = sort (unique xs)
+      counts = mapFromListWith compare (+) (map (\x -> (x,1)) xs)
+      freq k = length (filter (\x -> x == k) xs)
+      remaining = foldl (flip (deleteMap compare)) counts (filter even xs)
+      weighted = mapWithKey (\k v -> k * v) counts
+  in mapSize counts == length keys &&
+     same (mapKeys counts) keys && same (mapValues counts) (map freq keys) &&
+     same (mapKeys remaining) (filter odd keys) &&
+     sum (mapValues weighted) == sum xs &&
+     all (\k -> fromMaybe 0 (lookupMap compare k counts) == freq k) xs
+
+names xs =
+  let cmp = comparePair (compareList compare) compare
+      env = mapFromList cmp [(("f",0),1),(("foo",0),2),(("f",1),3),(("f",0),4)]
+      kept = restrictKeys cmp env (singletonSet ("f",0))
+  in setSize (keysSet env) == 3 && same (mapValues kept) [4] &&
+     same (mapValues env) [4,3,2] && isNothing (lookupMap cmp ("fo",length xs) env)
+
+combineMaps xs =
+  let m = mapFromList compare (zip xs (indices (length xs)))
+      expected k = lookup k (reverse (zip xs (indices (length xs))))
+      left = insertMap compare 2 7 m
+      right = singletonMap 2 3
+      read t = fromMaybe 0 (lookupMap compare 2 t)
+  in all (\k -> fromMaybe 0 (lookupMap compare k m) == fromMaybe 0 (expected k)) xs &&
+     read (unionMap compare left right) == 7 &&
+     read (unionMapWith compare (-) left right) == 4 &&
+     read (intersectMapWith compare (-) left right) == 4 &&
+     not (memberMap compare 2 (differenceMap compare left right)) &&
+     read (insertMapWith compare (-) 2 9 left) == 2 && read left == 7
+
+sets xs =
+  let cmp = flip compare
+      a = setFromList cmp xs
+      b = setFromList cmp (filter even xs)
+      c = differenceSet cmp a b
+  in same (setToList a) (reverse (sort (unique xs))) &&
+     setSize a == setSize b + setSize c && subset cmp b a && disjoint cmp b c &&
+     same (setToList (unionSet cmp b c)) (setToList a) &&
+     setSize (intersectSet cmp a b) == setSize b &&
+     not (memberSet cmp 3 (deleteSet cmp 3 (insertSet cmp 3 a)))
+
+arrays xs =
+  let a = arrayFromList xs
+      b = pushArray 42 a
+      n = arrayLength a
+  in n == length xs && isNothing (indexArray n a) &&
+     isNothing (updateArray n 0 a) && same (arrayToList a) xs &&
+     case updateArray n 7 b of
+       Nothing -> False
+       Just c -> fromMaybe 0 (indexArray n b) == 42 &&
+                 same (arrayToList (mapArray succ c)) (map succ (append xs [7]))
+
+queues xs =
+  let q = foldl (flip enqueue) (queueFromList [1]) xs
+  in isNothing (dequeue emptyQueue) && case dequeue q of
+    Nothing -> False
+    Just (x,rest) -> x == 1 && case dequeue (enqueue 2 rest) of
+      Just (y,more) -> same (y:queueToList more) (append xs [2])
+      Nothing -> False
+
+bytes xs =
+  isNothing (packBytes [256]) && isNothing (emitByte 256 emptyBuilder) &&
+  isNothing (emitLittleEndian 1 256 emptyBuilder) && case packBytes xs of
+    Nothing -> False
+    Just chunk ->
+      let parts = splitBytes 2 chunk
+          b = emitBytes chunk emptyBuilder
+      in byteLength chunk == length xs && isNothing (indexByte (length xs) chunk) &&
+         same (unpackBytes (uncurry appendBytes parts)) xs &&
+         case emitLittleEndian 3 258 b of
+           Nothing -> False
+           Just end -> same (unpackBytes (finishBytes end)) (append xs [2,1,0])
+
+step (_, (s,i)) =
+  let xs = map spine (forest i)
+  in (s,and [ordered xs,names xs,combineMaps xs,sets xs,arrays xs,queues xs,bytes xs])

@@ -1,0 +1,23 @@
+import Graph
+
+-- The three possible vertices have disjoint bits. A group's code
+-- identifies both its members and whether it is cyclic.
+encode (Acyclic x) = x
+encode (Cyclic xs) = 8 + sum xs
+
+ordered _ _ [] = True
+ordered graph seen (group:rest) =
+  let keys = flattenComponent group
+      earlier = append keys seen
+      ready k = case dependencies compare k graph of
+        Just edges -> all (\j -> elem j earlier) edges
+        Nothing -> False
+  in all ready keys && ordered graph earlier rest
+
+step (_, (s,i)) =
+  let edges = map (\x -> map spine (forest x)) (forest i)
+      rows = zipWith (\v js -> (v,v,js)) [1,2,4] edges
+      graph = graphFromList compare rows
+      groups = components compare graph
+      ok = ordered graph [] groups
+  in (s,1:(if ok then 1 else 2):sort (map encode groups))

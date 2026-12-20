@@ -1,2 +1,14 @@
 -- Both orders and their laws are part of the prelude.
-export (PartialOrder, TotalOrder)
+export (PartialOrder, TotalOrder, comparePair, compareList)
+
+-- Lexicographic order for compound keys and names.
+comparePair firstOrder secondOrder (x,y) (a,b) = case firstOrder x a of
+  EQ -> secondOrder y b
+  result -> result
+
+compareList _ [] [] = EQ
+compareList _ [] (_:_) = LT
+compareList _ (_:_) [] = GT
+compareList cmp (x:xs) (y:ys) = case cmp x y of
+  EQ -> compareList cmp xs ys
+  result -> result

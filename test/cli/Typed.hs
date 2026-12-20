@@ -2,7 +2,8 @@
 module Typed (typedTests) where
 
 import Control.Monad (forM_, replicateM, unless)
-import Data.List (isInfixOf)
+import qualified Data.Graph as Graph
+import Data.List (intercalate, isInfixOf, sort, subsequences)
 import System.Directory (copyFile,doesFileExist)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>),(<.>))
@@ -17,9 +18,11 @@ typedTests dir = do
         (code,out,err) <- call args stdin
         unless (code == ExitSuccess) (fail (show args ++ ": " ++ err))
         pure out
-      program file input expected = forM_ ["arena","interpreter"] $ \backend -> do
-        out <- success ["stream",file,"--backend",backend] input
+      programWith options file input expected = forM_ ["arena","interpreter"] $ \backend -> do
+        let extra = if backend == "interpreter" then options else []
+        out <- success (["stream",file,"--backend",backend] ++ extra) input
         unless (out == expected) (fail (show (file,backend,out,expected)))
+      program = programWith []
       api file expected = do
         out <- success ["types",file] ""
         unless (all (`isInfixOf` out) expected) (fail ("expected " ++ show expected ++ " in " ++ out))
@@ -692,6 +695,20 @@ typedTests dir = do
     "no clause of @FilteredGuard.pick matches"
   reject "FreshCallback" ["use rank x requires rank x < 5","use rank x = x"] "cannot prove"
   let lists = concat [replicateM n [0,1,2 :: Int] | n <- [0..3]]
+      trees = lists ++ [[0..11],reverse [0..11],[4,2,6,3,5,7,1,0,4],[3,1,2],[1,3,2]]
+      collections = programWith ["--model","digits"]
+  collections "test/prelude/Collections.surface" (unlines (map show trees)) (unlines (map (const "1") trees))
+  -- Compare all three-vertex graphs, including loops. The client also
+  -- verifies dependency order before sorting the component codes.
+  let keys = [1,2,4 :: Int]
+      graphs = [[],[[]],[[2,2,8],[1]]] ++ replicateM 3 (subsequences keys)
+      code (Graph.AcyclicSCC v) = v
+      code (Graph.CyclicSCC vs) = 8 + sum vs
+      answer edges =
+        let rows = zipWith (\k js -> (k,k,js)) keys edges
+            groups = Graph.stronglyConnComp rows
+        in "[" ++ intercalate ", " (map show (1:1:sort (map code groups))) ++ "]"
+  collections "test/prelude/GraphChecks.surface" (unlines (map show graphs)) (unlines (map answer graphs))
   program "test/prelude/Properties.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
   program "test/prelude/Generic.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
   program "test/prelude/FunctionalChecks.surface" (unlines (map show lists)) (unlines (map (const "1") lists))

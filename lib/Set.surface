@@ -1,0 +1,24 @@
+-- Use the same comparison throughout, including both inputs of a union.
+export (Set, emptySet, singletonSet, setSize, memberSet, insertSet, deleteSet,
+        setFromList, setToList, unionSet, intersectSet, differenceSet, subset, disjoint,
+        keysSet, restrictKeys)
+import Map
+
+data Set a = Keys (Map a Unit)
+
+emptySet = Keys emptyMap
+singletonSet x = Keys (singletonMap x ())
+setSize (Keys m) = mapSize m
+memberSet cmp x (Keys m) = memberMap cmp x m
+insertSet cmp x (Keys m) = Keys (insertMap cmp x () m)
+deleteSet cmp x (Keys m) = Keys (deleteMap cmp x m)
+setFromList cmp = foldl (flip (insertSet cmp)) emptySet
+setToList (Keys m) = mapKeys m
+keysSet m = Keys (mapWithKey (\_ _ -> ()) m)
+restrictKeys cmp m (Keys keys) = intersectMapWith cmp const m keys
+
+unionSet cmp (Keys a) (Keys b) = Keys (unionMap cmp a b)
+intersectSet cmp (Keys a) (Keys b) = Keys (intersectMapWith cmp const a b)
+differenceSet cmp (Keys a) (Keys b) = Keys (differenceMap cmp a b)
+subset cmp a b = all (\x -> memberSet cmp x b) (setToList a)
+disjoint cmp a b = not (any (\x -> memberSet cmp x b) (setToList a))

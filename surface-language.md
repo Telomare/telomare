@@ -409,7 +409,9 @@ An import first looks for a sibling `Name.surface` file. If absent, the
 compiler can load the bundled `Semigroup`, `Monoid`, `Commutative`,
 `Algebra`, `AlgebraInstances`, `Functional`, `FunctionalInstances`,
 `FunctionalLaws`, `Composition`, `Recursion`, `Order`, `OrderInstances`,
-`Parsing` and `Terminal` modules. Every file has its own
+`Parsing`, `Terminal`, `Boundary` and the
+[collection modules](prelude.md#collections) `Map`, `Set`, `Queue`,
+`Array`, `Bytes` and `Graph`. Every file has its own
 scope. Cyclic imports and ambiguous imported names are errors. Without
 an export list, local declarations, constructors, descriptions and
 definitions are public, except for the named handlers of `derive`.

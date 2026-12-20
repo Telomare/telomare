@@ -1,0 +1,64 @@
+-- Directed dependency graphs, keyed like the seed's stronglyConnComp.
+export (Graph, graphFromList, vertices, dependencies, transposeGraph,
+        Component, Acyclic, Cyclic, flattenComponent, components, stronglyConnected)
+import Map
+import Set
+
+data Graph k a = Graph (Map k (a,List k))
+data Component a = Acyclic a | Cyclic (List a)
+
+flattenComponent (Acyclic x) = [x]
+flattenComponent (Cyclic xs) = xs
+
+-- The last definition of each key wins. Discard dangling edges.
+graphFromList cmp rows =
+  let entries = mapFromList cmp (map (\(v,k,ks) -> (k,(v,ks))) rows)
+      known k = memberMap cmp k entries
+  in Graph (mapWithKey (\_ (v,ks) -> (v,filter known ks)) entries)
+
+vertices (Graph m) = mapKeys m
+dependencies cmp k (Graph m) = fmapMaybe snd (lookupMap cmp k m)
+
+transposeGraph cmp (Graph m) =
+  let start = mapWithKey (\_ (v,_) -> (v,[])) m
+      add k v t j = insertMapWith cmp (\_ (u,ks) -> (u,k:ks)) j (v,[]) t
+      outgoing k (v,js) t = foldl (add k v) t js
+  in Graph (foldMapEntries outgoing start m)
+
+-- One stack for the entire depth-first forest. Closing a vertex prepends
+-- it to the current tree. Closing a root prepends that tree to the forest.
+data Event k = Visit k | Finish k | EndTree
+
+walk _ _ _ [] _ _ trees = trees
+walk _ _ [] _ _ _ trees = trees
+walk cmp m (_:fuel) (event:rest) seen tree trees = case event of
+  EndTree -> walk cmp m fuel rest seen [] (if null tree then trees else tree:trees)
+  Finish k -> walk cmp m fuel rest seen (k:tree) trees
+  Visit k ->
+    if memberSet cmp k seen then walk cmp m fuel rest seen tree trees
+    else
+      let edges = fromMaybe [] (fmapMaybe snd (lookupMap cmp k m))
+          pending = foldr (\j xs -> Visit j:xs) (Finish k:rest) edges
+      in walk cmp m fuel pending (insertSet cmp k seen) tree trees
+
+-- Each vertex generates one root visit, one end marker and at most
+-- one finish. Each outgoing edge schedules at most one additional visit.
+forestOf cmp (Graph m) roots =
+  let count = foldMapEntries (\_ (_,ks) n -> 3 + length ks + n) 0 m
+      events = concatMap (\k -> [Visit k,EndTree]) roots
+  in walk cmp m (replicate count ()) events emptySet [] []
+
+-- Kosaraju's second pass leaves dependencies before their users.
+components cmp (Graph m) =
+  let g = Graph m
+      order = concat (forestOf cmp g (mapKeys m))
+      groups = forestOf cmp (transposeGraph cmp g) order
+      entry k = fmapMaybe (\(v,js) -> (v,any (\j -> sameKey (cmp k j)) js)) (lookupMap cmp k m)
+  in map (\ks -> classify (mapMaybe entry ks)) groups
+
+classify [(v,False)] = Acyclic v
+classify entries = Cyclic (map fst entries)
+sameKey EQ = True
+sameKey _ = False
+
+stronglyConnected cmp rows = components cmp (graphFromList cmp rows)

@@ -1,0 +1,16 @@
+-- Dense zero-based indices. No operation can introduce a hole.
+export (Array, emptyArray, arrayFromList, arrayToList, arrayLength,
+        indexArray, updateArray, pushArray, mapArray)
+import Map
+
+data Array a = Dense (Map Nat a)
+
+emptyArray = Dense emptyMap
+arrayLength (Dense m) = mapSize m
+indexArray i (Dense m) = lookupMap compare i m
+updateArray i x (Dense m) =
+  if i < mapSize m then Just (Dense (insertMap compare i x m)) else Nothing
+pushArray x (Dense m) = Dense (insertMap compare (mapSize m) x m)
+arrayFromList = foldl (flip pushArray) emptyArray
+arrayToList (Dense m) = mapValues m
+mapArray f (Dense m) = Dense (mapWithKey (const f) m)

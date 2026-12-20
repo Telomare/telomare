@@ -124,6 +124,62 @@ Text uses natural code points. `words` splits on ASCII whitespace,
 ASCII decimal digits. All lists are finite. State and effects belong at
 the `step` boundary.
 
+## Collections
+
+Import the modules you need. Each collection hides its constructors.
+Updates produce a new value and leave the original available to callers.
+
+| Module | Representation and operations |
+| --- | --- |
+| [Map](lib/Map.surface) | AVL tree with cached height and size. Search, insertion and deletion visit a logarithmic number of nodes. `mapEntries` returns pairs in key order. |
+| [Set](lib/Set.surface) | Map with unit values. Includes union, intersection, difference, subset and disjointness. `keysSet` extracts the keys of a map and `restrictKeys` selects entries. |
+| [Queue](lib/Queue.surface) | Two lists for FIFO work queues. `enqueue` pushes at the back and `dequeue` returns `Maybe (a, Queue a)`. Reversing the back list costs one pass when the front runs out. |
+| [Array](lib/Array.surface) | Dense zero-based indices in a natural-keyed map. `pushArray` extends the array. Both `indexArray` and `updateArray` return `Nothing` out of bounds. |
+| [Bytes](lib/Bytes.surface) | List of checked byte values. `packBytes` rejects values above 255. The builder appends bytes, chunks and fixed-width little-endian naturals, rejecting overflow. |
+| [Graph](lib/Graph.surface) | Adjacency lists indexed by key. Supports transposition and strongly connected components in dependency order. |
+
+Maps, sets and graphs take an explicit comparison. Use `compare` for
+natural keys, `compareWith order` for a `TotalOrder`, or import
+[Order](lib/Order.surface) for `compareList` and `comparePair`. Use
+the same ordering for every operation on a collection and for both
+operands of a union. The type checker cannot enforce this agreement.
+
+```haskell
+import Map
+import Order
+
+countNames names =
+  let cmp = compareList compare
+      counts = mapFromListWith cmp (+) (map (\name -> (name,1)) names)
+  in mapEntries counts
+```
+
+`countNames ["x","i","x"]` gives `[("i",1),("x",2)]`.
+`mapFromList` keeps the last value of a repeated key. `insertMapWith`
+and `mapFromListWith` pass the new value to the combining function
+first. `unionMap` prefers the left operand, and `unionMapWith` passes
+the left value first.
+
+```haskell
+import Graph
+
+groups = stronglyConnected compare
+  [("parse",0,[1]),("scan",1,[2]),("advance",2,[1])]
+```
+
+Rows contain a payload, its key and its dependencies. Here `scan`
+and `advance` form a single `Cyclic` group before `Acyclic "parse"`.
+A self-edge also makes a singleton cyclic. The last row for each key
+wins and references to absent keys are ignored. Order within a cycle
+and between unrelated groups is unspecified.
+
+The operation counts above describe the data structures. The cost of
+comparing keys, computing recursion bounds and evaluating arithmetic
+also matters. For larger examples use the arena or
+`--backend interpreter --model digits`. See the
+[collection checks](test/prelude/Collections.surface) and
+[graph checks](test/prelude/GraphChecks.surface) for executable examples.
+
 ## Derive a policy where you use it
 
 Numeric equality works for `Nat`. Other domains can choose a comparison

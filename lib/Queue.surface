@@ -1,0 +1,14 @@
+-- FIFO. Along a sequence of pushes and pops each element moves
+-- from the back list to the front at most once.
+export (Queue, emptyQueue, enqueue, dequeue, queueFromList, queueToList)
+
+data Queue a = Queue (List a) (List a)
+
+emptyQueue = Queue [] []
+queueFromList xs = Queue xs []
+queueToList (Queue xs ys) = append xs (reverse ys)
+enqueue x (Queue xs ys) = Queue xs (x:ys)
+dequeue (Queue (x:xs) ys) = Just (x,Queue xs ys)
+dequeue (Queue [] ys) = case reverse ys of
+  [] -> Nothing
+  x:xs -> Just (x,Queue xs [])

@@ -1,0 +1,91 @@
+-- Persistent AVL tree. Pass the same comparison to every operation
+-- on a map. EQ identifies keys. Use compare for natural keys.
+export (Map, emptyMap, singletonMap, mapSize, lookupMap, memberMap,
+        insertMap, insertMapWith, deleteMap, mapFromList, mapFromListWith,
+        foldMapEntries, mapEntries, mapKeys, mapValues, mapWithKey,
+        filterMapWithKey, unionMap, unionMapWith, intersectMapWith, differenceMap)
+
+data Map k v = Empty | Branch Nat Nat (Map k v) k v (Map k v)
+
+emptyMap = Empty
+height Empty = 0
+height (Branch h _ _ _ _ _) = h
+mapSize Empty = 0
+mapSize (Branch _ n _ _ _ _) = n
+
+node l k v r = Branch (1 + max (height l) (height r)) (1 + mapSize l + mapSize r) l k v r
+singletonMap k v = node Empty k v Empty
+
+-- A change in one child can put their heights two apart. Rotate
+-- twice when the taller child's inner subtree is the taller one.
+leftHeavy (Branch _ _ l _ _ r) = height l > height r
+leftHeavy Empty = False
+rightHeavy (Branch _ _ l _ _ r) = height r > height l
+rightHeavy Empty = False
+
+rotateLeft (Branch _ _ a k v (Branch _ _ b x u c)) = node (node a k v b) x u c
+rotateLeft t = t
+rotateRight (Branch _ _ (Branch _ _ a k v b) x u c) = node a k v (node b x u c)
+rotateRight t = t
+
+balance l k v r =
+  if height l > height r + 1 then
+    rotateRight (node (if rightHeavy l then rotateLeft l else l) k v r)
+  else if height r > height l + 1 then
+    rotateLeft (node l k v (if leftHeavy r then rotateRight r else r))
+  else node l k v r
+
+lookupMap _ _ Empty = Nothing
+lookupMap cmp k (Branch _ _ l x v r) = case cmp k x of
+  LT -> lookupMap cmp k l
+  EQ -> Just v
+  GT -> lookupMap cmp k r
+
+memberMap cmp k m = isJust (lookupMap cmp k m)
+
+-- The combining function receives the new value first.
+insertMapWith _ _ k v Empty = singletonMap k v
+insertMapWith cmp f k v (Branch h n l x u r) = case cmp k x of
+  LT -> balance (insertMapWith cmp f k v l) x u r
+  EQ -> Branch h n l k (f v u) r
+  GT -> balance l x u (insertMapWith cmp f k v r)
+
+insertMap cmp = insertMapWith cmp const
+
+popLeast Empty = Nothing
+popLeast (Branch _ _ l k v r) = case popLeast l of
+  Nothing -> Just (k,v,r)
+  Just (x,u,rest) -> Just (x,u,balance rest k v r)
+
+deleteMap _ _ Empty = Empty
+deleteMap cmp k (Branch _ _ l x u r) = case cmp k x of
+  LT -> balance (deleteMap cmp k l) x u r
+  GT -> balance l x u (deleteMap cmp k r)
+  EQ -> case popLeast r of
+    Nothing -> l
+    Just (y,v,rest) -> balance l y v rest
+
+mapFromListWith cmp f = foldl (\m (k,v) -> insertMapWith cmp f k v m) Empty
+mapFromList cmp = mapFromListWith cmp const
+
+-- Right fold in increasing key order, without appending partial lists.
+foldMapEntries _ z Empty = z
+foldMapEntries f z (Branch _ _ l k v r) =
+  foldMapEntries f (f k v (foldMapEntries f z r)) l
+mapEntries = foldMapEntries (\k v xs -> (k,v):xs) []
+mapKeys = foldMapEntries (\k _ xs -> k:xs) []
+mapValues = foldMapEntries (\_ v xs -> v:xs) []
+
+mapWithKey _ Empty = Empty
+mapWithKey f (Branch h n l k v r) =
+  Branch h n (mapWithKey f l) k (f k v) (mapWithKey f r)
+
+filterMapWithKey cmp p = foldMapEntries (\k v m -> if p k v then insertMap cmp k v m else m) Empty
+unionMapWith cmp f a b = foldMapEntries (insertMapWith cmp f) b a
+unionMap cmp = unionMapWith cmp const
+intersectMapWith cmp f a b =
+  let add k v m = case lookupMap cmp k b of
+        Just u -> insertMap cmp k (f v u) m
+        Nothing -> m
+  in foldMapEntries add Empty a
+differenceMap cmp a b = foldMapEntries (\k _ m -> deleteMap cmp k m) a b

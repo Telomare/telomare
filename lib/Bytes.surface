@@ -1,0 +1,26 @@
+-- The constructors stay private so all elements are in [0,255].
+export (Bytes, packBytes, unpackBytes, byteLength, indexByte, splitBytes,
+        appendBytes, concatBytes, Builder, emptyBuilder, emitByte, emitBytes,
+        emitLittleEndian, finishBytes)
+
+data Bytes = Bytes (List Nat)
+data Builder = Builder (List Nat)
+
+packBytes xs = if all (\n -> n < 256) xs then Just (Bytes xs) else Nothing
+unpackBytes (Bytes xs) = xs
+byteLength (Bytes xs) = length xs
+indexByte i (Bytes xs) = atMay i xs
+splitBytes i (Bytes xs) = both Bytes Bytes (splitAt i xs)
+appendBytes (Bytes xs) (Bytes ys) = Bytes (append xs ys)
+concatBytes xs = Bytes (concatMap unpackBytes xs)
+
+-- Accumulate in reverse so emitting another chunk never copies the prefix.
+emptyBuilder = Builder []
+emitByte n (Builder xs) = if n < 256 then Just (Builder (n:xs)) else Nothing
+emitBytes (Bytes ys) (Builder xs) = Builder (foldl (flip Cons) xs ys)
+finishBytes (Builder xs) = Bytes (reverse xs)
+
+-- Fail on overflow, including a nonzero value with a zero byte width.
+emitLittleEndian 0 n b = if n == 0 then Just b else Nothing
+emitLittleEndian width n (Builder xs) =
+  emitLittleEndian (width - 1) (n / 256) (Builder ((n % 256):xs))
