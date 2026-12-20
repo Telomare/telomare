@@ -182,13 +182,29 @@ lenOf v = do
       SP _ b -> ladd (lconst 1) (len b)
       SAt a -> lvar a
 
+-- A product may have been computed before the guard on its factors.
+-- Derive its lower bound in the current world, without splitting on
+-- either factor. Follow only variables in the expression itself. Each
+-- factor predates its product, whereas the linear constraints can cycle.
+constraints :: W -> Lin -> [Lin]
+constraints w
+  | null (wProducts w) = cone (wCons w) . lvars
+  | otherwise = facts
+  where
+    facts l = cone (wCons w) vars ++
+      [lsub (lvar v) (lconst 1) | v <- IS.toList vars, IM.lookup v products == Just True]
+      where vars = lvars l
+    -- The lazy map shares subproofs for repeated factors such as x*x.
+    products = IM.fromList [(v, positive a && positive b) | ((a,b),v) <- wProducts w]
+    positive a = unsat (lscale (-1) a : facts a)
+
 entails :: Lin -> PM Bool
 entails l = case isConst l of
   Just c -> pure (c >= 0)
   Nothing -> do
     w <- getW
     let goal = lsub (lconst (-1)) l
-    pure (unsat (goal : cone (wCons w) (lvars l)))
+    pure (unsat (goal : constraints w l))
 
 -- | Add @l >= 0@; the world dies if that is impossible.
 assertGE :: Lin -> PM ()
@@ -196,7 +212,7 @@ assertGE l = case isConst l of
   Just c -> unless (c >= 0) dead
   Nothing -> do
     w <- getW
-    if unsat (l : cone (wCons w) (lvars l)) then dead
+    if unsat (l : constraints w l) then dead
       else modW (\w' -> w' { wCons = l : wCons w' })
 
 assertEQ :: Lin -> Lin -> PM ()
@@ -205,7 +221,7 @@ assertEQ a b = case isConst diff of
   Nothing -> do
     w <- getW
     let rev = lscale (-1) diff
-    if unsat (diff : rev : cone (wCons w) (lvars diff)) then dead
+    if unsat (diff : rev : constraints w diff) then dead
       else modW (\u -> u { wCons = rev : diff : wCons u })
   where diff = lsub a b
 
@@ -216,7 +232,7 @@ decide l = case isConst l of
   Nothing -> do
     w <- getW
     let neg = lsub (lconst (-1)) l
-        prior = cone (wCons w) (lvars l)
+        prior = constraints w l
         record t = modW (\u -> u { wCons = t : wCons u })
     if unsat (neg : prior) then pure True
       else if unsat (l : prior) then pure False

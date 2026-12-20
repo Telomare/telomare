@@ -360,7 +360,16 @@ Narrowing the count to an Int could turn a positive prefix into zero.
 
 A product with a constant is linear. A fresh variable for the other
 products can be assigned the actual product, including when reused in
-opposite order. For positive divisor b, quotient q and remainder length r
+opposite order. For a product variable in a query, try to refute
+`a ≤ 0` and `b ≤ 0` separately using the current world's constraints.
+If both refutations succeed, every concrete assignment has `a*b ≥ 1`,
+so the solver can use this extra linear inequality. Factor expressions
+can refer to earlier products. Their variables predate the fresh result,
+so induction in creation order justifies these bounds. The prover
+recomputes them for each query because guards can strengthen the facts
+after multiplication and different branches can have different bounds.
+
+For positive divisor b, quotient q and remainder length r
 satisfy q ≤ a, r ≤ a and r < b, where a is the dividend length.
 For constant b also impose a = bq+r. Zero divisor returns (0,dividend).
 Comparison and numeric equality decide lengths, while structural equality

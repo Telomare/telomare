@@ -889,6 +889,18 @@ typedTests dir = do
   reject "CapturedCheck" [zipped,"use p = let f = pick p in f (snd p)",
     "pick (x,_) = extendTree (assert (\\_ -> False) x)"] "the value must satisfy its annotation"
   reject "Impossible" ["bad x = x % 0"] "expected Positive"
+  accept "PositiveSquare" ["step ((n,_),_) = ((),1 / ((n+1)*(n+1)))"]
+  fixture "SquareRemainder" ["step ((_,n),_) = ((),17 % ((n+1)*(n+1)))"]
+  program (scratch "SquareRemainder") "0\n1\n2\n3\n4\n" "0\n1\n8\n1\n17\n"
+  -- The same product is available before either guard and in both
+  -- branches. Only the positive branch may use it as a divisor.
+  let guardedProduct other =
+        ["step ((n,m),_) = let d = n*m in if n > 0 && m > 0 then (n / d,m % (m*n)) else " ++ other]
+  accept "GuardedProduct" (guardedProduct "(0,n)")
+  reject "ProductOtherArm" (guardedProduct "(0,n % d)") "expected Positive"
+  accept "NestedProduct" ["step ((n,m),_) = ((),1 / ((n+1)*(m+1)*(m+1)))"]
+  forM_ ["m*(n+1)","(n+1)*m","(n-m)*(n+1)"] $ \d ->
+    reject "PossiblyZeroProduct" ["step ((n,m),_) = ((),1 / (" ++ d ++ "))"] "expected Positive"
   reject "Uncalled" ["bad :: Nat -> Nat","bad x = 12 % (x - 1)","step (_, (s,_)) = (s,bad 2)"] "cannot prove"
   reject "Callback" ["use :: (Nat -> Bool) -> Nat -> Nat",
                      "use f n = if f n then 0 else 10 % n",

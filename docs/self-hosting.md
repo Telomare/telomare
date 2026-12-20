@@ -1318,6 +1318,30 @@ The [regressions](../test/Main.hs) compare the generated Core with a
 list match. They also check that `length xs > 1` still takes the false
 arm for a singleton, even though its true arm permits descent.
 
+### Positive products as divisors
+
+Adding division and remainder for the scanner's packed character classes
+exposed a seed proof gap at `bb214e4`. Save this as `Product.surface`.
+
+```haskell
+step ((n,_),_) = ((),1 / ((n+1)*(n+1)))
+```
+
+That seed could not prove the divisor satisfied `Positive`. The same
+failure occurred with `%`, or with `n*n` inside the positive arm of
+`if n > 0`. The seed already accepted `2*(n+1)` and `n*n+1`.
+
+The [prover](../src/Surface/Prove.hs) handles multiplication by a
+constant with linear scaling. For two variable factors it introduces
+a fresh natural and records the factors for polynomial equalities.
+The prover now uses the same record to establish a lower bound of one
+when both factors are positive. Checking at the point of use also covers
+a product bound by `let` before the guard on its factors.
+
+`newlang check Product.surface` now succeeds. The [CLI regressions](../test/cli/Typed.hs)
+also check nested products and reject `(n+1)*n` without a guard,
+since `n` can be zero.
+
 ### Recursion on two tails
 
 Testing natural patterns on `length xs` exposed a gap in structural
