@@ -5,9 +5,18 @@
 - Look for a simpler model that eliminates special cases. Count complexity
   across the whole system, including what it would take to implement the
   compiler in newlang itself.
+- **Make the important properties structural.** When bugs cluster around
+  an analysis, reconsider its semantic domain. Look for a representation
+  in which the properties the analysis needs are explicit, irrelevant
+  distinctions have disappeared, and previously troublesome cases follow
+  from the same general rule. Consider introducing an intermediate
+  representation whose sole purpose is to make that particular task simple.
 - Use self-hosting to test the language design. When the seed gets in the
   way, reduce the problem to a small example and investigate the cause
   before building a workaround into the self-hosted compiler.
+- Skip the slow `report-test` during routine self-hosting work. Select
+  suites explicitly since `cabal test` includes it. Reconsider it for
+  predictor, cost model or Core lowering changes and major milestones.
 - Test ambitious ideas against the simplest change that might deliver the
   same benefit. Look for counterexamples. Record why an idea succeeded or
   why we decided to drop it.
