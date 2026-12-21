@@ -78,15 +78,30 @@ invokeBody world entering (Here owner env) (Binding p n ar bodies sig hdr) args 
             body = Rows p home ar bodies args outstanding total
         in stepOn (append pre (Do body:finish)) vs next plan rank
 
-queue world p value (Plan index pending) w = case flatten (work world) (counter w) value of
-  Left e -> Left e
-  Right (key,args,params,template,next) -> case lookupMap nameOrder key index of
-    Just i -> Right (i,args,Plan index pending,w)
-    Nothing ->
-      let i = 2 + mapSize index
-          more = Pending i p params template:pending
-          plan = Plan (insertMap nameOrder key i index) more
-      in Right (i,args,plan,reserve (next - counter w) w)
+-- Section 10.4c. Count new peaks for the same lexical definition on
+-- this path, including re-entry through another definition. A callback
+-- can start deep, or change shape finitely before it stabilizes.
+enter p name site depth (Growth path) =
+  let update peak count =
+        if count >= 12 then Left (Invalid p 91 name)
+        else Right (Growth (insertMap nameOrder site (peak,count) path))
+  in case lookupMap nameOrder site path of
+    Nothing -> update depth 0
+    Just (peak,count) ->
+      if depth > peak then update depth (count+1) else Right (Growth path)
+
+queue world p name site value (Plan index pending path) w =
+  case flatten (work world) (counter w) value of
+    Left e -> Left e
+    Right (Flat key depth args params template next) -> case lookupMap nameOrder key index of
+      Just i -> Right (i,args,Plan index pending path,w)
+      Nothing -> case enter p name site depth path of
+        Left e -> Left e
+        Right child ->
+          let i = 2 + mapSize index
+              more = Pending i p params template child:pending
+              plan = Plan (insertMap nameOrder key i index) more path
+          in Right (i,args,plan,reserve (next - counter w) w)
 
 recursiveCall world p (Code owner ref ar) env (Binding _ n _ _ _ hdr) args later rest vs w plan rank =
   if nonempty later then Left (Invalid p 19 n)
@@ -94,7 +109,8 @@ recursiveCall world p (Code owner ref ar) env (Binding _ n _ _ _ hdr) args later
     Left e -> Left e
     Right (pre,post,next) ->
       let value = embed (Closure (Code owner ref ar) env args)
-      in case queue world p value plan next of
+          site = append (spelling owner) (refKey ref)
+      in case queue world p n site value plan next of
         Left e -> Left e
         Right (i,actuals,more,final) ->
           -- Emit the call only after the precondition has been checked.

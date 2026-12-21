@@ -9,7 +9,6 @@ import Graph
 import IR
 import Link
 import Kernel
-import Map
 import Match
 import Recursion
 import Syntax
@@ -176,17 +175,17 @@ instanceBody world p (PackFix (Closure (Code owner ref _) env args)) w plan =
           Right a -> Right (key,Block (statements next) a,counter next,discovered,rank)
 instanceBody _ _ _ _ _ = Left Limit
 
-drain _ _ _ (Plan _ []) done = Right (reverse done)
+drain _ _ _ (Plan _ [] _) done = Right (reverse done)
 drain _ [] _ _ _ = Left Limit
-drain world (_:fuel) n (Plan index (Pending i p params v:todo)) done =
-  case instanceBody world p v (Writer n []) (Plan index todo) of
+drain world (_:fuel) n (Plan index (Pending i p params v path:todo) _) done =
+  case instanceBody world p v (Writer n []) (Plan index todo path) of
     Left e -> Left e
     Right (key,body,next,plan,rank) ->
       drain world fuel next plan (Instance i key p params body rank:done)
 
 runWith world p fn args writer =
   let root = Do (Use p fn args)
-      machine = Machine [root] [] writer (Plan emptyMap []) Nothing
+      machine = Machine [root] [] writer emptyPlan Nothing
   in case execute world (work world) machine of
     Left e -> Left e
     Right (v,w,plan,_) -> case runtime p v of
@@ -202,7 +201,7 @@ runCall world p fn args start = runWith world p fn args (Writer start [])
 promise world owner (Binding p n ar rows sig hdr) args theorem w =
   let d = Binding p n ar rows sig hdr
       start = invokeBody world True (Here owner []) d (take ar args) (drop ar args)
-                         [] [] w (Plan emptyMap []) Nothing
+                         [] [] w emptyPlan Nothing
   in case bindRight start (execute world (work world)) of
     Left e -> Left e
     Right (v,next,plan,_) ->

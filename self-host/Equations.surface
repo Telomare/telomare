@@ -1,6 +1,6 @@
 -- Recognize algebraic laws by their operands, including the identity
 -- of the operation. A spelling of a law carries no evidence.
-export (LawTerm, LawVar, LawApp, LawOther, same, term, laws, carrierMethod, methodTypes, orderOp, monoid, mapping, listMap, validateTheory)
+export (LawTerm, LawVar, LawApp, LawOther, same, term, laws, carrierMethod, layerMethod, methodTypes, orderOp, monoid, mapping, listMap, validateTheory)
 import Bindings
 import Bundle
 import Environment

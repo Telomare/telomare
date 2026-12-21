@@ -2,7 +2,7 @@
 -- are normalized differences of naturals. Projection only reports a
 -- contradiction when a consequence has a strictly negative constant.
 export (Linear, constant, variable, plus, minus, times, atLeast, strictly,
-        equalLinear, valueOf, refuted, impliesRow, equivalent)
+        equalLinear, valueOf, refuted, refutedByCases, impliesRow, equivalent)
 import Map
 
 data Signed = Diff Nat Nat
@@ -88,3 +88,24 @@ refuted rows =
 impliesRow rows row = trivial row || any (equalLinear row) rows ||
   (not (bad row) && refuted (strictly (constant 0) row:rows))
 equivalent rows a b = equalLinear a b || (impliesRow rows (minus a b) && impliesRow rows (minus b a))
+
+-- Integer projection can leave holes between successive multiples.
+-- A row c - sum(k_i x_i) >= 0 bounds every x_i by floor(c/k_i)
+-- because the variables are naturals. Split just one small interval
+-- and require ordinary projection to refute every substitution.
+intervals (Linear (Diff c 0) xs) =
+  let bound (i,Diff 0 k) = if k == 0 then Nothing else Just (i,c / k)
+      bound _ = Nothing
+  in if mapSize xs > 1 && all negative (mapValues xs)
+     then mapMaybe bound (mapEntries xs) else []
+intervals _ = []
+
+substitute i n (Linear c xs) =
+  let a = fromMaybe nil (lookupMap compare i xs)
+  in Linear (add c (scale n a)) (deleteMap compare i xs)
+
+refutedByCases rows =
+  let smaller a b = if snd a <= snd b then a else b
+  in case foldlMaybe smaller (concatMap intervals rows) of
+    Just (i,limit) -> limit < 32 && all (\n -> refuted (map (substitute i n) rows)) (indices (limit+1))
+    Nothing -> False

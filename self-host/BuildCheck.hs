@@ -1,9 +1,10 @@
 -- End-to-end checks for the compiler on source bundles.
 module Main (main) where
 
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
+import Data.Char (isLower)
 import Data.Either (isLeft)
-import Data.List (isPrefixOf, stripPrefix)
+import Data.List (isInfixOf, isPrefixOf, stripPrefix)
 import Numeric.Natural (Natural)
 import System.Directory (createDirectory)
 import System.Environment (getArgs, getExecutablePath)
@@ -118,7 +119,7 @@ machineCosts = do
     , "  let ops = map Use (indices 6)"
     , "      extra = [Test First Second First,Repeat (go Pass),Repeat (stop Pass)]"
     , "      root = Seq Second (fields (append ops extra))"
-    , "  in case assemble (replicate 4096 ()) (Object [] root) of"
+    , "  in case assemble (Object [] root) of"
     , "    Nothing -> (0,(4,[]))"
     , "    Just ((code,clock),t) -> (0,(0,(1,1,9,[code,clock]):map row (tableRows t)))" ]
   reply <- runBoth client "machine accounting" zeroV
@@ -128,6 +129,17 @@ machineCosts = do
       answer a b = listV ([primVal p (pairV a b) | p <- allPrims] ++
                           [if isZero a then a else b,b,b])
   check artifacts [(boundary a b,answer a b) | a <- values,b <- values]
+
+  -- Shared prefixes must charge every projection on every read.
+  slots <- loadClient "self-host/Assemble.surface"
+    [ "import Assemble", "import Core", "import MachineCode"
+    , "step _ ="
+    , "  let root = Seq (Seq Second Second) (fields [pick 64,pick 63,pick 64,pick 0])"
+    , "  in case assemble (Object [] root) of"
+    , "    Nothing -> (0,(4,[]))"
+    , "    Just ((code,clock),t) -> (0,(0,(1,1,9,[code,clock]):map row (tableRows t)))" ]
+  paths <- runBoth slots "shared projections" zeroV >>= either fail pure . decodeBuild
+  check paths [(boundary zeroV (listV (map N [1..65])),listV (map N [65,64,65,1]))]
 
 small :: IO ()
 small = do
@@ -155,6 +167,18 @@ small = do
   check products [(boundary (N n) (N m),pairV (N (n*m+n)) (N (n `div` (m+1))))
                  | n <- [7,8,9,large-1,large,large+1], m <- [0,3,large]]
   smoke run 90
+  -- Charge the split loop and both returns on odd and even inputs.
+  spread <- build run (tiny (unlines
+    [ "spread n decreasing n"
+    , "spread n = if n < 2 then n else spread (n/2) + spread (n-n/2)"
+    , "step ((n,_),_) = (spread n,0)" ]))
+  check spread [(boundary (N n) zeroV,pairV (N n) zeroV) | n <- [0,1,2,7,16,31]]
+  -- Each child decreases but the two ranks overlap. Linear fuel
+  -- would stop the machine before it could return all 256 leaves.
+  overlap <- build run (tiny (unlines
+    [ "f n decreasing n", "f 0 = 1", "f n = f (n-1) + f (n-1)"
+    , "step ((n,_),_) = (f n,0)" ]))
+  check overlap [(boundary (N 8) zeroV,numbers 256 0)]
   example "step ((n,m),_) = (n / (m+1),n % (m+1))" $ \n m ->
     pairV (N (n `div` (m+1))) (N (n `mod` (m+1)))
   example "step ((n,m),_) = (n*m+1,if n == m then 87 else n-m)" $ \n m ->
@@ -198,6 +222,71 @@ examples run names = do
         inputsFor s = [boundary s i | i <- inputs]
         resumed = fstV (expected (boundary (N 2) (N 1)))
     check artifacts [(x,expected x) | x <- inputsFor (N 2) ++ inputsFor resumed]
+
+-- Check the particular diagnostic. A work limit or a different
+-- rejection is a regression even if both compilers reject the file.
+negativeTags :: [(String,Int)]
+negativeTags = [(name,tag) | (tag,names) <-
+  [ (14, ["bad_unbound"])
+  , (60, ["bad_area","bad_post"])
+  , (61, ["bad_fundata"])
+  , (89, ["bad_fuel_cycle"])
+  , (90, ["bad_circular_measure","bad_cyclic","bad_erased_call","bad_loop",
+          "bad_match_capture","bad_match_parent","bad_measure","bad_mutual_positions","bad_proof_cycle"])
+  , (91, ["bad_closure","bad_mutual_closure"])
+  , (92, ["bad_cover","bad_shadow_nomatch"])
+  , (93, ["bad_mod"])
+  , (96, ["bad_add_overflow","bad_ann","bad_branch_fact","bad_induct","bad_induct_base",
+          "bad_induct_capture","bad_induct_length","bad_induct_step","bad_integer_interval",
+          "bad_integer_witness","bad_known_guard","bad_match_obligation","bad_nested_annotation",
+          "bad_remainder_branch","bad_reversed_remainder","bad_text_range","bad_text_surrogate"])
+  ], name <- names]
+
+data CaseResult = Matched Int | Rejected
+
+cases :: Runner -> [String] -> IO ()
+cases run names = do
+  let dir = "test/cases"
+  files <- readSources dir
+  let allCases = [n | (n@(c:_),_) <- files, isLower c]
+  results <- forM (if null names then allCases else names) $ \name -> do
+    putStrLn name
+    src <- maybe (fail ("unknown case " ++ name)) pure (lookup name files)
+    let directive prefix = [s | line <- lines src, Just s <- [stripPrefix prefix line]]
+        inputs = directive "-- input: "
+        outputs = directive "-- output: "
+        problem msg = fail (name ++ " " ++ msg)
+    seed <- compileFile (dir </> name <.> "surface")
+    reply <- run (bundle name files libraryFiles)
+    let accepted = isZero (fstV reply)
+        rejected = case (lookup name negativeTags, map row (fromListV (sndV reply))) of
+          (Just tag,[(80,owner),(k,_)]) | fstV reply == N 2 && decodeText owner == name && tag == k -> pure ()
+          _ -> problem ("unexpected rejection " ++ diagnostic reply)
+    case (directive "-- expect-error: ",seed) of
+      ([msg],Left err) | isInfixOf msg err ->
+        if accepted then problem "accepted invalid program" else rejected >> pure Rejected
+      ([],Right reference) -> do
+        unless accepted (problem ("unexpected rejection " ++ diagnostic reply))
+        unless (length inputs == length outputs && not (null inputs)) (problem "bad test directives")
+        (code,_) <- either problem pure (decodeBuild reply)
+        let expected = evalWith True (cStep reference)
+            actual = evalWith True code
+            stream _ [] = pure ()
+            stream state ((raw,want):rest) = do
+              input <- either problem pure (parseVal raw)
+              let x = boundary state input
+                  result = actual x
+              unless (result == expected x && showVal (sndV result) == want)
+                (problem ("on " ++ raw ++ " got " ++ showVal result ++ ", seed " ++ showVal (expected x)
+                          ++ ", expected output " ++ want))
+              stream (fstV result) rest
+        stream zeroV (zip inputs outputs)
+        pure (Matched (length inputs))
+      (_,Left err) -> problem ("unexpected seed error " ++ err)
+      _ -> problem "seed accepted an invalid case or malformed directives"
+  let counts = [n | Matched n <- results]
+  putStrLn ("Matched " ++ show (length counts) ++ " programs on " ++ show (sum counts) ++
+            " steps, " ++ show (length [() | Rejected <- results]) ++ " rejections")
 
 -- Each bootstrap stage runs in a fresh process. Freeze the source before
 -- compiling stage 1, including the exact library texts in the request.
@@ -261,6 +350,12 @@ main = do
   hSetBuffering stdout LineBuffering
   getArgs >>= \args -> case args of
     [] -> small
+    "--cases":names -> do
+      seed <- loadStep "self-host/BuildMain.surface"
+      cases (runner (cStep seed)) names
+    "--compiler":path:"--cases":names -> do
+      step <- readFile path >>= either fail pure . parseTerm
+      cases (runner step) names
     "--examples":names -> do
       seed <- loadStep "self-host/BuildMain.surface"
       examples (runner (cStep seed)) names
@@ -272,4 +367,4 @@ main = do
       compilerCost (code,predictionTerm price)
     ["--rebuild",dir] -> rebuild dir
     ["--stage",dir,label] | label `elem` ["one","two","three","changed"] -> stage dir label
-    _ -> fail "usage: build-test [--examples [NAME ...] | --cost COMPILER_BASE | --rebuild NEW_DIRECTORY]"
+    _ -> fail "usage: build-test [[--compiler STEP.core] --cases [NAME ...] | --examples [NAME ...] | --cost COMPILER_BASE | --rebuild NEW_DIRECTORY]"

@@ -69,6 +69,7 @@ description k = case k of
   79 -> "private name escapes"
   89 -> "cyclic measure"
   90 -> "cannot establish descent"
+  91 -> "callback keeps growing during recursive specialization (spec 10.4c)"
   92 -> "match can fail"
   93 -> "expected a positive number"
   94 -> "expected a nonempty list"

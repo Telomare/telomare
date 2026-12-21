@@ -64,9 +64,9 @@ analyse ranks group inst body =
 -- One entry transition plus at most one resume per continuation site.
 -- At most m nonempty nodes can have children in a disjoint walk.
 -- Each may dispatch b calls, including calls on empty projections.
--- Branching without a disjointness proof uses the full geometric bound.
-power b m = Seq (Fan (inc m) unit) (Repeat (go (times Pass (Lit b))))
-scale k m = if k == 1 then m else times m (Lit k)
+-- Without disjoint paths or a rank sum proof, use the geometric bound.
+power b m = Seq (Fan (inc m) unit) (Repeat (go (times Pass (literal b))))
+scale k m = if k == 1 then m else times m (literal k)
 fuelFor (Bounds b paths) factor rank arg =
   let tree = case rank of
         ChildOf _ -> True
@@ -76,7 +76,11 @@ fuelFor (Bounds b paths) factor rank arg =
         SpineOf _ -> True
         _ -> tree && b <= 1 && rightOnly
       depth = if tree && not bySpine then cap arg else raw arg
-      linear k = plus (Lit factor) (scale (factor*k) depth)
+      linear k = plus (literal factor) (scale (factor*k) depth)
   in if b <= 1 then (if factor == 1 then inc depth else linear 1)
      else if tree && isJust paths then linear b
-     else scale factor (power b depth)
+     -- A positive rank m supports at most 2*m-1 positive calls.
+     -- Every edge starts at one of these, including edges to zero.
+     else case rank of
+       Split -> linear (2*b)
+       _ -> scale factor (power b depth)

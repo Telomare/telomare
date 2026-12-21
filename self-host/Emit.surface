@@ -64,7 +64,7 @@ unpackSlots (i:is) payload w = case projectField True payload w of
 
 packArm fuel value body i = case flatten fuel i value of
   Left e -> Left e
-  Right (_,args,slots,template,n) -> case tuple args (Writer n body) of
+  Right (Flat _ _ args slots template n) -> case tuple args (Writer n body) of
     (payload,next) -> Right (Block (statements next) payload,slots,template,counter next)
 
 joinStatic fuel test yes a no b parent = case packArm fuel a yes (counter parent) of

@@ -1,0 +1,81 @@
+-- Abstract execution of a unary fold on the children of a tree.
+-- Depth counts left turns. Zero has depth 0, a nonzero numeral 1,
+-- a list of numerals at most 2. Collapse all deeper trees into 3.
+export (transfer, composeDepths)
+import IR
+
+depths = [0,1,2,3]
+pairDepth h t = max (min 3 (h+1)) t
+flag b = if b then 1 else 0
+
+-- Tag the actual tail separately. An unrelated tree of the same
+-- depth cannot take the place of the induction hypothesis.
+data Part = Input Nat | Tail Nat | Known Nat
+depth (Input n) = n
+depth (Tail n) = n
+depth (Known n) = n
+
+get env (Constant n) = Just (Known (flag (n > 0)))
+get env (Register i) = lookup i env
+primitive Numeral a _ = Just (flag (a <= 1))
+primitive Add a b = Just (max a (flag (b > 0)))
+primitive EqNat 0 b = Just (flag (b == 0))
+primitive EqNat a 0 = Just (flag (a == 0))
+primitive LtNat 0 b = Just (flag (b > 0))
+primitive LtNat _ 0 = Just 0
+primitive _ _ _ = Nothing
+
+evaluate _ env (Copy x) = get env x
+evaluate (_,h,t,_) env (Project side x) = case get env x of
+  Just (Input _) -> Just (if side then Tail t else Known h)
+  _ -> Nothing
+evaluate _ env (PairOf x y) = case (get env x,get env y) of
+  (Just a,Just b) -> Just (Known (pairDepth (depth a) (depth b)))
+  _ -> Nothing
+evaluate _ env (Primitive op x y) = case (get env x,get env y) of
+  (Just a,Just b) -> fmapMaybe Known (primitive op (depth a) (depth b))
+  _ -> Nothing
+evaluate (self,_,_,answer) env (Invoke _ j [x]) = case get env x of
+  Just (Tail _) -> if self == j then fmapMaybe Known answer else Nothing
+  _ -> Nothing
+evaluate _ _ _ = Nothing
+
+data Task = Run (Fix Statement) | Alias Nat Atom
+run _ _ env [] out = fmapMaybe depth (get env out)
+run 0 _ _ _ _ = Nothing
+run n step env (Alias i x:rest) out =
+  bindMaybe (get env x) (\a -> run (n-1) step ((i,a):env) rest out)
+run n step env (Run (PackFix stmt):rest) out =
+  let next = run (n-1) step
+  in case stmt of
+    Assign i op -> bindMaybe (evaluate step env op) (\a -> next ((i,a):env) rest out)
+    Choose i test yes a no b ->
+      let arm xs x = next env (append (map Run xs) (Alias i x:rest)) out
+      in bindMaybe (get env test) (\v -> if depth v > 0 then arm yes a else arm no b)
+    Impossible _ -> Nothing
+    _ -> next env rest out
+
+-- Close the empty result under every possible head. There are only
+-- sixteen (input depth,result depth) pairs. If any reachable path
+-- needs more information than this domain provides, export nothing.
+samePair (i,x) (j,y) = i == j && x == y
+composeDepths first second =
+  let follow (a,b) = map (\(_,c) -> (a,c)) (filter (\(d,_) -> b == d) second)
+      add p rows = if elemBy samePair p rows then rows else p:rows
+  in foldr add [] (concatMap follow first)
+
+close _ _ [] seen = Just seen
+close 0 _ _ _ = Nothing
+close n apply (pair:rest) seen =
+  let t = fst pair
+      r = snd pair
+      visit h = apply (pairDepth h t) h t (Just r)
+      add p todo = if elemBy samePair p (pair:seen) || elemBy samePair p todo then todo else p:todo
+  in bindMaybe (traverseMaybe visit depths)
+       (\pairs -> close (n-1) apply (foldr add rest pairs) (pair:seen))
+
+transfer (Instance i _ _ [arg] (Block xs out) _) =
+  let apply k h t r = fmapMaybe (\d -> (k,d))
+        (run 64 (i,h,t,r) [(arg,Input k)] (map Run xs) out)
+  in bindMaybe (apply 0 0 0 Nothing) (\base -> close 16 apply [base] [])
+transfer _ = Nothing

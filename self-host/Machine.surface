@@ -15,7 +15,7 @@ data Member = Member Instance Body
 -- State at a label is (environment,stack), with the newest slot first.
 offset _ [] _ = Nothing
 offset v (x:xs) n = if v == x then Just n else offset v xs (n+1)
-get _ (Constant n) = bounded (Lit n) (Lit n)
+get _ (Constant n) = bounded (literal n) (literal n)
 get env (Register v) = case offset v env 0 of
   Just i -> Seq First (pick i)
   Nothing -> BadCode
@@ -58,7 +58,7 @@ bindCode False x suffix =
     Transfer y -> Transfer (Seq extend y)
 save True _ labels = (Second,labels)
 save False suffix (Labels n entries) =
-  (Fan (Fan (Lit n) First) Second,Labels (n+1) ((n,tick suffix):entries))
+  (Fan (Fan (literal n) First) Second,Labels (n+1) ((n,tick suffix):entries))
 
 branch tailCall test (Value a) (Value b) suffix labels =
   (bindCode tailCall (Test test a b) suffix,labels)
@@ -79,7 +79,7 @@ translate group env (Bind i op rest) labels =
       Just (label,args) -> case save tailCall suffix more of
         (stack,next) ->
           let argsEnv = fields (map (get env) args)
-          in (Transfer (go (Fan (Lit label) (Fan argsEnv stack))),next)
+          in (Transfer (go (Fan (literal label) (Fan argsEnv stack))),next)
 translate group env (Decide i test yes no rest) labels =
   case translate group env yes labels of
     (a,l) -> case translate group env no l of
@@ -99,13 +99,14 @@ pieces group (Labels n entries) (Member inst body) =
 dispatch [] = BadCode
 dispatch [(_,body)] = Seq Second body
 dispatch ((i,body):rest) =
-  Test (Seq (Fan First (Lit i)) (Use 4)) (Seq Second body) (dispatch rest)
+  Test (Seq (Fan First (literal i)) (Use 4)) (Seq Second body) (dispatch rest)
 
 rankValue fuel inst rank =
   let params = parameters inst
       load i = get params (Register i)
   in case rank of
     Stated -> mapRight (plain params) (rankBlock fuel inst)
+    Split -> mapRight (plain params) (rankBlock fuel inst)
     SpineOf i -> Right (load i)
     ChildOf i -> Right (load i)
 
@@ -114,9 +115,9 @@ rankValue fuel inst rank =
 entry fuel orders loopId bounds factor (label,inst) =
   let i = instanceId inst
       key = entryKey i
-      begin n = Seq (Fan Pass nil) (Seq (Fan n (Fan (Lit label) Pass)) (Use loopId))
+      begin n = Seq (Fan Pass nil) (Seq (Fan n (Fan (literal label) Pass)) (Use loopId))
   in case lookup i orders of
-    Nothing -> Right (key,begin (Lit factor))
+    Nothing -> Right (key,begin (literal factor))
     Just rank -> case rankValue fuel inst rank of
       Left e -> Left e
       Right x -> Right (key,begin (fuelFor bounds factor rank x))

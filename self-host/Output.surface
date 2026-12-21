@@ -23,6 +23,7 @@ primitive Numeral = 7
 rankInfo (ChildOf i) = [1,i]
 rankInfo (SpineOf i) = [2,i]
 rankInfo Stated = [3,0]
+rankInfo Split = [3,1]
 
 operation (Copy a) = Just (101,atom a)
 operation (PairOf a b) = Just (102,append (atom a) (atom b))

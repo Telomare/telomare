@@ -8,11 +8,12 @@ import FoldCall
 import Linear
 import Ranks
 import Symbolic
+import SpineFold
 import Tokens
 
-data Task = Size Nat Atom | Bound Nat Nat Atom | Run (Fix Statement) | Check Pos Claim Atom | Refine Atom
+data Task = Size Linear Atom | Bound Nat Nat Atom | Run (Fix Statement) | Check Pos Claim Atom | Refine Atom
           | Save Bool Atom | Alias Nat Atom
-data Path = Path Facts (Maybe Atom) (Maybe Atom) (List Task)
+data Path = Path Facts (Maybe (Atom,Linear)) (Maybe Atom) (List Task)
 
 schedule xs rest = foldr (\stmt todo -> Run stmt:todo) rest xs
 reason Matches = 92
@@ -24,13 +25,21 @@ reason Precondition = 97
 reason Postcondition = 98
 reason TheoremHolds = 99
 
+-- The running sum belongs to a single path. Count only calls into
+-- this component. Strict descent is mandatory even when a zero sibling
+-- leaves the sum unchanged. An unproved sum only loses linear fuel.
 edge facts source dest actuals own incoming =
-  let inferred = compatibleRanks facts source dest actuals
-      pairs = case (own,incoming) of
-        (Just x,Just y) -> if proven facts (strictly (measure facts x) (measure facts y))
-                           then (Stated,Stated):inferred else inferred
-        _ -> inferred
-  in EdgeOf (instanceId source) (instanceId dest) pairs
+  let record pairs = EdgeOf (instanceId source) (instanceId dest) pairs
+  in case (own,incoming) of
+    (Just (x,spent),Just y) ->
+      let parent = measure facts x
+          child = measure facts y
+          total = plus spent child
+          pairs = if not (proven facts (strictly parent child)) then []
+                  else if proven facts (minus parent total) then [(Split,Split),(Stated,Stated)]
+                  else [(Stated,Stated)]
+      in (Just (x,total),record pairs)
+    _ -> (own,record (compatibleRanks facts source dest actuals))
 
 -- In the trial, a branch with no check and no local recursive edge
 -- may produce any value. Keep all proof expressions intact. The full
@@ -54,13 +63,14 @@ advance (trial,group,summary) source facts own incoming task rest paths edges =
     Bound i n a ->
       let upper = plus (constant n) (measure facts (Register i))
       in if proven facts (minus upper (measure facts a)) then go facts rest else Left Limit
-    Size i a -> if equivalent (constraints facts) (measure facts (Register i)) (measure facts a)
+    Size n a -> if equivalent (constraints facts) n (measure facts a)
                 then go facts rest else Left Limit
     Alias i a -> go (assign facts i (Copy a)) rest
-    Check p claim x -> if holds facts x || null (branch facts False x) then assume x
-                       else Left (Invalid p (reason claim) [])
+    Check p claim x ->
+      if holds facts x || all (compose refutedByCases constraints) (branch facts False x)
+         then assume x else Left (Invalid p (reason claim) [])
     Refine x -> assume x
-    Save True x -> Right (Path facts (Just x) incoming rest:paths,edges)
+    Save True x -> Right (Path facts (Just (x,zeroSize)) incoming rest:paths,edges)
     Save False x -> Right (Path facts own (Just x) rest:paths,edges)
     Run (PackFix stmt) -> case stmt of
       Require p claim xs x -> go facts (schedule xs (Check p claim x:rest))
@@ -74,11 +84,12 @@ advance (trial,group,summary) source facts own incoming task rest paths edges =
            then go (plain facts i (variable i)) rest
            else Right (branchOn True test (arm yes a) other,edges)
       Assign i (Invoke p j args) ->
-        let more = case find (\inst -> instanceId inst == j) group of
-              Just dest -> edge facts source dest args own incoming:edges
-              Nothing -> edges
-            next = summarize facts i summary j args
-        in Right (Path next own Nothing rest:paths,more)
+        let next = summarize facts i summary j args
+            resume budget more = Right (Path next budget Nothing rest:paths,more)
+        in case find (\inst -> instanceId inst == j) group of
+          Nothing -> resume own edges
+          Just dest -> case edge facts source dest args own incoming of
+            (budget,proof) -> resume budget (proof:edges)
       Assign i op -> go (assign facts i op) rest
 
 walk _ _ _ [] edges = Right edges
@@ -89,28 +100,40 @@ walk (_:fuel) group source (Path facts own incoming (task:rest):paths) edges =
     Left e -> Left e
     Right (more,updated) -> walk fuel group source more updated
 
-checkBlock fuel group source facts (Block xs _) =
-  walk fuel group source [Path facts Nothing Nothing (schedule xs [])] []
-
 -- Prove a return-size summary by induction on completed evaluations.
 -- The trial assumes just that summary on self calls. A failed trial
 -- exports nothing. The ordinary proof separately certifies every edge.
-candidate fuel inst (k,param) = case bodyOf inst of
-  Block xs result ->
-    let guess = (instanceId inst,Exact k)
-        done = Size param result
-        path = Path (initial (parameters inst)) Nothing Nothing (schedule xs [done])
-    in case walk fuel (False,[],([],[guess])) inst [path] [] of
-      Right _ -> Just guess
-      Left _ -> Nothing
+candidate fuel inst (offset,ps) =
+  let args = parameters inst
+      facts = initial args
+      guess = (instanceId inst,Exact offset ps)
+  in case (bodyOf inst,prediction facts (map Register args) offset ps) of
+    (Block xs result,Just n) ->
+      let path = Path facts Nothing Nothing (schedule xs [Size n result])
+      in case walk fuel (False,[],([],[guess],[])) inst [path] [] of
+        Right _ -> Just guess
+        Left _ -> Nothing
+    _ -> Nothing
 
-positions _ [] = []
-positions i (a:xs) = (i,a):positions (i+1) xs
-inferSize fuel inst =
-  let args = positions 0 (parameters inst)
-  in case bodyOf inst of
-    Block xs _ -> if length args /= 1 || length xs > 8 then Nothing
-      else headMaybe (mapMaybe (candidate (take 48 fuel) inst) args)
+inferSize fuel inst = case bodyOf inst of
+  Block xs _ -> if length (parameters inst) /= 1 || length xs > 8 then Nothing
+                else candidate (take 48 fuel) inst (0,[0])
+
+-- Only search for further induction hypotheses after a failed check.
+-- Try a constant, one argument or their sum, with and without one
+-- constructor. A candidate is a hint until every return proves it.
+trySizes _ _ [] = Nothing
+trySizes fuel inst (guess:rest) = case candidate fuel inst guess of
+  Just entry -> Just entry
+  Nothing -> trySizes fuel inst rest
+
+affine fuel inst =
+  let terms = case parameters inst of
+        [_] -> [[],[0]]
+        [_,_] -> [[],[0],[1],[0,1]]
+        _ -> []
+      guesses n = map (\ps -> (n,ps)) terms
+  in trySizes (take 64 fuel) inst (append (guesses 0) (guesses 1))
 
 -- A successful recursive parser often returns a payload and the
 -- unconsumed suffix under a tag. Try a two-cell allowance on a unary
@@ -119,7 +142,7 @@ inferSize fuel inst =
 boundedOrder fuel [inst] (known,sizes) failure = case (parameters inst,bodyOf inst) of
   ([param],Block xs result) ->
     let guess = (instanceId inst,AtMost 0 2)
-        summary = (known,guess:sizes)
+        summary = (known,guess:sizes,[])
         todo = schedule xs [Bound param 2 result]
         path = Path (initial [param]) Nothing Nothing todo
     in case walk fuel (False,[inst],summary) inst [path] [] of
@@ -127,6 +150,24 @@ boundedOrder fuel [inst] (known,sizes) failure = case (parameters inst,bodyOf in
       Left _ -> Left failure
   _ -> Left failure
 boundedOrder _ _ _ failure = Left failure
+
+shapeSummary inst = fmapMaybe (\rows -> (instanceId inst,rows)) (transfer inst)
+
+-- Recheck the whole block, including proof-only calls, with independent
+-- length and depth facts for its already verified callees. Never assume
+-- an unproved summary of a member of the current recursive group.
+checkBlock fuel (trial,group,(known,sizes)) source facts (Block xs result) =
+  let path = Path facts Nothing Nothing (schedule xs [])
+      run lengths shapes = walk fuel (trial,group,(known,lengths,shapes)) source [path] []
+      ordinary = run sizes []
+  in case ordinary of
+    Left (Invalid _ 96 _) -> if trial then ordinary else case calls fuel (Block xs result) of
+      Left _ -> ordinary
+      Right ids ->
+        let used = filter (\inst -> elem (instanceId inst) ids) known
+            lengths = append (mapMaybe (affine fuel) used) sizes
+        in run lengths (mapMaybe shapeSummary used)
+    _ -> ordinary
 
 ordersFor fuel group summary =
   let check trial inst = checkBlock fuel (trial,group,summary) inst (initial (parameters inst)) (bodyOf inst)

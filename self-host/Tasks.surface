@@ -30,8 +30,12 @@ data Job = Do Action | Continue Pos (List (Fix Value))
          | LocalGroups Pos LexicalScope (List (Bool,List (Binding (Fix Indexed)))) (Fix Indexed) (List (Fix Value))
          | SaveLocal (List Nat) Pos LexicalScope (List (Bool,List (Binding (Fix Indexed)))) (Fix Indexed) (List (Fix Value))
 
-data Pending = Pending Nat Pos (List Nat) (Fix Value)
-data Plan = Plan (Map (List Nat) Nat) (List Pending)
+-- The instance index is global, but each queued body inherits only
+-- its own ancestors' peak callback depths and growth counts.
+data Growth = Growth (Map (List Nat) (Nat,Nat))
+data Pending = Pending Nat Pos (List Nat) (Fix Value) Growth
+data Plan = Plan (Map (List Nat) Nat) (List Pending) Growth
+emptyPlan = Plan emptyMap [] (Growth emptyMap)
 data Machine = Machine (List Job) (List (Fix Value)) Writer Plan (Maybe Block)
 
 stepOn jobs values w plan measure = Right (Machine jobs values w plan measure)

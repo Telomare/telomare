@@ -44,7 +44,7 @@ installation.
 ## Core self-build
 
 With seed `b6c430d`, the [bundle driver](../self-host/README.md#building-a-source-bundle)
-protocol and entry `BuildMain`, the source snapshot contained 81 compiler
+protocol and entry `BuildMain`, snapshot `f13c1eb` contained 81 compiler
 modules and the shipped library, including the full checked Prelude.
 Stages 2 and 3 returned identical 906,072-record replies. Both printed
 files were byte-identical across stages and retained the following
@@ -134,11 +134,94 @@ before using its result. No parser name or constructor is trusted.
 A failed trial supplies no evidence. An analogous exact-size trial
 handles [Prelude](../lib/Prelude.surface)'s length traversal.
 
+### Checking a predicate on a known list
+
+[The text fixture](../test/cases/ok_text_refinement.surface) passes
+`"hi!"` to a function requiring `isText`. The [Prelude](../lib/Prelude.surface)
+defines this predicate as `all isChar`. Evaluating the specialized
+body once proved the empty list valid and decided the character tests
+for the first head. Even a one-character string left a recursive
+call on the empty tail unresolved.
+
+[FoldCall](../self-host/FoldCall.surface) still tries one evaluation
+first. If that fails for a verified unary function, it can follow the
+pairs already constructed in the caller. Starting at the last known
+suffix, it evaluates the body in a fresh register environment at each
+cell. It carries one fact back up the spine, the result of applying
+that instance to that exact tail. A missing result stays unknown.
+The caller's register count bounds the number of pairs, and each
+evaluation has the existing 96-step limit. The compiler needs no
+special rule for text, literals or the names in the Prelude.
+
+Both parts of the lookup matter. Removing the checks in a temporary
+build accepted two invalid [preconditions](../self-host/FrontCheck.hs).
+One called a different predicate on the tail. The other called the same
+predicate on the head, which had the same length as the tail.
+
+### What an assertion needs
+
+The failed assertions in [the source fixtures](../test/cases) exposed
+three distinct losses of information.
+
+* **Identity.** Copies and projections of constructed pairs retain the
+  defining atom. This lets two executions of a test share evidence.
+  Equal spine lengths are insufficient. For example, the numeral
+  `1` and the tree `(1,0)` have equal length and different heads.
+  Prepending zero heads preserves exactly the numeral test, even when
+  it changes the length.
+* **Integer gaps.** Eliminating a variable can lose a divisibility
+  constraint. For instance `20a + 21b = 379` implies `b <= 18` but
+  needs `b = 19` modulo 20. When projection leaves a possible
+  counterexample, the verifier can split one variable with a proven
+  upper bound below 32. Every substitution from zero through the bound
+  must lead to a contradiction. A single unresolved case prevents
+  the proof.
+* **Recursive results.** After an assertion fails, the verifier
+  retries its block with summaries of the verified functions it calls.
+  [FoldCall](../self-host/FoldCall.surface) instantiates the same
+  equation on the function's own recursive calls and at the caller.
+  It tries sums of subsets of up to two argument lengths with offset
+  zero or one. For example, the accumulator in
+  [carry](../test/cases/ok_induct_argument.surface) increases exactly
+  as fast as the remaining list shrinks. Each candidate must hold
+  on every return. Termination is checked independently.
+
+Length equations cannot prove that mapping a function over a list
+preserves a property of its elements. [SpineFold](../self-host/SpineFold.surface)
+uses a finite domain for unary traversals. Define depth by
+`d(0) = 0` and `d((a,b)) = min(3, max(1 + d(a), d(b)))`.
+A numeral has depth at most one. A list of numerals has depth at most
+two. These statements also hold when a list of zero heads compresses
+into a numeral.
+
+Start with the result on zero. For each reachable pair of input and
+result depths, prepend a head of every possible depth and interpret
+the body again. Only a call on the actual tail may reuse the result
+from the previous pair. A traversal has at most sixteen pairs. If a
+branch cannot be decided or the operation is unsupported, the verifier
+discards the entire table. On success, it composes tables and restricts
+them using tests of the same underlying value. This explains why
+[adding a zero head](../test/cases/ok_induct.surface) preserves the
+predicate while [duplicating the element](../test/cases/bad_induct.surface)
+can break it. The verifier uses the specialized bodies and requires no
+library names.
+
 For equations, a straight-line program using only abstract methods can
 be read as terms. [Rewrite](../self-host/Rewrite.surface) qualifies each
 operation by its dictionary, matches the guards of a rule against ground
 hypotheses and conducts a bounded search from both sides. A unit for
 one dictionary cannot simplify an application of another dictionary.
+
+The same rule handles [layer round trips](../test/cases/ok_layer_iso.surface).
+Requiring every method to stay on one carrier excluded both conversions
+between `t` and `Layer t t`. [Equations](../self-host/Equations.surface)
+already checks that each layer law composes two opposite conversions
+on one variable. The inner method determines that variable's type, so
+the ordinary matcher can safely cancel the declared pair. Reversing
+the equality preserves the law. Reversing the methods requires a
+second law. Two parent views of one dictionary keep the same key even
+when a helper takes them as separate arguments.
+
 Mapping, order and numeric obligations have separate interpretations.
 An equation about a concrete implementation still has to hold for its
 actual methods. Generated laws also count toward the module's work
@@ -207,10 +290,52 @@ If a path can call the group at most once, a rank of m admits at most
 m+1 invocations. With branching factor b greater than one, a disjoint
 tree walk has at most m nonempty parents and at most 1+b·m invocations,
 including empty children. Incomparable projection paths justify this
-count. Calls in separate arms can use the same path. Two calls on the
-same child in sequence need the general bound b^(m+1). Multiply each
+count. Calls in separate arms can use the same path. For branching
+without disjoint paths or a sum proof, use b^(m+1). Multiply each
 bound by one plus the number of continuation sites, since one invocation
 can resume each site at most once. A loop can always stop early.
+
+### Split recursion
+
+In [spread](../test/cases/ok_split.surface) the children have ranks
+`q = n / 2` and `n - q` when `n >= 2`. The inequality `2*q <= n`
+proves that the first child is smaller. It also allows `q = 0`, which
+would leave the second child unchanged. For a positive constant divisor
+k, [Symbolic](../self-host/Symbolic.surface) keeps both bounds on the
+remainder, `0 <= n - k*q < k`. Now `n >= k` implies `q >= 1`.
+
+[Verify](../self-host/Verify.surface) checks strict descent at each
+recursive call. Independently, it sums the child ranks seen so far on
+that path. Each branch inherits the same partial sum, then carries its
+own total through the continuation. Calls to other groups spend nothing.
+Checking every prefix suffices because ranks are nonnegative. Changing
+the base case to `n < 1` still conserves the sum, but fails strict descent
+at one. Duplicating `n - 1` has the opposite behavior.
+
+[Ranks](../self-host/Ranks.surface) tries the sum certificate for the
+entire group at once. With at most b children per invocation and b >= 2,
+[CallBound](../self-host/CallBound.surface) can then use `1 + 2*b*m`
+calls for entry rank m. The [counting argument](../proofs/termination-and-fuel.md#2-count-invocations-including-zero-arguments)
+includes zero-rank siblings. One overlapping path in any member keeps
+the general exponential bound for the group.
+
+The structural pass still handles simple decrements of a named
+parameter. Trying the symbolic sum proof for every stated measure
+also forced it to explore control flow in the compiler's own type
+solver and polynomial prover. Their counters already decrease by
+one and they need no branching bound. Keeping the structural pass
+first means a group it discharges gets no extra sum certificate.
+This can miss an optimization when a guard bounds the sum of several
+constant decrements. The general bound remains safe in that case.
+
+Tracing the emitted Core at input 10 gave a loop counter of 123 for
+both [spread](../test/cases/ok_split.surface) and
+[the branch with a shared continuation](../test/cases/ok_fuel_join.surface).
+Each has at most two calls and two continuation sites, giving
+`3 * (1 + 4*m)` transitions. The latter previously reserved 6,144
+transitions. [Fibonacci](../test/cases/ok_fib.surface) still needs the
+general rule and received `3 * 2^11 = 6,144`. These are initial
+counters. A loop can return before exhausting its counter.
 
 ### What a size bound must remember
 
@@ -228,6 +353,32 @@ reduced modeled digits allocation from 16,994,857 to 197,185 units.
 Using the spine length for addition reduced it from 10,603,646 to
 188,752. The [fuel argument](../proofs/termination-and-fuel.md#3-threading-a-safe-size)
 explains why the old shortcut for disjoint siblings had to go.
+
+### Assembling long projection paths
+
+The larger verifier exposed an assembly failure in the recursive
+`Verify.walk` loop. A client calling only `verify` failed with a small
+source bundle but built successfully after adding an unused file of
+spaces. The work allowance scaled with source size. Enlarging it would
+still leave a quadratic cost in the number of live registers.
+
+A read at offset n used to build a chain of n second projections.
+The assembler walked the entire chain before looking up the composed
+result, even if it had seen the same offset earlier. [MachineCode](../self-host/MachineCode.surface)
+now keeps the offset as `Skip n`. [Assemble](../self-host/Assemble.surface)
+keeps a table of offsets starting at zero with the identity. It adds
+only missing entries, each extending its predecessor by one projection.
+Each entry stores the Core step and its report, so a repeated read pays for every
+projection during execution. The [regression test](../self-host/BuildCheck.hs)
+reads offsets 64, 63, 64 and 0 and checks the result and predicted costs.
+
+Sharing prefixes sufficed for the full compiler bundle. The smaller
+client still exhausted the allowance. Assembly already has a finite
+tree to traverse. MachineCode expands literals into this tree in binary.
+Assembly uses structural recursion on its children and a bounded fold
+for the missing offsets. Its interface takes only the object. The
+small client now compiles without the extra file and produces the same
+265,842 records byte for byte as the padded build.
 
 ### Predicting the emitted step
 
@@ -976,6 +1127,24 @@ A finite sequence that takes that many increases to settle can also
 reach this limit. Separately, the compiler visits at most 65,536 function
 nodes per specialization key. A small expression can duplicate a callback
 exponentially even before recursion begins.
+
+The self-hosted module compiler uses a work list, so the host call
+stack cannot supply the active history. [Closures](../self-host/Closures.surface)
+computes depth while flattening the instance key. A runtime leaf
+contributes zero, a choice takes the deeper arm and a closure adds
+one to the greatest depth among its captures and supplied arguments.
+The outer function contributes the same one level on every entry.
+
+[Calls](../self-host/Calls.surface) first looks up the key in the shared
+instance index. Each new [pending body](../self-host/Tasks.surface)
+carries a persistent map from lexical definitions to peak depth and
+number of increases on its own path. [Specialize](../self-host/Specialize.surface)
+restores the map when it starts that body. A single global map would
+count unrelated calls as growth. The front-end test passes fourteen
+increasingly deep callbacks to separate calls, each changing once on
+re-entry and then stabilizing. As in the seed, the twelfth increase
+on one path stops specialization. Diagnostic 91 describes this work
+limit. It does not prove the sequence would continue forever.
 
 The bootstrap cancels pairs of flips as it checks the callback. Run it
 with a starting tree of size 5 to get `5`, `2`, `2`, `0`.
@@ -2034,6 +2203,55 @@ limits and record refusals when adding the parser and whole compiler
 before choosing between larger sessions and incremental input.
 
 ## Regression policy
+
+The [bundle checks](../self-host/README.md#bundle-checks) include a
+`--cases` comparison against the seed. After adding the callback growth
+check, a rebuilt compiler rejected all 36 invalid programs. Both growing
+callbacks reached diagnostic 91. Previously each exceeded a 30-second
+cutoff on the accelerated runner. Diagnostic parity remains separate.
+For example, `bad_cyclic` gets a descent error for a recursive local
+value where the seed reports use before initialization.
+
+At that point 43 of 55 valid programs matched all 98 declared outputs
+and the seed's saved states. Stages 2 and 3 had byte-identical replies
+of 908,411 records. The previous compiler at `f13c1eb` produced the same
+reply on those sources.
+
+After the [assertion changes](#what-an-assertion-needs), 52 of 55 valid
+programs matched on 117 steps. All 36 invalid cases still failed at
+their recorded diagnostics.
+
+After the [assembly change](#assembling-long-projection-paths), stages
+2 and 3 produced byte-identical replies of 941,204 records on the
+ordinary compiler bundle. All 41 runnable examples produced the same
+replies as before the assertion changes, including the predictors.
+The 328 execution and cost checks passed. The full comparison used the
+temporary Core runner for the compiler and the Haskell evaluator for
+the emitted programs.
+
+With [split recursion](#split-recursion), 53 of 55 valid programs
+matched on 119 steps. All 36 invalid cases retained their recorded
+diagnostics. Only `ok_split` and `ok_fuel_join` changed replies across
+the 91 fixtures. All 41 example replies stayed identical. Stages 2
+and 3 and the previous self-hosted compiler produced byte-identical
+replies of 942,753 records on the revised sources.
+
+After [folding known lists](#checking-a-predicate-on-a-known-list),
+only the reply for `ok_text_refinement` changed. The rebuilt compiler
+matched 54 of 55 valid programs on 121 steps and rejected all 36
+invalid programs at their recorded diagnostics. The 41 example replies
+remained byte-identical. Stages 2 and 3 matched the previous compiler's
+reply on the revised sources, all 944,943 records.
+
+Allowing validated layer laws in the equation matcher closed the last
+fixture gap. Only [`ok_layer_iso`](../test/cases/ok_layer_iso.surface)
+changed its reply. All 55 valid programs matched the seed on 123 steps,
+including saved state, and all 36 invalid programs retained their
+recorded diagnostics. The comparison now requires every valid program
+to pass. All 41 example replies stayed byte-identical and the 328
+execution and cost checks passed. Using the temporary Core runner,
+stages 2 and 3 and the previous compiler produced identical replies
+of 945,687 records on the revised sources.
 
 * Run [positive and negative cases](../test/cases), [typed CLI tests](../test/cli/Typed.hs),
   examples and the compiler sources through both compilers. Track unsupported

@@ -55,11 +55,11 @@ push xs rev = foldl (flip Cons) rev xs
 -- Give every occurrence a separate register. The correspondence with
 -- caller atoms is recorded by the order of the leaves, never their IDs.
 leaf a (Layout next args shape) =
-  (dynamic (Register next),Layout (next+1) (a:args) (0:shape))
+  ((dynamic (Register next),0),Layout (next+1) (a:args) (0:shape))
 
 view (PackFix (Runtime a)) layout = Right (Leaf (leaf a layout))
 view (PackFix Unreachable) (Layout next args shape) =
-  Right (Leaf (embed Unreachable,Layout next args (1:shape)))
+  Right (Leaf ((embed Unreachable,0),Layout next args (1:shape)))
 view (PackFix (Choice test yes no)) _ = Right (Children (Alternatives test) yes [no])
 view (PackFix (Closure code env xs)) (Layout next args shape) =
   let names = map fst env
@@ -67,20 +67,28 @@ view (PackFix (Closure code env xs)) (Layout next args shape) =
   in case slots of
     [] ->
       let key = push (2:codeKey code [] 0) shape
-      in Right (Leaf (embed (Closure code [] []),Layout next args key))
+      in Right (Leaf ((embed (Closure code [] []),1),Layout next args key))
     a:rest -> Right (Children (ApplyClosure code names) a rest)
 
-join (Alternatives test) [a,b] (Layout next args shape) =
-  Right (embed (Choice (Register next) a b),Layout (next+1) (test:args) (3:shape))
-join (ApplyClosure code names) values (Layout next args shape) =
-  let env = zip names values
+-- Only nesting a closure increases callback depth. A choice can
+-- select either arm and runtime leaves do not contribute.
+join (Alternatives test) [(a,x),(b,y)] (Layout next args shape) =
+  Right ((embed (Choice (Register next) a b),max x y),Layout (next+1) (test:args) (3:shape))
+join (ApplyClosure code names) children (Layout next args shape) =
+  let values = map fst children
+      depth = 1 + foldl max 0 (map snd children)
+      env = zip names values
       xs = drop (length names) values
       key = push (2:codeKey code names (length xs)) shape
-  in Right (embed (Closure code env xs),Layout next args key)
+  in Right ((embed (Closure code env xs),depth),Layout next args key)
 join _ _ _ = Left Limit
+
+-- Specialization key, depth, caller arguments, formal registers,
+-- body template and next unused register.
+data Flat = Flat (List Nat) Nat (List Atom) (List Nat) (Fix Value) Nat
 
 flatten fuel start value =
   case foldTreeWith view join Limit fuel value (Layout start [] []) of
     Left e -> Left e
-    Right (template,Layout next args shape) ->
-      Right (reverse shape,reverse args,range start next,template,next)
+    Right ((template,depth),Layout next args shape) ->
+      Right (Flat (reverse shape) depth (reverse args) (range start next) template next)

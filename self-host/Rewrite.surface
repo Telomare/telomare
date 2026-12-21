@@ -139,7 +139,10 @@ dictionary theories (i,t) =
       entry (n,_) = let q = qualify [i] n in (q,q)
       homogeneous (_,ty) = carrierMethod ty && not (predicate ty)
       rules = map (qualifiedRule [i]) (mapMaybe rule (laws theories t))
-  in if all homogeneous ops then Just (map entry ops,rules) else Nothing
+      -- A validated layer law can only cancel two opposite conversions.
+      -- The inner selector fixes the sort of the single variable.
+      supported = all homogeneous ops || all (compose layerMethod snd) ops
+  in if supported then Just (map entry ops,rules) else Nothing
 byEquations theories args (Program [] (Block xs _)) =
   case traverseMaybe (dictionary theories) (mapMaybe (witness theories) args) of
     Just (d:ds) -> check (concatMap snd (d:ds)) (concatMap fst (d:ds)) [] xs

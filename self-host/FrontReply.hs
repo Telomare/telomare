@@ -74,9 +74,12 @@ decodeProgram v
     program defs ((pos,100,i:rank:slot:n:xs):rest) = do
       let (params,name) = splitAt (fromIntegral n) xs
           k = fromIntegral i
+          validOrder = case rank of
+            0 -> slot == 0
+            3 -> slot <= 1
+            _ -> rank <= 2 && slot `elem` params
       unless (IM.notMember k defs && length params == fromIntegral n &&
-              rank <= 3 && (rank == 0 || rank == 3 || slot `elem` params) &&
-              all (<= 0x10ffff) name) (Left "invalid instance header")
+              validOrder && all (<= 0x10ffff) name) (Left "invalid instance header")
       (body,ys) <- block [] rest
       let inst = Inst k (map (chr . fromIntegral) name) pos (map reg params) body Nothing (i==0) (i==1) False
       program (IM.insert k inst defs) ys

@@ -59,7 +59,14 @@ proof expressions. See the [pass boundaries and experiments](../docs/self-hostin
 cabal test build-test --test-show-details=direct
 cabal test build-test --test-options='--examples Tree TreeFolds Gcd PrefixTree Fibonacci'
 cabal test build-test --test-options=--examples
+cabal test build-test --test-options='--cases bad_closure bad_mutual_closure ok_deep_capture'
+cabal test build-test --test-options='--cases ok_induct bad_induct ok_integer_gaps bad_integer_witness'
+cabal test build-test --test-options='--cases ok_split ok_fuel_join ok_fib bad_measure'
+cabal test build-test --test-options='--cases ok_text_refinement bad_text_range bad_text_surrogate'
+cabal test build-test --test-options='--cases ok_layer_iso'
+cabal test build-test --test-options=--cases --test-show-details=direct
 cabal test build-test --test-options="--rebuild $work/stages" --test-show-details=direct
+cabal test build-test --test-options="--compiler $work/stages/two.core --cases" --test-show-details=direct
 cabal test build-test --test-options="--cost $work/stages/two" --test-show-details=direct
 ```
 
@@ -77,6 +84,22 @@ Space includes inherited storage. On the stage 2 compiler recorded in
 [the self-build results](../docs/self-hosting.md#core-self-build), the
 three checks alone took about 12 minutes in the reference evaluator.
 GHC reported 39,162 MiB of total memory in use with `+RTS -A64m`.
+
+The optional `--cases` suite runs the [source fixtures](../test/cases)
+with both compilers. It uses a seed-built `BuildMain` by default.
+Pass `--compiler` to exercise a saved compiler directly. Use fixture
+names without the extension to select a subset. The reference evaluator
+can take minutes per file.
+
+* A valid program must match each declared output and the seed's full
+  result, including the state passed to the next input.
+* For invalid programs, check the seed's expected error text and the
+  self-hosted compiler's module and diagnostic number. Record the number
+  for any new negative case in `negativeTags` in [BuildCheck](BuildCheck.hs).
+
+The [assertion examples](../docs/self-hosting.md#what-an-assertion-needs)
+explain when to use value identity, integer bounds, recursive length
+equations or the finite tree shapes in [SpineFold](SpineFold.surface).
 
 To check earlier passes separately, run the following suites.
 
@@ -116,6 +139,8 @@ error, 3 marks unsupported syntax and 4 indicates a work limit or unsupported in
 diagnostics start with record 80 naming the module, followed by the
 source position, diagnostic number and details. Tags 90 through 99 cover
 termination, match coverage, refinements, contracts and laws.
+Tag 91 identifies a callback that keeps growing during recursive
+specialization. Its payload names the called function.
 
 A successful `--build` reply begins with `(1,1,9,[stepRoot,costRoot])`.
 Both indices refer to the same zero-based Core table following the
@@ -144,7 +169,9 @@ the two input sizes followed by state and input.
 | 109 | Start of the entry block |
 
 Order 0 means no selected rank, 1 a strict subtree, 2 a shorter spine
-and 3 a stated measure. [FrontReply.hs](FrontReply.hs) checks register
+and 3 a stated measure. For order 3 the order parameter is 1 when
+the verifier proved the [child-rank sum bound](../docs/self-hosting.md#split-recursion)
+for the whole group and 0 otherwise. [FrontReply.hs](FrontReply.hs) checks register
 scope and call arities. Its interpreter needs only the executable
 instructions. The stream does not carry a replayable proof or the
 measure code needed to generate bounded Core loops.

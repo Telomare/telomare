@@ -1,20 +1,25 @@
--- Try a single layer of an already verified callee on known inputs.
+-- Evaluate an already verified callee on known inputs.
 -- The local environment contains only values from the caller. No
 -- callee register can escape, even if two calls share the same body.
-export (summarize, Summary, Exact, AtMost)
+export (summarize, Summary, Exact, AtMost, prediction)
 import IR
 import Linear
+import Map
 import Ranks
 import Symbolic
 
-data Summary = Exact Nat | AtMost Nat Nat
+-- Exact offsets and sums refer to argument positions. The same
+-- expression is instantiated at the induction step and at each call.
+data Summary = Exact Nat (List Nat) | AtMost Nat Nat
+prediction facts args offset positions =
+  let argument k = fmapMaybe (measure facts) (headMaybe (drop k args))
+  in fmapMaybe (foldl plus (constant offset)) (traverseMaybe argument positions)
+
 data Known = Existing Atom | Built Atom Atom
 data Task = Run (Fix Statement) | Return Nat Atom
 
 get _ (Constant n) = Just (Existing (Constant n))
 get env (Register i) = lookup i env
-atom (Existing a) = Just a
-atom _ = Nothing
 select second a b = if second then b else a
 field facts second (Built a b) = Just (Existing (select second a b))
 field facts second (Existing a) = case value facts a of
@@ -46,35 +51,65 @@ decide facts (Existing a) =
   if holds facts a then Just True else if fails facts a then Just False else Nothing
 decide _ (Built _ _) = Just True
 
+-- A previous layer supplies exactly one fact: this instance applied
+-- to this particular tail. Equal lengths would not identify the list.
+evaluate (_,previous) env (Invoke _ j [x]) = case (previous,get env x) of
+  (Just (self,xs,answer),Just (Existing a)) ->
+    if j == self && sameAtom a xs then answer else Nothing
+  _ -> Nothing
+evaluate (facts,_) env op = known facts env op
+
 run _ _ [] env result = get env result
 run 0 _ _ _ _ = Nothing
-run n facts (Return i a:rest) env result =
+run n context (Return i a:rest) env result =
   let next = maybe env (\v -> (i,v):env) (get env a)
-  in run (n-1) facts rest next result
-run n facts (Run (PackFix s):rest) env result = case s of
+  in run (n-1) context rest next result
+run n context (Run (PackFix s):rest) env result = case s of
   Assign i op ->
-    let next = maybe env (\v -> (i,v):env) (known facts env op)
-    in run (n-1) facts rest next result
+    let next = maybe env (\v -> (i,v):env) (evaluate context env op)
+    in run (n-1) context rest next result
   Choose i x yes a no b ->
     let arm xs y = append (map Run xs) (Return i y:rest)
-    in case bindMaybe (get env x) (decide facts) of
-      Just True -> run (n-1) facts (arm yes a) env result
-      Just False -> run (n-1) facts (arm no b) env result
+    in case bindMaybe (get env x) (decide (fst context)) of
+      Just True -> run (n-1) context (arm yes a) env result
+      Just False -> run (n-1) context (arm no b) env result
       _ -> Nothing
   Impossible _ -> Nothing
-  _ -> run (n-1) facts rest env result
+  _ -> run (n-1) context rest env result
 
-unfold facts args (Instance _ _ _ params (Block body result) _) =
-  run 96 facts (map Run body) (zip params (map Existing args)) result
+applyLayer facts (Instance _ _ _ params (Block body result) _) args previous =
+  run 96 (facts,previous) (map Run body) (zip params (map Existing args)) result
 
-summarize facts i (known,sizes) j args =
+-- Walk only pairs already bound in the caller. Each layer gets a
+-- fresh register environment and the same local work limit. There
+-- cannot be more distinct pairs on a spine than bound registers.
+foldKnown 0 facts inst x = applyLayer facts inst [x] Nothing
+foldKnown n facts inst x = case meaning (value facts x) of
+  Pair _ xs ->
+    let answer = foldKnown (n-1) facts inst xs
+    in applyLayer facts inst [x] (Just (instanceId inst,xs,answer))
+  _ -> applyLayer facts inst [x] Nothing
+
+unfold facts args inst = case applyLayer facts inst args Nothing of
+  Just answer -> Just answer
+  Nothing -> case (args,facts) of
+    ([x],Facts values _ _) -> case meaning (value facts x) of
+      Pair _ _ -> foldKnown (mapSize values) facts inst x
+      _ -> Nothing
+    _ -> Nothing
+
+summarize facts i (known,sizes,relations) j args =
   let result = bindMaybe (find (\d -> instanceId d == j) known) (unfold facts args)
       source k = headMaybe (drop k args)
       fresh = plain facts i (variable i)
   in case result of
     Just (Existing a) -> assign facts i (Copy a)
     Just (Built a b) -> assign facts i (PairOf a b)
-    Nothing -> case lookup j sizes of
-      Just (Exact k) -> maybe fresh (\x -> plain facts i (measure facts x)) (source k)
-      Just (AtMost k n) -> maybe fresh (\x -> bounded facts i n (measure facts x)) (source k)
-      _ -> fresh
+    Nothing ->
+      let base = case lookup j sizes of
+            Just (Exact offset ps) -> maybe fresh (plain facts i) (prediction facts args offset ps)
+            Just (AtMost k n) -> maybe fresh (\x -> bounded facts i n (measure facts x)) (source k)
+            _ -> fresh
+      in case (args,lookup j relations) of
+        ([x],Just rows) -> image base i (measure base (Register i)) x rows
+        _ -> base

@@ -1,22 +1,29 @@
 -- Core with named, closed subterms and the two derived control forms.
 -- References can only name earlier definitions. No recursive reference
 -- is left at this boundary.
-data Code = Pass | Lit Nat | First | Second | Use Nat
+data Code = Pass | First | Second | Use Nat | Skip Nat
           | Fan Code Code | Seq Code Code | Test Code Code Code | Repeat Code | BadCode
 data Object = Object (List (Nat,Code)) Code
 
 fs x = Seq x First
 sn x = Seq x Second
-nil = Lit 0
-unit = Lit 1
+nil = Use 17
 inc x = Fan nil x
+unit = inc nil
+-- Binary expansion keeps very large literals logarithmic in size.
+literal 0 = nil
+literal n =
+  let twice = Seq (Fan (literal (n/2)) (inc unit)) (Use 2)
+  in if n == 1 then inc nil else if even n then twice else inc twice
+
 plus x y = Seq (Fan x y) (Use 0)
 times x y = Seq (Fan x y) (Use 2)
 go x = Fan unit x
 stop x = Fan nil x
 fields xs = foldr Fan nil xs
-slot i = foldl (\x _ -> sn x) Pass (replicate i ())
-pick i = fs (slot i)
+-- Keep the environment offset compact until assembly. Rebuilding
+-- every prefix here makes a block with many live registers quadratic.
+pick i = fs (Skip i)
 entryKey i = 32 + 2*i
 loopKey i = 33 + 2*i
 

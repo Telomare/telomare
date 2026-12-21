@@ -5,22 +5,30 @@ import IR
 import Linear
 import Map
 import Order
+import SpineFold
 import Tokens
 
 data Origin = Unknown | Parameter Nat | Child Nat Linear
-data Meaning = Input Nat | PathOf Nat (List (List (List Nat))) | App (List Nat) (List Atom) | Plain | Capped Nat Linear | Numeric | Invert Atom | Flag Atom | RemainderOf Linear Linear | Pair Atom Atom | Comparison Linear | Equality Linear Linear
+data Meaning = Input Nat | PathOf Nat (List (List (List Nat))) | App (List Nat) (List Atom) | Plain | Image Atom (List (Nat,Nat)) | Padded Atom | Capped Nat Linear | Numeric | Invert Atom | Flag Atom | RemainderOf Linear Linear | Pair Atom Atom | Comparison Linear | Equality Linear Linear
              | Difference Linear Linear | SumOf Atom Atom | Product Atom Atom | Division Atom Atom
 data Value = Value Linear Origin Meaning
-data Facts = Facts (Map Nat Value) (List Linear) (List (Nat,Bool,Atom))
+-- Remember the defining atom through copies and projections. Two trees
+-- of the same spine length need not have the same heads.
+data Facts = Facts (Map Nat (Atom,Value)) (List Linear) (List (Nat,Bool,Atom))
 
 empty = Facts emptyMap [] []
 constraints (Facts _ rows _) = rows
 addRows (Facts values rows fields) extra = Facts values (append extra rows) fields
-bind (Facts values rows fields) i v = Facts (insertMap compare i v values) rows fields
+record (Facts values rows fields) i entry = Facts (insertMap compare i entry values) rows fields
+bind facts i v = record facts i (Register i,v)
 initial args = foldl (\facts i -> bind facts i (Value (variable i) (Parameter i) (Input i))) empty args
 
-value facts (Constant n) = Value (constant n) Unknown Numeric
-value (Facts values _ _) (Register i) = fromMaybe (Value (variable i) Unknown (Input i)) (lookupMap compare i values)
+definition facts (Constant n) = (Constant n,Value (constant n) Unknown Numeric)
+definition (Facts values _ _) (Register i) =
+  fromMaybe (Register i,Value (variable i) Unknown (Input i)) (lookupMap compare i values)
+value facts x = snd (definition facts x)
+root facts x = fst (definition facts x)
+copy facts i x = record facts i (definition facts x)
 size (Value n _ _) = n
 origin (Value _ o _) = o
 meaning (Value _ _ m) = m
@@ -104,9 +112,9 @@ difference facts i o a b =
       next = if equalLinear solved x then addRows facts [minus x d,minus a x] else facts
   in bind next i (Value solved o (Difference a b))
 
-remainder a b (_,Value n _ (RemainderOf x y)) = equalLinear a x && equalLinear b y
+remainder a b (Value n _ (RemainderOf x y)) = equalLinear a x && equalLinear b y
 remainder _ _ _ = False
-prior (Facts values _ _) test = fmapMaybe snd (find test (mapEntries values))
+prior (Facts values _ _) test = find test (map snd (mapValues values))
 
 -- A bound with a nonnegative offset survives saturated tail
 -- projection. Even a zero value has tail size at most the smaller cap.
@@ -117,11 +125,15 @@ bounded facts i extra n =
 
 project facts i second x = case value facts x of
   Value _ _ (Capped extra n) -> if second then bounded facts i (extra-1) n else plain facts i (variable i)
-  Value _ _ (Pair a b) -> bind facts i (value facts (if second then b else a))
+  Value _ _ (Pair a b) -> copy facts i (if second then b else a)
   Value _ _ (Division a b) ->
     let limit = if second then strictly (measure facts b) (variable i) else minus (measure facts a) (variable i)
         quotient = if second then [] else case valueOf (measure facts b) of
-          Just k -> [minus (measure facts a) (times k (variable i))]
+          Just 0 -> []
+          -- For q = floor(a/k), the gap a-k*q is in [0,k).
+          -- The upper bound proves q positive whenever a >= k.
+          Just k -> let gap = minus (measure facts a) (times k (variable i))
+                    in [gap,strictly (constant k) gap]
           _ -> []
         m = RemainderOf (measure facts a) (measure facts b)
         cached = if second then prior facts (remainder (measure facts a) (measure facts b)) else Nothing
@@ -136,7 +148,7 @@ project facts i second x = case value facts x of
         let known = find (\(j,side,_) -> k == j && iff side second) fields
             next = Facts values rows ((k,second,Register i):fields)
         in case known of
-          Just (_,_,atom) -> bind facts i (value facts atom)
+          Just (_,_,atom) -> copy facts i atom
           Nothing -> if second then difference next i projected n one
                      else bind next i (Value size projected (Input i))
       _ -> bind facts i (Value zeroSize Unknown Plain)
@@ -254,17 +266,50 @@ identical n facts ((x,y):rest) =
         (App f xs,App g ys) -> if sameText f g && length xs == length ys
           then Just (append (zip xs ys) rest) else Nothing
         _ -> Nothing
-      direct = sameAtom x y || (numeral facts x && numeral facts y &&
+      direct = sameAtom (root facts x) (root facts y) || (numeral facts x && numeral facts y &&
         (equalLinear (measure facts x) (measure facts y) || samePolynomial facts x y))
   in case (if direct then Just rest else more) of
     Just todo -> identical (n-1) facts todo
     _ -> False
 
+-- Prepending zero heads preserves the numeral predicate in both
+-- directions. Share the test, never the length or the tree itself.
+subject facts x = case meaning (value facts x) of
+  Padded a -> a
+  _ -> root facts x
+
+-- An image relates depths of the argument and result. Restrict it
+-- with the current path's tests of the same argument. Composition
+-- loses correlations, so keep every possible intermediate depth.
+image facts i n x relation =
+  let relationOf = case meaning (value facts x) of
+        Image a prev -> (a,composeDepths prev relation)
+        _ -> (root facts x,relation)
+      source = fst relationOf
+      restrict (Value k _ (Image a prev)) options =
+        if sameAtom source a then
+          let allowed = if isPositive facts k then filter (\(_,d) -> d > 0) prev
+                        else if isZero facts k then filter (\(_,d) -> d == 0) prev else prev
+          in filter (\(d,_) -> elem d (map fst allowed)) options
+        else options
+      restrict _ options = options
+      possible = case facts of
+        Facts values _ _ -> foldl (flip restrict) (snd relationOf) (map snd (mapValues values))
+      next = if all (\(_,d) -> d > 0) possible then addRows facts [strictly n zeroSize]
+             else if all (\(_,d) -> d == 0) possible then addRows facts [minus zeroSize n]
+             else facts
+  in bind next i (Value n Unknown (Image source possible))
+
+testNumeral facts i x =
+  if numeral facts x then plain facts i one
+  else image (addRows facts [minus one (variable i)]) i (variable i) (subject facts x)
+         [(0,1),(1,1),(2,0),(3,0)]
+
 compute facts i op x y =
   let a = measure facts x
       b = measure facts y
   in case op of
-    Add -> bind facts i (Value (plus a b) Unknown (if numeral facts x then SumOf x y else Plain))
+    Add -> bind facts i (Value (plus a b) Unknown (if numeral facts x then SumOf x y else Padded (subject facts x)))
     Sub -> difference facts i Unknown a b
     Mul ->
       let m = case (valueOf a,valueOf b) of
@@ -278,10 +323,10 @@ compute facts i op x y =
     DivMod -> bind facts i (Value (variable i) Unknown (Division x y))
     Same -> if identical 128 facts [(x,y)] then plain facts i one
       else if numeral facts x && numeral facts y then equality facts i x y else boolean facts i Plain
-    Numeral -> if numeral facts x then plain facts i one else boolean facts i Plain
+    Numeral -> testNumeral facts i x
 
 assign facts i op = case op of
-  Copy x -> bind facts i (value facts x)
+  Copy x -> copy facts i x
   PairOf x y -> bind facts i (Value (plus one (measure facts y)) Unknown (Pair x y))
   Project second x -> project facts i second x
   Primitive operation x y -> compute facts i operation x y
