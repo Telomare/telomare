@@ -9,7 +9,7 @@ import SpineFold
 import Tokens
 
 data Origin = Unknown | Parameter Nat | Child Nat Linear
-data Meaning = Input Nat | PathOf Nat (List (List (List Nat))) | App (List Nat) (List Atom) | Plain | Image Atom (List (Nat,Nat)) | Padded Atom | Capped Nat Linear | Numeric | Invert Atom | Flag Atom | RemainderOf Linear Linear | Pair Atom Atom | Comparison Linear | Equality Linear Linear
+data Meaning = Input Nat | PathOf Atom (List (List (List Nat))) | App (List Nat) (List Atom) | Plain | Image Atom (List (Nat,Nat)) | Padded Atom | Capped Nat Linear | Numeric | Invert Atom | Flag Atom | RemainderOf Linear Linear | Pair Atom Atom | Comparison Linear | Equality Linear Linear
              | Difference Linear Linear | SumOf Atom Atom | Product Atom Atom | Division Atom Atom
 data Value = Value Linear Origin Meaning
 -- Remember the defining atom through copies and projections. Two trees
@@ -108,7 +108,11 @@ child _ = Unknown
 difference facts i o a b =
   let d = minus a b
       x = variable i
-      solved = if proven facts d then d else if proven facts (minus b a) then zeroSize else x
+      -- Equal saturated differences share a length, never an origin.
+      matchesDifference (Value _ _ (Difference u v)) = equalLinear a u && equalLinear b v
+      matchesDifference _ = False
+      solved = if proven facts d then d else if proven facts (minus b a) then zeroSize
+               else maybe x size (prior facts matchesDifference)
       next = if equalLinear solved x then addRows facts [minus x d,minus a x] else facts
   in bind next i (Value solved o (Difference a b))
 
@@ -213,19 +217,23 @@ samePolynomial facts a b = case (poly 128 facts [Expand a] [],poly 128 facts [Ex
   (Just xs,Just ys) -> equalBy sameText xs ys
   _ -> False
 
+-- Compare lengths while the operands still retain their factors.
+-- A nonlinear product has only a fresh variable in the linear model.
+sameLength facts x y =
+  equalLinear (measure facts x) (measure facts y) || samePolynomial facts x y
+
 -- Words over an implementation's inputs form the free monoid.
 -- A different dictionary is an opaque operation, never a shared unit.
 word facts key x = case meaning (value facts x) of
-  App (0:0:k) xs -> if sameText k key then xs else [x]
-  App (0:1:k) [] -> if sameText k key then [] else [x]
-  _ -> [x]
+  App (0:0:k) xs -> if sameText k key then xs else [root facts x]
+  App (0:1:k) [] -> if sameText k key then [] else [root facts x]
+  _ -> [root facts x]
 
 -- The path of a lifted composition is the composition of the lifted
 -- paths. An empty path is the identity. Keep the witness on each lift.
 path facts x = case meaning (value facts x) of
-  Input j -> Just (j,[])
-  PathOf j ops -> Just (j,ops)
-  _ -> Nothing
+  PathOf base ops -> (base,ops)
+  _ -> (root facts x,[])
 
 atomOrder (Register i) (Register j) = compare i j
 atomOrder (Constant i) (Constant j) = compare i j
@@ -234,16 +242,33 @@ atomOrder _ _ = GT
 normalizeWord (1:_) xs = sortBy atomOrder xs
 normalizeWord _ xs = xs
 
+-- The witness key is rigid. The outer method lists exactly which
+-- inner methods it cancels. No evidence survives into executable code.
+abstract facts i (0:4:op:n:rest) [x] =
+  let key = 0:4:op:n:rest
+      opaque = bind facts i (Value (variable i) Unknown (App key [x]))
+  in case meaning (value facts x) of
+    App (0:4:inner:m:args) [a] ->
+      if elem inner (take n rest) && sameText (drop n rest) (drop m args)
+      then record facts i (definition facts a) else opaque
+    _ -> opaque
 abstract facts i [0,3] [] = bind facts i (Value (variable i) Unknown (Input i))
 abstract facts i (0:2:key) [Register probe,body,x] =
+  -- A constructor case may supply a pair or constant as the base.
+  -- Only the callback path has to start at the fresh probe.
   case (path facts body,path facts x) of
-    (Just (p,ops),Just (base,prev)) ->
-      if p == probe then
-        let work = append (map (Cons key) ops) prev
-        in if null work then bind facts i (value facts x)
-           else bind facts i (Value (variable i) Unknown (PathOf base work))
-      else plain facts i (variable i)
-    _ -> plain facts i (variable i)
+    ((p,ops),(base,prev)) ->
+      if not (sameAtom p (Register probe)) then plain facts i (variable i)
+      else if null ops then copy facts i x
+      else bind facts i (Value (variable i) Unknown (PathOf base (append (map (Cons key) ops) prev)))
+-- An identity alone lets us remove a unit at either child, but
+-- grouping still matters. Only associative operations form words.
+abstract facts i (0:5:key) [x,y] =
+  let unit a = case meaning (value facts a) of
+        App (0:1:k) [] -> sameText key k
+        _ -> False
+  in if unit x then copy facts i y else if unit y then copy facts i x
+     else bind facts i (Value (variable i) Unknown (App (0:5:key) [x,y]))
 abstract facts i (0:0:key) [x,y] =
   let xs = normalizeWord key (append (word facts key x) (word facts key y))
   in case xs of
@@ -252,22 +277,21 @@ abstract facts i (0:0:key) [x,y] =
     _ -> bind facts i (Value (variable i) Unknown (App (0:0:key) xs))
 abstract facts i [] _ = plain facts i (variable i)
 abstract facts i key [x] = case path facts x of
-  Just (base,ops) -> bind facts i (Value (variable i) Unknown (PathOf base ([key]:ops)))
-  Nothing -> bind facts i (Value (variable i) Unknown (App key [x]))
+  (base,ops) -> bind facts i (Value (variable i) Unknown (PathOf base ([key]:ops)))
 abstract facts i key xs = bind facts i (Value (variable i) Unknown (App key xs))
 
 identical _ _ [] = True
 identical 0 _ _ = False
 identical n facts ((x,y):rest) =
   let more = case (meaning (value facts x),meaning (value facts y)) of
-        (PathOf i as,PathOf j bs) -> if i == j && equalBy (equalBy sameText) as bs then Just rest else Nothing
+        (PathOf i as,PathOf j bs) -> if equalBy (equalBy sameText) as bs then Just ((i,j):rest) else Nothing
         (Input i,Input j) -> if i == j then Just rest else Nothing
         (Pair a b,Pair c d) -> Just ((a,c):(b,d):rest)
         (App f xs,App g ys) -> if sameText f g && length xs == length ys
           then Just (append (zip xs ys) rest) else Nothing
         _ -> Nothing
-      direct = sameAtom (root facts x) (root facts y) || (numeral facts x && numeral facts y &&
-        (equalLinear (measure facts x) (measure facts y) || samePolynomial facts x y))
+      direct = sameAtom (root facts x) (root facts y) ||
+        (numeral facts x && numeral facts y && sameLength facts x y)
   in case (if direct then Just rest else more) of
     Just todo -> identical (n-1) facts todo
     _ -> False
@@ -319,7 +343,7 @@ compute facts i op x y =
           known = isPositive facts a && isPositive facts b
       in bind (if known then addRows facts [minus m a,minus m b] else facts) i (Value m Unknown (Product x y))
     LtNat -> boolean facts i (Comparison (strictly b a))
-    EqNat -> equality facts i x y
+    EqNat -> if sameLength facts x y then copy facts i truth else equality facts i x y
     DivMod -> bind facts i (Value (variable i) Unknown (Division x y))
     Same -> if identical 128 facts [(x,y)] then plain facts i one
       else if numeral facts x && numeral facts y then equality facts i x y else boolean facts i Plain

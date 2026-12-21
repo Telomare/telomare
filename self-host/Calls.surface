@@ -39,8 +39,14 @@ localBindings owner env ds outer =
   let bind (Binding p n ar _ _ _) = (n,closure owner (Local p n ds) ar env)
   in append (map bind ds) outer
 
-preTask p entering scope (Requires,x) =
-  [Start p (if entering then Suppose else Prove Precondition) (Eval scope x [])]
+-- A proof host assumes the guard, then calls the function. Evaluating
+-- a universally quantified callback again can give a fresh result.
+preTask p entering (Here owner env) (Requires,x) =
+  let callback (_,PackFix (Closure (Code _ (Universal _ _) _) _ _)) = True
+      callback _ = False
+      run claim = Start p claim (Eval (Here owner env) x [])
+  in if entering then run Suppose:(if any callback env then [run (Prove Precondition)] else [])
+     else [run (Prove Precondition)]
 preTask p entering scope (Decreasing,x) = [Start p (Measure entering) (Eval scope x [])]
 preTask _ _ _ _ = []
 needed entering inline (Decreasing,_) = entering || not inline
@@ -134,6 +140,24 @@ selector p name (PackFix (Closure (Code _ (Operations _) _) env _)) later rest v
     Nothing -> Left (Invalid p 69 name)
 selector p name _ _ _ _ _ _ _ = Left (Invalid p 69 name)
 
+-- The closure key includes ordered static arguments, so even a builder
+-- that ignores an argument cannot equate two different witnesses.
+witness world p code fields args later rest vs w plan rank =
+  case flatten (work world) 0 (embed (Closure code [] args)) of
+    Right (Flat key _ [] _ _ _) ->
+      let field (n,Lift) = (n,mappingFunction (qualify key n))
+          field (n,LayerMap) = (n,layerFunctor (qualify key n))
+          field (n,Conversion i inverses) =
+            let op = 0:4:i:append (spelling inverses) key
+            in (n,closure [] (Universal op 1) 1 [])
+          bundle = case fields of
+            Nothing -> mappingFunction key
+            Just methods ->
+              let env = map field methods
+              in closure [] (Operations (map fst env)) 1 env
+      in resume p bundle later rest vs w plan rank
+    _ -> Left (Invalid p 99 [])
+
 saturated world p (Code owner ref ar) env args later rest vs w plan rank =
   let home = Here owner env
       code = Code owner ref ar
@@ -153,6 +177,8 @@ saturated world p (Code owner ref ar) env args later rest vs w plan rank =
     Select name -> case args of
       [dictionary] -> selector p name dictionary later rest vs w plan rank
       _ -> Left Limit
+    Witness fields -> witness world p code (Just fields) args later rest vs w plan rank
+    StructuralMap -> witness world p code Nothing args later rest vs w plan rank
     MakeBundle n fields -> bundle world p owner n fields args later rest vs w plan rank
     Operations _ -> Left (Invalid p 19 [])
     Universal (0:2:key) _ -> case args of

@@ -1,7 +1,7 @@
 -- Convert a type expression with its expected kind. The spine is
 -- collected before visiting arguments, so an unsaturated final slot
 -- can be checked without guessing from the spelling of a parameter.
-export (readSignature, readDomains, prepareDomains, domainType, namedSlots, domainSlots, isParameter)
+export (readSignature, readDomains, prepareDomains, domainType, namedSlots, domainSlots, kindsOf, isParameter)
 import Bindings
 import Bundle
 import Environment
@@ -151,9 +151,10 @@ prepareDomains fuel owner initial items =
       layers = map snd requests
       start acc c = bindRight acc (\env -> add owner layers env c)
       count (Candidate _ _ vs _ _ _) n = length vs + n
+      hasLayer = maybe False (compose (sameText "@layer") domainKey) (domain initial "Layer")
       requested n (Candidate _ name _ _ iface _) = not iface && sameText name n
   in case validateNames 62 [] requests of
     Left e -> Left e
-    Right _ -> case find (\(_,n) -> isNothing (domain initial "Layer") || not (any (requested n) cs)) requests of
+    Right _ -> case find (\(_,n) -> not hasLayer || not (any (requested n) cs)) requests of
       Just (p,n) -> Left (Invalid p 64 n)
       Nothing -> bindRight (foldl start (Right initial) cs) (settle (foldr count 1 cs) fuel owner cs)

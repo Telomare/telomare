@@ -9,6 +9,7 @@ import Linear
 import Ranks
 import Symbolic
 import SpineFold
+import SpineCases
 import Tokens
 
 data Task = Size Linear Atom | Bound Nat Nat Atom | Run (Fix Statement) | Check Pos Claim Atom | Refine Atom
@@ -54,7 +55,7 @@ free (_:fuel) group (PackFix stmt:rest) = case stmt of
   Choose _ _ a _ b _ -> free fuel group (append a (append b rest))
   _ -> False
 
-advance (trial,group,summary) source facts own incoming task rest paths edges =
+advance ((trial,listsChecked),group,summary) source facts own incoming task rest paths edges =
   let go next todo = Right (Path next own incoming todo:paths,edges)
       branchOn yes test todo todoPaths =
         foldr (\f ps -> Path f own incoming todo:ps) todoPaths (branch facts yes test)
@@ -73,10 +74,15 @@ advance (trial,group,summary) source facts own incoming task rest paths edges =
     Save True x -> Right (Path facts (Just (x,zeroSize)) incoming rest:paths,edges)
     Save False x -> Right (Path facts own (Just x) rest:paths,edges)
     Run (PackFix stmt) -> case stmt of
-      Require p claim xs x -> go facts (schedule xs (Check p claim x:rest))
+      Require p claim xs x ->
+        let discharged = case claim of
+              Matches -> listsChecked
+              Nonempty -> listsChecked
+              _ -> False
+        in go facts (schedule xs ((if discharged then Refine x else Check p claim x):rest))
       Assume xs x -> go facts (schedule xs (Refine x:rest))
       SetRank here xs x -> go facts (schedule xs (Save here x:rest))
-      Impossible p -> Left (Invalid p 92 [])
+      Impossible p -> if listsChecked then Right (paths,edges) else Left (Invalid p 92 [])
       Choose i test yes a no b ->
         let arm xs x = schedule xs (Alias i x:rest)
             other = branchOn False test (arm no b) paths
@@ -110,7 +116,7 @@ candidate fuel inst (offset,ps) =
   in case (bodyOf inst,prediction facts (map Register args) offset ps) of
     (Block xs result,Just n) ->
       let path = Path facts Nothing Nothing (schedule xs [Size n result])
-      in case walk fuel (False,[],([],[guess],[])) inst [path] [] of
+      in case walk fuel ((False,False),[],([],[guess],[])) inst [path] [] of
         Right _ -> Just guess
         Left _ -> Nothing
     _ -> Nothing
@@ -145,7 +151,7 @@ boundedOrder fuel [inst] (known,sizes) failure = case (parameters inst,bodyOf in
         summary = (known,guess:sizes,[])
         todo = schedule xs [Bound param 2 result]
         path = Path (initial [param]) Nothing Nothing todo
-    in case walk fuel (False,[inst],summary) inst [path] [] of
+    in case walk fuel ((False,False),[inst],summary) inst [path] [] of
       Right edges -> selectRanks fuel [inst] edges
       Left _ -> Left failure
   _ -> Left failure
@@ -156,21 +162,31 @@ shapeSummary inst = fmapMaybe (\rows -> (instanceId inst,rows)) (transfer inst)
 -- Recheck the whole block, including proof-only calls, with independent
 -- length and depth facts for its already verified callees. Never assume
 -- an unproved summary of a member of the current recursive group.
-checkBlock fuel (trial,group,(known,sizes)) source facts (Block xs result) =
+checkBlock fuel ((trial,listsChecked),group,(known,sizes)) source facts (Block xs result) =
   let path = Path facts Nothing Nothing (schedule xs [])
-      run lengths shapes = walk fuel (trial,group,(known,lengths,shapes)) source [path] []
-      ordinary = run sizes []
+      run quick lengths shapes = walk fuel ((quick,listsChecked),group,(known,lengths,shapes)) source [path] []
+      ordinary = run trial sizes []
+      -- A return length such as 1 + length xs also proves nonemptiness.
+      retry k = k == reason Nonempty || k == reason AssertionHolds || k == reason TheoremHolds
   in case ordinary of
-    Left (Invalid _ 96 _) -> if trial then ordinary else case calls fuel (Block xs result) of
+    Left (Invalid _ k _) -> if trial || not (retry k) then ordinary else case calls fuel (Block xs result) of
       Left _ -> ordinary
       Right ids ->
         let used = filter (\inst -> elem (instanceId inst) ids) known
-            lengths = append (mapMaybe (affine fuel) used) sizes
-        in run lengths (mapMaybe shapeSummary used)
+        in if k == reason TheoremHolds then run False (append (mapMaybe induction used) sizes) []
+           else
+             let lengths = append (mapMaybe (affine fuel) used) sizes
+             in if k == reason Nonempty then
+                  -- Try the length alone, skipping choices with no local
+                  -- obligations. Leave the ordinary list analysis available.
+                  case run True lengths [] of
+                    Right edges -> Right edges
+                    Left _ -> ordinary
+                else run False lengths (mapMaybe shapeSummary used)
     _ -> ordinary
 
-ordersFor fuel group summary =
-  let check trial inst = checkBlock fuel (trial,group,summary) inst (initial (parameters inst)) (bodyOf inst)
+ordersFor fuel listsChecked group summary =
+  let check trial inst = checkBlock fuel ((trial,listsChecked),group,summary) inst (initial (parameters inst)) (bodyOf inst)
       choose edges = selectRanks fuel group (concat edges)
       run trial = bindRight (traverseEither (check trial) group) choose
       full = \_ -> case run True of
@@ -184,23 +200,32 @@ ordersFor fuel group summary =
       Left _ -> full ()
     Nothing -> full ()
 
-groupsOf _ [] state = Right state
-groupsOf fuel (group:groups) ((known,sizes),orders) =
-  case ordersFor fuel group (known,sizes) of
+groupsOf _ _ [] state = Right state
+groupsOf fuel listsChecked (group:groups) ((known,sizes),orders) =
+  case ordersFor fuel listsChecked group (known,sizes) of
     Left e -> Left e
     Right ranks ->
       let more = mapMaybe (inferSize fuel) group
           summary = (append group known,append more sizes)
-      in groupsOf fuel groups (summary,append ranks orders)
+      in groupsOf fuel listsChecked groups (summary,append ranks orders)
 
-verifyWith fuel facts (Program instances main) =
+attempt fuel listsChecked facts (Program instances main) =
   let root = Instance (length instances) "step" atStart [] main Nothing
   in case proofGroups fuel instances of
     Left e -> Left e
-    Right groups -> case groupsOf fuel groups (([],[]),[]) of
+    Right groups -> case groupsOf fuel listsChecked groups (([],[]),[]) of
       Left e -> Left e
       Right (summary,orders) -> case structural fuel [] root of
         Just _ -> Right orders
-        Nothing -> mapRight (\_ -> orders) (checkBlock fuel (False,[],summary) root facts main)
+        Nothing -> mapRight (\_ -> orders) (checkBlock fuel ((False,listsChecked),[],summary) root facts main)
+
+-- A failed local list proof may need the caller's input lengths.
+-- Discharge just these obligations over reachable calls, then replay
+-- the ordinary verifier for descent, contracts and every other claim.
+verifyWith fuel facts program = case attempt fuel False facts program of
+  Left (Invalid p k n) ->
+    if (k == 92 || k == 94) && covered program then attempt fuel True facts program
+    else Left (Invalid p k n)
+  other -> other
 
 verify fuel program = verifyWith fuel (initial [0,1,2,3]) program

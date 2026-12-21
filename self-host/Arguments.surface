@@ -9,7 +9,7 @@ import Theories
 import Tokens
 
 data View = View Pos Ty (List Nat) Ty
-data Requirement = PositiveValue | NonemptyList | Character | Assertion (Fix Indexed) | Complete
+data Requirement = PositiveValue | NonemptyList | Character | Assertion (Fix Indexed) | Complete | Pointwise Ty
 data Obligation = Obligation Pos Requirement (Fix Indexed)
 data State = State Store (List View) (List Obligation)
 

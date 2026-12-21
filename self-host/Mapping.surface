@@ -1,0 +1,88 @@
+-- Certify a structural map by induction on the last argument. Only a
+-- recursive field of the same constructor can use the hypothesis.
+export (structuralMap)
+import Bindings
+import Environment
+import Equations
+import InferTypes
+import Providers
+import Structures
+import Syntax
+import Theories
+import Tokens
+
+application (PackFix (Indexed _ (EApp f x))) args = application f (x:args)
+application (PackFix (Indexed _ (EVar _ n))) args = Just (n,args)
+application _ _ = Nothing
+
+variable (PackFix (Indexed _ (EVar _ n))) = Just n
+variable _ = Nothing
+binder (PackFix (PVar _ n)) = Just n
+binder _ = Nothing
+branch (PackFix (PCon _ n ps)) = Just (n,ps)
+branch (PackFix (PNil _)) = Just ("Nil",[])
+branch (PackFix (PCons _ x xs)) = Just ("Cons",[x,xs])
+branch _ = Nothing
+
+-- Fixed fields are copied, elements use the callback, and a nested
+-- functor may lift that callback using its own identity and composition.
+aligned env self dictionaries fn bound (x,recursive) expr =
+  let free key = not (elemBy sameText key bound)
+      lifted op m = case (entry env op,lookupBy sameText m dictionaries) of
+        (Just (Entry _ Selector _),Just maps) -> free op && elemBy sameText op maps
+        _ -> False
+  in case application expr [] of
+    Just (op,[]) -> sameText op x
+    Just (op,args) -> case traverseMaybe variable args of
+      Nothing -> False
+      Just names ->
+        if sameText op self then recursive && free op &&
+          equalBy sameText names (append (map fst dictionaries) [fn,x])
+        else if sameText op fn then equalBy sameText names [x]
+        else case names of
+          [m,f,y] -> lifted op m && sameText f fn && sameText y x
+          _ -> False
+    _ -> False
+
+-- Use the declared field types before instantiation, so an element
+-- of a recursive type can never be mistaken for a strict child.
+row env self maps (pat,body) =
+  let count = length maps
+      params = unpackParameters (count+2) pat
+      prefix = traverseMaybe binder (take count params)
+      callback (PackFix PWild) = Just []
+      callback p = binder p
+  in case (prefix,drop count params,application body []) of
+    (Just names,[f,input],Just (out,args)) -> case (callback f,branch input,entry env out) of
+      (Just fn,Just (c,fields),Just (Entry _ (Constructor i counts) (Scheme _ ty))) ->
+        case (traverseMaybe binder fields,splitInputs (length fields) ty []) of
+          (Just xs,Just (types,result)) ->
+            let bound = append names (fn:xs)
+                check = aligned env self (zip names maps) fn bound
+                slots = zip xs (map (sameTy result) types)
+            in if sameText c out && not (elemBy sameText out bound) && equalBy check slots args
+               then Just (i,length counts) else Nothing
+          _ -> Nothing
+      _ -> Nothing
+    _ -> Nothing
+
+-- The last two arguments must really be a function and its container.
+mapType t = case splitInputs 2 t [] of
+  Just ([fn,Applied f x],Applied g y) -> sameTy f g && sameTy fn (arrow x y)
+  _ -> False
+
+structuralMap theories env (Binding _ n ar rows _ Nothing) =
+  let methods t = filter (mapping theories t) (map (\(_,m,_) -> m) (members theories t))
+      dictionary (Applied (Known key) _) = fmapMaybe methods (findTheory theories key)
+      dictionary _ = Nothing
+      complete maps = case traverseMaybe (row env n maps) rows of
+        Just ((i,k):rest) -> equalBy (==) (sort (i:map fst rest)) (range 0 k)
+        _ -> False
+  in if ar < 2 then Nothing else case entry env n of
+    Just (Entry _ Function (Scheme _ t)) -> case splitInputs (ar-2) t [] of
+      Just (prefix,ty) -> case traverseMaybe dictionary prefix of
+        Just maps -> if mapType ty && complete maps then Just (length maps) else Nothing
+        _ -> Nothing
+      _ -> Nothing
+    _ -> Nothing
+structuralMap _ _ _ = Nothing

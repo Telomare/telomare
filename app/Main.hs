@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Control.Monad (forM_, when)
+import Control.Monad (forM_)
 import Data.List (isPrefixOf, isSuffixOf)
 import Data.List.NonEmpty (NonEmpty(..))
 import System.Directory (createDirectoryIfMissing)
@@ -16,11 +16,13 @@ import qualified Backend.X86 as X86
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (defaultModuleName, generateHaskell)
 import Bindgen.Schema (Schema(..), extractSchema)
-import Options (BindLang(..), BuildScope(..), EmitKind(..), Policy(..), Stream(..), bindgenOptions, buildOptions, checkOptions, compileOptions, streamOptions)
+import qualified CompilerHost as Host
+import Options (Program(..), BindLang(..), BuildScope(..), EmitKind(..), Policy(..), Stream(..), bindgenOptions, buildOptions, checkOptions, compileOptions, streamOptions)
 import ProofHost (buildStep, interpreterHost)
 import StoreHost (storeCommand, showCommand, testCommand)
 import TerminalHost (terminalHost)
 
+import Core.Cost (Model(Digits))
 import Core.Report
 import Core.Eval
 import Core.Term
@@ -28,7 +30,7 @@ import Core.Text
 import Core.Value
 import Surface.Compile
 import Surface.Plans
-import Surface.IR
+import Surface.IR (ppProgram)
 
 usage :: String
 usage = unlines
@@ -36,6 +38,9 @@ usage = unlines
   , ""
   , "  Source files use .surface"
   , "  newlang run FILE.surface         start an interactive terminal application"
+  , "    Compiler selection for check, build, compile and stream"
+  , "      --compiler FILE.core   use a saved self-hosted compiler for .surface input"
+  , "                             (default: built-in seed compiler)"
   , "  newlang types FILE.surface       print the public interface"
   , "  newlang build FILE [-o DIR] [--schema S] [--model M] [--proof-opt]   compile to FILE.core and FILE.cost.core"
   , "      --domain FILE      certify one plan for all declared states and inputs"
@@ -52,7 +57,8 @@ usage = unlines
   , "      --max-time N       model time ceiling (build requires a certification scope)"
   , "      --max-space N      model space ceiling (build requires a certification scope)"
   , "      --max-allocation N allocation ceiling, implies --schema allocation"
-  , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm] [--name N]  compile to x86-64 native code"
+  , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm|core] [--name N]"
+  , "                         compile to x86-64 or emit just the Core step"
   , "  newlang bindgen FILE.surface --lang haskell|c [-o DIR] [--name N]  generate host bindings"
   , "  newlang check FILE [--store DIR]  check source and optionally reuse proofs"
   , "  newlang hash FILE [--store DIR]  store canonical Core and print its SHA-256 ID"
@@ -99,22 +105,16 @@ main :: IO ()
 main = do
   args <- getArgs
   case args of
-    "hash" : rest -> storeCommand loadStep rest
+    "hash" : rest -> storeCommand (loadStep . seedProgram) rest
     "show" : rest -> showCommand rest
     "test" : rest -> testCommand rest
     "build" : rest -> do
-      (file, output, policy, domain) <- orDie (buildOptions rest)
-      let extraction = case domain of
-            AllInputs True limits -> ByCost (costModel policy) limits
-            FiniteDomain _ -> ByCost (costModel policy) []
-            InductiveStream{} -> ByCost (costModel policy) []
-            _ -> BySize
-      plan <- loadChoices policy extraction file >>= buildStep policy domain
-      let (step,p) = stepPrediction plan
+      (input, output, policy, domain) <- orDie (buildOptions rest)
+      (step,cost) <- buildProgram input policy domain
+      let file = programFile input
           dir = maybe (takeDirectory file) id output
           base = dir </> takeBaseName file
           program = renderTerm "step" step
-          cost = renderPredictor p
       createDirectoryIfMissing True dir
       writeFile (base <.> "core") (renderedText program)
       writeFile (base <.> "cost.core") (renderedText cost)
@@ -122,12 +122,19 @@ main = do
       putStrLn (base <.> "cost.core" ++ ": " ++ show (renderedSize cost) ++ " term nodes, "
                 ++ show (renderedDistinct cost) ++ " distinct")
     "compile" : rest -> do
-      (file, emit, outOpt, nameOpt) <- orDie (compileOptions rest)
-      step <- loadStep file
-      let base = takeDirectory file </> takeBaseName file
+      (input, emit, outOpt, nameOpt) <- orDie (compileOptions rest)
+      step <- loadStep input
+      let file = programFile input
+          base = takeDirectory file </> takeBaseName file
+          emitText text = case outOpt of
+            Nothing -> putStr text
+            Just outPath -> do
+              createDirectoryIfMissing True (takeDirectory outPath)
+              writeFile outPath text
+              putStrLn outPath
       case emit of
+        EmitCore -> emitText (printTerm "step" step)
         EmitExe -> do
-          when (nameOpt /= Nothing) (die "--name is only supported with --emit obj or --emit asm")
           art <- either (die . show) pure (X86.compileTerm "nl_main" step)
           let outPath = maybe base id outOpt
           X86.linkExecutable outPath art >>= orDie
@@ -147,13 +154,7 @@ main = do
         EmitAsm -> do
           let pfx = maybe (X86.defaultSymbolPrefix (takeBaseName file)) id nameOpt
           art <- either (die . show) pure (X86.compileTerm pfx step)
-          let text = X86.formatArtifact art
-          case outOpt of
-            Nothing -> putStr text
-            Just outPath -> do
-              createDirectoryIfMissing True (takeDirectory outPath)
-              writeFile outPath text
-              putStrLn outPath
+          emitText (X86.formatArtifact art)
     "bindgen" : rest -> do
       (file, lang, output, nameOpt) <- orDie (bindgenOptions rest)
       loaded <- loadProgram file >>= orDie
@@ -187,21 +188,20 @@ main = do
     ["run",file] | sourceFile file -> terminalHost file
     "run" : _ -> die "usage: newlang run FILE.surface (interactive terminal apps only)\nFor raw values and backend options use newlang stream FILE [options]."
     "stream" : rest -> do
-      (file, opts) <- orDie (streamOptions rest)
+      (input, opts) <- orDie (streamOptions rest)
       case opts of
         Arena limits seed checked jobs -> do
-          program <- if sourceFile file then Right <$> loadSurface file else Left <$> loadStep file
+          program <- loadProgramStep Nothing input
           arenaHost limits seed checked jobs program
         Interpreter policy costs measured budget seed timeout -> do
           let search = rewriteSearch policy
           plans <- case search of
-            Nothing | sourceFile file -> (:| []) . cStep <$> loadSurfaceWith (analysisStore policy) file
-                    | otherwise -> (:| []) <$> loadStep file
-            Just _ -> fmap planStep . snd <$> loadChoices policy (ByCost (costModel policy) []) file
+            Nothing -> (:| []) . either id cStep <$> loadProgramStep (analysisStore policy) input
+            Just _ -> fmap planStep . snd <$> loadChoices policy (ByCost (costModel policy) []) (programFile input)
           interpreterHost policy plans costs measured budget seed timeout
     ["--help"] -> putStr usage
     ["arena-cost",file,state,input] -> do
-      term <- loadStep file
+      term <- loadStep (seedProgram file)
       s <- orDie (parseVal state)
       i <- orDie (parseVal input)
       (_,estimate) <- either (die . show) pure (A.prepareForecast term)
@@ -215,10 +215,13 @@ main = do
         , ("output-bytes",A.resultBytes f) ]
     "arena-cost" : _ -> die "usage: newlang arena-cost FILE STATE INPUT"
     "check" : rest -> do
-      (file,store) <- orDie (checkOptions rest)
-      (warnings,notes) <- checkFileWith store file >>= orDie
-      mapM_ traceStore notes
-      mapM_ (hPutStrLn stderr) warnings
+      (Program file selected,store) <- orDie (checkOptions rest)
+      case selected of
+        Just path -> Host.load path >>= \c -> Host.check c file
+        Nothing -> do
+          (warnings,notes) <- checkFileWith store file >>= orDie
+          mapM_ traceStore notes
+          mapM_ (hPutStrLn stderr) warnings
       putStrLn "ok"
     _ | any ("--" `isPrefixOf`) args -> die "options are supported only for stream, build, check, compile, bindgen, hash, show and test"
     ["types", file] -> do
@@ -239,9 +242,6 @@ main = do
 orDie :: Either String a -> IO a
 orDie (Left e) = hPutStrLn stderr e >> exitFailure
 orDie (Right a) = pure a
-
-loadSurface :: FilePath -> IO Compiled
-loadSurface = loadSurfaceWith Nothing
 
 traceStore :: String -> IO ()
 traceStore = hPutStrLn stderr . ("store: " ++)
@@ -272,7 +272,41 @@ loadChoices policy extraction file = case rewriteSearch policy of
 sourceFile :: FilePath -> Bool
 sourceFile file = ".surface" `isSuffixOf` file
 
-loadStep :: FilePath -> IO Term
-loadStep file
-  | sourceFile file = cStep <$> loadSurface file
-  | otherwise = readFile file >>= orDie . parseTermAt file
+seedProgram :: FilePath -> Program
+seedProgram file = Program file Nothing
+
+loadStep :: Program -> IO Term
+loadStep = fmap (either id cStep) . loadProgramStep Nothing
+
+-- The arena can use extra lowering information for seed source.
+-- A self-hosted step has the same execution path as a saved Core file.
+loadProgramStep :: Maybe FilePath -> Program -> IO (Either Term Compiled)
+loadProgramStep store (Program file Nothing)
+  | sourceFile file = Right <$> loadSurfaceWith store file
+  | otherwise = Left <$> (readFile file >>= orDie . parseTermAt file)
+loadProgramStep _ (Program file (Just path)) = Left . fst <$> compileBundle path file
+
+compileBundle :: FilePath -> FilePath -> IO (Term,Term)
+compileBundle path file = Host.load path >>= \c -> Host.build c file
+
+buildProgram :: Program -> Policy -> BuildScope -> IO (Term,Rendered)
+buildProgram (Program file selected) policy domain = case selected of
+  Nothing -> do
+    let extraction = case domain of
+          AllInputs True limits -> ByCost (costModel policy) limits
+          FiniteDomain _ -> ByCost (costModel policy) []
+          InductiveStream{} -> ByCost (costModel policy) []
+          _ -> BySize
+    (original,plans) <- loadChoices policy extraction file
+    price (Just original,plans)
+  Just path -> do
+    (step,clock) <- compileBundle path file
+    -- Certification and the trusted store must derive their reports
+    -- from the exact step they receive, regardless of the supplied clock.
+    case (domain,costModel policy,reportSchema policy,analysisStore policy) of
+      (Smallest,Digits,Standard,Nothing) -> pure (step,Host.digitsFile clock)
+      _ -> price (Nothing,StepPlan step [] :| [])
+  where
+    price plans = do
+      (step,p) <- stepPrediction <$> buildStep policy domain plans
+      pure (step,renderPredictor p)

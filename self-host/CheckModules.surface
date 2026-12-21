@@ -37,6 +37,24 @@ imported checked current ((p,n):rest) = case findModule checked n of
 
 lawNames (Theorem law) = [lawSite law]
 lawNames _ = []
+
+-- Guarded client equations quantify over one abstract implementation
+-- and values of its carrier. Check the inferred inputs before a proof
+-- can discard an unused premise or close a reflexive goal.
+checkGuarded theories env (Theorem (Equation p n _ (_:_) _)) =
+  let name = append "@law." n
+      invalid = Left (Invalid p 99 name)
+  in case entry env name of
+    Just (Entry _ _ (Scheme _ ty)) ->
+      case partition (witness theories) (argumentTypes ty) of
+        ([Applied (Known key) t],values) -> case findTheory theories key of
+          Just theory -> if scalarTheory key (members theories theory) && all (sameTy t) values
+                         then Right () else invalid
+          Nothing -> invalid
+        _ -> invalid
+    Nothing -> Left Limit
+checkGuarded _ _ _ = Right ()
+
 wires (Wire p n t) = [(p,n,t)]
 wires _ = []
 checkWire fuel env (p,n,t) = if isJust (domain env n) then Left (Invalid p 62 n)
@@ -59,6 +77,7 @@ layerProvider _ _ env = env
 
 checkBodies fuel owner main shipped initial env items shapes theories localShapes localTheories providers =
   let private = concatMap privateFields providers
+      fields (ProviderInfo p n _ _ _ ds) = (p,n,map (compose bindingName fst) ds)
       overrides = map (\(d,t) -> (bindingName d,t)) private
       signatures = concat [concatMap entries localShapes,concatMap own localTheories,
                             map (providerEntry owner) providers,concatMap (derived env) items]
@@ -80,13 +99,16 @@ checkBodies fuel owner main shipped initial env items shapes theories localShape
           Left e -> Left e
           Right locals -> case indexBindings budget rows of
             Left e -> Left e
-            Right numberedRows -> case inferBindings budget owner main (overlay locals env) theories shapes overrides numberedRows of
-              Left e -> Left e
-              Right (inside,goals) -> case publish fuel initial inside (map snd sites) theories localShapes numberedRows items of
+            Right numberedRows ->
+              let infer = inferBindings budget owner main (overlay locals env) theories shapes overrides
+              in case bindRight (checkProviders budget (map fields providers) numberedRows) (\_ -> infer numberedRows) of
                 Left e -> Left e
-                Right public ->
-                  let exposed = layerProvider shipped owner public
-                  in Right (Inferred owner exposed inside localShapes localTheories providers numberedRows items goals)
+                Right (inside,goals) -> case bindRight (traverseEither (checkGuarded theories inside) items) (\_ ->
+                    publish fuel initial inside (map snd sites) theories localShapes numberedRows items) of
+                  Left e -> Left e
+                  Right public ->
+                    let exposed = layerProvider shipped owner public
+                    in Right (Inferred owner exposed inside localShapes localTheories providers numberedRows items goals)
 
 checkDeclarations fuel owner main shipped initial items earlierShapes earlierTheories =
   case prepareDomains fuel owner initial items of

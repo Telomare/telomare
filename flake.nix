@@ -18,6 +18,7 @@
           ./newlang.cabal
           ./src
           ./app
+          ./self-host
           ./test
           ./lib
           ./runtime

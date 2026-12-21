@@ -1,6 +1,7 @@
 import Bundle
 import Closures
 import IR
+import InferTypes
 import Recursion
 import Tokens
 
@@ -80,3 +81,19 @@ joinValues fuel p test yes a no b parent = case (runtime p a,runtime p b) of
   (Right x,Right y) -> case choose test (Block (reverse yes) x) (Block (reverse no) y) parent of
     (result,next) -> Right (dynamic result,next)
   _ -> joinStatic fuel test yes a no b parent
+
+-- Model each runtime field independently. A product of naturals
+-- contains numerals even though arbitrary boundary trees need not.
+sample (Applied (Applied (Known op) a) b) w =
+  if sameText op "," then case sample a w of
+    (x,s) -> case sample b s of
+      (y,t) -> pair x y t
+  else (Register (counter w),reserve 1 w)
+sample (Known name) w =
+  let x = Register (counter w)
+      next = reserve 1 w
+  in if sameText name "Nat" then prim Add zero x next
+     else if sameText name "Bool" then prim LtNat zero x next
+     else if sameText name "Unit" then (zero,w)
+     else (x,next)
+sample _ w = (Register (counter w),reserve 1 w)

@@ -161,9 +161,12 @@ library
 
 executable newlang
     import:           shared
-    hs-source-dirs:   app
-    other-modules:    Options, TerminalHost, ArenaHost, ParallelHost, ProofHost, StoreHost
-    ghc-options:      -threaded
+    hs-source-dirs:   app, self-host
+    other-modules:    CompilerHost, SourceBundle, CoreReply,
+                      Options, TerminalHost, ArenaHost, ParallelHost, ProofHost, StoreHost
+    -- Allow a larger nursery for compiling BuildMain without changing
+    -- the memory defaults for small programs and interactive sessions.
+    ghc-options:      -threaded -rtsopts
     main-is:          Main.hs
     build-depends:    newlang:internal, bytestring, directory, filepath, text, stm
 
@@ -194,9 +197,10 @@ test-suite build-test
     import:           shared
     type:             exitcode-stdio-1.0
     ghc-options:      -rtsopts -with-rtsopts=-A64m
-    hs-source-dirs:   self-host
+    hs-source-dirs:   self-host, test/cli
     main-is:          BuildCheck.hs
-    other-modules:    StepChecks, SourceBundle, CoreReply
+    other-modules:    StepChecks, SourceBundle, CoreReply, Typed, TypedParity
+    build-tool-depends: newlang:newlang
     build-depends:    newlang:internal, process
 
 test-suite frontend-test

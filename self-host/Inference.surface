@@ -6,6 +6,7 @@ import Bindings
 import Bundle
 import DomainCheck
 import Environment
+import Equations
 import Families
 import Graph
 import Map
@@ -84,8 +85,16 @@ namedApply shapes p guarded env n x out rest state =
            (t,next) -> typed p t out rest (update state next)
      else fallback
 
-binaryApply shapes p guarded env n a b out rest state =
-  if sameText n "assert" then
+binaryApply shapes p guarded env i n a b out rest state =
+  -- Keep the shared operand type at this occurrence. Either side may
+  -- determine the domain of a pointwise equality, even via a later use.
+  if sameText n "@sides" then case fresh (store state) of
+    (t,s) ->
+      let check = ArgumentAt p guarded env
+          op = embed (Indexed i (EVar p n))
+      in Right (Next (check a t:check b t:Equal p boolType out:rest)
+                     (record (update state s) p (Pointwise t) op))
+  else if sameText n "assert" then
     Right (Next (ExprAt p guarded env b out:RequireData p out:
       ArgumentAt p guarded env a (arrow out boolType):rest) (record state p (Assertion a) b))
   else if sameText n "descend" then case structureArg a of
@@ -97,8 +106,8 @@ binaryApply shapes p guarded env n a b out rest state =
 
 app shapes p guarded env (PackFix (Indexed _ (EVar q n))) x out rest state =
   namedApply shapes q guarded env n x out rest state
-app shapes p guarded env (PackFix (Indexed _ (EApp (PackFix (Indexed _ (EVar q n))) a))) x out rest state =
-  binaryApply shapes q guarded env n a x out rest state
+app shapes p guarded env (PackFix (Indexed _ (EApp (PackFix (Indexed i (EVar q n))) a))) x out rest state =
+  binaryApply shapes q guarded env i n a x out rest state
 app _ p guarded env f x out rest state = applyExpr p guarded env f x out rest state
 
 invoke shapes p guarded env x ty out rest state = case resolve (store state) ty of
@@ -307,7 +316,22 @@ rigidIn start (Rigid i) = i >= start
 rigidIn start (Applied a b) = rigidIn start a || rigidIn start b
 rigidIn _ _ = False
 
-publishOne level recursiveGroup st (Pending (Binding p n ar rows sig hdr) ty args result expected) env =
+-- Layer is not injective. A quantified carrier must also occur outside
+-- the projection, where a caller can determine it. A concrete reader
+-- or writer needs a visible layer even if no selector is ever called.
+anchored (Slot i) = [i]
+anchored (Applied (Known k) x) = if sameText k "@layer" then [] else anchored x
+anchored (Applied f x) = append (anchored f) (anchored x)
+anchored _ = []
+
+validLayers theories st (Applied (Known key) x) =
+  let needs t = any (compose layerMethod snd) (concatMap methodTypes (members theories t))
+      reader = static key && maybe False needs (findTheory theories key)
+  in (not reader || isRight (layerOf (limitOf st) st x [] x)) && validLayers theories st x
+validLayers theories st (Applied f x) = validLayers theories st f && validLayers theories st x
+validLayers _ _ _ = True
+
+publishOne theories level recursiveGroup st (Pending (Binding p n ar rows sig hdr) ty args result expected) env =
   let patterns = map (compose (unpackParameters ar) fst) rows
       allow = not recursiveGroup && isNothing expected && not (hasPre hdr)
       refined = map (refineLists allow st patterns) (numbered 0 args)
@@ -317,7 +341,11 @@ publishOne level recursiveGroup st (Pending (Binding p n ar rows sig hdr) ty arg
         Just promised -> if isJust (handlers p rows) then generalize st level ty
           else bindRight (checkPromise p level promised ty st) (\_ -> generalize st level out)
   in case (entry env n,signature) of
-    (Just e,Right s) -> Right (define env n (Entry (symbol e) Function s))
+    (Just e,Right (Scheme slots t)) ->
+      let fixed = anchored t
+      in if all (\i -> elem i fixed) (range 0 (length slots)) && validLayers theories st t
+         then Right (define env n (Entry (symbol e) Function (Scheme slots t)))
+         else Left (Invalid p 65 n)
     (_,Left e) -> Left e
     _ -> Left Limit
 
@@ -341,7 +369,7 @@ publish theories group env level pending saved pairs more finish cycle rest (Sta
     Right (solved,deferred) -> case resolveLayers (limitOf solved) solved of
       Left e -> Left e
       Right s ->
-        let add acc d = bindRight acc (publishOne level cycle s d)
+        let add acc d = bindRight acc (publishOne theories level cycle s d)
         in case foldl add (Right env) pending of
           Left e -> Left e
           Right next -> Right (Next (Groups group next more finish:rest) (State (withPairs s pairs) deferred goals))
@@ -368,7 +396,15 @@ advance (Context fuel theories shapes overrides) task rest state =
     Publish group env level pending saved pairs more finish cycle ->
       publish theories group env level pending saved pairs more finish cycle rest state
 
-run _ _ (Finished env (State _ [] goals)) = Right (env,reverse goals)
+-- Only function comparisons need arguments during specialization.
+closeGoal env shapes st (Obligation p (Pointwise t) x) = case generalize st 0 t of
+  Left e -> Left e
+  Right (Scheme _ ty) -> if null (argumentTypes ty) then Right []
+                         else Right [Obligation p (Pointwise (proofType env shapes ty)) x]
+closeGoal _ _ _ goal = Right [goal]
+
+run _ (Context _ _ shapes _) (Finished env (State st [] goals)) =
+  mapRight (\gs -> (env,concat gs)) (traverseEither (closeGoal env shapes st) (reverse goals))
 run _ _ (Finished _ _) = Left Limit
 run _ _ (Next [] _) = Left Limit
 run [] _ _ = Left Limit
@@ -379,7 +415,8 @@ run (_:remaining) ctx (Next (task:rest) state) = case advance ctx task rest stat
 inferBindings fuel owner main env theories shapes overrides bindings =
   let ctx = Context fuel theories shapes overrides
       limit = length fuel
-      initial = State (beginStore limit (map domainKey (mapValues (domains env)))) [] []
+      kinds (DomainKey key ks) = (key,ks)
+      initial = State (beginStore limit (map kinds (mapValues (domains env)))) [] []
   in case bindingComponents fuel bindings of
     Left e -> Left e
     Right components ->

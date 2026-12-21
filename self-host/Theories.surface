@@ -45,7 +45,8 @@ unique xs x = if elemBy sameText x xs then xs else append xs [x]
 declare fuel owner env theories (p,n,v,ps,ms) =
   let parent name = case lookupTheory env theories name of
         Nothing -> Left (Invalid p 67 name)
-        Just t -> Right t
+        Just t -> if equalBy iff (kindsOf env name) (kindsOf env n) then Right t
+                  else Left (Invalid p 65 name)
       laws = concatMap lawOf ms
   in case domain env n of
     Nothing -> Left (Invalid p 64 n)

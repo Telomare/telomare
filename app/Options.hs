@@ -1,4 +1,4 @@
-module Options (Stream(..), Policy(..), BuildScope(..), Checked(..), BindLang(..), EmitKind(..), streamOptions, buildOptions, bindgenOptions, compileOptions, storeOptions, checkOptions) where
+module Options (Program(..), Stream(..), Policy(..), BuildScope(..), Checked(..), BindLang(..), EmitKind(..), streamOptions, buildOptions, bindgenOptions, compileOptions, storeOptions, checkOptions) where
 
 import qualified Backend.Arena as A
 import qualified Backend.Arena.Checked as C
@@ -10,6 +10,7 @@ import Core.Recurrence (Formula(..))
 import Core.Value (Val, parseVal, zeroV)
 import Data.List (isPrefixOf,stripPrefix)
 import Data.Maybe (fromMaybe)
+import System.FilePath (takeExtension)
 import Text.Read (readMaybe)
 
 data Policy = Policy
@@ -31,7 +32,7 @@ data Checked = Checked C.Scratch Natural C.Budget Bool
 
 data BindLang = BindHaskell | BindC deriving (Eq, Show)
 
-data EmitKind = EmitExe | EmitObj | EmitAsm deriving (Eq, Show)
+data EmitKind = EmitExe | EmitObj | EmitAsm | EmitCore deriving (Eq, Show)
 
 type Options = [(String,String)]
 
@@ -52,11 +53,29 @@ options switches params = go Nothing []
       | Just _ <- file = Left ("unexpected argument " ++ arg)
       | otherwise = go (Just arg) opts rest
 
-checkOptions :: [String] -> Either String (FilePath,Maybe FilePath)
+-- Select a compiler only for commands that can consume the bundle
+-- protocol. A saved Core program remains a separate kind of input.
+data Program = Program { programFile :: FilePath, compiler :: Maybe FilePath }
+
+programOptions :: [String] -> [String] -> [String] -> Either String (Program,Options)
+programOptions switches params args = do
+  (file,opts) <- options switches ("--compiler":params) args
+  let path = lookup "--compiler" opts
+  case path of
+    Nothing -> pure ()
+    Just "" -> Left "empty compiler path"
+    Just _ | takeExtension file /= ".surface" -> Left "--compiler requires a .surface input"
+           | key:_ <- filter (\k -> lookup k opts /= Nothing) ["--proof-opt","--contracts","--state-invariant"]
+               -> Left (key ++ " requires the seed compiler")
+           | otherwise -> pure ()
+  pure (Program file path,opts)
+
+checkOptions :: [String] -> Either String (Program,Maybe FilePath)
 checkOptions args = do
-  (file,opts) <- options [] ["--store"] args
+  (file,opts) <- programOptions [] ["--store"] args
   case lookup "--store" opts of
     Just "" -> Left "empty store directory"
+    Just _ | Just _ <- compiler file -> Left "check --store requires the seed compiler"
     dir -> pure (file,dir)
 
 storeOptions :: Bool -> [String] -> Either String (String,FilePath,Bool)
@@ -118,9 +137,9 @@ formula s = go (0 :: Int) (Formula 0 0 0 0) s
         "LD" -> next 4 (Formula a b c n)
         _ -> invalid
 
-buildOptions :: [String] -> Either String (FilePath,Maybe FilePath,Policy,BuildScope)
+buildOptions :: [String] -> Either String (Program,Maybe FilePath,Policy,BuildScope)
 buildOptions args = do
-  (file,opts) <- options ["--proof-opt","--all-inputs","--contracts"]
+  (file,opts) <- programOptions ["--proof-opt","--all-inputs","--contracts"]
     (["-o","--domain","--max-state-nodes","--max-input-nodes","--state-invariant"] ++ policyParams) args
   let contracts = lookup "--contracts" opts /= Nothing
       nodeLimits = (lookup "--max-state-nodes" opts,lookup "--max-input-nodes" opts)
@@ -154,16 +173,20 @@ bindgenOptions args = do
     Nothing -> Left "bindgen requires --lang haskell|c"
   pure (file, lang, lookup "-o" opts, lookup "--name" opts)
 
-compileOptions :: [String] -> Either String (FilePath, EmitKind, Maybe FilePath, Maybe String)
+compileOptions :: [String] -> Either String (Program, EmitKind, Maybe FilePath, Maybe String)
 compileOptions args = do
-  (file, opts) <- options [] ["--emit", "-o", "--name"] args
+  (file, opts) <- programOptions [] ["--emit", "-o", "--name"] args
   emit <- case lookup "--emit" opts of
     Nothing    -> Right EmitExe
     Just "exe" -> Right EmitExe
     Just "obj" -> Right EmitObj
     Just "asm" -> Right EmitAsm
-    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, or asm)")
-  pure (file, emit, lookup "-o" opts, lookup "--name" opts)
+    Just "core" -> Right EmitCore
+    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, asm, or core)")
+  let name = lookup "--name" opts
+  if name /= Nothing && emit `notElem` [EmitObj,EmitAsm]
+    then Left "--name is only supported with --emit obj or --emit asm"
+    else pure (file, emit, lookup "-o" opts, name)
 
 -- Validate before narrowing. Reserve room for each array's element width.
 limit :: Options -> String -> Int -> Int -> Int -> Either String Int
@@ -181,14 +204,14 @@ allowance opts name = case lookup name opts of
     Just n | n >= 0 -> Right (fromInteger n)
     _ -> Left (name ++ " requires a nonnegative integer")
 
-streamOptions :: [String] -> Either String (FilePath,Stream)
+streamOptions :: [String] -> Either String (Program,Stream)
 streamOptions args = do
   let switches = ["--cost","--measure","--proof-opt"]
       checks = ["--max-work","--array-bytes","--prediction-fuel",
                 "--prediction-cells","--prediction-words"]
       pricing = ["--budget","--prediction-timeout-ms"] ++ policyParams
       resources = ["--jobs","--cells","--bank-words","--input-bytes","--parse-slots","--output-bytes","--instructions"]
-  (file,opts) <- options ("--checked":"--show-demand":switches)
+  (file,opts) <- programOptions ("--checked":"--show-demand":switches)
     (["--backend","--state"] ++ pricing ++ resources ++ checks) args
   let has name = any ((== name) . fst) opts
       reject names backend = case filter has names of

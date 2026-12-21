@@ -1,7 +1,7 @@
 -- Evaluate an already verified callee on known inputs.
 -- The local environment contains only values from the caller. No
 -- callee register can escape, even if two calls share the same body.
-export (summarize, Summary, Exact, AtMost, prediction)
+export (summarize, Summary, Exact, AtMost, prediction, induction)
 import IR
 import Linear
 import Map
@@ -10,7 +10,7 @@ import Symbolic
 
 -- Exact offsets and sums refer to argument positions. The same
 -- expression is instantiated at the induction step and at each call.
-data Summary = Exact Nat (List Nat) | AtMost Nat Nat
+data Summary = Exact Nat (List Nat) | AtMost Nat Nat | ReturnsInput | Reflexive
 prediction facts args offset positions =
   let argument k = fmapMaybe (measure facts) (headMaybe (drop k args))
   in fmapMaybe (foldl plus (constant offset)) (traverseMaybe argument positions)
@@ -43,6 +43,10 @@ known facts env (Primitive op x y) = case (get env x,get env y) of
       EqNat -> if equivalent (constraints facts) left right then test True
                else if lt || proven facts (strictly left right) then test False else Nothing
       LtNat -> if lt then test True else if ge then test False else Nothing
+      -- Conjunction of the two constructor tests in a paired match.
+      Mul -> case (a,b) of
+        (Constant u,Constant v) -> Just (Existing (Constant (u*v)))
+        _ -> Nothing
       _ -> Nothing
   _ -> Nothing
 known _ _ _ = Nothing
@@ -51,12 +55,16 @@ decide facts (Existing a) =
   if holds facts a then Just True else if fails facts a then Just False else Nothing
 decide _ (Built _ _) = Just True
 
--- A previous layer supplies exactly one fact: this instance applied
--- to this particular tail. Equal lengths would not identify the list.
-evaluate (_,previous) env (Invoke _ j [x]) = case (previous,get env x) of
-  (Just (self,xs,answer),Just (Existing a)) ->
-    if j == self && sameAtom a xs then answer else Nothing
-  _ -> Nothing
+-- The induction hypothesis applies only to this instance on exactly
+-- these arguments. Equal lengths would not identify the list.
+evaluate (_,previous) env (Invoke _ j args) =
+  let matches a x = case get env x of
+        Just (Existing b) -> sameAtom a b
+        _ -> False
+  in case previous of
+    Just (self,inputs,answer) ->
+      if j == self && equalBy matches inputs args then answer else Nothing
+    _ -> Nothing
 evaluate (facts,_) env op = known facts env op
 
 run _ _ [] env result = get env result
@@ -87,7 +95,7 @@ foldKnown 0 facts inst x = applyLayer facts inst [x] Nothing
 foldKnown n facts inst x = case meaning (value facts x) of
   Pair _ xs ->
     let answer = foldKnown (n-1) facts inst xs
-    in applyLayer facts inst [x] (Just (instanceId inst,xs,answer))
+    in applyLayer facts inst [x] (Just (instanceId inst,[xs],answer))
   _ -> applyLayer facts inst [x] Nothing
 
 unfold facts args inst = case applyLayer facts inst args Nothing of
@@ -95,6 +103,32 @@ unfold facts args inst = case applyLayer facts inst args Nothing of
   Nothing -> case (args,facts) of
     ([x],Facts values _ _) -> case meaning (value facts x) of
       Pair _ _ -> foldKnown (mapSize values) facts inst x
+      _ -> Nothing
+    _ -> Nothing
+
+-- Specialization fixes callbacks and dictionaries. On the residual
+-- code, prove either f xs = xs or f xs xs = True by spine induction.
+-- The head and tail are independent, unconstrained values.
+induction inst =
+  let h = Register 0
+      t = Register 1
+      pair = Register 2
+      facts = assign (initial [0,1]) 2 (PairOf h t)
+      check args answer = applyLayer facts inst (args pair)
+        (Just (instanceId inst,args t,Just (Existing answer)))
+      base args answer = case applyLayer empty inst (args zero) Nothing of
+        Just (Existing a) -> sameAtom a answer
+        _ -> False
+      oneArg x = [x]
+      twice x = [x,x]
+      result summary = Just (instanceId inst,summary)
+  in case parameters inst of
+    [_] -> case check oneArg t of
+      Just (Built a b) -> if sameAtom a h && sameAtom b t && base oneArg zero
+                          then result ReturnsInput else Nothing
+      _ -> Nothing
+    [_,_] -> case check twice truth of
+      Just (Existing a) -> if sameAtom a truth && base twice truth then result Reflexive else Nothing
       _ -> Nothing
     _ -> Nothing
 
@@ -109,6 +143,10 @@ summarize facts i (known,sizes,relations) j args =
       let base = case lookup j sizes of
             Just (Exact offset ps) -> maybe fresh (plain facts i) (prediction facts args offset ps)
             Just (AtMost k n) -> maybe fresh (\x -> bounded facts i n (measure facts x)) (source k)
+            Just ReturnsInput -> maybe fresh (copy facts i) (source 0)
+            Just Reflexive -> case args of
+              [a,b] -> if sameAtom (root facts a) (root facts b) then copy facts i truth else fresh
+              _ -> fresh
             _ -> fresh
       in case (args,lookup j relations) of
         ([x],Just rows) -> image base i (measure base (Register i)) x rows

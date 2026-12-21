@@ -7,6 +7,7 @@ import Closures
 import Emit
 import Graph
 import IR
+import InferTypes
 import Link
 import Kernel
 import Match
@@ -37,6 +38,13 @@ location _ = atStart
 group (Acyclic d) = (False,[d])
 group (Cyclic ds) = (True,ds)
 
+-- Eta-expand both sides at the same typed arguments. A product
+-- introduces independent fields, and each curried input is fresh.
+probes [] w = ([],w)
+probes (t:ts) w = case sample t w of
+  (x,next) -> case probes ts next of
+    (xs,out) -> (dynamic x:xs,out)
+
 readExpr world (Here owner env) index x args rest vs w plan rank =
   let local = Here owner env
       eval expr = Do (Eval local expr [])
@@ -48,9 +56,14 @@ readExpr world (Here owner env) index x args rest vs w plan rank =
   in case x of
     EVar q n -> case lookupBy sameText n env of
       Just v -> push (Do (Use q v args):after)
-      Nothing -> case resolveName world owner q n of
-        Left e -> Left e
-        Right v -> push (Do (Use q v args):after)
+      Nothing -> case (needs,args) of
+        ([Pointwise ty],[a,b]) -> case probes (argumentTypes ty) w of
+          (xs,next) ->
+            let apply fn = Do (Use q fn xs)
+            in stepOn (apply a:apply b:CompareResults q:after) vs next plan rank
+        _ -> case resolveName world owner q n of
+          Left e -> Left e
+          Right v -> push (Do (Use q v args):after)
     EUnit _ -> resume p (literal 0) args after vs w plan rank
     ENat _ n -> resume p (literal n) args after vs w plan rank
     EAnn _ expr _ -> push (Do (Eval local expr args):after)
@@ -120,8 +133,8 @@ move world (Join test outer yes a) rest (b:vs) (Writer i no) plan rank =
   case joinValues (work world) atStart test yes a no b (Writer i outer) of
     Left e -> Left e
     Right (v,next) -> deliver v rest vs next plan rank
-move world (CompareResults p later) rest (b:a:vs) w plan rank =
-  stepOn (Do (Use p (closure [] (Builtin "@sides") 2 []) (a:b:later)):rest) vs w plan rank
+move world (CompareResults p) rest (b:a:vs) w plan rank =
+  stepOn (Do (Use p (closure [] (Builtin "@sides") 2 []) [a,b]):rest) vs w plan rank
 move world (LiftMap p key probe input later) rest (v:vs) w plan rank = case runtime p v of
   Left e -> Left e
   Right body -> case assign (Abstract (0:2:key) [probe,body,input]) w of

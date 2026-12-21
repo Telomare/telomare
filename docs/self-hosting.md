@@ -2,8 +2,9 @@
 
 The compiler in [self-host](../self-host/README.md) is written in ordinary
 `.surface` modules. It can rebuild its [Core step and predictor](#core-self-build)
-from source. The ordinary `newlang build` path still uses the Haskell
-compiler, which also serves as the bootstrap seed and independent reference.
+from source. The CLI [accepts a saved compiler](../self-host/README.md#using-the-cli)
+for source checking, building, native compilation and streams. The Haskell
+compiler remains the default, bootstrap seed and independent reference.
 
 ## What counts as success?
 
@@ -99,6 +100,9 @@ takes the same verified program through [Core emission](#from-verified-calls-to-
 
 ### What the experiments changed
 
+The [surface design review](surface-design-review.md) measures the cost of
+independent checks and explores which declarations should require one.
+
 Checking only the reachable step would be simpler. It would let an
 unused implementation violate an inherited law, or a constant hide
 a nonterminating call. The compiler builds additional proof programs
@@ -124,6 +128,16 @@ integer constraints. [Symbolic](../self-host/Symbolic.surface) records
 projections, comparisons and bounded polynomial identities. A tail
 computed before a pattern test can use the test's nonempty fact
 inside the selected arm.
+
+The `Distribute` case exposed a difference between the two equality
+checks. The prover could establish `(x+y)*(x+y) === x*x + 2*x*y + y*y`,
+but the same law with `==` failed. The linear model assigns a fresh
+variable to each product of unknowns. Both checks now compare spine
+lengths while the original factors are still available. If the linear
+forms differ, the prover compares bounded sums of monomials, preserving
+repeated terms. Structural equality can use this argument only for
+two known numerals. When expansion exceeds its budget the ordinary
+constraint check remains available.
 
 [PrefixTree](../examples/surface/PrefixTree.surface) needs one more
 fact. A call parses the first child and returns the input for the
@@ -157,6 +171,67 @@ Both parts of the lookup matter. Removing the checks in a temporary
 build accepted two invalid [preconditions](../self-host/FrontCheck.hs).
 One called a different predicate on the tail. The other called the same
 predicate on the head, which had the same length as the tail.
+
+### List lengths across recursive calls
+
+In `CapturedHead` the caller tests that a list is nonempty. A fold over
+that list passes the original list to its callback. Both the captured
+list and the traversal argument start with the same value. Only one
+changes on recursive calls. A proof about the function in isolation
+loses the caller's test. Reusing that test for every argument that
+started with the same value would also accept `ChangingAccumulator`.
+
+Sometimes a fact about the return value suffices for every caller.
+In [Properties](../test/prelude/Properties.surface), `last` requires
+`scanl (+) 0 xs` to be nonempty. Its length is `1 + length xs` because
+the empty case returns the initial accumulator and each recursive step
+adds a cell. On a failed nonempty check, [Verify](../self-host/Verify.surface)
+tries the same length equations it uses for assertions. It proves each
+equation on the callee before using it in the caller.
+
+Replaying every branch of the caller with length and shape summaries
+hit a 700-second timeout on the temporary Core runner. The verifier now
+retries with just the length equations and reuses the trial that checks
+recursive calls. If neither arm contains an obligation
+or a call into the recursive group, the trial can give the choice an
+unknown value. This loses information safely and avoids multiplying
+paths through unrelated tests. The same program compiled in 21 seconds.
+If the trial fails, the original error remains available for the
+analysis below.
+
+[SpineCases](../self-host/SpineCases.surface) interprets the specialized
+first-order program over four lengths. Zero, one and two are exact.
+Three stands for three or more, so taking its tail can yield either two
+or three or more. An unknown can represent any of the four. Local pairs
+retain their fields. Calls carry just the length of each argument.
+For example, reversing a list with at least two elements can establish
+that its second cell exists. It says nothing about the length of the
+element in that cell.
+
+Each instance and vector of argument lengths has one table entry.
+On the first call, schedule the body. Every call records a continuation
+and receives the results already discovered. Each new result wakes all
+the recorded continuations. This finds the possible lengths of completed
+calls, including recursive calls, without assuming a result for a cycle.
+It also lets a guard on a traversal result constrain the original input.
+For example, when comparing with a singleton, the successful branches
+of `equalBy` have a singleton on the other side too.
+
+Verify tries this analysis only after a match or nonempty check
+remains unproved. Every reachable check of those two kinds
+must succeed. A reachable match failure or unfinished work at the
+24,000-step limit leaves the original diagnostic in place. On success,
+the verifier checks the program again with those obligations discharged.
+It still has to prove termination, assertions and contracts, including
+those inside callbacks. `UnsafePrepend` tests this distinction.
+
+The work limit is independent of the number of source characters.
+[FrontCheck](../self-host/FrontCheck.hs) reverses an arbitrary input
+onto an initial two-element accumulator and matches at least two cells.
+Using the source bundle's fuel for the search failed on that small
+program but succeeded after adding a sibling containing only a comment.
+With the independent limit the original succeeds, while starting with
+a singleton still fails on the empty input.
 
 ### What an assertion needs
 
@@ -212,6 +287,16 @@ operation by its dictionary, matches the guards of a rule against ground
 hypotheses and conducts a bounded search from both sides. A unit for
 one dictionary cannot simplify an application of another dictionary.
 
+The `Transitive` example needs the antisymmetry law of a partial order.
+The hypotheses state that each argument is below the other according
+to the same dictionary. The matcher keeps the dictionary on each
+observation and shares the literals `True` and `False` across rules.
+In the specialized program, zero and one can also represent values of
+other types. The matcher reads them as Boolean literals only opposite a
+method whose result type is known to be `Bool`. Repeating one hypothesis
+or using two orders cannot establish the required pair of observations.
+Rules containing conditionals stay outside this first-order matcher.
+
 The same rule handles [layer round trips](../test/cases/ok_layer_iso.surface).
 Requiring every method to stay on one carrier excluded both conversions
 between `t` and `Layer t t`. [Equations](../self-host/Equations.surface)
@@ -226,6 +311,145 @@ Mapping, order and numeric obligations have separate interpretations.
 An equation about a concrete implementation still has to hold for its
 actual methods. Generated laws also count toward the module's work
 budget. A short implementation can inherit dozens of equations.
+
+### Products and nested layer patterns
+
+The helper in `Builders` proves a unit law for pairs. Its two inputs
+supply left and right identities. That suffices even when one component
+combines its operands in reverse order. [Equations](../self-host/Equations.surface)
+recognizes the unit independently of associativity. A unit may disappear
+at either child of a binary application. Flattening nested applications
+into words requires associativity, and sorting the words additionally
+requires commutativity. The sort uses the original atoms so that two
+projections of the same component sort consistently.
+
+In `Flipped` the conversions exchange `End` and `Join End End`.
+Splitting only the outer constructor leaves both children unknown.
+[Promises](../self-host/Promises.surface) can retry the proof with one
+additional layer of constructor choices, after substituting the actual
+type arguments of each field. Each unknown occurrence gets a fresh
+register. Every combination must pass. The extra split is limited to
+64 cases, so `LayerCaseLimit`, which needs 65, still fails. The
+resulting round trip gives no evidence of descent for `InverseLoop`.
+
+### What a client proof can see
+
+The [typed CLI comparison](../self-host/README.md#typed-cli-comparison)
+exposed invalid programs that passed after specialization erased a
+distinction needed for checking. Three examples from
+[Typed.hs](../test/cli/Typed.hs) illustrate the problem.
+
+* In `CrossSort`, every value of a particular carrier equals its
+  distinguished constant. Rewriting a bare variable to that constant
+  could prove equality of two values of an unrelated type. When a
+  method application fixes the sort of a substitution, the selector
+  still suffices. For a variable alone, [Rewrite](../self-host/Rewrite.surface)
+  consults the types of the input registers and the results of dictionary
+  operations. The same check applies to a relation between two bare
+  variables when matching a conclusion or a guard.
+  This protects rewriting, but a proof of `x === x` can finish before
+  any rule fires. With only `unique m === unique m` as a premise,
+  `x` can have a type unrelated to the carrier of `m`. Both compilers
+  rejected the original `CrossSort`, yet the self-hosted compiler accepted
+  this variation. It also accepted a second order in a redundant premise
+  when the first order alone proved antisymmetry.
+  [CheckModules](../self-host/CheckModules.surface) now checks each guarded
+  client equation immediately after inference. Exactly one argument
+  supplies a scalar interface and every other argument has its carrier
+  type. Unconditional equations can still use multiple implementations.
+* In `SeparateParents` the derived reader and writer both execute as
+  the identity. Only the paired provider promises a round trip.
+  In `DifferentMaps` two applications of the same builder differ in
+  an argument unused by either conversion. [Link](../self-host/Link.surface)
+  supplies client proofs with abstract providers. A witness retains
+  the provider key and the ordered static arguments. Each conversion
+  lists the inner operations it cancels on that witness. This leaves
+  the actual methods available for checking the provider itself and
+  for compiling executable calls.
+* In `LeakLayer` and `OpenPayload`, inlining imported helpers exposed
+  the representation of an opaque domain. The proof now treats those
+  functions as abstract when the client cannot see the structure.
+  The defining module still checks its implementation with the structure
+  in scope.
+
+An implementation can also refer to itself through its methods.
+[Bindings](../self-host/Bindings.surface) adds the edges from each
+provider to its fields when checking for cycles. This catches
+`CircularMapping` before the specializer runs out of work.
+
+For unannotated functions, [Promises](../self-host/Promises.surface)
+tracks which tests guard a refinement on a simple clause. A check that
+depends on no parameter, or that would expose a private helper in a
+public contract, must be discharged in the definition. This catches
+`Impossible` and `PrivateGuard` even if the function has no callers.
+This is a limited check on direct obligations. It does not reconstruct
+all the preconditions the seed can infer through calls. For an explicit
+precondition using an abstract callback, the proof host checks the call
+again after assuming its guard. The second evaluation can introduce a
+fresh result, as in `FreshCallback`.
+
+### Pointwise equality
+
+In `Equations`, the prover could establish
+`unitLeft (productMonoid m n) x === x` but failed on
+`unitLeft (productMonoid m n) === id`. The explicit parameter had
+two independent fields. The implicit argument was an arbitrary tree.
+Rebuilding a tree from its projections can change it. For example,
+both projections of zero are zero, but the pair of zeros is nonempty.
+
+[Inference](../self-host/Inference.surface) now records the common
+operand type at each equality and resolves it after unification.
+For a function type, [Specialize](../self-host/Specialize.surface)
+applies both sides to the same list of fresh arguments before comparing
+their results. [Emit](../self-host/Emit.surface) constructs the values
+using the same rule as for explicit inputs. A product gets two
+independent fields, recursively. Each curried parameter gets a separate
+value, even when two parameters have the same type. This proves the
+identity for nested products while still detecting duplicated fields,
+exchanged arguments and units from the wrong dictionary.
+
+The same rule applies to a visible domain with one constructor.
+[Structures](../self-host/Structures.surface) instantiates its fields
+at the argument type and exposes one layer of the product. This keeps
+recursive fields finite and respects the module's visibility rules.
+In `Payload`, exposing only the first argument of associativity left
+the fields of the other two arguments untyped. All three arguments of
+type `Two Nat Nat` now supply independent pairs of numerals. The
+prover can check associativity of addition and multiplication and
+reach the failing left identity in the lossy `WrongPayload` example.
+
+### Proving functor laws
+
+The list proof used to recognize the two clauses of `map`. The same
+induction works for trees once we line up each input constructor with
+its output. [Mapping](../self-host/Mapping.surface) checks that every
+constructor occurs exactly once and that its fields stay in order.
+Each field is copied, mapped by the callback, mapped through a dictionary
+with both laws, or mapped recursively. Only a direct child of the same
+type permits induction. The recursive call must preserve the callback
+and the ordered dictionary arguments. Swapping children, duplicating one
+or changing the dictionaries in `LayerTree` breaks this argument.
+
+For an equation, a certified helper or a provider with both laws can
+lift a sequence of operations. [Symbolic](../self-host/Symbolic.surface)
+applies the callback to a fresh probe and checks that the sequence
+starts there. An empty sequence leaves the input unchanged. Each lift
+adds the witness to every operation, so mapping a composition and mapping
+twice produce the same sequence. The base can be a whole constructor
+case, as in `Trees`, or an opaque field, as in `Rows`. Distinct witnesses
+remain distinct even if their methods happen to execute identically.
+
+Boolean laws in [FunctionalLaws](../lib/FunctionalLaws.surface) execute
+the actual methods and a caller-supplied comparison. After specialization,
+both `map id` and traversal through `Identity` rebuild a list, and
+`equalBy (==)` compares two lists. If ordinary verification fails,
+[FoldCall](../self-host/FoldCall.surface) tries to prove that a unary
+function returns its input or that a binary function returns true on
+equal inputs. It evaluates the empty case and one pair with independent
+head and tail. The hypothesis applies only to the same specialized
+function on that tail, twice for the binary case. The caller must still
+establish that both arguments denote the same value. This also explains
+why substituting `(<)` for `(==)` fails.
 
 ### Seed regressions found during the build
 
@@ -2253,10 +2477,115 @@ execution and cost checks passed. Using the temporary Core runner,
 stages 2 and 3 and the previous compiler produced identical replies
 of 945,687 records on the revised sources.
 
+### Typed CLI comparison
+
+The [typed suite](../self-host/README.md#typed-cli-comparison) includes
+libraries with no `step`. Initially 15 invalid libraries got through
+module verification and stopped only because the build needed an entry
+point. `CircularMapping` exhausted the work limit. A check request now
+stops after verification, so the comparison can distinguish successful
+library checks from missing entry points without changing the source.
+
+The suite tests [what clients can prove](#what-a-client-proof-can-see)
+as well as kind checking, constructor slots, layer visibility and module
+identity. The 15 cases now receive source errors, and `CircularMapping`
+receives an invalid implementation diagnostic (69).
+
+Two tests show why the diagnostic needs an owner. The law in
+`ChangedChoice` switches the arguments of `paired`. The compiler first
+has to prove the laws of the valid builder in `Builders`. Similarly,
+`InverseLoop` tests whether recursion through `cata` terminates. Its
+import `Flipped` provides a valid isomorphism that can make a tree
+larger. A failure to prove the isomorphism tells us nothing about
+whether the compiler detects that loop. Both tests initially failed in
+their imports, so the comparison counted them as mismatches.
+
+The first comparison after these fixes matched 385 of 453 source
+checks. The temporary Core runner executed the rebuilt compiler. The
+Haskell harness checked the requests against the running seed CLI suite
+and evaluated the emitted programs.
+
+| Expected behavior | First comparison | After the law and list fixes | Total |
+| --- | ---: | ---: | ---: |
+| Source error in the entry module | 266 | 268 | 268 |
+| Successful check | 58 | 104 | 112 |
+| Matching stream output and next state | 61 | 70 | 73 |
+
+No invalid source was accepted. The rejection count measures where the
+compiler reported an error. Review the logged diagnostic numbers and
+seed messages separately to check the reasons. The matching streams
+covered 796 steps. Of the 66 valid cases that failed, 27 needed a
+nonempty list proof, 23 failed match coverage, 15 failed a law and one
+failed a postcondition. A check and a stream on the same file count as
+separate cases. The comparison exits with failure while differences
+remain.
+
+All 91 ordinary fixtures and 41 runnable examples retained their previous
+replies, including the predictors. The 123 fixture steps and 328 example
+execution and cost checks passed. Stages 2 and 3 produced byte-identical
+replies of 971,726 records on the revised sources.
+
+After [the product and layer changes](#products-and-nested-layer-patterns),
+`ChangedChoice` reached its own invalid equation (99) and `InverseLoop`
+reached the descent check (90). In `OnlyOneCommutes`, the diagnostic
+moved from associativity to the intended commutativity law.
+[Tracking lengths through recursive calls](#list-lengths-across-recursive-calls)
+closed all 50 list and match coverage gaps. The rebuilt compiler matched
+442 of 453 checks, including 824 stream steps. All previously matching
+valid cases retained byte-identical replies. The ordinary fixtures and
+examples also stayed byte-identical. Stages 2 and 3 agreed on all
+997,346 records of the compiler and predictor.
+
+[Proving functor laws](#proving-functor-laws) added `Layers`, `LayerTree`,
+`Trees`, `Rows` and the 40 steps of `FunctionalChecks`. The comparison
+then matched 447 of 453 checks, including 864 stream steps.
+All previously matching typed cases, ordinary
+fixtures and examples retained byte-identical replies. Stages 2 and 3
+agreed on all 1,039,265 records of the compiler and predictor.
+
+[Pointwise equality](#pointwise-equality) closed both checks for
+`Equations`. Retaining the field types of named products added `Payload`
+and moved the diagnostic in `WrongPayload` from associativity to the
+intended left identity. All other typed replies, ordinary fixtures and
+examples stayed byte-identical. Stages 2 and 3 agreed on all 1,040,402
+records of the compiler and predictor.
+
+That left three differences in 453 checks. `Distribute` needed
+polynomial equality for `==`. `Transitive` needed Boolean observations
+in the guards of a dictionary law. In `Properties`, replacing
+`last (scanl (+) 0 xs)` with `sum xs` in a scratch copy let the entire
+program compile. The [length proof](#list-lengths-across-recursive-calls)
+now establishes nonemptiness in the original program.
+
+The full comparison now passes all 453 checks. It matched 112 accepted
+sources, 268 rejections in the intended module and 73 streams, including
+output and next state on all 905 steps. Only these three typed replies
+changed. The comparison still leaves the reasons for rejection to review.
+For example, the seed reports a type mismatch for `NotBoolean`. The
+self-hosted compiler uses diagnostic 99 both for a law whose result type
+is wrong and for a law it cannot prove.
+
+All 91 ordinary fixtures and 41 runnable examples kept byte-identical
+replies, including predictors.
+The 123 fixture steps and 328 example execution and cost checks passed.
+Starting from a fresh seed build, stages 2 and 3 produced byte-identical
+replies on the temporary Core runner, including all 1,050,529 records of
+the compiler and predictor.
+
+The [guarded equation check](#what-a-client-proof-can-see) preserved
+all 453 outcomes and changed only the rejection of `CrossSort`, which
+now identifies the ill-typed law before proof search. The new cases
+in [FrontCheck](../self-host/FrontCheck.hs) distinguish the two checks.
+Stages 2 and 3 agreed on all 1,052,780 records.
+
+### Criteria for switching compilers
+
 * Run [positive and negative cases](../test/cases), [typed CLI tests](../test/cli/Typed.hs),
   examples and the compiler sources through both compilers. Track unsupported
   cases separately. A negative test passes only if it reaches the intended
-  check. Minimize every disagreement before deciding which compiler to fix.
+  check. When the reasons appear to differ, vary the example to isolate
+  the rule. Check a valid neighbor as well. Matching diagnostic wording
+  or numbering is unnecessary.
 * Compare output **and next state** over streams, resumed states and
   malformed trees with exact sizes. For costs, run the existing
   [measurement checks](../test/Main.hs) against the emitted step under

@@ -11,7 +11,9 @@ import Graph
 import Generated
 import InferTypes
 import Map
+import Mapping
 import Providers
+import Structures
 import Syntax
 import Theories
 import Tokens
@@ -76,11 +78,61 @@ constructor key i counts =
   else if sameText key "@packFix" || sameText key "PackFix" then closure [] (Builtin "PackFix") 1 []
   else closure [] (Construct i counts) (fromMaybe 0 (headMaybe (drop i counts))) []
 
+-- Imported helpers over an opaque domain cannot expose its representation
+-- to the client's proof. Preserve their identities as abstract functions.
+visibleModels shapes owner env (World modules globals values fuel) =
+  let hidden (Description _ n k _ _) =
+        if maybe False (compose (sameText k) domainKey) (domain env n) &&
+           isNothing (entry env (shapeName n)) then [k] else []
+      private = concatMap hidden shapes
+      mask _ (Entry key Function (Scheme _ t)) m = case lookupMap nameOrder key globals of
+        Just (Target origin _ _) ->
+          if not (sameText origin owner) && any (\k -> mentions k t) private
+          then insertMap nameOrder key (closure [] (Universal key (arity t)) (arity t) []) m else m
+        _ -> m
+      mask _ _ m = m
+      updated = if null private then values else foldMapEntries mask values (terms env)
+  in World modules globals updated fuel
+
+-- A provider proves its own laws with the private method definitions.
+-- Layer conversions stay abstract in all client proofs. Equations can
+-- additionally use functor laws, while Boolean tests execute the methods.
+witnessModels theories checked (World modules globals values fuel) =
+  let entries (Inferred owner _ env _ _ providers _ items _) =
+        append (map (providerEntry owner) providers) (concatMap (derived env) items)
+      install (layers,functors) (_,_,Entry key Provider (Scheme _ t)) =
+        let unchanged = (layers,functors)
+            add theory =
+              let ops = concatMap methodTypes (members theories theory)
+                  numberedOps = numbered 1 ops
+                  rules = laws theories theory
+                  field (i,(n,u)) =
+                    let inverse (j,(b,_)) = if any (cancels n b) rules then [j] else []
+                    in (n,if layerMapping u then LayerMap else Conversion i (concatMap inverse numberedOps))
+                  mapped (n,_) = if mapping theories theory n then [(n,Lift)] else []
+                  put fields = insertMap nameOrder key (closure key (Witness fields) (arity t) [])
+              in if all (compose layerMethod snd) ops then
+                   let update = put (map field numberedOps)
+                   in (update layers,update functors)
+                 else case concatMap mapped ops of
+                   [] -> unchanged
+                   fields -> (layers,put fields functors)
+        in case methodResult t of
+          Applied (Known k) _ -> maybe unchanged add (findTheory theories k)
+          _ -> unchanged
+      install m _ = m
+      build table = World modules globals table fuel
+  in case foldl install (values,values) (concatMap entries checked) of
+    (base,equations) -> (build base,build equations)
+
 -- Use the induction rule only in proofs of equations. The actual
 -- recursive program is always checked and emitted from its own body.
-equationModels (World modules globals values fuel) =
-  let add k (Target _ _ d) m = if listMap d
-        then insertMap nameOrder k (closure [] (Universal (0:2:k) 2) 2 []) m else m
+equationModels theories (World modules globals values fuel) =
+  let world = World modules globals values fuel
+      add k (Target owner True d) m = case structuralMap theories (scope world owner) d of
+        Just count -> insertMap nameOrder k (closure k StructuralMap count []) m
+        Nothing -> m
+      add _ _ m = m
   in World modules globals (foldMapEntries add values globals) fuel
 
 resolveName world owner p n =

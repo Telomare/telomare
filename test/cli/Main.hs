@@ -920,8 +920,73 @@ terminalTests dir = do
   check ["run","example.core"] "" failure "" ["newlang run FILE.surface","newlang stream"]
   check (hello ++ ["--backend","arena"]) "" failure "" ["newlang stream"]
 
+-- Tiny Core compilers exercise the protocol without rebuilding BuildMain.
+-- The source is deliberately invalid so a seed fallback cannot pass.
+compilerTests :: FilePath -> IO ()
+compilerTests dir = do
+  let source = dir </> "Client.surface"
+      saved = dir </> "Compiler.core"
+      flag = ["--compiler",saved]
+      bad args message = check args "" (ExitFailure 1) "" [message]
+      pair a b = "<" ++ a ++ "," ++ b ++ ">"
+      zero = "zero"
+      list = foldr pair zero
+      nat n = list (replicate n zero)
+      -- The input is (sizes,(state,(version,bundle))).
+      version = "snd ; snd ; fst"
+      writeStep reply = writeFile saved ("step = " ++ pair zero reply ++ "\n")
+      success args = do
+        result@(status,_,err) <- readProcessWithExitCode "newlang" args ""
+        unless (status == ExitSuccess && null err) (fail (show (args,result)))
+  writeFile source "law broken = False\n"
+  -- Check version 3 leaves a singleton success reply after two tails.
+  writeStep (version ++ " ; snd ; snd")
+  check (["check",source] ++ flag) "" ExitSuccess "ok\n" []
+  bad (["check",source] ++ flag ++ flag) "duplicate option"
+  bad ["build",source,"--compiler"] "missing value"
+  bad (["stream",saved] ++ flag) "requires a .surface input"
+  bad (["check",source,"--store",dir] ++ flag) "requires the seed compiler"
+  bad (["stream",source,"--backend","interpreter","--proof-opt"] ++ flag) "requires the seed compiler"
+  bad (["build",source,"--all-inputs","--contracts"] ++ flag) "requires the seed compiler"
+  bad (["build",source] ++ flag) "missing bundle header"
+  writeStep (pair (nat 4) zero)
+  bad (["check",source] ++ flag) "work limit"
+  -- Build version 2 selects root 1 for the clock. The step at root 0
+  -- is snd, which returns the state and input unchanged.
+  let header = list [nat 1,nat 1,nat 9,zero,version ++ " ; snd"]
+      row tag = list [zero,zero,nat tag]
+  writeStep (list [zero,header,row 3,row 1])
+  check (["compile",source,"--emit","core"] ++ flag) "" ExitSuccess "step = snd\n" []
+  bad ["compile",source,"--emit","core","--name","named"] "--name is only supported"
+  let seed = dir </> "Seed.surface"
+      savedStep = dir </> "steps" </> "Seed.core"
+  writeFile seed "step = snd\n"
+  check ["compile",seed,"--emit","core","-o",savedStep] "" ExitSuccess (savedStep ++ "\n") []
+  check ["stream",savedStep] "9\n" ExitSuccess "9\n" []
+  forM_ [[],["--backend","interpreter"]] $ \backend ->
+    check (["stream"] ++ flag ++ [source,"--state","4"] ++ backend)
+      "2\n3\n" ExitSuccess "2\n3\n" []
+  success (["compile",source,"--emit","asm","-o",dir </> "client.s"] ++ flag)
+  success (["build",source,"--model","digits"] ++ flag)
+  check ["stream",dir </> "Client.core"] "7\n" ExitSuccess "7\n" []
+  let cost = dir </> "Client.cost.core"
+  report <- readFile cost
+  unless (report == "-- newlang-cost 1 digits standard\ncost = zero\n") (fail report)
+  success (["build",source] ++ flag)
+  reference <- readFile cost
+  unless (isPrefixOf "-- newlang-cost 1 reference standard\n" reference) (fail reference)
+  -- Certification must price the step independently of the supplied
+  -- zero clock. No step on this domain meets a zero time ceiling.
+  let domain = dir </> "client.domain"
+  writeFile domain "state 0\ninput 1\n"
+  bad (["build",source,"--model","digits","--domain",domain,"--max-time","0"] ++ flag)
+    "no single checked plan meets all ceilings"
+  writeFile saved "step = <id,zero>\n"
+  bad (["stream",source] ++ flag) "invalid compiler state"
+
 main :: IO ()
 main = withScratch $ \dir -> do
+  withScratch compilerTests
   terminalTests dir
   withScratch streamContracts
   contentStore dir

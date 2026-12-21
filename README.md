@@ -13,9 +13,10 @@ a step. Each version has its own cost program, so you can choose one that
 fits a particular budget.
 
 The [self-hosted compiler](docs/self-hosting.md#core-self-build)
-can rebuild its own step and cost program. The command-line tools still
-use the Haskell seed. Expect breaking changes as work continues on the
-language, standard library and tools.
+can rebuild its own step and cost program. The Haskell seed remains the
+default. To try the self-hosted compiler with `check`, `build`, `compile`
+or `stream`, [pass a saved compiler with `--compiler`](self-host/README.md#using-the-cli).
+Expect breaking changes as work continues on the language, standard library and tools.
 
 [Language guide](surface-language.md) · [Examples](examples/surface) ·
 [Specification](spec.txt) · [Compiler internals](docs/compiler.md)

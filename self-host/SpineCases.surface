@@ -1,0 +1,124 @@
+-- A finite relation on spine lengths for match and nonempty checks.
+-- Each reachable call gets one row per vector of argument lengths.
+-- Record its callers and wake them for each new possible result.
+export (covered)
+import IR
+import Map
+import Order
+
+-- 0, 1 and 2 are exact. 3 includes all longer spines. An unexamined
+-- value uses 4 in a call key or answer. Locally built pairs retain both
+-- projections so the two input trees stay independent.
+data Cell = Width Nat | Built Atom Atom Nat | Unknown
+width (Width n) = n
+width (Built _ _ n) = n
+width Unknown = 4
+fromSize 4 = Unknown
+fromSize n = Width n
+choices = [0,1,2,3]
+possible 4 = choices
+possible n = [n]
+get _ (Constant n) = Width (min 3 n)
+get env (Register i) = fromMaybe Unknown (lookup i env)
+readSize env a = width (get env a)
+flag b = if b then 1 else 0
+comparison 3 3 _ = [0,1]
+comparison _ _ b = [flag b]
+primitive LtNat x y = comparison x y (x < y)
+primitive EqNat x y = comparison x y (x == y)
+primitive Add x y = [min 3 (x+y)]
+primitive Mul x y = [min 3 (x*y)]
+primitive Sub 3 y = range (3-y) 4
+primitive Sub x y = [x-y]
+primitive _ _ _ = choices
+
+project env second (Built a b _) = [get env (if second then b else a)]
+project _ _ (Width 0) = [Width 0]
+project _ True (Width n) = map Width (primitive Sub n 1)
+project _ _ _ = [Unknown]
+
+evaluate env (Copy x) = [get env x]
+evaluate env (Project side x) = project env side (get env x)
+evaluate env (PairOf a b) =
+  let n = readSize env b
+  in [Built a b (if n == 4 then 4 else min 3 (1+n))]
+evaluate env (Primitive op x y) =
+  let left a = concatMap (primitive op a) (possible (readSize env y))
+      add n ns = if elem n ns then ns else n:ns
+  in map Width (foldr add [] (concatMap left (possible (readSize env x))))
+evaluate _ _ = [Unknown]
+
+data Task = Run (Fix Statement) | Alias Nat Atom | Check Atom | Suppose Atom
+data Path = Path (List Nat) (List (Nat,Cell)) (List Task) Atom
+data Row = Row (List Nat) (List (Nat,Path))
+schedule xs more = foldr (\s rest -> Run s:rest) more xs
+start key env (Block xs out) = Path key env (schedule xs []) out
+resume (i,Path key env todo out) n = Path key ((i,fromSize n):env) todo out
+
+-- Discover a call even if it has no results yet. Calls in a cycle
+-- see the same row. A new caller also receives all earlier results.
+call instances table paths key caller =
+  let update row = insertMap (compareList compare) key row table
+  in case lookupMap (compareList compare) key table of
+    Just (Row answers pending) ->
+      Just (update (Row answers (caller:pending)),append (map (resume caller) answers) paths)
+    Nothing -> case key of
+      j:args -> case find (\d -> instanceId d == j) instances of
+        Just (Instance _ _ _ params body _) ->
+          let entry = start key (zip params (map fromSize args)) body
+          in Just (update (Row [] [caller]),entry:paths)
+        _ -> Nothing
+      _ -> Nothing
+
+answer table paths [] _ = Just (table,paths)
+answer table paths key n = case lookupMap (compareList compare) key table of
+  Nothing -> Nothing
+  Just (Row answers pending) -> if elem n answers then Just (table,paths) else
+    let row = Row (n:answers) pending
+        wake caller = resume caller n
+    in Just (insertMap (compareList compare) key row table,append (map wake pending) paths)
+
+-- In the entry block, distinguish possible lengths as soon as a
+-- projected tree is bound. Its uses then share the same choice.
+split [] Unknown = map Width choices
+split _ v = [v]
+advance _ table paths (Path key env [] out) = answer table paths key (readSize env out)
+advance instances table paths (Path key env (task:todo) out) =
+  let next rest = Path key env rest out
+      go rest = Just (table,next rest:paths)
+      bind i cells =
+        let put x = Path key ((i,x):env) todo out
+        in Just (table,append (map put (concatMap (split key) cells)) paths)
+      require xs x = go (schedule xs (Check x:todo))
+  in case task of
+    Alias i x -> bind i [get env x]
+    Check x -> if elem 0 (possible (readSize env x)) then Nothing else go todo
+    Suppose x -> if readSize env x == 0 then Just (table,paths) else go todo
+    Run (PackFix stmt) -> case stmt of
+      Assign i (Invoke _ j args) ->
+        call instances table paths (j:map (readSize env) args) (i,next todo)
+      Assign i op -> bind i (evaluate env op)
+      Choose i test xs a ys b ->
+        let yes = next (schedule xs (Alias i a:todo))
+            no = next (schedule ys (Alias i b:todo))
+        in case readSize env test of
+          0 -> Just (table,no:paths)
+          4 -> Just (table,yes:no:paths)
+          _ -> Just (table,yes:paths)
+      Impossible _ -> Nothing
+      Require _ Matches xs x -> require xs x
+      Require _ Nonempty xs x -> require xs x
+      Require _ _ xs _ -> go (schedule xs todo)
+      SetRank _ xs _ -> go (schedule xs todo)
+      Assume xs x -> go (schedule xs (Suppose x:todo))
+
+close _ _ _ [] = True
+close 0 _ _ _ = False
+close fuel instances table (p:paths) = case advance instances table paths p of
+  Nothing -> False
+  Just (next,more) -> close (fuel-1) instances next more
+
+-- Bound the search itself. Unused sibling files must not buy more
+-- iterations for the very same specialized program.
+covered (Program instances main) =
+  close 24000 instances emptyMap [start [] [] main]

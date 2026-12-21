@@ -2,6 +2,7 @@
 -- Universal functions and dictionaries are static. Their applications
 -- introduce arbitrary fresh values in the proof program.
 export (verifyModules)
+import Arguments
 import Bindings
 import Bundle
 import CheckModules
@@ -15,15 +16,13 @@ import Link
 import Providers
 import Recursion
 import Rewrite
+import Source
 import Specialize
 import Structures
+import Syntax
 import Theories
 import Tokens
 import Verify
-
-inputs (Applied (Applied (Known op) t) rest) =
-  if sameText op "->" then t:inputs rest else []
-inputs _ = []
 
 universal key n = closure [] (Universal key n) n []
 method key (_,name,Entry _ _ (Scheme _ (Applied _ t))) =
@@ -48,62 +47,40 @@ opaque theories key member = case member of
 
 operation order word maps key member = case member of
   (_,n,_) ->
-    let usual = if maps n then (n,universal (0:2:qualify key n) 2) else method key member
+    let nested = any (compose layerMapping snd) (methodTypes member)
+        usual = if nested then (n,layerFunctor (qualify key n))
+                else if maps n then (n,universal (0:2:qualify key n) 2) else method key member
         combine = case word of
-          Just (op,e,commutative) ->
+          Just (op,e,associative,commutative) ->
             let name = (if commutative then 1 else 0):key
-            in if sameText op n then (n,universal (0:0:name) 2)
+                tag = if associative then 0 else 5
+            in if sameText op n then (n,universal (0:tag:name) 2)
                else if sameText e n then (n,universal (0:1:name) 0) else usual
           _ -> usual
     in if maybe False (sameText n) order then (n,closure [] (Builtin "<=") 2 []) else combine
-
--- Model each runtime field independently. A product of naturals
--- contains numerals even though arbitrary boundary trees need not.
-sample (Applied (Applied (Known op) a) b) w =
-  if sameText op "," then case sample a w of
-    (x,s) -> case sample b s of
-      (y,t) -> pair x y t
-  else (Register (counter w),reserve 1 w)
-sample (Known name) w =
-  let x = Register (counter w)
-      next = reserve 1 w
-  in if sameText name "Nat" then prim Add zero x next
-     else if sameText name "Bool" then prim LtNat zero x next
-     else if sameText name "Unit" then (zero,w)
-     else (x,next)
-sample _ w = (Register (counter w),reserve 1 w)
 
 arbitrary theories (law,rank) (i,t) w =
   let key = [i]
       x = Register (counter w)
       next = reserve 1 w
       positive = (dynamic x,emit (Assume [] x) next)
-      runtime = (dynamic x,next)
+      runtime = case sample t w of
+        (v,out) -> (dynamic v,out)
       function = (universal key (arity t),w)
   in case t of
     Applied (Known name) _ -> case findTheory theories name of
       Just theory ->
         let order = if isJust rank then fmapMaybe snd (ranking theories t) else Nothing
-            word = monoid theories theory
+            word = unital theories theory
             interpret = if law then operation order word (mapping theories theory) key else opaque theories key
             env = map interpret (members theories theory)
         in (closure [] (Operations (map fst env)) 1 env,w)
       Nothing -> if sameText name "NonEmpty" then positive else runtime
-    Known name -> if sameText name "Positive" then positive
-      else if sameText name "Nat" then case prim Add zero x next of
-        (a,out) -> (dynamic a,out)
-      else if sameText name "Unit" then (literal 0,w)
-      else if sameText name "Bool" then case prim LtNat zero x next of
-        (b,out) -> (dynamic b,out)
-      else runtime
+    Known name -> if sameText name "Positive" then positive else runtime
     Slot j ->
       if maybe False (\(k,_) -> k == j) rank then case prim Add zero x next of
         (a,out) -> (dynamic a,out)
       else runtime
-    Applied (Applied (Known op) _) _ ->
-      if sameText op "," then case sample t w of
-        (v,out) -> (dynamic v,out)
-      else if arity t > 0 then function else runtime
     _ -> if arity t > 0 then function else runtime
 
 arguments theories rank [] w = ([],w)
@@ -111,37 +88,102 @@ arguments theories rank (a:xs) w = case arbitrary theories rank a w of
   (v,next) -> case arguments theories rank xs next of
     (vs,final) -> (v:vs,final)
 
--- A universal algebraic value is one arbitrary constructor payload.
--- Split one argument on its outer shape, keeping every field opaque.
-headKey (Known key) = Just key
-headKey (Applied f _) = headKey f
-headKey _ = Nothing
+alternatives shapes t = fmapMaybe (\(_,_,cs) -> cs) (constructorFields shapes t [])
 
-cases shapes (i,t) =
-  let matches key (Description _ _ n _ _) = sameText key n
-  in case bindMaybe (headKey t) (\k -> find (matches k) shapes) of
-    Just (Description _ _ _ _ cs) -> Just (i,map (compose length snd) cs)
-    _ -> Nothing
+-- Give each occurrence a fresh register, even for repeated field types.
+opaqueField w = (Register (counter w),reserve 1 w)
+constructorCase counts i fields w = case tuple fields w of
+  (payload,next) -> inject counts i payload next
+outer cs w =
+  let counts = map length cs
+      make (i,n) =
+        let start = counter w
+            fields = map Register (range start (start+n))
+        in constructorCase counts i fields (reserve n w)
+  in map make (numbered 0 counts)
 
-hosts shapes args (values,w) = case headMaybe (mapMaybe (cases shapes) args) of
-  Nothing -> [(values,w)]
-  Just (index,counts) ->
-    let replace x = append (take index values) (x:drop (index+1) values)
-        make (i,n) =
-          let start = counter w
-              fields = map Register (range start (start+n))
-          in case tuple fields (reserve n w) of
-            (payload,next) -> case inject counts i payload next of
-              (x,out) -> (replace (dynamic x),out)
-    in map make (numbered 0 counts)
+-- Retry one level deeper when the outer constructor did not decide a
+-- match. Keep one extra case to detect overflow, never prove a prefix.
+nested shapes cs w =
+  let counts = map length cs
+      extend t choices =
+        let add (fields,state) =
+              let next = case alternatives shapes t of
+                    Nothing -> [opaqueField state]
+                    Just branches -> outer branches state
+              in map (\(x,out) -> (x:fields,out)) next
+        in take 65 (concatMap add choices)
+      branch (i,ts) =
+        let finish (fields,state) = constructorCase counts i fields state
+        in map finish (foldr extend [([],w)] ts)
+  in take 65 (concatMap branch (numbered 0 cs))
+
+checkCases test shapes args (values,w) =
+  let cases (i,t) = fmapMaybe (\cs -> (i,cs)) (alternatives shapes t)
+  in case headMaybe (mapMaybe cases args) of
+    Nothing -> test (values,w)
+    Just (index,cs) ->
+      let run (x,out) = test (append (take index values) (dynamic x:drop (index+1) values),out)
+          check choices = mapRight (const ()) (traverseEither run choices)
+      in case check (outer cs w) of
+        Right _ -> Right ()
+        Left e ->
+          let more = nested shapes cs w
+          in if null more || length more > 64 then Left e else check more
 
 prefix s n = sameText (take (length s) n) s
-check world models theories shapes owner env (Binding p n ar rows sig hdr) =
+-- A partial definition can leave a refinement to its callers only if
+-- the condition depends on an input and can be stated in their scope.
+-- Track the tests selecting an occurrence, not unrelated body names.
+refinement PositiveValue = True
+refinement NonemptyList = True
+refinement Character = True
+refinement _ = False
+
+conditions _ _ _ [] = Right []
+conditions [] _ _ _ = Left Limit
+conditions (_:fuel) world owner ((tests,PackFix (Indexed i node)):more) =
+  let child x = (tests,x)
+      next = case node of
+        EApp f x -> child f:child x:more
+        EPair a b -> child a:child b:more
+        EIf _ c a b -> child c:(c:tests,a):(c:tests,b):more
+        EAnn _ x _ -> child x:more
+        _ -> more
+      here = if any refinement (requirements world owner i) then embed (Indexed i node):tests else []
+  in mapRight (append here) (conditions fuel world owner next)
+
+-- Returning a reason requests a universal proof. A successful proof
+-- discharges the checks, so no hidden guard has to be published.
+guardRisk world owner env public (Binding p n ar [(pat,body)] _ _) =
+  let params = unpackParameters ar pat
+      simple (PackFix (PVar _ x)) = Just [x]
+      simple (PackFix PWild) = Just []
+      simple _ = Nothing
+      exported = isJust (entry public n)
+      private x = isNothing (entry public x) &&
+        maybe False (compose (sameText (localSymbol owner x)) symbol) (entry env x)
+      fuel = work world
+  in case traverseMaybe simple params of
+    Nothing -> Right Nothing
+    Just names -> case conditions fuel world owner [([],body)] of
+      Left e -> Left e
+      Right [] -> Right Nothing
+      Right xs ->
+        let input x = elemBy sameText x (concat names)
+            hidden x = not (input x) && private x
+            risk ns = if not (any input ns) then Just False
+                      else if exported && any hidden ns then Just True else Nothing
+        in mapRight risk (freeNames fuel xs)
+guardRisk _ _ _ _ _ = Right Nothing
+
+check world evidence models theories shapes owner env public predicates (Binding p n ar rows sig hdr) =
   let d = Binding p n ar rows sig hdr
       law = prefix "@law." n
+      equation = law && not (elemBy sameText n predicates)
       required = law || isJust sig || isJust hdr || prefix "@impl." n
       verifyBody ty =
-        let ts = inputs ty
+        let ts = argumentTypes ty
             args = numbered 0 ts
             rank = case mapMaybe (ranking theories) ts of
               [one] -> if law then Just one else Nothing
@@ -149,32 +191,52 @@ check world models theories shapes owner env (Binding p n ar rows sig hdr) =
             valid = case splitInputs ar ty [] of
               Just (_,Known name) -> sameText name "Bool"
               _ -> False
+            ground (_,t) (PackFix (Runtime (Register i))) = [([0,i],t)]
+            ground _ _ = []
             retry e = if law then case arguments theories (False,Nothing) args (Writer 0 []) of
-                (vs,w) -> case promise world owner d vs True w of
-                  Right program -> if byEquations theories args program then Right () else Left e
+                (vs,w) -> case promise evidence owner d vs True w of
+                  Right program -> if byEquations theories args (concat (zipWith ground args vs)) program then Right () else Left e
                   _ -> Left e
               else Left e
-            test (vs,w) = case promise (if law then models else world) owner d vs law w of
+            context = if equation then models else if law then evidence else world
+            test (vs,w) = case promise context owner d vs law w of
               Left e -> Left e
               Right program -> case verify (work world) program of
                 Right _ -> Right ()
                 Left e -> retry e
-            arbitraryInputs = arguments theories (law,rank) args (Writer 0 [])
+            inputs = if law then numbered 0 (argumentTypes (proofType env shapes ty)) else args
+            arbitraryInputs = arguments theories (law,rank) inputs (Writer 0 [])
         in if law && not valid then Left (Invalid p 99 n)
-           else if law then mapRight (const ()) (traverseEither test (hosts shapes args arbitraryInputs))
+           else if law then checkCases test shapes inputs arbitraryInputs
            else test arbitraryInputs
   in case entry env n of
     Just (Entry key _ (Scheme _ ty)) -> case target world key of
       Just (Target _ rec _) ->
-        if sameText key "step" || (not required && not rec && (ar > 0 || arity ty > 0))
-        then Right () else verifyBody ty
+        if sameText key "step" then Right ()
+        else if required || rec || (ar == 0 && arity ty == 0) then verifyBody ty
+        else case guardRisk world owner env public d of
+          Left e -> Left e
+          Right Nothing -> Right ()
+          Right (Just hidden) -> case verifyBody ty of
+            Left e -> if hidden then Left (Invalid p 79 n) else Left e
+            Right _ -> Right ()
       _ -> Left Limit
     _ -> Left Limit
 
-verifyAll _ _ _ _ [] = Right ()
-verifyAll world models theories shapes (Inferred owner _ env _ _ _ rows _ _:more) =
-  case traverseEither (check world models theories shapes owner env) rows of
+verifyAll _ _ _ _ _ [] = Right ()
+verifyAll world evidence models theories shapes (Inferred owner public env _ _ _ rows items _:more) =
+  -- Use the parsed distinction between Boolean tests and equations.
+  -- Generated provider obligations are all equations.
+  let predicate (Theorem (Proposition _ n _ _)) = Just (append "@law." n)
+      predicate _ = Nothing
+      predicates = mapMaybe predicate items
+      visible = visibleModels shapes owner env
+      verifyOne = check world (visible evidence) (visible models) theories shapes owner env public predicates
+  in case traverseEither verifyOne rows of
     Left e -> Left (owner,e)
-    Right _ -> verifyAll world models theories shapes more
+    Right _ -> verifyAll world evidence models theories shapes more
 
-verifyModules world modules = verifyAll world (equationModels world) (concatMap declared modules) (concatMap described modules) modules
+verifyModules world modules =
+  let theories = concatMap declared modules
+  in case witnessModels theories modules world of
+    (evidence,models) -> verifyAll world evidence (equationModels theories models) theories (concatMap described modules) modules

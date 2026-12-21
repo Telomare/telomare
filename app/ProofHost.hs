@@ -55,7 +55,7 @@ predict policy t = do
       traceCache ("predictor " ++ modelName model ++ "/" ++ schemaName schema) hit
       pure p
 
-buildStep :: Policy -> BuildScope -> (Compiled,NonEmpty StepPlan) -> IO PredictedStep
+buildStep :: Policy -> BuildScope -> (Maybe Compiled,NonEmpty StepPlan) -> IO PredictedStep
 buildStep policy Smallest (_,original :| []) = predict policy (planStep original)
 buildStep policy Smallest (_,compiled) = do
   let plans = fmap planStep compiled
@@ -76,7 +76,8 @@ buildStep policy (InductiveStream s i invariant) (original,compiled) = do
   -- A checked rewrite preserves the entire result, including the saved
   -- state. Its resource bounds still belong to its own implementation.
   forM_ invariant $ \name -> do
-    either die pure (checkStateInvariant name s i original)
+    source <- maybe (die "--state-invariant requires the seed compiler") pure original
+    either die pure (checkStateInvariant name s i source)
     traceChoice ("proved state invariant " ++ name ++ " at zero and after every admissible step")
   let model = costModel policy
       schema = reportSchema policy

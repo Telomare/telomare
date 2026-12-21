@@ -1,7 +1,6 @@
 -- Recognize algebraic laws by their operands, including the identity
 -- of the operation. A spelling of a law carries no evidence.
-export (LawTerm, LawVar, LawApp, LawOther, same, term, laws, carrierMethod, layerMethod, methodTypes, orderOp, monoid, mapping, listMap, validateTheory)
-import Bindings
+export (LawTerm, LawVar, LawApp, LawOther, same, term, laws, carrierMethod, layerMethod, layerMapping, cancels, methodResult, methodTypes, orderOp, unital, mapping, validateTheory)
 import Bundle
 import Environment
 import InferTypes
@@ -62,61 +61,49 @@ commutes op (Equation _ _ [(_,x),(_,y)] [] goal) =
   matches goal (both op (LawVar x) (LawVar y)) (both op (LawVar y) (LawVar x))
 commutes _ _ = False
 
-monoid theories theory =
+unital theories theory =
   let ops = concatMap methodTypes (members theories theory)
       rules = laws theories theory
       units = map fst (filter (compose (sameTy (Slot 0)) snd) ops)
       unitOf n e = any (unit n e True) rules && any (unit n e False) rules
-      check (n,t) = if sameTy t (arrows [Slot 0,Slot 0] (Slot 0)) && any (associative n) rules
-                    then fmapMaybe (\e -> (n,e,any (commutes n) rules)) (find (unitOf n) units) else Nothing
+      check (n,t) = if sameTy t (arrows [Slot 0,Slot 0] (Slot 0))
+                    then fmapMaybe (\e -> (n,e,any (associative n) rules,any (commutes n) rules)) (find (unitOf n) units) else Nothing
   in headMaybe (mapMaybe check ops)
 
 identityMap op (Equation _ _ [(_,x)] [] goal) = matches goal (both op (LawVar "id") (LawVar x)) (LawVar x)
 identityMap _ _ = False
-compositionMap op (Equation _ _ [(_,f),(_,g),(_,x)] [] goal) =
-  let act = both op
-  in matches goal (act (LawVar g) (act (LawVar f) (LawVar x))) (act (both "compose" (LawVar g) (LawVar f)) (LawVar x))
+-- The two applications fix the roles of the three quantified names,
+-- regardless of the order in which the law introduces them.
+compositionMap op (Equation _ _ params [] (EqualTo a b)) =
+  let check (LawApp (LawApp (LawVar m) (LawVar g)) (LawApp (LawApp (LawVar n) (LawVar f)) (LawVar x))) other =
+        sameText m op && sameText n op && length params == 3 &&
+        all (\(_,v) -> elemBy sameText v [f,g,x]) params &&
+        same other (both op (both "compose" (LawVar g) (LawVar f)) (LawVar x))
+      check _ _ = False
+  in check (term a) (term b) || check (term b) (term a)
 compositionMap _ _ = False
 mapping theories theory n =
   let rules = laws theories theory
   in any (identityMap n) rules && any (compositionMap n) rules
 
--- The canonical structural map has one recursive call at the tail,
--- and applies the supplied operation exactly once at the head. Induction
--- on that tail justifies identity and distribution over composition.
-indexed (PackFix (Indexed _ (EVar _ n))) = LawVar n
-indexed (PackFix (Indexed _ (EApp f x))) = LawApp (indexed f) (indexed x)
-indexed _ = LawOther
-listMap (Binding _ n 2 [(nil,x),(cons,y)] _ Nothing) =
-  case (unpackParameters 2 nil,unpackParameters 2 cons) of
-    ([_,PackFix (PNil _)],[PackFix (PVar _ f),PackFix (PCons _ (PackFix (PVar _ a)) (PackFix (PVar _ b)))]) ->
-      let body = both "Cons" (LawApp (LawVar f) (LawVar a)) (both n (LawVar f) (LawVar b))
-      in same (indexed x) (LawVar "Nil") && same (indexed y) body && not (elemBy sameText n [f,a,b])
-    _ -> False
-listMap _ = False
-
 -- Validate abstract equations even when the interface has no provider.
 -- A relational interface observes carrier terms and combines only
 -- Boolean observations. A homogeneous operation returns another term.
-arguments (Applied (Applied (Known op) x) rest) =
-  if sameText op "->" then x:arguments rest else []
-arguments _ = []
-result (Applied (Applied (Known op) x) rest) =
-  if sameText op "->" then result rest else Applied (Applied (Known op) x) rest
-result x = x
+methodResult (Applied (Applied (Known op) x) rest) =
+  if sameText op "->" then methodResult rest else Applied (Applied (Known op) x) rest
+methodResult x = x
 
+layerMapping t = sameTy t (Applied (Known "@family.Prelude.Functor") (Applied (Known "@layer") (Slot 0)))
 layerMethod t =
-  let layerOf = Applied (Known "@layer") (Slot 0)
-      view = Applied layerOf (Slot 0)
-      ops = Applied (Known "@family.Prelude.Functor") layerOf
-  in any (sameTy t) [arrow (Slot 0) view,arrow view (Slot 0),ops]
+  let view = Applied (Applied (Known "@layer") (Slot 0)) (Slot 0)
+  in layerMapping t || sameTy t (arrow (Slot 0) view) || sameTy t (arrow view (Slot 0))
 
 speaks t = sameTy (Slot 0) t
 mentionsCarrier (Applied f a) = mentionsCarrier f || mentionsCarrier a
 mentionsCarrier t = speaks t
 carrierMethod t =
-  let args = arguments t
-      output = result t
+  let args = argumentTypes t
+      output = methodResult t
   in all speaks args && (speaks output || (nonempty args && sameTy boolType output))
 
 data Job = Visit Bool (Fix Expr) Nat
@@ -129,7 +116,7 @@ checkTerms (_:fuel) relational names ops (Visit flag (PackFix node) ar:rest) =
       if elemBy sameText n names then not flag && ar == 0 && go rest
       else if relational && elemBy sameText n ["True","False"] then flag && ar == 0 && go rest
       else case lookupBy sameText n ops of
-        Just t -> iff flag relational && ar == length (arguments t) && go rest
+        Just t -> iff flag relational && ar == length (argumentTypes t) && go rest
         Nothing -> False
     EApp f x -> go (Visit flag f (ar+1):Visit False x 0:rest)
     EIf _ x y z -> flag && ar == 0 && go (Visit True x 0:Visit True y 0:Visit True z 0:rest)
@@ -141,13 +128,15 @@ related fuel relational names ops x y =
 validRelation fuel rel ns ops (EqualTo a b) = related fuel rel ns ops a b
 validRelation fuel rel ns ops (DistinctFrom a b) = related fuel rel ns ops a b
 
-roundTrip ops (Equation _ _ [(_,n)] [] goal) =
+cancels a b (Equation _ _ [(_,n)] [] goal) =
+  matches goal (LawApp (LawVar a) (LawApp (LawVar b) (LawVar n))) (LawVar n)
+cancels _ _ _ = False
+
+roundTrip ops law =
   let inverse (a,t) (b,u) = case (t,u) of
-        (Applied (Applied _ l) r,Applied (Applied _ x) y) -> sameTy l y && sameTy r x &&
-          matches goal (LawApp (LawVar a) (LawApp (LawVar b) (LawVar n))) (LawVar n)
+        (Applied (Applied _ l) r,Applied (Applied _ x) y) -> sameTy l y && sameTy r x && cancels a b law
         _ -> False
   in any (\a -> any (inverse a) ops) ops
-roundTrip _ _ = False
 
 validLaw fuel family access rel ops (Equation p n params guards goal) =
   let names = map snd params
@@ -163,7 +152,7 @@ validateTheory fuel theories theory =
   let family = sameText (take 8 (theoryKey theory)) "@family."
       ops = concatMap methodTypes (members theories theory)
       access = any (compose layerMethod snd) ops
-      observation = compose (sameTy boolType) (compose result snd)
+      observation = compose (sameTy boolType) (compose methodResult snd)
       rel = any observation ops
       legal (_,t) = mentionsCarrier t && (if access then layerMethod t else family || carrierMethod t)
       rules = laws theories theory

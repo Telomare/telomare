@@ -5,6 +5,7 @@ import Bindings
 import Bundle
 import DomainCheck
 import Environment
+import Equations
 import InferTypes
 import Recursion
 import Source
@@ -39,6 +40,14 @@ field _ _ _ _ _ _ _ = Left Limit
 witness theories (Applied (Known key) _) = isJust (findTheory theories key)
 witness _ _ = False
 
+scalarTheory key methods = not (sameText (take 8 key) "@family.") &&
+  not (any (compose layerMethod snd) (concatMap methodTypes methods))
+
+-- A builder has to prove the output laws for arbitrary input evidence.
+-- The open carrier calculus only admits unconditional equalities.
+unconditional (Equation _ _ _ [] (EqualTo _ _)) = True
+unconditional _ = False
+
 buildProvider theories p name params bodies (Scheme slots t) =
   let sig = Scheme slots t
       names = map (\(Definition q n _ _ _) -> (q,n)) bodies
@@ -48,7 +57,9 @@ buildProvider theories p name params bodies (Scheme slots t) =
       Just theory ->
         let required = members theories theory
             build = field name params inputs carrier slots bodies
-        in if length names /= length required || not (all (witness theories) inputs)
+            scalar = scalarTheory key required
+            unsupported = nonempty inputs && scalar && not (all unconditional (laws theories theory))
+        in if unsupported || length names /= length required || not (all (witness theories) inputs)
            then Left (Invalid p 69 name)
            else bindRight (validateNames 13 [] params) (\_ ->
              bindRight (validateNames 69 [] names) (\_ ->
@@ -97,7 +108,10 @@ declarations _ _ = []
 -- Locally bind each operation to the private definition with the builder
 -- arguments already supplied. The builder arguments are quantified too.
 providerLaws theories (ProviderInfo p n theory sig params fields) =
-  let ops = members theories theory
+  -- Layer equations mention only conversions. Binding an unused static
+  -- Functor here would generalize Layer t without its enclosing carrier.
+  let operand m = not (any (compose layerMapping snd) (methodTypes m))
+      ops = filter operand (members theories theory)
       reqs = concatMap axioms (mapMaybe (findTheory theories) (lineage theory))
       ref name = embed (EVar p name)
       names = map (\(i,_) -> append "@input" (showNat i)) (numbered 0 params)

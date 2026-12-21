@@ -1,5 +1,5 @@
 -- End-to-end checks. Use only the installed executable and source files.
-module Typed (typedTests) where
+module Typed (typedTests, typedTestsWith, Expectation(..)) where
 
 import Control.Monad (forM_, replicateM, unless)
 import qualified Data.Graph as Graph
@@ -9,8 +9,15 @@ import System.Exit (ExitCode(..))
 import System.FilePath ((</>),(<.>))
 import System.Process (readProcessWithExitCode)
 
+data Expectation = Accept | Reject String | Stream String String
+
 typedTests :: FilePath -> IO ()
-typedTests dir = do
+typedTests = typedTestsWith (\_ _ -> pure ())
+
+-- Observe each source while its sibling files are still in scope.
+-- Some cases reuse a file name with different definitions.
+typedTestsWith :: (FilePath -> Expectation -> IO ()) -> FilePath -> IO ()
+typedTestsWith observe dir = do
   let example name = "examples/surface" </> name <.> "surface"
       scratch name = dir </> name <.> "surface"
       call args stdin = readProcessWithExitCode "newlang" args stdin
@@ -18,10 +25,12 @@ typedTests dir = do
         (code,out,err) <- call args stdin
         unless (code == ExitSuccess) (fail (show args ++ ": " ++ err))
         pure out
-      programWith options file input expected = forM_ ["arena","interpreter"] $ \backend -> do
-        let extra = if backend == "interpreter" then options else []
-        out <- success (["stream",file,"--backend",backend] ++ extra) input
-        unless (out == expected) (fail (show (file,backend,out,expected)))
+      programWith options file input expected = do
+        forM_ ["arena","interpreter"] $ \backend -> do
+          let extra = if backend == "interpreter" then options else []
+          out <- success (["stream",file,"--backend",backend] ++ extra) input
+          unless (out == expected) (fail (show (file,backend,out,expected)))
+        observe file (Stream input expected)
       program = programWith []
       api file expected = do
         out <- success ["types",file] ""
@@ -32,9 +41,11 @@ typedTests dir = do
         (code,_,err) <- call ["check",scratch name] ""
         unless (code == ExitFailure 1 && message `isInfixOf` err)
           (fail (name ++ " expected rejection mentioning " ++ message ++ ", got " ++ show (code,err)))
+        observe (scratch name) (Reject message)
       accept name body = do
         fixture name body
         success ["check",scratch name] "" >>= \out -> unless (out == "ok\n") (fail out)
+        observe (scratch name) Accept
   forM_ ["Equality","Transform","Private","Edits","Every"] $ \n ->
     copyFile (example n) (scratch n)
   api "lib/Prelude.surface" ["head : NonEmpty a -> a","headMaybe : List a -> Maybe a",

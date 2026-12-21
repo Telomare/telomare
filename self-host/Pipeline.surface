@@ -8,7 +8,7 @@ import SourceRequest
 import Specialize
 import Verify
 
-compileBundle emit entry files = case inferBundle entry files of
+compileBundle emit checking entry files = case inferBundle entry files of
   Left issue -> reportIssue issue
   Right checked ->
     let size (FileText _ _ xs) n = length xs + n
@@ -18,8 +18,11 @@ compileBundle emit entry files = case inferBundle entry files of
       Left e -> failure e
       Right world -> case verifyModules world checked of
         Left issue -> reportIssue issue
-        Right _ -> case specialize world entry of
-          Left e -> failure e
-          Right program -> case verify fuel program of
+        -- Libraries still have to discharge every module obligation.
+        -- A program must also verify its fully specialized entry point.
+        Right _ -> if checking && isNothing (target world "step") then (0,[])
+          else case specialize world entry of
             Left e -> failure e
-            Right orders -> emit fuel program orders
+            Right program -> case verify fuel program of
+              Left e -> failure e
+              Right orders -> if checking then (0,[]) else emit fuel program orders

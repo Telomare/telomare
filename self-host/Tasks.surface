@@ -22,7 +22,7 @@ data Job = Do Action | Continue Pos (List (Fix Value))
          | CaseArms Pos LexicalScope (List (Fix Pattern,Fix Indexed)) (List (Fix Value)) Bool
          | SecondArm Atom Action (List (Fix Statement))
          | Join Atom (List (Fix Statement)) (List (Fix Statement)) (Fix Value)
-         | CompareResults Pos (List (Fix Value))
+         | CompareResults Pos
          | LiftMap Pos (List Nat) Atom Atom (List (Fix Value))
          | CallInstance Pos Nat (List Atom) | CheckValue Pos Claim
          | Start Pos Check Action | Stop Pos Check (List (Fix Statement))

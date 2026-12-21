@@ -1,19 +1,23 @@
 -- Host framing only. Sibling selection and traversal of the import graph
 -- happen in the compiled newlang step.
-module SourceBundle (bundle, libraryFiles, readSources, diagnostic, row, decodeText) where
+module SourceBundle (bundle, checkBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
 
 import Control.Monad (forM)
-import Data.Char (chr)
+import Data.Char (chr, ord)
 import Data.List (sort)
 import System.Directory (listDirectory)
 import System.FilePath ((</>), takeBaseName, takeExtension)
 import Core.Value
-import StepChecks (text)
 import Surface.Prelude (preludeSource, bundledSources)
 
-bundle :: String -> [(String,String)] -> [(String,String)] -> Val
-bundle name siblings libraries = pairV (N 2) (pairV (text name) (listV files))
+bundle, checkBundle :: String -> [(String,String)] -> [(String,String)] -> Val
+bundle = requestFiles (N 2)
+checkBundle = requestFiles (N 3)
+
+requestFiles :: Val -> String -> [(String,String)] -> [(String,String)] -> Val
+requestFiles version name siblings libraries = pairV version (pairV (text name) (listV files))
   where
+    text = listV . map (N . fromIntegral . ord)
     files = map (file 0) siblings ++ map (file 1) libraries
     file k (n,src) = pairV (N k) (pairV (text n) (text src))
 

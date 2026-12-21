@@ -11,16 +11,23 @@ import Theories
 import Tokens
 
 data Predicate = Rel Bool LawTerm LawTerm
-data Rule = Rule (List (List Nat)) (List Predicate) Predicate
+data Variables = Variables (List (List Nat)) Ty (List (List Nat,Ty))
+data Rule = Rule Variables (List Predicate) Predicate
 
 relation (EqualTo x y) = Rel True (term x) (term y)
 relation (DistinctFrom x y) = Rel False (term x) (term y)
-rule (Equation _ _ params guards result) =
-  Just (Rule (map snd params) (map relation guards) (relation result))
-rule _ = Nothing
+-- A bare variable can match outside a method application. In that
+-- position the selector does not establish the variable's carrier.
+-- Look it up from the ground input or the outermost method instead.
+flexible (Variables names _ _) (LawVar n) = elemBy sameText n names
+flexible _ _ = False
+hasSort sorts ty (LawVar n) = maybe False (sameTy ty) (lookupBy sameText n sorts)
+hasSort sorts ty (LawApp f _) = hasSort sorts ty f
+hasSort _ _ _ = False
+hasCarrier (Variables _ ty sorts) = hasSort sorts ty
 
-fit names (LawVar n) t env =
-  if elemBy sameText n names then case lookupBy sameText n env of
+fit vars (LawVar n) t env =
+  if flexible vars (LawVar n) then case lookupBy sameText n env of
     Just old -> if same old t then Just env else Nothing
     Nothing -> Just ((n,t):env)
   else if same (LawVar n) t then Just env else Nothing
@@ -29,7 +36,8 @@ fit _ _ _ _ = Nothing
 
 match names (Rel k a b) env (Rel j c d) =
   let go (x,y) = bindMaybe (fit names a x env) (fit names b y)
-  in if iff k j then mapMaybe go [(c,d),(d,c)] else []
+      tied = not (flexible names a && flexible names b) || hasCarrier names c
+  in if iff k j && tied then mapMaybe go [(c,d),(d,c)] else []
 
 extend names facts envs condition =
   take 48 (concatMap (\env -> concatMap (match names condition env) facts) envs)
@@ -38,7 +46,7 @@ direct facts goal (Rule names guards r) =
   nonempty (satisfy names facts (match names r [] goal) guards)
 
 sub names env (LawVar n) =
-  if elemBy sameText n names then lookupBy sameText n env else Just (LawVar n)
+  if flexible names (LawVar n) then lookupBy sameText n env else Just (LawVar n)
 sub names env (LawApp f x) = case (sub names env f,sub names env x) of
   (Just a,Just b) -> Just (LawApp a b)
   _ -> Nothing
@@ -53,7 +61,8 @@ edges _ = []
 
 apply facts t (names,guards,lhs,rhs) = case fit names lhs t [] of
   Nothing -> []
-  Just env -> mapMaybe (\e -> sub names e rhs) (satisfy names facts [env] guards)
+  Just env -> if flexible names lhs && not (hasCarrier names t) then []
+              else mapMaybe (\e -> sub names e rhs) (satisfy names facts [env] guards)
 
 -- Rewrite each argument and the saturated application, never a partial
 -- application. A method has exactly one arity within the theory.
@@ -99,11 +108,19 @@ valid _ = True
 
 readOp env methods (Abstract key args) =
   case (lookupBy sameText key methods,traverseMaybe (operand env) args) of
-    (Just n,Just ts) -> Just (Ground (foldl LawApp (LawVar n) ts))
+    (Just _,Just ts) -> Just (Ground (foldl LawApp (LawVar key) ts))
     _ -> Nothing
-readOp env _ (Primitive Same x y) = case (operand env x,operand env y) of
-  (Just a,Just b) -> Just (Goal (Rel True a b) [])
-  _ -> Nothing
+-- Zero and one also encode other values. Only a method with a known
+-- Boolean result licenses reading the opposite operand as a truth value.
+readOp env methods (Primitive Same x y) =
+  let side (Constant n) peer = case operand env peer of
+        Just t -> if n <= 1 && hasSort methods boolType t
+                  then Just (LawVar (if n == 0 then "False" else "True")) else Nothing
+        _ -> Nothing
+      side a _ = operand env a
+  in case (side x y,side y x) of
+    (Just a,Just b) -> Just (Goal (Rel True a b) [])
+    _ -> Nothing
 readOp env _ (Primitive EqNat x (Constant 0)) = case get env x of
   Goal (Rel k a b) [] -> Just (Goal (Rel (not k) a b) [])
   _ -> Nothing
@@ -122,7 +139,7 @@ check rules methods env (PackFix (Choose i test [] x [] (Constant 1)):rest) =
     _ -> False
 check _ _ _ _ = False
 
-witness theories (i,Applied (Known k) _) = fmapMaybe (\t -> (i,t)) (findTheory theories k)
+witness theories (i,Applied (Known k) ty) = fmapMaybe (\t -> (i,t,ty)) (findTheory theories k)
 witness _ _ = Nothing
 -- Prefix every operation with its dictionary index. Two independent
 -- arguments can implement the same interface in different ways.
@@ -130,24 +147,31 @@ rename key names (LawVar n) = if elemBy sameText n names then LawVar n else LawV
 rename key names (LawApp f x) = LawApp (rename key names f) (rename key names x)
 rename _ _ _ = LawOther
 
-qualifiedRule key (Rule names gs goal) =
-  let name = rename key names
-      side (Rel k a b) = Rel k (name a) (name b)
-  in Rule names (map side gs) (side goal)
-dictionary theories (i,t) =
+qualifiedRule sorts (key,ty,Equation _ _ params guards result) =
+  let names = map snd params
+      name = rename key ("True":"False":names)
+      side r = case relation r of
+        Rel k a b -> Rel k (name a) (name b)
+      -- A conditional observation cannot be read as a first-order term.
+      simple (Rel _ a b) = valid a && valid b
+      facts = map side guards
+      goal = side result
+  in if all simple (goal:facts) then Just (Rule (Variables names ty sorts) facts goal) else Nothing
+qualifiedRule _ _ = Nothing
+
+dictionary theories (i,t,ty) =
   let ops = concatMap methodTypes (members theories t)
-      entry (n,_) = let q = qualify [i] n in (q,q)
-      homogeneous (_,ty) = carrierMethod ty && not (predicate ty)
-      rules = map (qualifiedRule [i]) (mapMaybe rule (laws theories t))
+      entry (n,u) = (qualify [i] n,replaceSlots [(0,ty)] (methodResult u))
+      rules = map (\law -> ([i],ty,law)) (laws theories t)
       -- A validated layer law can only cancel two opposite conversions.
       -- The inner selector fixes the sort of the single variable.
-      supported = all homogeneous ops || all (compose layerMethod snd) ops
+      supported = all (compose carrierMethod snd) ops || all (compose layerMethod snd) ops
   in if supported then Just (map entry ops,rules) else Nothing
-byEquations theories args (Program [] (Block xs _)) =
+byEquations theories args inputs (Program [] (Block xs _)) =
   case traverseMaybe (dictionary theories) (mapMaybe (witness theories) args) of
-    Just (d:ds) -> check (concatMap snd (d:ds)) (concatMap fst (d:ds)) [] xs
+    Just (d:ds) ->
+      let methods = concatMap fst (d:ds)
+          sorts = append inputs methods
+      in check (mapMaybe (qualifiedRule sorts) (concatMap snd (d:ds))) methods [] xs
     _ -> False
-byEquations _ _ _ = False
-
-predicate (Applied _ t) = predicate t
-predicate t = sameTy t boolType
+byEquations _ _ _ _ = False

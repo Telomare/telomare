@@ -5,6 +5,47 @@ emits a Core step and its standard digits predictor. [FrontMain.surface](FrontMa
 exposes the verified first-order program for inspection. The older
 [single-file bootstrap](#single-file-bootstrap) compiles a smaller language.
 
+## Using the CLI
+
+From the repository root, use the default Haskell seed to build the
+compiler once. Pass its step file to compile an application.
+
+```sh
+work=$(mktemp -d)
+compiler="$work/BuildMain.core"
+newlang compile self-host/BuildMain.surface --emit core -o "$compiler" +RTS -A64m -RTS
+source=examples/surface/CheckedCounter.surface
+newlang check "$source" --compiler "$compiler"
+newlang build "$source" --compiler "$compiler" --model digits -o "$work"
+printf '2\n3\n5\n' | newlang stream "$work/CheckedCounter.core"
+```
+
+The stream prints `2`, `5` and `10` on successive lines. For the initial
+build, `--emit core` skips generating a cost program for the compiler
+itself. The larger GHC allocation area reduces garbage collection during
+this build. You can also supply source directly to either stream backend
+or to the native compiler.
+
+```sh
+printf '3\n' | newlang stream "$source" --compiler "$compiler" --state 2
+newlang compile "$source" --compiler "$compiler" --emit obj -o "$work/counter.o"
+```
+
+Use a trusted compiler file. The host runs it in the reference Core
+evaluator once per command, passing the source file, its siblings and
+the bundled library. This can take minutes. Reuse the application's
+saved Core for repeated runs. A compiler error ends the command without
+retrying with the seed. A library without a `step` can still be checked.
+
+* A standard `--model digits` build writes both terms from the compiler.
+  For certification, the default reference model, allocation reports or
+  builds with `--store`, the host derives or retrieves a predictor for the
+  emitted step.
+  Interpreter cost options work as they do for a saved Core program.
+* `--proof-opt`, `--contracts`, `--state-invariant` and `check --store`
+  require the seed. Commands that need source types or intermediate code,
+  including `types`, `ir`, `run` and `bindgen`, still use the seed.
+
 ## Building a source bundle
 
 From the repository root, compile the driver once and run it on a file.
@@ -14,22 +55,27 @@ cabal build lib:newlang
 work=$(mktemp -d)
 cabal exec -- ghc -O2 -iself-host -package=newlang -outputdir "$work" self-host/Bootstrap.hs -o "$work/bootstrap"
 "$work/bootstrap" --build examples/surface/Tree.surface "$work"
+"$work/bootstrap" --check examples/surface/Transform.surface
 ```
 
-This writes `Tree.core` and `Tree.cost.core` and prints their canonical
-IDs. To use a compiler produced by a previous build, pass its step file.
+The build writes `Tree.core` and `Tree.cost.core` and prints their canonical
+IDs. The check prints `ok` and writes no artifacts. To use a compiler
+produced by a previous build, pass its step file.
 
 ```sh
 "$work/bootstrap" --build self-host/BuildMain.surface "$work"
 "$work/bootstrap" --compiler "$work/BuildMain.core" --build examples/surface/Tree.surface "$work/rebuilt"
+"$work/bootstrap" --compiler "$work/BuildMain.core" --check examples/surface/Transform.surface
 ```
 
-The first command in each example loads a seed-built compiler. With
+Without `--compiler` the driver loads a seed-built compiler. With
 `--compiler`, the driver runs the supplied Core directly. Both modes use
 the reference Core evaluator, which is slow on large requests. The
 driver reads the source directory and supplies the shipped library.
-The compiler selects imports, checks declarations, verifies recursion
-and constructs both artifacts.
+The compiler selects imports, checks declarations and verifies recursion.
+`--build` requires a `step` and constructs both artifacts. `--check`
+accepts libraries and prints `ok` on success. If the source defines a
+`step`, the check includes its specialized body.
 
 ## Checking a source bundle
 
@@ -101,6 +147,38 @@ The [assertion examples](../docs/self-hosting.md#what-an-assertion-needs)
 explain when to use value identity, integer bounds, recursive length
 equations or the finite tree shapes in [SpineFold](SpineFold.surface).
 
+### Typed CLI comparison
+
+Use a fresh directory for each run. The comparison keeps the generated
+files there for inspection. These commands select a few cases, all the
+rejection cases, or the entire source comparison.
+
+```sh
+cabal test build-test --test-options="--typed $work/sample CrossSort Relay DifferentMaps"
+cabal test build-test --test-options="--typed $work/negative --rejects" --test-show-details=direct
+cabal test build-test --test-options="--compiler $work/stages/two.core --typed $work/all" --test-show-details=direct
+```
+
+[TypedParity](TypedParity.hs) observes the existing [typed CLI tests](../test/cli/Typed.hs)
+as they run. It sends the self-hosted compiler each selected source and
+its siblings before the next test can overwrite them. The seed runs the
+whole typed suite even when names limit the self-hosted checks. Running
+the compiler in the reference Core evaluator can take minutes per case.
+
+* For `check`, compare acceptance. On rejection the seed must match the
+  expected message. The self-hosted compiler must report a source error
+  in the entry module. The log pairs its diagnostic number with the seed
+  expectation for review. A failure in an import or a work limit is a
+  mismatch.
+* For source programs run by the suite's stream helper, decode the
+  emitted Core and compare the output and next state with the seed on
+  each input, starting at zero. Also check the expected printed output.
+* The comparison collects disagreements and fails at the end. The
+  installed CLI alone checks type listings, IR text, backend options,
+  saved Core files and the separate resumed-state test.
+
+### Other checks
+
 To check earlier passes separately, run the following suites.
 
 ```sh
@@ -126,6 +204,9 @@ checks. A compiler built this way is still a first-order program.
 ### Bundle protocol
 
 The step input is `(2, entryName, [(origin, moduleName, source)])`.
+For a check-only request to `BuildMain`, replace 2 with 3. Success
+returns `(0,[])`. Older compiler artifacts reject this request with
+status 1. Rebuild the compiler before running the typed comparison.
 Names and source text are lists of Unicode scalar values. Origin 0
 means a sibling and 1 means a shipped module. Include the named entry
 among the siblings and Prelude among the shipped modules. A sibling

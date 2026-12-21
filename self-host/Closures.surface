@@ -11,6 +11,10 @@ import Syntax
 import Tokens
 import TreeFold
 
+-- Methods available to equation proofs. Only the last two kinds of
+-- field carry a functor's identity and composition laws.
+data Evidence = Conversion Nat (List Nat) | LayerMap | Lift
+
 data FunctionRef = Named (List Nat)
                 | Local Pos (List Nat) (List (Binding (Fix Indexed)))
                 | Lambda Pos Nat (Fix Pattern) (Fix Indexed)
@@ -19,6 +23,8 @@ data FunctionRef = Named (List Nat)
                 | Select (List Nat)
                 | MakeBundle (List Nat) (List (List Nat))
                 | Operations (List (List Nat))
+                | Witness (List (List Nat,Evidence))
+                | StructuralMap
                 | Universal (List Nat) Nat
 
 data Code = Code (List Nat) FunctionRef Nat
@@ -28,6 +34,10 @@ data Value r = Runtime Atom | Closure Code (List (List Nat,r)) (List r)
 dynamic a = embed (Runtime a)
 closure owner ref ar env = embed (Closure (Code owner ref ar) env [])
 literal n = dynamic (Constant n)
+
+-- A layer reader includes the Functor for its projected layer.
+mappingFunction key = closure [] (Universal (0:2:key) 2) 2 []
+layerFunctor key = closure [] (Operations ["fmap"]) 1 [("fmap",mappingFunction key)]
 runtime p (PackFix (Runtime a)) = Right a
 runtime _ (PackFix Unreachable) = Right zero
 runtime p _ = Left (Invalid p 19 [])
@@ -45,6 +55,8 @@ refKey (Select n) = 5:spelling n
 refKey (MakeBundle n _) = 6:spelling n
 refKey (Operations ns) = 7:length ns:concatMap spelling ns
 refKey (Universal n ar) = 8:ar:spelling n
+refKey (Witness _) = [9]
+refKey StructuralMap = [10]
 codeKey (Code owner ref ar) names count =
   concat [spelling owner,refKey ref,[ar,count,length names],concatMap spelling names]
 

@@ -4,6 +4,7 @@ import Bindings
 import Bundle
 import DomainCheck
 import Environment
+import Graph
 import InferTypes
 import Map
 import Source
@@ -39,6 +40,31 @@ layerType (Description p name key ks cs) args child =
       field t = if recursiveField d t then child else replaceSlots (numbered 0 args) t
       branch (_,ts) = combineTypes productType (map field ts)
   in combineTypes sumType (map branch cs)
+
+-- Instantiate constructor fields before splitting them. In particular
+-- the child slot in Layer t a is a, which need not be the carrier t.
+constructorFields shapes (Applied f x) args = constructorFields shapes f (x:args)
+constructorFields shapes (Known key) args =
+  let matches (Description _ _ n _ _) = sameText key n
+  in case find matches shapes of
+    Just (Description _ name _ _ cs) ->
+      Just (name,key,map (\(_,ts) -> map (replaceSlots (numbered 0 args)) ts) cs)
+    _ -> Nothing
+constructorFields _ _ _ = Nothing
+
+-- A visible one-constructor domain is a product. Expose one layer
+-- per argument. Its fields may be recursive, so leave them intact.
+productView env shapes t = case constructorFields shapes t [] of
+  Just (n,key,[ts]) -> case entry env (shapeName n) of
+    Just (Entry _ Shape (Scheme _ (Applied _ (Known k)))) ->
+      if sameText key k then combineTypes productType ts else t
+    _ -> t
+  _ -> t
+
+proofType env shapes (Applied (Applied (Known op) t) r) =
+  if sameText op "->" then arrow (productView env shapes t) (proofType env shapes r)
+  else Applied (Applied (Known op) t) r
+proofType _ _ t = t
 
 -- A recursive occurrence must be the whole field at its original
 -- parameters. No negative, nested or changing recursive arguments.
@@ -85,7 +111,25 @@ addEntries env [] = Right env
 addEntries env ((p,n,e):es) =
   if isJust (entry env n) then Left (Invalid p 63 n) else addEntries (define env n e) es
 
-descriptions fuel env items = mapRight concat (traverseEither (description fuel env) items)
+-- A derived layer abstracts only direct recursive fields. A cycle
+-- through a second declaration would leave a recursive field hidden.
+references (Known key) = [key]
+references (Applied f a) = append (references f) (references a)
+references _ = []
+
+checkCycles env ds =
+  let row d = (d,headKey d,concatMap references (allFields d))
+      headKey (Description _ _ key _ _) = key
+      hasDerivedLayer (Description _ name _ _ _) = isJust (domain env (append name ".Layer"))
+      invalid (Cyclic (a:b:more)) = find hasDerivedLayer (a:b:more)
+      invalid _ = Nothing
+  in if any hasDerivedLayer ds then case mapMaybe invalid (stronglyConnected nameOrder (map row ds)) of
+       Description p n _ _ _:rest -> Left (Invalid p 66 n)
+       [] -> Right ds
+     else Right ds
+
+descriptions fuel env items =
+  bindRight (mapRight concat (traverseEither (description fuel env) items)) (checkCycles env)
 
 -- Both specialization and typing use the same input order.
 fieldInputs (Description p name key ks cs) =

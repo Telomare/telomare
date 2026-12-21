@@ -55,14 +55,7 @@ builtin p n [a,b] later rest vs w plan rank =
     capture p (Prove AssertionHolds) (Use p a [b]) (Do (Use p b later):rest) vs w plan rank
   else case (runtime p a,runtime p b) of
     (Right x,Right y) -> result p (binary p n x y w) later rest vs w plan rank
-    _ -> if sameText n "@sides" then
-           -- Equality of functions is pointwise. Share a single fresh
-           -- argument on both sides, including at every curried layer.
-           case assign (Abstract [0,3] []) w of
-             (probe,next) ->
-               let apply fn = Do (Use p fn [dynamic probe])
-               in stepOn (apply a:apply b:CompareResults p later:rest) vs next plan rank
-         else Left (Invalid p 19 n)
+    _ -> Left (Invalid p 19 n)
 builtin p n [a] later rest vs w plan rank = case runtime p a of
   Left e -> Left e
   Right x -> result p (unary p n x w) later rest vs w plan rank

@@ -1,7 +1,7 @@
 -- Form declaration groups before inference. A definition can be used
 -- before its first clause. Only an actual cycle forces monomorphism.
 export (Binding, constructor Binding, ContractInfo, Header, bindingName, bindingPos,
-        groupDeclarations, bindingComponents, captures, unpackParameters, nameOrder)
+        groupDeclarations, bindingComponents, checkProviders, freeNames, captures, unpackParameters, nameOrder)
 import Bundle
 import Graph
 import Map
@@ -103,6 +103,25 @@ edges fuel (Binding p n ar rows sig header) =
 
 bindingComponents fuel ds =
   mapRight (stronglyConnected nameOrder) (traverseEither (edges fuel) ds)
+
+freeNames fuel xs = uses fuel (map (Body []) xs) []
+
+-- The implementation is a static record of references to its methods.
+-- Include those edges before specialization, where a cycle through the
+-- record would just keep expanding a selector.
+checkProviders _ [] _ = Right ()
+checkProviders fuel providers rows =
+  let binding (_,n,ns) = (Nothing,n,ns)
+      provider (p,n,ns) = (Just (p,n),n,ns)
+      loop (Cyclic members) = mapMaybe id members
+      loop _ = []
+  in case traverseEither (edges fuel) rows of
+    Left e -> Left e
+    Right defs ->
+      let graph = append (map binding defs) (map provider providers)
+      in case concatMap loop (stronglyConnected nameOrder graph) of
+        (p,n):_ -> Left (Invalid p 69 n)
+        [] -> Right ()
 
 -- A static closure carries just its free local names. Keeping every
 -- earlier binding can duplicate a whole environment at each nested let.

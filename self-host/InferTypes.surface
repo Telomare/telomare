@@ -8,7 +8,7 @@ import Tokens
 data Ty = Meta Nat | Slot Nat | Rigid Nat | ChildType Nat | Known (List Nat) | Applied Ty Ty
 data Scheme = Scheme (List Bool) Ty
 data Cell = Free Nat Bool | Link Ty
-data Layers = Layers (List (List Nat)) (List (Pos,Ty,Ty))
+data Layers = Layers (List (List Nat,List Bool)) (List (Pos,Ty,Ty))
 data Store = Store Nat (Map Nat Cell) Nat Layers
 
 beginStore limit keys = Store 0 emptyMap limit (Layers keys [])
@@ -48,7 +48,7 @@ openType (Scheme bs t) st = case allocate bs st of
 
 -- Layer is a directed type function. Resolve its carrier before
 -- comparing heads. Several carriers may share the same layer.
-knownLayers (Store _ _ _ (Layers keys _)) = keys
+domainKinds (Store _ _ _ (Layers keys _)) = keys
 pending (Store _ _ _ (Layers _ pairs)) = pairs
 withPairs (Store n cells limit (Layers keys _)) pairs = Store n cells limit (Layers keys pairs)
 stuck (Applied (Known name) _) = sameText name "@layer"
@@ -72,7 +72,7 @@ layerOf n st (Known name) args original =
   in if sameText name "Fix" then case args of
        [f] -> Right f
        _ -> Left Limit
-     else if elemBy sameText key (knownLayers st) then Right (foldl Applied (Known key) args)
+     else if isJust (lookupBy sameText key (domainKinds st)) then Right (foldl Applied (Known key) args)
      else Left (Invalid atStart 64 key)
 layerOf _ _ _ _ original = Right original
 
@@ -130,11 +130,14 @@ solveVar p i t st =
       mapRight (\next -> change next i (Link t)) (inspect (limitOf st) p (Just i) level [(restricted,t)] st)
     _ -> Left Limit
 
--- Never split a product or an arrow by binding a constructor variable
--- to its partially applied head.
-ordinary (Known n) = not (static n || sameText n "," || sameText n "Fix")
-ordinary (Applied f _) = ordinary f
-ordinary _ = True
+-- Unifying f a with a saturated application splits off its final
+-- argument. That argument must be an ordinary type, not a constructor.
+ordinary st (Known n) =
+  let higher ks = fromMaybe False (headMaybe (reverse ks))
+  in not (static n || sameText n "," || sameText n "Fix" ||
+          maybe False higher (lookupBy sameText n (domainKinds st)))
+ordinary st (Applied f _) = ordinary st f
+ordinary _ _ = True
 
 pairStep p (Meta i) y rest st = mapRight (\s -> (rest,s)) (solveVar p i y st)
 pairStep p x (Meta i) rest st = mapRight (\s -> (rest,s)) (solveVar p i x st)
@@ -145,8 +148,8 @@ pairStep p (Rigid a) (Rigid b) rest st = if a == b then Right (rest,st) else mis
 pairStep p (Applied a b) (Applied c d) rest st = case (resolve st a,resolve st c) of
   (Right x,Right y) ->
     let allowed = case (x,y) of
-          (Meta _,_) -> ordinary y
-          (_,Meta _) -> ordinary x
+          (Meta _,_) -> ordinary st y
+          (_,Meta _) -> ordinary st x
           _ -> True
     in if allowed then Right ((a,c):(b,d):rest,st) else mismatch p
   _ -> Left Limit
@@ -207,3 +210,7 @@ closeType fuel st level n (VisitType t:rest) stack env bs = case resolve st t of
   Right x -> closeType (fuel-1) st level n rest (x:stack) env bs
 
 generalize st level t = closeType (limitOf st) st level 0 [VisitType t] [] [] []
+
+argumentTypes (Applied (Applied (Known op) t) rest) =
+  if sameText op "->" then t:argumentTypes rest else []
+argumentTypes _ = []

@@ -22,6 +22,7 @@ import Core.Value
 import CoreReply
 import SourceBundle
 import StepChecks
+import TypedParity (typedParity, compareStream)
 import Surface.Compile (cStep, compileFile)
 
 type Runner = Val -> IO Val
@@ -147,10 +148,18 @@ small = do
   compiler <- loadStep "self-host/BuildMain.surface"
   let run = runner (cStep compiler)
       swap = "step (_, (s,i)) = (i,s)"
+      verifyOnly src = run (checkBundle "Root" [("Root",src)] [("Prelude","")])
       example src expected = do
         putStrLn src
         result <- build run (tiny src)
         check result [(boundary (N n) (N m),expected n m) | (n,m) <- [(0,0),(4,3),(5,1)]]
+  library <- verifyOnly "id x = x"
+  unless (library == pairV zeroV zeroV) (fail ("library check failed " ++ diagnostic library))
+  reject run 14 "id x = x"
+  forM_ [("law wrong x = x + 1 == x",99),("step ((n,_),_) = (n / 0,0)",93)] $ \(src,k) -> do
+    reply <- verifyOnly src
+    unless (fstV reply == N 2 && map (fst . row) (fromListV (sndV reply)) == [80,k])
+      (fail ("unexpected check reply " ++ diagnostic reply))
   -- Independent execution of the bootstrap in the two seed interpreters.
   result <- runBoth compiler swap (tiny swap)
   unless (isLeft (decodeStep result) && isLeft (decodeDigits result) &&
@@ -269,19 +278,7 @@ cases run names = do
         unless accepted (problem ("unexpected rejection " ++ diagnostic reply))
         unless (length inputs == length outputs && not (null inputs)) (problem "bad test directives")
         (code,_) <- either problem pure (decodeBuild reply)
-        let expected = evalWith True (cStep reference)
-            actual = evalWith True code
-            stream _ [] = pure ()
-            stream state ((raw,want):rest) = do
-              input <- either problem pure (parseVal raw)
-              let x = boundary state input
-                  result = actual x
-              unless (result == expected x && showVal (sndV result) == want)
-                (problem ("on " ++ raw ++ " got " ++ showVal result ++ ", seed " ++ showVal (expected x)
-                          ++ ", expected output " ++ want))
-              stream (fstV result) rest
-        stream zeroV (zip inputs outputs)
-        pure (Matched (length inputs))
+        Matched <$> either problem pure (compareStream (cStep reference) code inputs outputs)
       (_,Left err) -> problem ("unexpected seed error " ++ err)
       _ -> problem "seed accepted an invalid case or malformed directives"
   let counts = [n | Matched n <- results]
@@ -348,14 +345,17 @@ rebuild dir = do
 main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
-  getArgs >>= \args -> case args of
+  args <- getArgs
+  let withCompiler Nothing f = loadStep "self-host/BuildMain.surface" >>= f . runner . cStep
+      withCompiler (Just path) f = readFile path >>= either fail (f . runner) . parseTerm
+      options path ("--cases":names) = withCompiler path (\run -> cases run names)
+      options path ("--typed":dir:names) = withCompiler path (\run -> typedParity run dir names)
+      options _ _ = fail "expected --cases [NAME ...] or --typed DIR [--rejects] [NAME ...]"
+  case args of
     [] -> small
-    "--cases":names -> do
-      seed <- loadStep "self-host/BuildMain.surface"
-      cases (runner (cStep seed)) names
-    "--compiler":path:"--cases":names -> do
-      step <- readFile path >>= either fail pure . parseTerm
-      cases (runner step) names
+    "--compiler":path:rest -> options (Just path) rest
+    "--cases":_ -> options Nothing args
+    "--typed":_ -> options Nothing args
     "--examples":names -> do
       seed <- loadStep "self-host/BuildMain.surface"
       examples (runner (cStep seed)) names
@@ -367,4 +367,4 @@ main = do
       compilerCost (code,predictionTerm price)
     ["--rebuild",dir] -> rebuild dir
     ["--stage",dir,label] | label `elem` ["one","two","three","changed"] -> stage dir label
-    _ -> fail "usage: build-test [[--compiler STEP.core] --cases [NAME ...] | --examples [NAME ...] | --cost COMPILER_BASE | --rebuild NEW_DIRECTORY]"
+    _ -> fail "usage: build-test [[--compiler STEP.core] (--cases | --typed DIR [--rejects]) [NAME ...] | --examples [NAME ...] | --cost COMPILER_BASE | --rebuild NEW_DIRECTORY]"

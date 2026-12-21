@@ -13,4 +13,4 @@ generate fuel program orders = case machine fuel program orders of
     Just ((code,clock),table) ->
       (0,(1,1,9,[code,clock]):map row (tableRows table))
 
-step (_,(_,input)) = (0,requestBundle (compileBundle generate) input)
+step (_,(_,input)) = (0,requestBuild (compileBundle generate) input)

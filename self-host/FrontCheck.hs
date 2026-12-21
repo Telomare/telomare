@@ -65,7 +65,36 @@ main = do
       expect "law identity n = n + 0 == n; step = snd" (pair 3 5)
       expect "first :: NonEmpty Nat -> Nat; first (x:_) = x; step ((n,_),_) = (first [n],0)" (pair 3 0)
       reject 94 "first (x:_) = x; step _ = (first [],0)"
+      -- The extra element must be present even for an empty input.
+      let scan base = unlines ["first :: NonEmpty Nat -> Nat","first (x:_) = x",
+            "prefix z [] = " ++ base,"prefix z (_:xs) = z : prefix (z+1) xs",
+            "step (_, (s,PackFix xs)) = (s,first (prefix 7 xs))"]
+      expect (scan "[z]") (pair 3 7)
+      reject 94 (scan "[]")
+      -- The first call has a singleton. Every recursive update must
+      -- preserve the upper bound, even after the input length saturates.
+      let update expr = unlines ["walk f ys [] = ys",
+            "walk f ys (x:xs) = walk f (f ys x) xs",
+            "step (_, (s,PackFix xs)) = (s,walk (\\ys _ -> case ys of [] -> []; [x] -> " ++ expr ++ ") [s] xs)"]
+      expect (update "[]") (pair 3 0)
+      reject 92 (update "[x,x]")
+      reject 96 (update "[assert (\\_ -> False) x]")
+      -- A definition checked for all callers cannot assume this step's initial value.
+      reject 92 (unlines ["walk ys [] = ys",
+            "walk ys (_:xs) = walk (case ys of [] -> []; [x] -> []) xs",
+            "step (_, (s,PackFix xs)) = (s,walk [s] xs)"])
+      let second initial = unlines ["rev ys [] = ys","rev ys (x:xs) = rev (x:ys) xs",
+            "step (_, (s,PackFix xs)) = case rev " ++ initial ++ " xs of _:v:_ -> (s,v)"]
+      expect (second "[s,s]") (pair 3 0)
+      reject 92 (second "[s]")
       reject 93 "divide x = 12 % x; step _ = (divide 0,0)"
+      reject 93 "bad x = x % 0; step = snd"
+      reject 97 "use rank x requires rank x < 5; use rank x = x; step = snd"
+      let guarded divisor = unlines ["export (divide)","hidden n = n > 2",
+                                    "divide n m = if hidden n then 10 % " ++ divisor ++ " else 0",
+                                    "step = snd"]
+      reject 79 (guarded "m")
+      expect (guarded "n") (pair 3 5)
       -- The caller supplies the list spine. Check every element with
       -- the specialized predicate, including heads beyond the first.
       let textCheck xs = unlines
@@ -124,16 +153,108 @@ main = do
       expect "step ((n,m),_) = (f n (m+1),0); f x y requires y > 0; f x y = x/y" (pair 0 0)
       expect "step ((n,_),_) = let keep x = x; go 0 = n; go i = go (i-1) in (keep n,go n)" (pair 3 3)
       expect "law distribute x y z = x * (y + z) === x * y + x * z; step = snd" (pair 3 5)
+      -- Numeric equality must see the same factors as structural equality.
+      let square rhs = "law square x y = (x+y)*(x+y) == " ++ rhs ++ "; step = snd"
+      expect (square "x*x + 2*x*y + y*y") (pair 3 5)
+      reject 99 (square "x*x + y*y")
+      reject 99 (square "x*x + 3*x*y + y*y")
+      -- Both constants exceed the expansion budget. Two failed
+      -- normalizations must never constitute a proof of equality.
+      reject 99 "law wrong x y = 17*x*y == 18*x*y; step = snd"
       expect (unlines ["data Tree = Leaf Nat | Branch Tree Tree",
                        "total t = descend (structure Tree) visit t ()",
                        "visit _ _ (L n) _ = n",
                        "visit _ call (R (a,b)) arg = call a arg + call b arg",
                        "step ((n,m),_) = (total (Branch (Leaf n) (Leaf m)),0)"]) (pair 8 0)
+      let action = unlines
+            [ "id x = x", "compose f g x = f (g x)"
+            , "interface Action t where", "  act :: (a -> b) -> t a -> t b"
+            , "  law noop v = v === act id v"
+            , "  law through v g f = act (compose g f) v === act g (act f v)" ]
+          tree left right = action ++ unlines
+            [ "data Tree f a = Tip (f a) | Fork (Tree f a) (Tree f a)"
+            , "walk :: Action f -> Action f -> (a -> b) -> Tree f a -> Tree f b"
+            , "walk m n h (Tip x) = Tip (act m h x)"
+            , "walk m n h (Fork l r) = Fork (walk " ++ left ++ ") (walk " ++ right ++ ")"
+            , "tree :: Action f -> Action f -> Action (Tree f)"
+            , "tree m n = implementation", "  act = walk m n", "step = snd" ]
+      expect (tree "m n h l" "m n h r") (pair 3 5)
+      reject 99 (tree "n m h l" "m n h r")
+      reject 99 (tree "m n h r" "m n h l")
+      reject 99 (tree "m n h l" "m n h l")
+      let lists = action ++ unlines
+            [ "walk _ [] = []", "walk f (x:xs) = f x : walk f xs"
+            , "implementation lists :: Action List where", "  act = walk"
+            , "eq _ [] [] = True", "eq f (x:xs) (y:ys) = f x y && eq f xs ys"
+            , "eq _ _ _ = False" ]
+          comparison body = lists ++ "law test xs = " ++ body ++ "\nstep = snd"
+      expect (lists ++ unlines
+        [ "data Rows a = Rows (List (List a))"
+        , "implementation rows :: Action Rows where"
+        , "  act f (Rows xs) = Rows (act lists (act lists f) xs)"
+        , "step = snd" ]) (pair 3 5)
+      expect (comparison "eq (==) (act lists id xs) xs") (pair 3 5)
+      reject 99 (comparison "eq (<) xs xs")
+      reject 99 (comparison "eq (==) (act lists (\\x -> x + 1) xs) xs")
+      reject 99 (comparison "eq (==) (0:xs) (1:xs)")
       let unit = unlines ["interface UnitOp a where","  unit :: a","  op :: a -> a -> a",
                           "  law left x = op unit x === x","id x = x"]
       expect (unit ++ "law pointwise m = op m (unit m) === id\nstep = snd") (pair 3 5)
       reject 99 (unit ++ "law mixed m n x = op m (unit n) x === x\nstep = snd")
       reject 99 (unit ++ "law right m x = op m x (unit m) === x\nstep = snd")
+      let unital = unlines ["interface U a where","  e :: a","  op :: a -> a -> a",
+                           "  law left x = op e x === x","  law right x = op x e === x"]
+      expect (unital ++ "law pair m n x y = (op m (e m) x,op n y (e n)) === (x,y)\nstep = snd") (pair 3 5)
+      reject 99 (unital ++ "law assoc m x y z = op m (op m x y) z === op m x (op m y z)\nstep = snd")
+      -- The implicit argument of a pointwise equation has the same
+      -- shape as an explicit input, including under another product.
+      let productLaw body = unital ++ unlines
+            [ "id x = x", "paired :: U a -> U b -> U (a,b)"
+            , "paired m n = implementation", "  e = (e m,e n)"
+            , "  op (a,b) (x,y) = (op m a x,op n b y)"
+            , "left m = op m (e m)", "law built m n p = " ++ body, "step = snd" ]
+      expect (productLaw "left (paired (paired m n) p) === id") (pair 3 5)
+      reject 99 (productLaw "op (paired (paired m n) p) (e (paired (paired n m) p)) === id")
+      let pointwise body = "id x = x; law compare = " ++ body ++ "; step = snd"
+      expect (pointwise "id === (\\(x,y) -> (x,y))") (pair 3 5)
+      reject 99 (pointwise "id === (\\(x,y) -> (x,x))")
+      expect (pointwise "(\\_ (x,y) -> (x,y)) === (\\_ -> id)") (pair 3 5)
+      reject 99 (pointwise "(\\(x,y) _ -> (x,y)) === (\\_ (x,y) -> (x,y))")
+      let payload rhs = unital ++ unlines
+            [ "data Two a b = Two a b", "id x = x", "copy (Two x y) = Two x y"
+            , "law rebuild = copy === id"
+            , "implementation closed :: U (Two Nat Nat) where", "  e = Two 0 1"
+            , "  op (Two x y) (Two u v) = Two (x+u) " ++ rhs, "step = snd" ]
+      expect (payload "(y*v)") (pair 3 5)
+      reject 99 (payload "y")
+      -- A variable on the left of a rewrite has no selector fixing its
+      -- type. The same rule may relate x and y only on its own carrier.
+      let singleton = unlines ["interface Singleton a where","  unique :: a",
+                               "  law singleton x = x === unique"]
+      expect (singleton ++ "law good m x y requires x === unique m, y === unique m = x === y\nstep = snd") (pair 3 5)
+      reject 99 (singleton ++ "law wrong m x y requires unique m === unique m = x === y\nstep = snd")
+      -- Even a reflexive goal must have the right carrier. The
+      -- implementation can occur anywhere in the argument list.
+      let reflexive guard = singleton ++ "law test x m requires " ++ guard ++ " = x === x\nstep = snd"
+      expect (reflexive "x === unique m") (pair 3 5)
+      reject 99 (reflexive "unique m === unique m")
+      let relation = unlines
+            [ "interface Relation a where", "  rel :: a -> a -> Bool"
+            , "  law antisymmetric x y requires rel x y === True, rel y x === True = x === y"
+            , "  law chain x y z requires rel x y === True, rel y z === True = rel x z === True" ]
+          relationLaw params guards result = relation ++ "law test " ++ params ++ " requires " ++
+            guards ++ " = " ++ result ++ "\nstep = snd"
+          both second = relationLaw "m x y" ("True === rel m x y, " ++ second) "x === y"
+      expect (both "rel m y x === True") (pair 3 5)
+      expect (relationLaw "m x y z" "rel m x y === True, rel m y z === True"
+        "rel m x z === True") (pair 3 5)
+      reject 99 (both "rel m x y === True")
+      reject 99 (both "rel m y x === False")
+      reject 99 (relationLaw "m n x y" "rel m x y === True, rel n y x === True" "x === y")
+      -- The first two premises suffice for antisymmetry, but a guarded
+      -- client equation cannot introduce a second implementation.
+      reject 99 (relationLaw "m n x y"
+        "rel m x y === True, rel m y x === True, rel n x y === True" "x === y")
       let access = unlines ["import Recursion","interface Alternate t where",
                             "  get :: t -> Layer t t","  put :: Layer t t -> t"]
           oneWay = access ++ "  law trip z = z === put (get z)\n"
@@ -143,10 +264,23 @@ main = do
       reject 99 (access ++ aligned)
       reject 99 (oneWay ++ "law converse p x = get p (put p x) === x\nstep = snd")
       reject 99 (oneWay ++ "law mixed p q x = put p (get q x) === x\nstep = snd")
+      let flipped result = oneWay ++ unlines
+            [ "data Bit = End | Join Bit Bit","derive Layer Bit"
+            , "out End = Bit.Layer.Join End End","out (Join End End) = Bit.Layer.End"
+            , "out (Join l r) = Bit.Layer.Join l r","into Bit.Layer.End = Join End End"
+            , "into (Bit.Layer.Join End End) = End","into (Bit.Layer.Join l r) = " ++ result
+            , "implementation flipped :: Alternate Bit where","  get = out","  put = into","step = snd" ]
+      expect (flipped "Join l r") (pair 3 5)
+      reject 99 (flipped "Join r l")
+      reject 65 (access ++ "keep :: (t -> Nat) -> Layer t a -> Layer t a\nkeep _ x = x\nbad = keep (\\_ -> 0)\nstep = snd")
+      reject 65 (access ++ "bad :: Alternate Nat -> Nat\nbad _ = 1\nstep = snd")
+      reject 66 (unlines ["import Recursion","data Other = Other (List T)",
+                          "data T = End | Next T Other","derive Layer T","step = snd"])
       let iface = unlines ["interface Op a where","  op :: a -> a","  law unchanged x = op x === x",
                            "implementation natOp :: Op Nat where"]
       expect (iface ++ "  op x = x\nstep ((n,_),_) = (op natOp n,0)") (pair 3 0)
       reject 99 (iface ++ "  op x = x+1\nstep = snd")
+      reject 69 (iface ++ "  op x = op natOp x\nstep = snd")
       reject 67 "interface Op a where\n  op :: Nat -> Nat\nstep = snd"
       reject 68 "interface Op a where\n  op :: a -> a\n  law missing x = f x === x\nstep = snd"
       reject 14 "helper = snd"
