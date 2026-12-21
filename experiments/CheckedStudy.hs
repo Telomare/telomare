@@ -61,8 +61,11 @@ admit label session b input expected = do
 trial :: String -> Term -> [Val] -> IO ()
 trial name term inputs = do
   Right program <- pure (C.prepare term)
-  Right arrayBytes <- pure (C.reservation program limits scratch)
-  Right session <- C.open program limits scratch arrayBytes
+  -- The first run measures demand, including the child bounds saved by
+  -- structural walkers. The replay below still gets exactly that demand.
+  let initial = limits { A.cells=1024 }
+  Right arrayBytes <- pure (C.reservation program initial scratch)
+  Right session <- C.open program initial scratch arrayBytes
   let step old v = do
         let boundary = pairV (pairV (N (nodeCount old)) (N (nodeCount v))) (pairV old v)
             answer = evalWith True term boundary

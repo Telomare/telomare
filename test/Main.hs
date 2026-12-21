@@ -2221,6 +2221,32 @@ main = do
         pure (prove ir)
       proveFunction defs = proveSource (unlines (defs ++ ["step (_, (s,i)) = (s, f i)"]))
 
+  -- Reconstructing a fixed-size tree from one field used to double the
+  -- size bound at every iteration. Its digit cost then grew quadratically.
+  let boundedRebuild name answer src = do
+        c <- either fail pure (compileInstance src)
+        let input n = Select.boundary (N n) zeroV
+            cost n = measureAllocation Digits (cStep c) (input n)
+        check name (evalWith True (cStep c) (input 512) == pairV (N answer) zeroV &&
+                    cost 512 < 6 * cost 128) (show (cost 128, cost 512))
+  boundedRebuild "rebuilding a product preserves child size bounds" 3
+    [ "data Tree = Leaf | Fork Tree Tree"
+    , "count Leaf = 0"
+    , "count (Fork l r) = 1 + count l + count r"
+    , "repeatLeft 0 t = t"
+    , "repeatLeft n Leaf = Leaf"
+    , "repeatLeft n (Fork x _) = repeatLeft (n-1) (Fork x x)"
+    , "step ((n,_),_) = (count (repeatLeft n (Fork (Fork Leaf Leaf) Leaf)),0)" ]
+  -- Monus can keep a loose bound. Only the right spine of the second
+  -- operand gets added, even when both operands are the same variable.
+  boundedRebuild "addition uses the actual length of the second operand" 2
+    [ "data Tree = Leaf Nat | Fork Tree Tree"
+    , "count (Leaf n) = n"
+    , "count (Fork l r) = 1 + count l + count r"
+    , "go 0 x = x"
+    , "go n x = let y = x-1 in go (n-1) (y+y)"
+    , "step ((n,_),_) = (count (Leaf (go n 2)),0)" ]
+
   -- A failed earlier row refines x to a shape outside Atom in a
   -- synthetic proof. The two recursive calls still cover every list.
   _ <- either fail pure $ compileInstance

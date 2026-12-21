@@ -114,8 +114,8 @@ prices each plan separately over the entire size range.
 
 ## Compiler use and checks
 
-[Surface.Lower](../src/Surface/Lower.hs) uses the mask operations directly
-on IR paths for [structural fuel and size companions](termination-and-fuel.md).
+[Surface.Termination](../src/Surface/Termination.hs) uses the mask operations
+on IR paths to establish [disjoint structural calls](termination-and-fuel.md).
 It does not assume that an arbitrary core certificate proves termination.
 For structural disjointness all positions matter, even a zero leaf whose
 logical size is zero. A subtree mask marks the root and every descendant.

@@ -387,20 +387,21 @@ previously justified fuel plan remains in effect.
 
 ## 3. Threading a safe size
 
-For each demanded value v the companion bounds its expanded node count.
+For each demanded value v the spine length of its companion bounds its
+expanded node count.
 The boundary supplies exact counts, and a size numeral counts itself.
-A literal n has n nodes. With input bounds a and b, pairing uses 1+a+b,
-and either projection uses max(0,a−1), since a nonzero parent contributes
-one node. For two disjoint projection paths from the same value, use
-one plus the companion of the shallower field. If the shorter path has
-length d, its companion is the common bound minus d, saturating at zero.
-If either subtree is nonzero, at least d pair ancestors lie outside both
-subtrees, so this covers their combined size. If both are zero, only the
-new pair needs counting. This shortcut relies on the projection and alias
-rules computing exactly that companion, even when the original bound
-is loose.
+A literal n has n nodes. With child companions A and B of lengths a and b,
+pairing uses ((A,B),a+b), of length 1+a+b. A projection recovers the
+selected companion from the head when present. Otherwise it takes the
+tail of the numeral, of length max(0,a−1) for a parent bound a, since
+a nonzero parent contributes one node. Even when both child companions
+are zero, their pair is the nonzero numeral one. Disjoint siblings
+can now have very different bounds, so a reconstruction must count both.
 
-Addition prefixes at most b zeros to the first argument.
+Addition prefixes exactly the spine length of the second operand in zeros
+to the first argument. Adding zero on the left converts a companion to
+its length before arithmetic on bounds. Arithmetic results carry no
+saved children, since their shape can differ from either operand.
 Monus returns a suffix. Multiplication returns a numeral whose own value
 is its count. Comparisons need at most one. Division returning (q,r)
 needs at most 1+q+a because r is a suffix even for zero divisor.

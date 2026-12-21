@@ -26,7 +26,6 @@ import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
 import Core.Build
-import qualified Core.Growth as G
 import Core.Library
 import Core.Opt (simplify)
 import Core.Term
@@ -137,29 +136,6 @@ sizePass groupOf prog
 
     defs :: M.Map Name Rhs
     defs = M.fromList [ (x, rhs) | (_, SLet x rhs) <- allStmts ]
-    -- Follow only projections and aliases. The two fields of a rebuilt
-    -- pair can share one size bound if no input position occurs twice.
-    projection :: Atom -> (Atom, Path)
-    projection a = walk a []
-      where
-        walk v@(AVar x) path = case M.lookup x defs of
-          Just (RFst u) -> walk u (False : path)
-          Just (RSnd u) -> walk u (True : path)
-          Just (RAtom u) -> walk u path
-          _ -> (v, path)
-        walk v path = (v, path)
-
-    -- The shallower companion is the root bound minus the shorter
-    -- path length (saturating). That many ancestors lie outside both
-    -- subtrees whenever either contributes any nodes.
-    sharedBound :: Atom -> Atom -> Maybe Atom
-    sharedBound a b =
-      let (x,p) = projection a
-          (y,q) = projection b
-      in if x == y && G.maxWeight (G.together (G.subtree p) (G.subtree q)) <= 1
-           then Just (if length p <= length q then a else b)
-           else Nothing
-
     paramOf :: M.Map Name (Int, Int)
     paramOf = M.fromList [ (p, (i, k)) | (i, inst) <- IM.toList insts, (k, p) <- zip [0 ..] (instParams inst) ]
     callSites :: IM.IntMap [[Atom]]
@@ -186,11 +162,11 @@ sizePass groupOf prog
                     _ -> pure ()
         needRhs rhs = case rhs of
           RAtom a -> need a
-          RPair a b -> maybe (need a >> need b) need (sharedBound a b)
+          RPair a b -> need a >> need b
           RFst a -> need a
           RSnd a -> need a
-          RPrim p a b -> case p of
-            PAdd -> need a >> need b
+          RPrim p a _ -> case p of
+            PAdd -> need a
             PMonus -> need a
             PDivmod -> need a
             _ -> pure ()
@@ -257,20 +233,34 @@ sizePass groupOf prog
         | otherwise -> [s]
       _ -> [s]
 
+    -- The right spine is the size bound. For a constructed pair the
+    -- head saves the two child bounds. In particular, projecting one
+    -- field of a repeatedly rebuilt product does not charge the other
+    -- field all over again. A bare numeral describes an opaque tree:
+    -- either child has at most one less node. Arithmetic that changes
+    -- the shape must discard child information. Only a numeral can be
+    -- the left operand when adding bounds (add prefixes zeros).
     companion x rhs =
       let xb = x ++ "#"
           t = x ++ "#t"
           q = x ++ "#q"
+          children = x ++ "#kids"
+          number a = RPrim PAdd (ANat 0) (bnd a)
+          project side a =
+            [ SLet children (RFst (bnd a))
+            , SLet xb (RIf (AVar children) (field q (side (AVar children))) (field t (RSnd (bnd a)))) ]
+          field v r = Block [SLet v r] (AVar v)
+          sumBounds a b = [SLet q (number a), SLet t (RPrim PAdd (AVar q) (bnd b))]
       in case rhs of
         RAtom a -> [SLet xb (RAtom (bnd a))]
-        RPair a b -> case sharedBound a b of
-          Just v -> [SLet xb (RPair (ANat 0) (bnd v))]
-          Nothing -> [SLet t (RPrim PAdd (bnd a) (bnd b)), SLet xb (RPair (ANat 0) (AVar t))]
-        RFst a -> [SLet xb (RSnd (bnd a))]
-        RSnd a -> [SLet xb (RSnd (bnd a))]
+        RPair a b -> sumBounds a b ++
+          [ SLet children (RPair (bnd a) (bnd b)), SLet xb (RPair (AVar children) (AVar t)) ]
+        RFst a -> project RFst a
+        RSnd a -> project RSnd a
         RPrim p a b -> case p of
-          PAdd -> [SLet xb (RPrim PAdd (bnd a) (bnd b))]
-          PMonus -> [SLet xb (RAtom (bnd a))]
+          -- Add prefixes exactly the spine length of b to a.
+          PAdd -> [SLet q (number a), SLet xb (RPrim PAdd (AVar q) b)]
+          PMonus -> [SLet xb (number a)]
           PMul -> [SLet xb (RAtom (AVar x))]
           PLt -> [SLet xb (RAtom (ANat 1))]
           PEq -> [SLet xb (RAtom (ANat 1))]
