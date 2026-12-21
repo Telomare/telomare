@@ -4,14 +4,16 @@ module Main (main) where
 import Control.Monad (forM_, unless, when)
 import Data.Either (isLeft)
 import Data.List (isPrefixOf, stripPrefix)
+import Numeric.Natural (Natural)
 import System.Directory (createDirectory)
 import System.Environment (getArgs, getExecutablePath)
 import System.FilePath ((</>), (<.>))
 import System.IO (hSetBuffering, BufferMode(..), stdout)
 import System.Process (callProcess)
 import Core.Content (termId)
-import Core.Cost (Cost(..), Model(..), measureFresh, measureAllocation)
+import Core.Cost (Cost(..), Model(..), measureFresh, measureAllocation, measureTotals)
 import Core.Eval (evalWith, inheritedSpace)
+import Core.Library (allPrims, primVal)
 import Core.Report
 import Core.Term (Term)
 import Core.Text (printTerm, parseTerm)
@@ -48,19 +50,24 @@ reject run tag src = do
   unless (fstV r == N 2 && map (fst . row) (fromListV (sndV r)) == [80,tag])
     (fail ("expected " ++ show tag ++ " for " ++ src ++ ", got " ++ diagnostic r))
 
+-- This backend budgets all fresh allocations. Check both fields for
+-- equality so an arbitrary overestimate cannot pass as a good prediction.
+checkTotals :: (Val -> Val) -> Val -> (Natural,Natural) -> IO ()
+checkTotals predict input (work,allocation) = do
+  let space = inheritedSpace input + allocation
+  report <- either fail pure (decodeReport Standard (predict input))
+  unless (lookupBound "time" report == Just work && lookupBound "space" report == Just space)
+    (fail ("expected " ++ show (work,space) ++ ", got " ++ show report))
+
 check :: Artifacts -> [(Val,Val)] -> IO ()
 check (code,clock) samples = do
   let predict = evalWith True clock
   forM_ samples $ \(input,want) -> do
     let (actual,Cost work fresh) = measureFresh Digits code input
         allocation = measureAllocation Digits code input
-        inherited = inheritedSpace input
     unless (actual == want) (fail (show (input,want,actual)))
-    report <- either fail pure (decodeReport Standard (predict input))
-    unless (lookupBound "time" report >= Just work &&
-            lookupBound "space" report >= Just (inherited+fresh) &&
-            lookupBound "space" report >= Just (inherited+allocation))
-      (fail (show (input,work,fresh,allocation,inherited,report)))
+    unless (fresh <= allocation) (fail (show (input,fresh,allocation)))
+    checkTotals predict input (work,allocation)
 
 digitsFile :: Term -> String
 digitsFile = ("-- newlang-cost 1 digits standard\n" ++) . printTerm "cost"
@@ -88,8 +95,43 @@ smoke run tag = do
   check artifacts [(boundary (N n) zeroV,pairV (N (product [1..n])) zeroV) | n <- [0..5]]
   reject run tag loop
 
+-- Tracing all live cells after each allocation is prohibitively slow
+-- for the compiler itself. The reference machine records both totals
+-- even when that traversal is disabled.
+compilerCost :: Artifacts -> IO ()
+compilerCost (code,clock) = do
+  let predict = evalWith True clock
+  forM_ [("malformed",zeroV),("rejection",tiny loop),("factorial",tiny factorial)] $ \(label,src) -> do
+    let input = boundary zeroV src
+        totals = measureTotals Digits code input
+    checkTotals predict input totals
+    putStrLn (label ++ " measured and predicted (time, allocation) " ++ show totals)
+
+-- Exercise the accounting blocks directly. Source arithmetic normally
+-- receives numerals, but every intrinsic is defined on arbitrary trees.
+-- Both early stop and fuel exhaustion must charge the final split.
+machineCosts :: IO ()
+machineCosts = do
+  client <- loadClient "self-host/Assemble.surface"
+    [ "import Assemble", "import Core", "import MachineCode"
+    , "step _ ="
+    , "  let ops = map Use (indices 6)"
+    , "      extra = [Test First Second First,Repeat (go Pass),Repeat (stop Pass)]"
+    , "      root = Seq Second (fields (append ops extra))"
+    , "  in case assemble (replicate 4096 ()) (Object [] root) of"
+    , "    Nothing -> (0,(4,[]))"
+    , "    Just ((code,clock),t) -> (0,(0,(1,1,9,[code,clock]):map row (tableRows t)))" ]
+  reply <- runBoth client "machine accounting" zeroV
+  artifacts <- either fail pure (decodeBuild reply)
+  let values = [zeroV,N 1,N 2,N 7,N 8,N 9, numbers 2 7,
+                listV [zeroV,N 1,N 3],pairV zeroV (numbers 1 8)]
+      answer a b = listV ([primVal p (pairV a b) | p <- allPrims] ++
+                          [if isZero a then a else b,b,b])
+  check artifacts [(boundary a b,answer a b) | a <- values,b <- values]
+
 small :: IO ()
 small = do
+  machineCosts
   compiler <- loadStep "self-host/BuildMain.surface"
   let run = runner (cStep compiler)
       swap = "step (_, (s,i)) = (i,s)"
@@ -105,6 +147,13 @@ small = do
   artifacts <- either fail pure (decodeBuild result) >>= roundTrip
   let cells = [zeroV,N 3,pairV (N 2) zeroV,listV [N 4,N 1,N 7]]
   check artifacts [(boundary a b,pairV b a) | a <- cells,b <- cells]
+  let large = 2^(96 :: Int)
+  check artifacts [(boundary zeroV (N large),pairV (N large) zeroV)]
+  -- Straddle digit boundaries, and make the result too large to scan
+  -- one logical spine cell at a time.
+  products <- build run (tiny "step ((n,m),_) = (n*m+n,n/(m+1))")
+  check products [(boundary (N n) (N m),pairV (N (n*m+n)) (N (n `div` (m+1))))
+                 | n <- [7,8,9,large-1,large,large+1], m <- [0,3,large]]
   smoke run 90
   example "step ((n,m),_) = (n / (m+1),n % (m+1))" $ \n m ->
     pairV (N (n `div` (m+1))) (N (n `mod` (m+1)))
@@ -190,6 +239,7 @@ stage dir label = do
     putStrLn (label ++ " " ++ ids)
     writeFile (out ++ ".ids") ids
     smoke (runner parsed) (if label == "changed" then 190 else 90)
+    when (label == "two") (compilerCost (parsed,predictionTerm price))
 
 rebuild :: FilePath -> IO ()
 rebuild dir = do
@@ -214,6 +264,12 @@ main = do
     "--examples":names -> do
       seed <- loadStep "self-host/BuildMain.surface"
       examples (runner (cStep seed)) names
+    ["--cost",base] -> do
+      code <- readFile (base ++ ".core") >>= either fail pure . parseTerm
+      price <- readFile (base ++ ".cost.core") >>= either fail pure . parsePredictor
+      unless (predictionModel price == Digits && schema price == Standard)
+        (fail "expected a standard digits predictor")
+      compilerCost (code,predictionTerm price)
     ["--rebuild",dir] -> rebuild dir
     ["--stage",dir,label] | label `elem` ["one","two","three","changed"] -> stage dir label
-    _ -> fail "usage: build-test [--examples [NAME ...] | --rebuild NEW_DIRECTORY]"
+    _ -> fail "usage: build-test [--examples [NAME ...] | --cost COMPILER_BASE | --rebuild NEW_DIRECTORY]"

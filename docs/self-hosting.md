@@ -46,15 +46,15 @@ installation.
 With seed `b6c430d`, the [bundle driver](../self-host/README.md#building-a-source-bundle)
 protocol and entry `BuildMain`, the source snapshot contained 81 compiler
 modules and the shipped library, including the full checked Prelude.
-Stages 2 and 3 returned identical 839,083-record replies. Both printed
+Stages 2 and 3 returned identical 906,072-record replies. Both printed
 files were byte-identical across stages and retained the following
 canonical IDs after parsing.
 
 | Artifact | Canonical ID |
 | --- | --- |
-| Stage 1 step | `c182bbfc9f786e6cd71eb0aaff952252b441efd79e79c47bb87c381ec0941567` |
-| Stage 2 and 3 step | `61a61e35f22263c4df32535687655073ed50e1b6de798b6e4457ff5b441227ed` |
-| Stage 2 and 3 predictor, digits standard | `ccd6b1fa4c6c5e8aae9932d3b6c8881576a5650f810c34d53c21c21e2cca3d9f` |
+| Stage 1 step | `bd1db3bdd22df950d1a58ebe0e4d7621de6b1b0a946a9fef6bccec8655a2dd4d` |
+| Stage 2 and 3 step | `9c64676955c2acec94da0f973fd5f9e652f0cd71645a296a81f3962ccdaafbe8` |
+| Stage 2 and 3 predictor, digits standard | `f1d9c3fe024e7e22dc32772c7970ce80cd1d44d4dcdc89b4a421db2ada959007` |
 
 The full builds ran in fresh processes with the store disabled. For
 speed, a temporary runner translated the Core execution plan to register
@@ -68,20 +68,15 @@ The Haskell evaluator ran the saved stage 2 and stage 3 compilers on
 factorial and an invalid loop. Both emitted steps computed 5! = 120
 and both compilers rejected the loop with diagnostic 90. Changing 90
 to 190 in [Ranks](../self-host/Ranks.surface) and rebuilding with stage 2
-changed the reported number to 190. The regular driver also emitted
-identical step and predictor files for `Tree.surface` with stages 1 and 2.
-The accelerated stage 2 compiled all 41 runnable surface examples.
-The emitted steps matched the seed on eight boundaries each, including
-resumed state, and their reports covered measured digits costs.
+changed the reported number to 190. Stages 1 and 2 also produced
+identical replies for all 41 runnable surface examples. The emitted
+steps matched the seed on eight boundaries each, including resumed
+state. The [predictor](#predicting-the-emitted-step) matched measured
+time and inherited storage plus cumulative allocation on all 328 runs.
 
 This establishes a fixed point for this source bundle. Acceptance,
 diagnostics, plan quality and resource bounds can still differ from
-the Haskell compiler. In particular, when compiling the small factorial
-client with an empty Prelude, the compiler's own predictor reported
-21,003,287,318,448,608,853 space units. Measured cumulative fresh
-allocation was 43,994,035 with 525 inherited units. Tightening the
-[predictor](#predicting-the-emitted-step) matters before using it to
-decide which builds fit a budget.
+the Haskell compiler.
 
 ## The module front end
 
@@ -236,23 +231,81 @@ explains why the old shortcut for disjoint siblings had to go.
 
 ### Predicting the emitted step
 
-[MachineCost](../self-host/MachineCost.surface) pairs each exact
-intermediate result with a bound on digits time. This lets the predictor
-take the same branches and charge the actual loop trips. It includes
-the fuel tests, state reconstruction, result splits and conditional
-wrappers introduced during assembly. The time charge for each operation
-covers every fresh cell it allocates. Adding the inherited reserve to
-the time bound therefore covers peak space, even if no storage is reused.
-This is conservative. For instance, spine length can greatly exceed the
-storage occupied by a numeral. The standard report has the same fields
-as the seed's report and can give much larger bounds.
+[MachineCost](../self-host/MachineCost.surface) computes the result,
+digits time and cumulative allocation of each instruction. The standard
+report gives time and a space bound equal to inherited storage plus all
+fresh allocation. This covers peak live space even if no cells are
+reclaimed. It can be loose for long runs that discard most of their
+intermediate results.
+
+The old predictor charged a numeral by its magnitude. Simply switching
+to bit widths would undercharge an ordinary list. For example, a spine
+of eight ordinary pairs costs eight units to inspect, while the numeral
+eight has the same spine length and costs four.
+
+Each intermediate value now travels with a second tree, its **shape**.
+Replace every numeral, including zero, by zero and retain each ordinary
+pair. Even a pair of two zero shapes is nonzero. Hence the shape's
+spine length p counts exactly the ordinary cells in the original spine.
+For a value of spine length n the work to inspect it is
+`p + digits(n − p)`. The predictor computes widths by doubling a
+threshold. It never has to traverse a computed numeral one unit at a time.
+
+* At the boundary, equal node count and spine length identify a numeral
+  immediately. For other trees a stack traversal computes the shape and
+  inherited storage together. A zero head can belong to an ordinary pair.
+  The last nonzero head identifies the end of the ordinary prefix.
+  Finding it can still require scanning a large numeral nested in the
+  input. Computed results inherit their shapes directly.
+* A pair compresses exactly when its first value and its second shape
+  are both zero. Projections work directly on shapes. Splitting a numeral
+  allocates its predecessor, whereas an ordinary pair shares its tail.
+* Addition to a numeral keeps shape zero. Addition to a tree with an
+  ordinary prefix prepends the same number of zero heads to its shape.
+  Dropping k cells also drops k from the shape, walking `min(k,p)`
+  ordinary cells. Only a drop past that prefix can allocate a new
+  numeral. Division uses the same rule for the remainder and prices the
+  quotient and outer pair separately.
+* The predictor takes the same branches and loop trips as the step.
+  It accounts for the saved input and zero tags in a conditional, each
+  fuel test, each split and each rebuilt loop state. The final test on
+  exhausted fuel has a different cost from an early stop.
 
 The [build checks](../self-host/BuildCheck.hs) compare client outputs
-with independent answers and the Haskell seed. They check time, peak
-space and cumulative allocation against the emitted predictor. The
-full rebuild also reads both files back, compares their canonical IDs,
-checks model and schema, and repeats a rejection after changing the
-compiler source.
+with independent answers and the Haskell seed. They require equality
+with measured time and inherited storage plus cumulative allocation.
+Client tests also trace peak live storage. The full rebuild reads both
+files back, compares their canonical IDs, checks model and schema, and
+repeats a rejection after changing the compiler source.
+
+### Measuring the improvement
+
+To isolate the change, compile the same compiler sources with the
+previous self-hosted compiler (`1216b21`) and the new one. Both produce
+the same stage 2 step above, byte for byte. Use both predictors to price
+compilation of this client as module `Root` with an empty Prelude
+and zero initial state.
+
+```surface
+step ((n,_),_) = (f n,0); f 0 = 1; f n = n * f (n-1)
+```
+
+| Digits units | Previous report | New report | Reference measurement |
+| --- | ---: | ---: | ---: |
+| Time | 79,271,369,811,447,181,014 | 442,881,634 | 442,881,634 |
+| Space | 79,271,369,811,447,181,539 | 148,278,909 | 525 inherited + 148,278,384 allocated |
+
+The new report ran on a temporary Core evaluator with the same width
+shortcut as [Core.Eval](../src/Core/Eval.hs). The Haskell reference
+machine measured the step independently. The checked-in `--cost` test
+uses a variant with an explicit termination measure.
+
+Across the 328 example runs, the sum of time bounds fell 46.6% and
+the sum of space bounds fell 79.5%. No individual bound increased and
+every client retained its step ID. These figures describe the reports.
+The predictor itself does additional work to track shapes, and its
+printed file for the compiler grew 14.7%, from 12,540,436 to 14,383,255
+bytes.
 
 ## Start with one complete path
 

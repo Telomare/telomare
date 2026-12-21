@@ -1,76 +1,176 @@
--- Closed accounting blocks for the digits model. The internal report
--- is (exact value,time). Every fresh cell is charged at least its size
--- in time, so the time bound also bounds cumulative fresh allocation.
+-- Each value is paired with its shape, obtained by replacing every
+-- compressed numeral with zero. A nonzero shape is an ordinary pair.
+-- The report is (described result,(digits time,fresh allocation)).
 export (accounting)
 import Core
 import ReportBlocks
 import ReportBuild
 
+primitiveCode p = 20+p
+boundaryVisitCode = 26
+inspectCode = 27
+
+shape = sn
+describe = Both
+firstOf v = describe (fs (val v)) (fs (shape v))
+secondOf v = describe (sn (val v)) (sn (shape v))
+nat v = describe v z
 lengthOf a = plus z a
--- A pair is ordinary when its head is nonzero. Otherwise its stored
--- width is at most one plus the length of the tail, even if compressed.
-priceOf a b = choose a (inc (lengthOf b)) one
-pairClock =
-  let a = fs left
-      b = fs right
-  in Both (Both a b) (plus (plus (sn left) (sn right)) (priceOf a b))
-composeClock = Both (fs left) (plus (sn left) right)
-
--- The two single-trip tests in a conditional save (one,input).
--- On the selected arm at most two extra zero tags surround the answer.
--- Constructing and splitting either costs at most length(answer)+2.
+minus a b = applyTo monusCode (Both a b)
+mul a b = applyTo (primitiveCode 2) (Both a b)
+bits v = fs (sn (applyTo widthCode v))
 constant n = foldl (\a _ -> inc a) z (replicate n ())
+
+-- Build the shape and inherited reserve together. A pending item is
+-- (value,known ordinary prefix), or zero to join two completed shapes.
+-- Scan a zero-headed spine once, then pass the count down its tail.
+boundaryVisit =
+  let tasks = fs x
+      item = fs tasks
+      rest = sn tasks
+      stack = fs (sn x)
+      total = sn (sn x)
+      v = fs item
+      known = sn item
+      next todo shapes size = Both todo (Both shapes size)
+      join = next rest (Both (Both (fs (sn stack)) (fs stack)) (sn (sn stack))) total
+      leaf cost = next rest (Both z stack) (plus total cost)
+      pair p = next (Both (Both (fs v) z) (Both (Both (sn v) p) (Both z rest))) stack (inc total)
+      n = fs (sn (Arg 1))
+      scan = save (applyTo spineCode v) (choose n (leaf (sn (sn (Arg 1)))) (pair (sn n)))
+      visit = choose known (choose (fs v) (choose v (leaf z) scan) (pair z)) (pair (sn known))
+  in choose tasks (Both z x) (Both one (choose item join visit))
+
+-- Given (exact node count,value), equal spine and node counts mean
+-- every head is zero. A huge numeral then needs only its bit width.
+-- Otherwise allow one visit per leaf, two per ordinary pair and a stop.
+inspect =
+  let n = fs x
+      v = sn x
+      fuel = inc (inc (mul n (constant 3)))
+      start = Both (Both (Both v z) z) (Both z z)
+      r = sn (Arg 1)
+      tree = save (loop fuel start (applyTo boundaryVisitCode (Arg 1))) (Both (fs (fs r)) (sn r))
+  in choose (applyTo (primitiveCode 4) (Both n v)) tree (Both z (bits n))
+
+-- A zero head compresses exactly when the tail is a numeral.
+paired a b =
+  let mask = Both (shape a) (shape b)
+  in describe (Both (val a) (val b)) (choose (val a) (choose (shape b) z mask) mask)
+
+-- The header and the payload can each compress with a zero first
+-- field. The outer pair always has a nonzero header.
+begin =
+  let n = fs (fs x)
+      m = sn (fs x)
+      s = fs (sn x)
+      i = sn (sn x)
+      a = Arg 1
+      b = Arg 2
+      header = paired (nat n) (nat m)
+      payload = paired (describe s (fs a)) (describe i (fs b))
+      size v l r = choose (shape v) (bits (val v)) (inc (plus l r))
+      sizes = size header (bits n) (bits m)
+      values = size payload (sn a) (sn b)
+  in bindings [applyTo inspectCode (Both n s),applyTo inspectCode (Both m i)]
+       (Both (paired header payload) (inc (plus sizes values)))
+
+sizeOf v = choose (shape v) (bits (val v)) one
+-- Splitting a numeral allocates its predecessor. Ordinary tails are shared.
+split v = choose (shape v) (bits (sn (val v))) z
+totals a b = Both (plus (fs a) (fs b)) (plus (sn a) (sn b))
+charge work cells = Both (plus work cells) cells
+pay cells = Both cells cells
+
+pairClock =
+  let v = Arg 1
+  in save (paired (fs (fs x)) (fs (sn x)))
+       (Both v (totals (totals (sn (fs x)) (sn (sn x))) (pay (sizeOf v))))
+composeClock = Both (fs left) (totals (sn left) right)
+sndClock = save (split x) (Both (secondOf x) (Both (hi one (Arg 1)) (Arg 1)))
+
+-- The tag (one,input) and the outer pair cost five ticks and three
+-- cells. Both repeat tests run. On zero, wrap and split the answer
+-- once. On nonzero, read the saved input and wrap and split twice.
 branchClock =
-  let n = lengthOf (fs left)
-      tags = plus (constant 24) (plus (plus n n) (plus n n))
-  in Both (fs left) (plus (plus (sn left) right) tags)
+  let arm = fs x
+      test = sn x
+      answer = fs arm
+      v = val answer
+      nonzero = val (fs test)
+      once = plus (bits v) (bits (inc v))
+      twice = plus once (plus (bits (inc v)) (bits (inc (inc v))))
+      tags = choose (shape answer) (choose nonzero once twice) (choose nonzero one (inc one))
+      extra = choose nonzero (constant 5) (constant 7)
+      cells = plus (constant 3) tags
+  in Both answer (totals (totals (sn arm) (sn test)) (charge extra cells))
 
--- Price the final fuel test and split as well as the active trips.
-loopStart = Both (inc left) (Both here z)
-doneClock = Both z (Both (sn left) (plus right (priceOf (fs left) (sn left))))
+-- The loop state holds the two described operands and running totals.
+-- Allow one extra trip for the final test when the fuel runs out.
+loopStart = Both (inc (fs (val x))) (Both (Both (firstOf x) (secondOf x)) (Both z z))
+doneClock =
+  let result = sn left
+      cells = choose (shape result) (bits (val result)) z
+  in Both z (Both result (totals right (charge one cells)))
 tripClock =
-  let answer = fs left
-      flag = fs answer
-      payload = sn answer
-      fuel = fs (fs right)
-      rest = sn fuel
-      charge = inc (plus (sn left) (sn right))
-      split = priceOf flag payload
-      again = plus (priceOf (fs fuel) rest) (priceOf rest payload)
-      next = Both (Both rest payload) (plus charge (plus split again))
-  in Both flag (choose flag (Both payload (plus charge split)) next)
+  let answer = fs (fs x)
+      flag = fs (val answer)
+      payload = secondOf answer
+      fuel = fs (fs (sn x))
+      rest = secondOf fuel
+      spent = Arg 1
+      dropCost = Arg 2
+      tailCost = Both (hi one dropCost) dropCost
+      pairCost = pay (sizeOf (paired rest payload))
+      more = save (split fuel) (Both (Both rest payload) (totals spent (totals tailCost pairCost)))
+      cost = totals (totals (sn (fs x)) (sn (sn x))) (charge one (split answer))
+  in save cost (Both flag (choose flag (Both payload spent) more))
 
--- Spine work never exceeds spine length. Product work is bounded by
--- (1+a)*b. Division can additionally walk a pairs and allocate a
--- quotient, a remainder and one outer pair. All lengths are numerals.
+-- The shape's spine counts ordinary pairs. Subtract that count from
+-- the logical length to find the terminal numeral without walking it.
+work v = plus (lengthOf (shape v)) (bits (minus (lengthOf (val v)) (shape v)))
+walk a n = lo (lengthOf (shape a)) n
+dropCells a n result = choose (less (shape a) n) z (bits result)
 primitiveClock p =
-  let a = lengthOf left
-      b = lengthOf right
-      mul u v = Then (Both u v) (Call 22)
-      product = mul (inc a) b
-      twice v = plus v v
-      charge = if p == 2 then plus product (mul a b)
-               else if p == 5 then plus product (plus (twice a) (inc (inc a)))
-               else plus (twice (plus a b)) one
-  in Both (Call (20+p)) (inc charge)
+  let a = firstOf x
+      b = secondOf x
+      n = lengthOf (val b)
+      v = Arg 1
+      wa = Arg 2
+      wb = Arg 3
+      product = mul (hi one wa) wb
+      compareWork = lo wa wb
+      finish mask ticks cells = Both (describe v mask) (charge (inc ticks) cells)
+      addMask = choose (shape a) z (plus (shape a) n)
+      addCells = choose n z (choose (shape a) (bits v) n)
+      add = finish addMask wb addCells
+      sub = finish (minus (shape a) n) (plus wb (walk a n)) (dropCells a n v)
+      q = fs v
+      r = sn v
+      removed = mul q n
+      remainder = describe r (minus (shape a) removed)
+      result = paired (nat q) remainder
+      divisionWork = choose n z (choose q compareWork (plus product (walk a removed)))
+      divisionCells = plus (bits q) (plus (dropCells a removed r) (sizeOf result))
+      divide = finish (shape result) divisionWork divisionCells
+      clock = if p == 0 then add else if p == 1 then sub
+              else if p == 5 then divide
+              else finish z (if p == 2 then product else compareWork) (bits v)
+  in bindings [applyTo (primitiveCode p) (val x),work a,work b] clock
 
--- The logical size of ((n,m),(s,i)) is 2*(n+m)+3. Use the same
--- compressed inherited reserve as the single-file predictor.
-finish =
-  let n = plus (fs (fs right)) (sn (fs right))
-      cells = inc (inc (inc (plus n n)))
-      inherited = applyTo spaceCode (Both cells right)
-      bound = sn left
-  in Both bound (plus inherited bound)
+finish = Both (fs (sn left)) (plus right (sn (sn left)))
 
 -- All row references below belong to the same table. The first six
 -- blocks are the defining terms of the arithmetic intrinsics.
 accounting prims table =
-  let refs = zip (map (\i -> 20+i) (indices 6)) (map (\i -> [i]) prims)
+  let refs = zip (map primitiveCode (indices 6)) (map (\i -> [i]) prims)
       clocks = map (\p -> (30+p,primitiveClock p)) (indices 6)
-      rest = [pairClock,composeClock,branchClock,loopStart,doneClock,tripClock,finish,
-              Both here z,Both z one,Both left one,Both right (priceOf left right)]
-      blocks = concat [common,clocks,zip (map (\i -> i+40) (indices (length rest))) rest]
+      free = Both z z
+      unit = Both one z
+      rest = [pairClock,composeClock,branchClock,loopStart,doneClock,tripClock,begin,finish,
+              Both here free,Both (nat z) unit,Both (firstOf here) unit,sndClock]
+      boundary = [(boundaryVisitCode,boundaryVisit),(inspectCode,inspect)]
+      blocks = concat [spineBlocks,boundary,clocks,zip (map (\i -> i+40) (indices (length rest))) rest]
       record (ids,t) (_,chain) = case seal chain t of
         (i,next) -> (i:ids,next)
   in case compileBlocks (replicate 4096 ()) blocks refs table of

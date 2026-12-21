@@ -9,7 +9,7 @@ import MachineCost
 import Map
 import TreeFold
 
-data Helpers = Helpers Nat Nat Nat Nat Nat Nat Nat
+data Helpers = Helpers Nat Nat Nat Nat Nat Nat Nat Nat
 data Store = Store (Map Nat (Nat,Nat)) Table
 data Op = Sequence | PairUp | Select | Iterate
 
@@ -23,7 +23,7 @@ index _ _ = 0
 
 -- Sequence runs the second report on the value of the first. A fan
 -- executes both children on the same input, charging both occurrences.
-emit (Helpers _ totalCost _ _ _ _ _) Sequence [(a,x),(b,y)] t =
+emit (Helpers _ totalCost _ _ _ _ _ _) Sequence [(a,x),(b,y)] t =
   case intern (Comp a b) t of
     (stepId,u) -> case intern Fst u of
       (f,v) -> case intern Snd v of
@@ -33,43 +33,44 @@ emit (Helpers _ totalCost _ _ _ _ _) Sequence [(a,x),(b,y)] t =
               (total,l) -> case intern (Comp x total) l of
                 (report,m) ->
                   Just ((stepId,report),m)
-emit (Helpers charge _ _ _ _ _ _) PairUp [(a,x),(b,y)] t =
+emit (Helpers charge _ _ _ _ _ _ _) PairUp [(a,x),(b,y)] t =
   case intern (Pair a b) t of
     (stepId,u) -> case intern (Pair x y) u of
       (args,v) -> case intern (Comp args charge) v of
         (report,w) ->
           Just ((stepId,report),w)
-emit (Helpers _ _ charge _ _ _ _) Select [(p,test),(a,x),(b,y)] t =
+emit (Helpers _ _ charge _ _ _ _ _) Select [(p,test),(a,x),(b,y)] t =
   bindMaybe (conditional p a b t) (\(stepId,u) ->
     case intern Fst u of
       (f,v) -> case intern Snd v of
         (s,w) -> case intern Id w of
           (ident,j) -> case intern (Pair test ident) j of
             (start,k) -> case intern (Comp f f) k of
-              (flag,l) -> case intern (Comp f s) l of
-                (spent,m) -> case intern (Comp s x) m of
+              (path,l) -> case intern (Comp path f) l of
+                (flag,m) -> case intern (Comp s x) m of
                   (yes,n) -> case intern (Comp s y) n of
                     (no,o) ->
                       bindMaybe (conditional flag yes no o) (\(arms,r) ->
-                        case intern (Pair arms spent) r of
+                        case intern (Pair arms f) r of
                           (args,d) -> case intern (Comp args charge) d of
                             (calc,e) -> case intern (Comp start calc) e of
                               (report,h) ->
                                 Just ((stepId,report),h)))
-emit (Helpers _ _ _ start done trip _) Iterate [(body,clock)] t =
+emit (Helpers _ _ _ start done trip _ _) Iterate [(body,clock)] t =
   case intern Id t of
     (ident,u) ->
       bindMaybe (repeatLoop ident body Nothing u) (\(stepId,v) ->
         case intern Fst v of
-          (f,w) -> case intern Snd w of
-            (s,j) -> case intern (Comp f f) j of
-              (test,k) -> case intern (Comp f s) k of
-                (state,l) -> case intern (Comp state clock) l of
-                  (execute,m) -> case intern (Pair execute ident) m of
-                    (args,n) -> case intern (Comp args trip) n of
-                      (active,o) ->
-                        bindMaybe (conditional test active done o) (\(tick,r) ->
-                          fmapMaybe (\(report,endTable) -> ((stepId,report),endTable)) (repeatLoop start tick Nothing r)))
+          (f,w) -> case intern (Comp f f) w of
+            (path,j) -> case intern (Comp path f) j of
+              (test,k) -> case intern Snd k of
+                (s,next) -> case intern (Comp f s) next of
+                  (state,l) -> case intern (Comp state clock) l of
+                    (execute,m) -> case intern (Pair execute ident) m of
+                      (args,n) -> case intern (Comp args trip) n of
+                        (active,o) ->
+                          bindMaybe (conditional test active done o) (\(tick,r) ->
+                            fmapMaybe (\(report,endTable) -> ((stepId,report),endTable)) (repeatLoop start tick Nothing r)))
 emit _ _ _ _ = Nothing
 
 combine helpers op args (Store cache table) =
@@ -105,13 +106,14 @@ install fuel helpers env [] root store =
   case build fuel helpers env root store of
     Left _ -> Nothing
     Right ((stepId,cost),Store _ t) ->
-      case intern Id t of
-        (ident,u) -> case intern (Pair cost ident) u of
-          (args,v) ->
-            let finish = case helpers of Helpers _ _ _ _ _ _ end -> end
-            in case intern (Comp args finish) v of
-              (report,endTable) ->
-                Just ((stepId,report),endTable)
+      case helpers of
+        Helpers _ _ _ _ _ _ begin finish -> case intern Fst t of
+          (f,u) -> case intern Snd u of
+            (s,v) -> case intern (Comp f cost) v of
+              (predict,w) -> case intern (Pair predict s) w of
+                (args,r) -> case intern (Comp args finish) r of
+                  (total,y) -> case intern (Comp begin total) y of
+                    (report,endTable) -> Just ((stepId,report),endTable)
 install fuel helpers env ((i,code):defs) root store =
   case build fuel helpers env code store of
     Left _ -> Nothing
@@ -130,7 +132,7 @@ intrinsics t =
 assemble fuel (Object defs root) = case intrinsics emptyTable of
   Nothing -> Nothing
   Just (prims,t) -> case accounting prims t of
-    Just (a:b:c:d:e:f:p:q:r:s:m:n:h:i:z:x:y:[],table) ->
+    Just (a:b:c:d:e:f:p:q:r:s:m:n:start:h:i:z:x:y:[],table) ->
       case intern Id table of
         (ident,u) -> case intern Zero u of
           (zero,v) -> case intern Fst v of
@@ -139,6 +141,6 @@ assemble fuel (Object defs root) = case intrinsics emptyTable of
                 let clocks = zip (indices 6) (zip prims [a,b,c,d,e,f])
                     atoms = [(16,(ident,i)),(17,(zero,z)),(18,(first,x)),(19,(second,y))]
                     env = mapFromList compare (append atoms clocks)
-                    helpers = Helpers p q r s m n h
+                    helpers = Helpers p q r s m n start h
                 in install fuel helpers env defs root (Store emptyMap (streaming j))
     _ -> Nothing

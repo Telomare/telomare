@@ -4,7 +4,7 @@
 module Core.Cost
   ( Model (..), modelName
   , Cost (..)
-  , measure, measureFresh, measureAllocation
+  , measure, measureFresh, measureAllocation, measureTotals
   ) where
 
 import Control.Monad (foldM, when)
@@ -231,7 +231,14 @@ runMachine mode model t v =
 
 -- | Cumulative storage allocated after loading the boundary under the selected model.
 measureAllocation :: Model -> Term -> Val -> Natural
-measureAllocation model t = stAllocated . snd . runMachine NoSpace model t
+measureAllocation model t = snd . measureTotals model t
+
+-- | Exact time and cumulative fresh allocation, without tracing the live
+-- heap on every allocation. This makes compiler-sized checks practical.
+measureTotals :: Model -> Term -> Val -> (Natural, Natural)
+measureTotals model t input =
+  let (_, st) = runMachine NoSpace model t input
+  in (stTime st, stAllocated st)
 
 runM :: SpaceMode -> Model -> Term -> Val -> (Val, Cost)
 runM mode model t v =

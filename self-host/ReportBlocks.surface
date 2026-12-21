@@ -170,9 +170,9 @@ sequenceReport =
        (plus (alloc a) (alloc b))
 
 -- Only prepare blocks needed by the supported step forms.
-common = [(addCode,addTerm),(monusCode,monusTerm),(lessCode,lessTerm),
-          (widthCode,initialWidth),(spineCode,spineInfo),(visitCode,visit),
-          (spaceCode,initialSpace)]
+spineBlocks = [(addCode,addTerm),(monusCode,monusTerm),(lessCode,lessTerm),
+               (widthCode,initialWidth),(spineCode,spineInfo)]
+common = append spineBlocks [(visitCode,visit),(spaceCode,initialSpace)]
 pairBlocks = [(pairWidthCode,pairWidth),(makeCode,makePair),(pairCode,pairReport)]
 
 standard body =

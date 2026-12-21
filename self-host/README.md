@@ -60,6 +60,7 @@ cabal test build-test --test-show-details=direct
 cabal test build-test --test-options='--examples Tree TreeFolds Gcd PrefixTree Fibonacci'
 cabal test build-test --test-options=--examples
 cabal test build-test --test-options="--rebuild $work/stages" --test-show-details=direct
+cabal test build-test --test-options="--cost $work/stages/two" --test-show-details=direct
 ```
 
 The default build checks exercise small programs, rejection, file round
@@ -68,7 +69,14 @@ per program with the seed and checks the emitted bounds. The full
 [self-build](../docs/self-hosting.md#what-counts-as-success) needs a
 new directory. It freezes the sources, runs each stage in a fresh
 process, checks both artifacts and repeats the build with one diagnostic
-edited. Expect the reference evaluator to take considerable time.
+edited. The `--cost` check can also run independently on an existing
+compiler. Supply the path without the `.core` or `.cost.core` suffix.
+It compares the compiler's own reports with measured time and cumulative
+allocation on malformed input, a rejected loop and a factorial program.
+Space includes inherited storage. On the stage 2 compiler recorded in
+[the self-build results](../docs/self-hosting.md#core-self-build), the
+three checks alone took about 12 minutes in the reference evaluator.
+GHC reported 39,162 MiB of total memory in use with `+RTS -A64m`.
 
 To check earlier passes separately, run the following suites.
 
