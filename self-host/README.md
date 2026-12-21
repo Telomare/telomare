@@ -1,9 +1,35 @@
 # A bootstrap compiler written in newlang
 
-There are two paths through this directory. [FrontMain.surface](FrontMain.surface)
-checks a bundle of modules and emits verified first-order code. The
-[single-file bootstrap](#single-file-bootstrap) already emits executable
-Core and a digits report for a smaller language.
+The [module compiler](BuildMain.surface) checks a bundle of modules and
+emits a Core step and its standard digits predictor. [FrontMain.surface](FrontMain.surface)
+exposes the verified first-order program for inspection. The older
+[single-file bootstrap](#single-file-bootstrap) compiles a smaller language.
+
+## Building a source bundle
+
+From the repository root, compile the driver once and run it on a file.
+
+```sh
+cabal build lib:newlang
+work=$(mktemp -d)
+cabal exec -- ghc -O2 -iself-host -package=newlang -outputdir "$work" self-host/Bootstrap.hs -o "$work/bootstrap"
+"$work/bootstrap" --build examples/surface/Tree.surface "$work"
+```
+
+This writes `Tree.core` and `Tree.cost.core` and prints their canonical
+IDs. To use a compiler produced by a previous build, pass its step file.
+
+```sh
+"$work/bootstrap" --build self-host/BuildMain.surface "$work"
+"$work/bootstrap" --compiler "$work/BuildMain.core" --build examples/surface/Tree.surface "$work/rebuilt"
+```
+
+The first command in each example loads a seed-built compiler. With
+`--compiler`, the driver runs the supplied Core directly. Both modes use
+the reference Core evaluator, which is slow on large requests. The
+driver reads the source directory and supplies the shipped library.
+The compiler selects imports, checks declarations, verifies recursion
+and constructs both artifacts.
 
 ## Checking a source bundle
 
@@ -18,8 +44,8 @@ The driver supplies sibling files and the shipped library. For `--ir`
 it runs the seed-built front end with the IR interpreter. The compiled
 step selects the reachable files, checks the implicit Prelude from source,
 checks the entry module and emits first-order instructions. The adapter
-validates and prints the resulting program. This output is for inspection.
-It still needs a lowering pass to run as a Core file.
+validates and prints the resulting program. Use `--build` to lower it
+while the verified measures are still available.
 
 [InferMain.surface](InferMain.surface) exposes the intermediate module
 interfaces. An inferred interface can still have pending obligations.
@@ -28,6 +54,23 @@ specialized program before [Output.surface](Output.surface) erases the
 proof expressions. See the [pass boundaries and experiments](../docs/self-hosting.md#the-module-front-end).
 
 ### Bundle checks
+
+```sh
+cabal test build-test --test-show-details=direct
+cabal test build-test --test-options='--examples Tree TreeFolds Gcd PrefixTree Fibonacci'
+cabal test build-test --test-options=--examples
+cabal test build-test --test-options="--rebuild $work/stages" --test-show-details=direct
+```
+
+The default build checks exercise small programs, rejection, file round
+trips and measured costs. The examples check compares eight boundaries
+per program with the seed and checks the emitted bounds. The full
+[self-build](../docs/self-hosting.md#what-counts-as-success) needs a
+new directory. It freezes the sources, runs each stage in a fresh
+process, checks both artifacts and repeats the build with one diagnostic
+edited. Expect the reference evaluator to take considerable time.
+
+To check earlier passes separately, run the following suites.
 
 ```sh
 cabal test parser-test inference-test frontend-test --test-show-details=direct
@@ -39,7 +82,7 @@ cabal test frontend-test --test-options=--self
 cabal test frontend-test --test-options=--rebuild
 ```
 
-The default tests include small requests through both the seed's Core
+These default tests include small requests through both the seed's Core
 and IR interpreters. The larger checks use the IR interpreter. The
 examples mode executes the emitted program and compares its answers
 with the seed on four inputs. The self check reads the compiler sources
@@ -65,6 +108,12 @@ error, 3 marks unsupported syntax and 4 indicates a work limit or unsupported in
 diagnostics start with record 80 naming the module, followed by the
 source position, diagnostic number and details. Tags 90 through 99 cover
 termination, match coverage, refinements, contracts and laws.
+
+A successful `--build` reply begins with `(1,1,9,[stepRoot,costRoot])`.
+Both indices refer to the same zero-based Core table following the
+header. Rows have zero line and column. Tags 0 through 6 encode identity,
+zero, first, second, composition, pairing and iteration. Each child index
+must precede its parent. The cost root uses the standard digits schema.
 
 On successful inference, record 80 begins a module and includes its
 pending obligation count. Record 81 names a domain with its arity,

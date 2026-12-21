@@ -1,15 +1,9 @@
-# A self-hosting plan for newlang
+# Self-hosting newlang
 
-Write a compiler in ordinary `.surface` modules and run
-the resulting Core with the existing host. Aim first for a compiler that
-can check and rebuild its own source. Then make it a replacement for the
-ordinary `newlang build` path, including the cost program. Keep the
-Haskell compiler as the bootstrap seed and an independent reference.
-
-The first implementation should answer two questions early. Can a total
-step check and lower even a small language that is useful for writing a
-compiler? Can the current toolchain build and run that step at compiler
-scale? Test both as the compiler grows.
+The compiler in [self-host](../self-host/README.md) is written in ordinary
+`.surface` modules. It can rebuild its [Core step and predictor](#core-self-build)
+from source. The ordinary `newlang build` path still uses the Haskell
+compiler, which also serves as the bootstrap seed and independent reference.
 
 ## What counts as success?
 
@@ -47,15 +41,56 @@ and cache reuse can stay separate. A future distribution could ship the
 compiler Core and a runner to avoid building the Haskell seed on every
 installation.
 
+## Core self-build
+
+With seed `b6c430d`, the [bundle driver](../self-host/README.md#building-a-source-bundle)
+protocol and entry `BuildMain`, the source snapshot contained 81 compiler
+modules and the shipped library, including the full checked Prelude.
+Stages 2 and 3 returned identical 839,083-record replies. Both printed
+files were byte-identical across stages and retained the following
+canonical IDs after parsing.
+
+| Artifact | Canonical ID |
+| --- | --- |
+| Stage 1 step | `c182bbfc9f786e6cd71eb0aaff952252b441efd79e79c47bb87c381ec0941567` |
+| Stage 2 and 3 step | `61a61e35f22263c4df32535687655073ed50e1b6de798b6e4457ff5b441227ed` |
+| Stage 2 and 3 predictor, digits standard | `ccd6b1fa4c6c5e8aae9932d3b6c8881576a5650f810c34d53c21c21e2cca3d9f` |
+
+The full builds ran in fresh processes with the store disabled. For
+speed, a temporary runner translated the Core execution plan to register
+instructions and ran them in C. It shared loop bodies, cached spine
+lengths and checked for overflow in its 128-bit arithmetic. It received
+only Core and the input value. All source checks, recursion lowering
+and cost generation ran in the compiled step. The checked-in
+`build-test --rebuild` uses the slower Haskell Core evaluator.
+
+The Haskell evaluator ran the saved stage 2 and stage 3 compilers on
+factorial and an invalid loop. Both emitted steps computed 5! = 120
+and both compilers rejected the loop with diagnostic 90. Changing 90
+to 190 in [Ranks](../self-host/Ranks.surface) and rebuilding with stage 2
+changed the reported number to 190. The regular driver also emitted
+identical step and predictor files for `Tree.surface` with stages 1 and 2.
+The accelerated stage 2 compiled all 41 runnable surface examples.
+The emitted steps matched the seed on eight boundaries each, including
+resumed state, and their reports covered measured digits costs.
+
+This establishes a fixed point for this source bundle. Acceptance,
+diagnostics, plan quality and resource bounds can still differ from
+the Haskell compiler. In particular, when compiling the small factorial
+client with an empty Prelude, the compiler's own predictor reported
+21,003,287,318,448,608,853 space units. Measured cumulative fresh
+allocation was 43,994,035 with 525 inherited units. Tightening the
+[predictor](#predicting-the-emitted-step) matters before using it to
+decide which builds fit a budget.
+
 ## The module front end
 
 [FrontMain.surface](../self-host/FrontMain.surface) implements the path
 from a [source bundle](../self-host/README.md#bundle-protocol) to
 verified first-order code. It shares the lexer and expression parser
 with the single-file bootstrap. It has its own module, inference,
-specialization and verification passes. The existing single-file
-compiler still demonstrates the remaining path to Core and the
-predictor for its smaller source language.
+specialization and verification passes. [BuildMain](../self-host/BuildMain.surface)
+takes the same verified program through [Core emission](#from-verified-calls-to-core).
 
 | Boundary | What the next pass can rely on |
 | --- | --- |
@@ -130,7 +165,7 @@ budget. A short implementation can inherit dozens of equations.
   scope. The call still has to decrease the enclosing measure. A
   regression test checks the same program with an unchanged argument.
 
-### Scope of the milestone
+### First-order rebuild
 
 The first-order rebuild produced 538 instances. Running that compiler
 on the same bundle reproduced the complete reply, including positions,
@@ -149,13 +184,75 @@ For a quick check, run the default suite first.
 The [bundle checks](../self-host/README.md#bundle-checks) distinguish
 parsing, inference, verified emission and execution of the emitted
 compiler. The last of these exercises self-compilation at the
-first-order boundary. The Core self-build and build parity criteria
-above still require a backend for this representation. In particular
-the next pass needs the measures and call evidence before erasure.
+first-order boundary.
 Search limits, specialized equation reasoning and the set of inferred
 size summaries can still reject programs the seed accepts. Diagnostics
 use module names, positions and numeric codes. The inspection adapter
 does not implement the seed's warning, optimization or report interfaces.
+
+## From verified calls to Core
+
+[BuildMain](../self-host/BuildMain.surface) and
+[FrontMain](../self-host/FrontMain.surface) share the
+[pipeline](../self-host/Pipeline.surface) through verification. The
+inspection stream omits measure code. Reconstructing it from a rank tag
+would lose, for example, the projections that bind a pattern variable
+in a header. The backend takes the program and selected orders together
+at the point where verification succeeds.
+
+| Pass | What it settles |
+| --- | --- |
+| [RuntimeBlock](../self-host/RuntimeBlock.surface) | Walk backwards from each result, keeping needed definitions. Slice a stated measure separately, including the header bindings it reads. |
+| [CallBound](../self-host/CallBound.surface) | Count possible calls along one path. Distinguish suffix walks, disjoint walks over a tree and overlapping calls. |
+| [Machine](../self-host/Machine.surface) | Turn a group into a bounded loop over a label, environment and stack. Tail calls jump directly. A pending computation has one resume label and saves its environment. |
+| [MachineCode](../self-host/MachineCode.surface) | Express the resulting program as primitive recursion and references to earlier definitions. Values carry size information for later loop entries. |
+| [Assemble](../self-host/Assemble.surface) | Share each distinct machine instruction before expanding it. Emit two roots in one table of ordinary Core terms. |
+
+If a path can call the group at most once, a rank of m admits at most
+m+1 invocations. With branching factor b greater than one, a disjoint
+tree walk has at most m nonempty parents and at most 1+b·m invocations,
+including empty children. Incomparable projection paths justify this
+count. Calls in separate arms can use the same path. Two calls on the
+same child in sequence need the general bound b^(m+1). Multiply each
+bound by one plus the number of continuation sites, since one invocation
+can resume each site at most once. A loop can always stop early.
+
+### What a size bound must remember
+
+Copying a parent bound into both projections is safe in isolation.
+Rebuilding a product from the same field then doubles the bound on every
+iteration, even for a tree of constant size. The [seed](../src/Surface/Lower.hs)
+and the module compiler save both child bounds when constructing a pair.
+An opaque input still needs only its boundary count. Addition prefixes
+as many zeroes as the second operand's spine length. Reusing a loose
+node bound there caused the same doubling after subtraction.
+
+Two [seed regressions](../test/Main.hs) keep the result fixed while
+varying the repetition count. At 2,048 iterations, saving the children
+reduced modeled digits allocation from 16,994,857 to 197,185 units.
+Using the spine length for addition reduced it from 10,603,646 to
+188,752. The [fuel argument](../proofs/termination-and-fuel.md#3-threading-a-safe-size)
+explains why the old shortcut for disjoint siblings had to go.
+
+### Predicting the emitted step
+
+[MachineCost](../self-host/MachineCost.surface) pairs each exact
+intermediate result with a bound on digits time. This lets the predictor
+take the same branches and charge the actual loop trips. It includes
+the fuel tests, state reconstruction, result splits and conditional
+wrappers introduced during assembly. The time charge for each operation
+covers every fresh cell it allocates. Adding the inherited reserve to
+the time bound therefore covers peak space, even if no storage is reused.
+This is conservative. For instance, spine length can greatly exceed the
+storage occupied by a numeral. The standard report has the same fields
+as the seed's report and can give much larger bounds.
+
+The [build checks](../self-host/BuildCheck.hs) compare client outputs
+with independent answers and the Haskell seed. They check time, peak
+space and cumulative allocation against the emitted predictor. The
+full rebuild also reads both files back, compares their canonical IDs,
+checks model and schema, and repeats a rejection after changing the
+compiler source.
 
 ## Start with one complete path
 

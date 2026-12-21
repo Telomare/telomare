@@ -1,5 +1,5 @@
 export (Node, Id, Zero, Fst, Snd, Comp, Pair, Iter,
-        Table, emptyTable, intern, Program, constructor Program, tableRows, row)
+        Table, emptyTable, intern, streaming, Program, constructor Program, tableRows, row)
 
 -- References are zero-based row numbers. A node refers only to earlier
 -- rows, so equality needs just a tag and at most two numbers.
@@ -16,7 +16,7 @@ sameNode _ _ = False
 
 -- Steps and reports emit rows in insertion order. Keep a separate
 -- index for duplicates and a short list for the four nullary nodes.
-data Index = Empty | Branch (List (Node,Nat)) Index Index
+data Index = Streaming | Empty | Branch (List (Node,Nat)) Index Index
 data Change = Found Nat | Added Index
 data Table = Table Nat (List Node) (List (Node,Nat)) Index
 data Program = Program Nat Table
@@ -30,6 +30,7 @@ key (Comp a b) = Just (a * 31 + b)
 key (Pair a b) = Just (a * 31 + b + 17)
 key _ = Nothing
 
+unpack Streaming = ([],Empty,Empty)
 unpack Empty = ([],Empty,Empty)
 unpack (Branch rows l r) = (rows,l,r)
 
@@ -46,6 +47,10 @@ insert node n h fuel tree = case unpack tree of
         Found i -> Found i
         Added child -> Added (if left then Branch rows child r else Branch rows l child)
 
+-- Once a client interns whole instructions it can append their private
+-- expansions directly. Preserve the canonical indices for nullary rows.
+streaming (Table n rows atoms _) = Table n rows atoms Streaming
+
 intern :: Node -> Table -> (Nat,Table)
 intern node (Table n rows atoms index) =
   let old = Table n rows atoms index
@@ -54,9 +59,11 @@ intern node (Table n rows atoms index) =
     Nothing -> case lookupBy sameNode node atoms of
       Just i -> (i,old)
       Nothing -> (n,Table (n + 1) add ((node,n):atoms) index)
-    Just h -> case insert node n h (replicate 9 ()) index of
-      Found i -> (i,old)
-      Added updated -> (n,Table (n + 1) add atoms updated)
+    Just h -> case index of
+      Streaming -> (n,Table (n + 1) add atoms Streaming)
+      _ -> case insert node n h (replicate 9 ()) index of
+        Found i -> (i,old)
+        Added updated -> (n,Table (n + 1) add atoms updated)
 
 -- Keep the index available to the predictor until serialization.
 tableRows (Table _ rows _ _) = reverse rows

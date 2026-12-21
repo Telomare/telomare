@@ -1,0 +1,16 @@
+-- Both artifacts use the very same verified program. Tag 9 gives the
+-- step and standard digits report roots of one postorder Core table.
+import Assemble
+import Core
+import Machine
+import Pipeline
+import SourceRequest
+
+generate fuel program orders = case machine fuel program orders of
+  Left _ -> (4,[])
+  Right object -> case assemble fuel object of
+    Nothing -> (4,[])
+    Just ((code,clock),table) ->
+      (0,(1,1,9,[code,clock]):map row (tableRows table))
+
+step (_,(_,input)) = (0,requestBundle (compileBundle generate) input)

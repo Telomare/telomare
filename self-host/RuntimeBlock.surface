@@ -1,0 +1,49 @@
+-- Only statements needed by the result survive. Going backwards makes
+-- a discarded call as cheap to remove as a discarded projection.
+export (Body, Yield, Bind, Decide, runtimeBlock, rankBlock)
+import Bundle
+import IR
+import Map
+import TreeFold
+
+data Body = Yield Atom | Bind Nat Operation Body | Decide Nat Atom Body Body Body
+data Frame = Save Nat Operation | Merge Nat Atom
+
+use (Register i) live = insertMap compare i () live
+use _ live = live
+reads (Copy a) = [a]
+reads (Project _ a) = [a]
+reads (PairOf a b) = [a,b]
+reads (Primitive _ a b) = [a,b]
+reads (Invoke _ _ args) = args
+reads (Abstract _ args) = args
+
+visit (Block [] a) = Right (Leaf (Yield a,use a emptyMap))
+visit (Block (PackFix s:xs) r) =
+  let next = Block xs r
+  in case s of
+    Assign i op -> Right (Children (Save i op) next [])
+    Choose i test a x b y -> Right (Children (Merge i test) next [Block a x,Block b y])
+    _ -> Right (Continue next)
+
+join (Save i op) [(rest,live)] =
+  if memberMap compare i live then
+    Right (Bind i op rest,foldr use (deleteMap compare i live) (reads op))
+  else Right (rest,live)
+join (Merge i test) [(rest,live),(yes,a),(no,b)] =
+  if memberMap compare i live then
+    let inside = unionMap compare a b
+        before = unionMap compare inside (deleteMap compare i live)
+    in Right (Decide i test yes no rest,use test before)
+  else Right (rest,live)
+join _ _ = Left Limit
+
+runtimeBlock fuel b = mapRight fst (foldTree visit join Limit fuel b)
+
+-- Header pattern projections can bind variables used in a measure.
+-- Keep those definitions, then slice the prefix from the measure result.
+prefix [] _ = Left Limit
+prefix (PackFix (SetRank True xs a):_) acc = Right (Block (append (reverse acc) xs) a)
+prefix (x:xs) acc = prefix xs (x:acc)
+rankBlock fuel (Instance _ _ _ _ (Block xs _) _) =
+  bindRight (prefix xs []) (runtimeBlock fuel)

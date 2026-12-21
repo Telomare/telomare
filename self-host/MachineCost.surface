@@ -1,0 +1,78 @@
+-- Closed accounting blocks for the digits model. The internal report
+-- is (exact value,time). Every fresh cell is charged at least its size
+-- in time, so the time bound also bounds cumulative fresh allocation.
+export (accounting)
+import Core
+import ReportBlocks
+import ReportBuild
+
+lengthOf a = plus z a
+-- A pair is ordinary when its head is nonzero. Otherwise its stored
+-- width is at most one plus the length of the tail, even if compressed.
+priceOf a b = choose a (inc (lengthOf b)) one
+pairClock =
+  let a = fs left
+      b = fs right
+  in Both (Both a b) (plus (plus (sn left) (sn right)) (priceOf a b))
+composeClock = Both (fs left) (plus (sn left) right)
+
+-- The two single-trip tests in a conditional save (one,input).
+-- On the selected arm at most two extra zero tags surround the answer.
+-- Constructing and splitting either costs at most length(answer)+2.
+constant n = foldl (\a _ -> inc a) z (replicate n ())
+branchClock =
+  let n = lengthOf (fs left)
+      tags = plus (constant 24) (plus (plus n n) (plus n n))
+  in Both (fs left) (plus (plus (sn left) right) tags)
+
+-- Price the final fuel test and split as well as the active trips.
+loopStart = Both (inc left) (Both here z)
+doneClock = Both z (Both (sn left) (plus right (priceOf (fs left) (sn left))))
+tripClock =
+  let answer = fs left
+      flag = fs answer
+      payload = sn answer
+      fuel = fs (fs right)
+      rest = sn fuel
+      charge = inc (plus (sn left) (sn right))
+      split = priceOf flag payload
+      again = plus (priceOf (fs fuel) rest) (priceOf rest payload)
+      next = Both (Both rest payload) (plus charge (plus split again))
+  in Both flag (choose flag (Both payload (plus charge split)) next)
+
+-- Spine work never exceeds spine length. Product work is bounded by
+-- (1+a)*b. Division can additionally walk a pairs and allocate a
+-- quotient, a remainder and one outer pair. All lengths are numerals.
+primitiveClock p =
+  let a = lengthOf left
+      b = lengthOf right
+      mul u v = Then (Both u v) (Call 22)
+      product = mul (inc a) b
+      twice v = plus v v
+      charge = if p == 2 then plus product (mul a b)
+               else if p == 5 then plus product (plus (twice a) (inc (inc a)))
+               else plus (twice (plus a b)) one
+  in Both (Call (20+p)) (inc charge)
+
+-- The logical size of ((n,m),(s,i)) is 2*(n+m)+3. Use the same
+-- compressed inherited reserve as the single-file predictor.
+finish =
+  let n = plus (fs (fs right)) (sn (fs right))
+      cells = inc (inc (inc (plus n n)))
+      inherited = applyTo spaceCode (Both cells right)
+      bound = sn left
+  in Both bound (plus inherited bound)
+
+-- All row references below belong to the same table. The first six
+-- blocks are the defining terms of the arithmetic intrinsics.
+accounting prims table =
+  let refs = zip (map (\i -> 20+i) (indices 6)) (map (\i -> [i]) prims)
+      clocks = map (\p -> (30+p,primitiveClock p)) (indices 6)
+      rest = [pairClock,composeClock,branchClock,loopStart,doneClock,tripClock,finish,
+              Both here z,Both z one,Both left one,Both right (priceOf left right)]
+      blocks = concat [common,clocks,zip (map (\i -> i+40) (indices (length rest))) rest]
+      record (ids,t) (_,chain) = case seal chain t of
+        (i,next) -> (i:ids,next)
+  in case compileBlocks (replicate 4096 ()) blocks refs table of
+    Left _ -> Nothing
+    Right (lib,last) -> Just (foldl record ([],last) (take (length rest + 6) lib))

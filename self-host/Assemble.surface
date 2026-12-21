@@ -1,0 +1,144 @@
+-- Emit step and digits predictor together. Each distinct machine
+-- instruction owns two roots in one table. Intern before expansion,
+-- so sharing a subprogram also shares its cost translation.
+export (assemble)
+import Arithmetic
+import Core
+import MachineCode
+import MachineCost
+import Map
+import TreeFold
+
+data Helpers = Helpers Nat Nat Nat Nat Nat Nat Nat
+data Store = Store (Map Nat (Nat,Nat)) Table
+data Op = Sequence | PairUp | Select | Iterate
+
+-- Pairing by diagonals gives a collision-free key over natural IDs.
+key a b = (a+b)*(a+b)+a
+index Sequence [a,b] = 4*key a b
+index PairUp [a,b] = 4*key a b+1
+index Select [a,b,c] = 4*key a (key b c)+2
+index Iterate [a] = 4*a+3
+index _ _ = 0
+
+-- Sequence runs the second report on the value of the first. A fan
+-- executes both children on the same input, charging both occurrences.
+emit (Helpers _ totalCost _ _ _ _ _) Sequence [(a,x),(b,y)] t =
+  case intern (Comp a b) t of
+    (stepId,u) -> case intern Fst u of
+      (f,v) -> case intern Snd v of
+        (s,w) -> case intern (Comp f y) w of
+          (next,j) -> case intern (Pair next s) j of
+            (args,k) -> case intern (Comp args totalCost) k of
+              (total,l) -> case intern (Comp x total) l of
+                (report,m) ->
+                  Just ((stepId,report),m)
+emit (Helpers charge _ _ _ _ _ _) PairUp [(a,x),(b,y)] t =
+  case intern (Pair a b) t of
+    (stepId,u) -> case intern (Pair x y) u of
+      (args,v) -> case intern (Comp args charge) v of
+        (report,w) ->
+          Just ((stepId,report),w)
+emit (Helpers _ _ charge _ _ _ _) Select [(p,test),(a,x),(b,y)] t =
+  bindMaybe (conditional p a b t) (\(stepId,u) ->
+    case intern Fst u of
+      (f,v) -> case intern Snd v of
+        (s,w) -> case intern Id w of
+          (ident,j) -> case intern (Pair test ident) j of
+            (start,k) -> case intern (Comp f f) k of
+              (flag,l) -> case intern (Comp f s) l of
+                (spent,m) -> case intern (Comp s x) m of
+                  (yes,n) -> case intern (Comp s y) n of
+                    (no,o) ->
+                      bindMaybe (conditional flag yes no o) (\(arms,r) ->
+                        case intern (Pair arms spent) r of
+                          (args,d) -> case intern (Comp args charge) d of
+                            (calc,e) -> case intern (Comp start calc) e of
+                              (report,h) ->
+                                Just ((stepId,report),h)))
+emit (Helpers _ _ _ start done trip _) Iterate [(body,clock)] t =
+  case intern Id t of
+    (ident,u) ->
+      bindMaybe (repeatLoop ident body Nothing u) (\(stepId,v) ->
+        case intern Fst v of
+          (f,w) -> case intern Snd w of
+            (s,j) -> case intern (Comp f f) j of
+              (test,k) -> case intern (Comp f s) k of
+                (state,l) -> case intern (Comp state clock) l of
+                  (execute,m) -> case intern (Pair execute ident) m of
+                    (args,n) -> case intern (Comp args trip) n of
+                      (active,o) ->
+                        bindMaybe (conditional test active done o) (\(tick,r) ->
+                          fmapMaybe (\(report,endTable) -> ((stepId,report),endTable)) (repeatLoop start tick Nothing r)))
+emit _ _ _ _ = Nothing
+
+combine helpers op args (Store cache table) =
+  let k = index op (map fst args)
+  in case lookupMap compare k cache of
+    Just refs -> Right (refs,Store cache table)
+    Nothing -> case emit helpers op args table of
+      Nothing -> Left ()
+      Just (refs,t) -> Right (refs,Store (insertMap compare k refs cache) t)
+
+-- Binary expansion keeps very large literals logarithmic in size.
+literal 0 = Lit 0
+literal n =
+  let twice = Seq (Fan (literal (n/2)) (inc unit)) (Use 2)
+  in if n == 1 then inc nil else if even n then twice else inc twice
+
+readCode env (Use i) t = case lookupMap compare i env of
+  Just ref -> Right (Leaf (ref,t))
+  Nothing -> Left ()
+readCode _ Pass t = Right (Continue (Use 16))
+readCode _ (Lit 0) t = Right (Continue (Use 17))
+readCode _ (Lit n) t = Right (Continue (literal n))
+readCode _ First t = Right (Continue (Use 18))
+readCode _ Second t = Right (Continue (Use 19))
+readCode _ (Fan a b) t = Right (Children PairUp a [b])
+readCode _ (Seq a b) t = Right (Children Sequence a [b])
+readCode _ (Test p a b) t = Right (Children Select p [a,b])
+readCode _ (Repeat h) t = Right (Children Iterate h [])
+readCode _ BadCode _ = Left ()
+
+build fuel helpers env = foldTreeWith (readCode env) (combine helpers) () fuel
+install fuel helpers env [] root store =
+  case build fuel helpers env root store of
+    Left _ -> Nothing
+    Right ((stepId,cost),Store _ t) ->
+      case intern Id t of
+        (ident,u) -> case intern (Pair cost ident) u of
+          (args,v) ->
+            let finish = case helpers of Helpers _ _ _ _ _ _ end -> end
+            in case intern (Comp args finish) v of
+              (report,endTable) ->
+                Just ((stepId,report),endTable)
+install fuel helpers env ((i,code):defs) root store =
+  case build fuel helpers env code store of
+    Left _ -> Nothing
+    Right (ids,next) -> install fuel helpers (insertMap compare i ids env) defs root next
+
+intrinsics t =
+  case intern Id t of
+    (ident,s) ->
+      bindMaybe (addition s) (\(a,u) ->
+        bindMaybe (subtraction u) (\(b,v) ->
+        bindMaybe (multiplication v) (\(c,w) ->
+        bindMaybe (lessThan w) (\(d,j) ->
+        bindMaybe (equality j) (\(e,k) ->
+        fmapMaybe (\(f,l) -> ([a,b,c,d,e,f],l)) (divisionThen ident k))))))
+
+assemble fuel (Object defs root) = case intrinsics emptyTable of
+  Nothing -> Nothing
+  Just (prims,t) -> case accounting prims t of
+    Just (a:b:c:d:e:f:p:q:r:s:m:n:h:i:z:x:y:[],table) ->
+      case intern Id table of
+        (ident,u) -> case intern Zero u of
+          (zero,v) -> case intern Fst v of
+            (first,w) -> case intern Snd w of
+              (second,j) ->
+                let clocks = zip (indices 6) (zip prims [a,b,c,d,e,f])
+                    atoms = [(16,(ident,i)),(17,(zero,z)),(18,(first,x)),(19,(second,y))]
+                    env = mapFromList compare (append atoms clocks)
+                    helpers = Helpers p q r s m n h
+                in install fuel helpers env defs root (Store emptyMap (streaming j))
+    _ -> Nothing

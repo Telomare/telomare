@@ -1,0 +1,68 @@
+-- Core with named, closed subterms and the two derived control forms.
+-- References can only name earlier definitions. No recursive reference
+-- is left at this boundary.
+data Code = Pass | Lit Nat | First | Second | Use Nat
+          | Fan Code Code | Seq Code Code | Test Code Code Code | Repeat Code | BadCode
+data Object = Object (List (Nat,Code)) Code
+
+fs x = Seq x First
+sn x = Seq x Second
+nil = Lit 0
+unit = Lit 1
+inc x = Fan nil x
+plus x y = Seq (Fan x y) (Use 0)
+times x y = Seq (Fan x y) (Use 2)
+go x = Fan unit x
+stop x = Fan nil x
+fields xs = foldr Fan nil xs
+slot i = foldl (\x _ -> sn x) Pass (replicate i ())
+pick i = fs (slot i)
+entryKey i = 32 + 2*i
+loopKey i = 33 + 2*i
+
+-- A register holds (value,(node bound,optional child metadata)).
+-- Without children the parent bound is valid for either projection.
+-- Saving children on constructed pairs prevents repeated destructuring
+-- and rebuilding from doubling the same bound at every iteration.
+raw = fs
+meta = sn
+cap x = fs (meta x)
+bounded x n = Fan x (Fan n nil)
+number x = Seq x (Fan Pass (Fan Pass nil))
+sizedPair =
+  let a = First
+      b = Second
+  in Fan (Fan (raw a) (raw b)) (Fan (inc (plus (cap a) (cap b))) (Fan (meta a) (meta b)))
+child side =
+  let kids = sn (meta Pass)
+  in Fan (Seq (raw Pass) side) (Test kids (Seq kids side) (meta Pass))
+
+-- Add prefixes zeros. Subtraction returns a suffix. Division returns
+-- a quotient and a suffix of the dividend. The comparisons and product
+-- always return numerals, even when the operands are arbitrary trees.
+arithmetic i =
+  let a = First
+      b = Second
+      answer = Seq (Fan (raw a) (raw b)) (Use i)
+  in if i == 0 then bounded answer (plus (cap a) (raw b))
+     else if i == 1 then bounded answer (cap a)
+     else if i == 5 then Seq (Fan answer (cap a))
+        (Fan First (Fan (inc (plus Second (fs First))) nil))
+     else number answer
+
+-- Stack entries store (resume label,environment) above the caller's
+-- stack. Every resume receives the returned value at slot zero.
+resumeCode =
+  let frame = fs Second
+      saved = sn frame
+      next = Fan (fs frame) (Fan (Fan First saved) (sn Second))
+  in Test Second (go next) (stop First)
+
+library = append [(6,sizedPair),(7,child First),(8,child Second),(9,resumeCode)]
+                 (map (\i -> (10+i,arithmetic i)) (indices 6))
+
+initial =
+  let n = fs First
+      m = sn First
+      args = fields [number n,number m,bounded (fs Second) n,bounded (sn Second) m]
+  in Fan args nil

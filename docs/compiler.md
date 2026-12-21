@@ -778,6 +778,9 @@ tests written in newlang itself.
 | [parser-test](../self-host/ParserCheck.hs) | Bootstrap modules, list patterns, applications, nested cases and conditionals, positions and diagnostics |
 | [resolver-test](../self-host/ResolverCheck.hs) | Forward references, case arm scope, argument paths, duplicate and unbound names |
 | [typecheck-test](../self-host/TypeCheckTest.hs) | Step signatures, helper specialization, branch types, list traversal, diagnostics and work limits |
+| [inference-test](../self-host/InferenceCheck.hs) | Module interfaces, inference and outstanding obligations |
+| [frontend-test](../self-host/FrontCheck.hs) | Verified first-order programs, execution, rejection and rebuilding the front end |
+| [build-test](../self-host/BuildCheck.hs) | Module bundles to Core, predictor bounds, example comparisons and the full compiler rebuild |
 | [coregen-test](../self-host/CoreGenTest.hs) | Bootstrap Core tables, sharing, file round trips, tail recursion and execution against the seed |
 | [report-test](../self-host/ReportTest.hs) | Bootstrap digits reports, step and predictor headers, agreement with seed translation and measured bounds |
 | [linear-test](../test/linear/LinearChecks.hs) | Solver feasibility against exhaustive search in bounded integer boxes |

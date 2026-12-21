@@ -1,0 +1,25 @@
+-- Verification and specialization are shared by inspection and Core emission.
+export (compileBundle)
+import Bundle
+import CheckModules
+import Link
+import Promises
+import SourceRequest
+import Specialize
+import Verify
+
+compileBundle emit entry files = case inferBundle entry files of
+  Left issue -> reportIssue issue
+  Right checked ->
+    let size (FileText _ _ xs) n = length xs + n
+        fuel = replicate (2048 + 8 * foldr size 0 files) ()
+        failure e = reportIssue (entry,e)
+    in case link fuel checked of
+      Left e -> failure e
+      Right world -> case verifyModules world checked of
+        Left issue -> reportIssue issue
+        Right _ -> case specialize world entry of
+          Left e -> failure e
+          Right program -> case verify fuel program of
+            Left e -> failure e
+            Right orders -> emit fuel program orders

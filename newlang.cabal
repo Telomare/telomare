@@ -190,6 +190,15 @@ test-suite parser-test
     other-modules:    StepChecks
     build-depends:    newlang:internal
 
+test-suite build-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    ghc-options:      -rtsopts -with-rtsopts=-A64m
+    hs-source-dirs:   self-host
+    main-is:          BuildCheck.hs
+    other-modules:    StepChecks, SourceBundle, CoreReply
+    build-depends:    newlang:internal, process
+
 test-suite frontend-test
     import:           shared
     type:             exitcode-stdio-1.0

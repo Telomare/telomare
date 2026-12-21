@@ -1,0 +1,156 @@
+-- A recursive component gets one loop. A tick executes a whole basic
+-- block, then jumps to another member, resumes a caller or finishes.
+export (machine)
+import Bundle
+import CallBound
+import IR
+import MachineCode
+import Ranks
+import RuntimeBlock
+
+data Parts = Value Code | Transfer Code
+data Labels = Labels Nat (List (Nat,Code))
+data Member = Member Instance Body
+
+-- State at a label is (environment,stack), with the newest slot first.
+offset _ [] _ = Nothing
+offset v (x:xs) n = if v == x then Just n else offset v xs (n+1)
+get _ (Constant n) = bounded (Lit n) (Lit n)
+get env (Register v) = case offset v env 0 of
+  Just i -> Seq First (pick i)
+  Nothing -> BadCode
+
+opcode Add = 10
+opcode Sub = 11
+opcode Mul = 12
+opcode LtNat = 13
+opcode EqNat = 14
+opcode DivMod = 15
+opcode _ = 0
+
+effect env op =
+  let arg = get env
+      apply j args = Seq (fields (map arg args)) (Use (entryKey j))
+  in case op of
+    Copy a -> arg a
+    Project side a -> Seq (arg a) (Use (if side then 8 else 7))
+    PairOf a b -> Seq (Fan (arg a) (arg b)) (Use 6)
+    Primitive Same a b -> apply 1 [a,b]
+    Primitive Numeral a _ -> apply 0 [a]
+    Primitive p a b -> Seq (Fan (arg a) (arg b)) (Use (opcode p))
+    Invoke _ j args -> apply j args
+    Abstract _ _ -> BadCode
+
+asValue (Value x) = x
+asValue _ = BadCode
+tick (Transfer x) = x
+tick (Value x) = Seq (Fan x Second) (Use 9)
+final i (Yield (Register j)) = i == j
+final _ _ = False
+
+-- A pure suffix stays in the same tick. A suspended suffix gets a
+-- label once, even when either arm can jump out of the current tick.
+bindCode True x _ = Value x
+bindCode False x suffix =
+  let extend = Fan (Fan x First) Second
+  in case suffix of
+    Value y -> Value (Seq extend y)
+    Transfer y -> Transfer (Seq extend y)
+save True _ labels = (Second,labels)
+save False suffix (Labels n entries) =
+  (Fan (Fan (Lit n) First) Second,Labels (n+1) ((n,tick suffix):entries))
+
+branch tailCall test (Value a) (Value b) suffix labels =
+  (bindCode tailCall (Test test a b) suffix,labels)
+branch tailCall test a b suffix labels = case save tailCall suffix labels of
+  (stack,next) ->
+    let arms = Test test (tick a) (tick b)
+    in (Transfer (if tailCall then arms else Seq (Fan First stack) arms),next)
+
+jump group (Invoke _ j args) = fmapMaybe (\i -> (i,args)) (lookup j group)
+jump _ _ = Nothing
+
+translate _ env (Yield a) labels = (Value (get env a),labels)
+translate group env (Bind i op rest) labels =
+  let tailCall = final i rest
+  in case translate group (i:env) rest labels of
+    (suffix,more) -> case jump group op of
+      Nothing -> (bindCode tailCall (effect env op) suffix,more)
+      Just (label,args) -> case save tailCall suffix more of
+        (stack,next) ->
+          let argsEnv = fields (map (get env) args)
+          in (Transfer (go (Fan (Lit label) (Fan argsEnv stack))),next)
+translate group env (Decide i test yes no rest) labels =
+  case translate group env yes labels of
+    (a,l) -> case translate group env no l of
+      (b,m) -> case translate group (i:env) rest m of
+        (suffix,n) -> branch (final i rest) (raw (get env test)) a b suffix n
+
+plain params body = asValue (fst (translate [] params body (Labels 0 [])))
+readBody fuel inst = mapRight (Member inst) (runtimeBlock fuel (bodyOf inst))
+
+pieces group (Labels n entries) (Member inst body) =
+  let i = instanceId inst
+  in case translate group (parameters inst) body (Labels n entries) of
+    (result,Labels m updated) ->
+      let label = fromMaybe 0 (lookup i group)
+      in Labels m ((label,tick result):updated)
+
+dispatch [] = BadCode
+dispatch [(_,body)] = Seq Second body
+dispatch ((i,body):rest) =
+  Test (Seq (Fan First (Lit i)) (Use 4)) (Seq Second body) (dispatch rest)
+
+rankValue fuel inst rank =
+  let params = parameters inst
+      load i = get params (Register i)
+  in case rank of
+    Stated -> mapRight (plain params) (rankBlock fuel inst)
+    SpineOf i -> Right (load i)
+    ChildOf i -> Right (load i)
+
+-- Each direct call can visit each continuation site at most once.
+-- Including all labels is conservative for members of a mutual group.
+entry fuel orders loopId bounds factor (label,inst) =
+  let i = instanceId inst
+      key = entryKey i
+      begin n = Seq (Fan Pass nil) (Seq (Fan n (Fan (Lit label) Pass)) (Use loopId))
+  in case lookup i orders of
+    Nothing -> Right (key,begin (Lit factor))
+    Just rank -> case rankValue fuel inst rank of
+      Left e -> Left e
+      Right x -> Right (key,begin (fuelFor bounds factor rank x))
+
+component _ _ [] = Left Limit
+component fuel orders (inst:more) =
+  let group = inst:more
+      n = length group
+      numbered = zip (indices n) group
+      labels = map (\(i,m) -> (instanceId m,i)) numbered
+      analyseOne b (Member d body) = mergeBounds b (analyse orders group d body)
+      key = loopKey (instanceId inst)
+  in case traverseEither (readBody fuel) group of
+    Left e -> Left e
+    Right members -> case foldl (pieces labels) (Labels n []) members of
+      Labels count blocks ->
+        let bounds = foldl analyseOne emptyBounds members
+            loop = (key,Repeat (dispatch blocks))
+            make = entry fuel orders key bounds (1+count-n)
+        in mapRight (Cons loop) (traverseEither make numbered)
+
+-- Kernel instances implement the two tree tests named by primitive
+-- instructions. Their definitions precede every ordinary component.
+machine fuel (Program instances main) orders =
+  let builtin d = instanceId d < 2
+      kernels = filter builtin instances
+      others = filter (compose not builtin) instances
+      build groups = traverseEither (component fuel orders) groups
+  in case proofGroups fuel others of
+    Left e -> Left e
+    Right groups -> case build (append (map singleton kernels) groups) of
+      Left e -> Left e
+      Right defs -> case runtimeBlock fuel main of
+        Left e -> Left e
+        Right body ->
+          let root = Seq initial (raw (plain [0,1,2,3] body))
+          in Right (Object (append library (concat defs)) root)
