@@ -140,6 +140,36 @@ runner allocated 74.3 GB per check, down from 109.2 GB. Maximum
 residency rose from 493 MB to 529 MB. The timings include loading
 the saved compiler and depend on machine load.
 
+### Should the compiler intern names?
+
+The [name interning experiment](../experiments/name-interning/README.md)
+found that specialization spent much of its comparison work rediscovering
+the defining module and binding of a function. The prototype that
+carried those references in closures saved 7.8% of the instructions
+in a full compiler build. Replacing spellings in specialization keys with
+numeric IDs saved a further 0.7% relative to that version. Indexing
+global functions by number saved another 0.7% on the compiler but
+increased the work on three smaller builds. We kept direct references
+and retained text keys, public names and dependency traversal order.
+Reusing the inferred type as well brought the saving to 8.2% on the
+same compiler bundle, from 31.55 to 28.96 billion instructions.
+
+[Link](../self-host/Link.surface) shares one `ModuleInfo` per source
+module. It holds the name, private scope and requirements indexed by
+expression occurrence. Each target pairs that module with a definition,
+including its inferred type and whether it belongs to a recursive group.
+Proof requests carry the same module information. In particular, an
+imported callback uses its own private helpers and argument refinements
+even when the caller defines helpers with the same names.
+
+Two decisions still depend on when the reference is used. A proof can
+give a function a different interpretation, so `resolveName` checks for
+a model before capturing the definition. And [generated layer
+operations](../self-host/Generated.surface) can mention
+`Prelude.deriveMap` before linking finishes. That reference resolves
+on application. Its qualified name gives it the same specialization
+key before and after resolution.
+
 ## The module front end
 
 [FrontMain.surface](../self-host/FrontMain.surface) implements the path

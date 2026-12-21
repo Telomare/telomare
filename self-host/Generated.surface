@@ -43,7 +43,8 @@ derived (Description p name key ks cs) =
       layerShape = layerDescription d
       op t = var (if sameTy t (Slot (length ks)) then "@h" else "@id")
       mapping = call "@map" (var "@shape":map op (fieldInputs layerShape))
-      mapper = closure "Prelude" (Named (localSymbol "Prelude" "deriveMap")) 0 []
+      -- Resolve against the completed Prelude only if this operation runs.
+      mapper = closure "Prelude" (Deferred (localSymbol "Prelude" "deriveMap")) 0 []
       local = [("@id",identity),("@map",mapper),("@shape",shape layerShape)]
       fun = closure (append "@map:" key) (Lambda p 1 (params p ["@h"]) mapping) 1 local
       bundle env = closure key (Operations (map fst env)) 1 env

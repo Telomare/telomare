@@ -1,0 +1,118 @@
+--- a/self-host/Closures.surface
++++ b/self-host/Closures.surface
+@@ -29,8 +29,8 @@
+                 | Universal (List Nat) Nat
+
+-data Origin = Source Nat (List Nat) Scope (Map Nat (List Requirement)) | Synthetic (List Nat)
+-ownerName (Source _ n _ _) = n
++data Origin = Source Nat (List Nat) Scope (Map Nat (List Requirement)) (Map (List Nat) (Entry,Maybe Nat)) | Synthetic (List Nat)
++ownerName (Source _ n _ _ _) = n
+ ownerName (Synthetic n) = n
+-ownerKey (Source i _ _ _) = [0,i]
++ownerKey (Source i _ _ _ _) = [0,i]
+ ownerKey (Synthetic n) = 1:spelling n
+
+--- a/self-host/Link.surface
++++ b/self-host/Link.surface
+@@ -20,17 +20,19 @@
+
+ data Target = Target Origin Nat Bool (Binding (Fix Indexed))
+-data World = World (Map (List Nat) Origin) (Map (List Nat) Target)
++data Globals = Globals (Map (List Nat) Nat) (Map Nat Target)
++data World = World (Map (List Nat) Origin) Globals
+                    (Map (List Nat) (Fix Value)) (List (Fix List))
+
+ targetName (Target _ _ _ d) = bindingName d
+ origin (World modules _ _ _) name = fromMaybe (Synthetic name) (lookupMap nameOrder name modules)
+-scope (Source _ _ env _) = env
++scope (Source _ _ env _ _) = env
+ scope (Synthetic _) = noScope
+-requirements (Source _ _ _ goals) i = fromMaybe [] (lookupMap compare i goals)
++requirements (Source _ _ _ goals _) i = fromMaybe [] (lookupMap compare i goals)
+ requirements (Synthetic _) _ = []
+-target (World _ globals _ _) key = lookupMap nameOrder key globals
++findTarget (Globals names slots) key = bindMaybe (lookupMap nameOrder key names) (\i -> lookupMap compare i slots)
++target (World _ globals _ _) key = findTarget globals key
+ work (World _ _ _ fuel) = fuel
+
+-targetRows owner env component =
++targetRows env component =
+   let rec = case component of
+         Cyclic _ -> True
+@@ -48,16 +50,26 @@
+
+ linkModule theories (World modules globals values fuel) (Inferred owner _ env shapes _ providers (Definitions _ groups _) _ goals) =
+-  let info = Source (mapSize modules) owner env (mapFromListWith compare append (map goal goals))
+-      defineTarget m (k,r,d) = insertMap nameOrder k (Target info (mapSize m) r d) m
+-      insert m (k,v) = insertMap nameOrder k v m
+-      updated = foldl insert values (append (concatMap (generated (origin (World modules globals values fuel) "Prelude")) shapes) (map (providerValue owner theories) providers))
+-  in case traverseEither (targetRows info env) groups of
++  case traverseEither (targetRows env) groups of
+     Left e -> Left e
+-    Right defs -> Right (World (insertMap nameOrder owner info modules) (foldl defineTarget globals (concat defs)) updated fuel)
++    Right defs -> case globals of
++      Globals names slots ->
++        let entries = numbered (mapSize slots) (concat defs)
++            assign m (i,(key,_,_)) = insertMap nameOrder key i m
++            symbols = foldl assign names entries
++            index _ e = case form e of
++              Function -> (e,lookupMap nameOrder (symbol e) symbols)
++              _ -> (e,Nothing)
++            info = Source (mapSize modules) owner env (mapFromListWith compare append (map goal goals)) (mapWithKey index (terms env))
++            install m (i,(_,r,d)) = insertMap compare i (Target info i r d) m
++            updated = Globals symbols (foldl install slots entries)
++            prelude = origin (World modules globals values fuel) "Prelude"
++            add m (k,v) = insertMap nameOrder k v m
++            extras = append (concatMap (generated prelude) shapes) (map (providerValue owner theories) providers)
++        in Right (World (insertMap nameOrder owner info modules) updated (foldl add values extras) fuel)
+
+ link fuel checked =
+   let theories = concatMap declared checked
+       add acc m = bindRight acc (\world -> linkModule theories world m)
+-  in foldl add (Right (World emptyMap emptyMap emptyMap fuel)) checked
++  in foldl add (Right (World emptyMap (Globals emptyMap emptyMap) emptyMap fuel)) checked
+
+ arity (Applied (Applied (Known op) _) t) = if sameText op "->" then 1 + arity t else 0
+@@ -86,5 +98,5 @@
+            isNothing (entry env (shapeName n)) then [k] else []
+       private = concatMap hidden shapes
+-      mask _ (Entry key Function (Scheme _ t)) m = case lookupMap nameOrder key globals of
++      mask _ (Entry key Function (Scheme _ t)) m = case findTarget globals key of
+         Just (Target origin _ _ _) ->
+           if not (sameText (ownerName origin) owner) && any (\k -> mentions k t) private
+@@ -127,18 +139,20 @@
+ -- Use the induction rule only in proofs of equations. The actual
+ -- recursive program is always checked and emitted from its own body.
+-equationModels theories (World modules globals values fuel) =
++equationModels theories (World modules (Globals symbols targets) values fuel) =
+   let add k (Target owner _ True d) m = case structuralMap theories (scope owner) d of
+         Just count -> insertMap nameOrder k (closure k StructuralMap count []) m
+         Nothing -> m
+       add _ _ m = m
+-  in World modules globals (foldMapEntries add values globals) fuel
++      visit k i m = maybe m (\t -> add k t m) (lookupMap compare i targets)
++  in World modules (Globals symbols targets) (foldMapEntries visit values symbols) fuel
+
+ resolveName world owner p n =
+-  let env = scope owner
+-  in case entry env n of
++  let local (Source _ _ _ _ table) = lookupMap nameOrder n table
++      local (Synthetic _) = Nothing
++  in case local owner of
+     Nothing -> if elemBy sameText n ["assert","layer","roll","descend"] then Right (closure [] (Builtin n) 2 [])
+       else if sameText n "derive" then Right (closure [] (Builtin n) 5 [])
+       else Left (Invalid p 14 n)
+-    Just (Entry key form sig) -> case form of
++    Just (Entry key form sig,slot) -> case form of
+       Constructor i counts -> Right (constructor key i counts)
+       Selector -> Right (sourced owner (Select n) 1 [])
+@@ -152,7 +166,7 @@
+           Nothing -> Left (Invalid p 73 n)
+       Function -> case world of
+-        World _ _ values _ -> case lookupMap nameOrder key values of
++        World _ (Globals _ slots) values _ -> case lookupMap nameOrder key values of
+           Just model -> Right model
+-          Nothing -> case target world key of
++          Nothing -> case bindMaybe slot (\i -> lookupMap compare i slots) of
+             Just t -> Right (named key t)
+             Nothing -> if sameText key n then Right (kernelPrimitive key sig)

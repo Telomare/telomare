@@ -49,7 +49,7 @@ readExpr world (Here owner env) index x args rest vs w plan rank =
   let local = Here owner env
       eval expr = Do (Eval local expr [])
       push jobs = stepOn jobs vs w plan rank
-      needs = requirements world owner index
+      needs = requirements owner index
       p = location x
       checks = concatMap (check p) needs
       after = append checks rest
@@ -76,7 +76,7 @@ readExpr world (Here owner env) index x args rest vs w plan rank =
     EApp f a -> push (eval a:ApplyArg local f args:after)
     ELambda q ar pat body ->
       let free = captures (work world) [Binding q [] ar [(pat,body)] Nothing Nothing] env
-          v = closure owner (Lambda q ar pat body) ar free
+          v = sourceClosure owner (Lambda q ar pat body) ar free
       in push (Do (Use q v args):after)
     EIf q c a b -> push (eval c:Decide q (Eval local a args) (Eval local b args):after)
     ECase q value arms ->
@@ -91,7 +91,7 @@ locals world p (Here owner env) ((False,[Binding q n ar [(pat,x)] _ Nothing]):gr
   let local = Here owner env
       bind = SaveLocal n p local groups body args
       free = captures (work world) [Binding q n ar [(pat,x)] Nothing Nothing] env
-      value = closure owner (Lambda q ar pat x) ar free
+      value = sourceClosure owner (Lambda q ar pat x) ar free
   in if ar == 0 then stepOn (Do (Eval local x []):bind:rest) vs w
      else stepOn (bind:rest) (value:vs) w
 locals world p (Here owner env) ((_,ds):groups) body args rest vs w =
@@ -103,7 +103,7 @@ rows world p local ar [] values later total rest vs w plan rank =
   in deliver (embed Unreachable) rest vs next plan rank
 rows world p (Here owner env) ar ((pat,x):more) values later total rest vs w plan rank =
   let patterns = unpackParameters ar pat
-  in case matchRow (work world) p (scope world owner) patterns values env w of
+  in case matchRow (work world) p (scope owner) patterns values env w of
     Left e -> Left e
     Right (test,inside,next) ->
       let yes = Eval (Here owner inside) x later
@@ -166,22 +166,18 @@ execute world (_:fuel) (Machine (job:rest) vs w plan rank) =
     Right next -> execute world fuel next
 execute _ _ _ = Left Limit
 
-instantiate world p owner ref env = case ref of
-  Named key -> case target world key of
-    Just (Target _ _ d) -> Right (key,homeOf owner ref env,d)
-    Nothing -> Left (Invalid p 14 key)
+instantiate ref args w = case ref of
+  Named (Defined key _ ty d) -> Right (key,d,assumeInputs ty args w)
   Local q n ds -> case find (compose (sameText n) bindingName) ds of
-    Just d -> Right (n,homeOf owner ref env,d)
+    Just d -> Right (n,d,w)
     Nothing -> Left (Invalid q 14 n)
   _ -> Left Limit
 
 instanceBody world p (PackFix (Closure (Code owner ref _) env args)) w plan =
-  let inputs code d = case code of
-        Named _ -> assumeInputs world owner d args w
-        _ -> w
-  in case instantiate world p owner ref env of
+  let home = homeOf owner ref env
+  in case instantiate ref args w of
     Left e -> Left e
-    Right (key,home,d) -> case invokeBody world True home d args [] [] [] (inputs ref d) plan Nothing of
+    Right (key,d,startWriter) -> case invokeBody world True home d args [] [] [] startWriter plan Nothing of
       Left e -> Left e
       Right start -> case execute world (work world) start of
         Left e -> Left e

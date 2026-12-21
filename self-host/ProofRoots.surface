@@ -4,6 +4,7 @@ export (Request, constructor Request, requests)
 import Bindings
 import Bundle
 import CheckModules
+import Closures
 import Environment
 import InferTypes
 import Link
@@ -11,7 +12,7 @@ import Map
 import Syntax
 import Tokens
 
-data Request = Request ProofReason Ty (Binding (Fix Indexed))
+data Request = Request ProofReason ModuleInfo Ty (Binding (Fix Indexed))
 
 -- Only declarations can promise facts independently of a caller.
 -- Inferred requirements stay on the expressions that created them.
@@ -27,9 +28,9 @@ reason reasons rec (Binding _ n ar _ sig hdr) =
 requests world (Inferred _ _ env _ _ _ (Definitions rows _ reasons) _ _) =
   let select d = case entry env (bindingName d) of
         Just (Entry key _ (Scheme _ ty)) -> case target world key of
-          Just (Target _ rec _) ->
+          Just (Target owner (Defined _ rec _ _)) ->
             if sameText key "step" then Right Nothing
-            else Right (fmapMaybe (\why -> Request why ty d) (reason reasons rec d))
+            else Right (fmapMaybe (\why -> Request why owner ty d) (reason reasons rec d))
           _ -> Left Limit
         _ -> Left Limit
   in mapRight catMaybes (traverseEither select rows)

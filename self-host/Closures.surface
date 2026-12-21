@@ -1,9 +1,11 @@
 -- Only compile-time values may contain closures. Flattening an instance
 -- removes its runtime leaves, returning the call arguments and a closed
 -- template for compiling the body once.
+import Arguments
 import Bindings
 import Bundle
 import Environment
+import InferTypes
 import IR
 import Map
 import Recursion
@@ -15,7 +17,16 @@ import TreeFold
 -- field carry a functor's identity and composition laws.
 data Evidence = Conversion Nat (List Nat) | LayerMap | Lift
 
-data FunctionRef = Named (List Nat)
+-- Static code shares its defining scope and the checks on each expression.
+-- The current proof still chooses which model to use for each global.
+data ModuleInfo = ModuleInfo (List Nat) Scope (Map Nat (List Requirement))
+ownerName (ModuleInfo name _ _) = name
+scope (ModuleInfo _ env _) = env
+requirements (ModuleInfo _ _ goals) i = fromMaybe [] (lookupMap compare i goals)
+
+data DefinitionRef = Defined (List Nat) Bool Ty (Binding (Fix Indexed))
+data FunctionRef = Named DefinitionRef
+                | Deferred (List Nat)
                 | Local Pos (List Nat) (List (Binding (Fix Indexed)))
                 | Lambda Pos Nat (Fix Pattern) (Fix Indexed)
                 | Builtin (List Nat)
@@ -27,7 +38,7 @@ data FunctionRef = Named (List Nat)
                 | StructuralMap
                 | Universal (List Nat) Nat
 
-data Code = Code (List Nat) FunctionRef Nat
+data Code = Code ModuleInfo FunctionRef Nat
 -- Known fields describe an already emitted pair. They belong to this
 -- binding only. Flattening passes the shared atom as one runtime leaf.
 data Value r = Runtime Atom (Maybe (r,r))
@@ -37,7 +48,9 @@ data Value r = Runtime Atom (Maybe (r,r))
 dynamic a = embed (Runtime a Nothing)
 knownPair x a b = embed (Runtime x (Just (a,b)))
 spineLimit = 8
-closure owner ref ar env = embed (Closure (Code owner ref ar) env [])
+-- Generated code has a stable identity and no source obligations.
+closure name = sourceClosure (ModuleInfo name noScope emptyMap)
+sourceClosure owner ref ar env = embed (Closure (Code owner ref ar) env [])
 literal n = dynamic (Constant n)
 
 -- A layer reader includes the Functor for its projected layer.
@@ -51,7 +64,8 @@ runtime p _ = Left (Invalid p 19 [])
 -- representation or the line number alone. Length-prefix all names.
 spelling n = length n:n
 site (Pos l c) = [l,c]
-refKey (Named n) = 0:spelling n
+refKey (Named (Defined n _ _ _)) = 0:spelling n
+refKey (Deferred n) = 0:spelling n
 refKey (Local p n _) = 1:append (site p) (spelling n)
 refKey (Lambda p _ _ _) = 2:site p
 refKey (Builtin n) = 3:spelling n
@@ -63,7 +77,7 @@ refKey (Universal n ar) = 8:ar:spelling n
 refKey (Witness _) = [9]
 refKey StructuralMap = [10]
 codeKey (Code owner ref ar) names count =
-  concat [spelling owner,refKey ref,[ar,count,length names],concatMap spelling names]
+  concat [spelling (ownerName owner),refKey ref,[ar,count,length names],concatMap spelling names]
 
 data Shape = ApplyClosure Code (List (List Nat)) | Alternatives Atom
 data Layout = Layout Nat (List Atom) (List Nat)

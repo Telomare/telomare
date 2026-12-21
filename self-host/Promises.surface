@@ -130,7 +130,7 @@ checkCases test shapes args (values,w) =
           let more = nested shapes cs w
           in if null more || length more > 64 then Left e else check more
 
-check world evidence models theories shapes owner env (Request why ty (Binding p n ar rows sig hdr)) =
+check world evidence models theories shapes (Request why owner ty (Binding p n ar rows sig hdr)) =
   let d = Binding p n ar rows sig hdr
       law = case why of
         CheckLaw _ -> True
@@ -165,7 +165,7 @@ check world evidence models theories shapes owner env (Request why ty (Binding p
           Right initial -> case verified (work world) initial build of
             Left e -> retry e
             Right _ -> Right ()
-      inputs = if law then numbered 0 (argumentTypes (proofType env shapes ty)) else args
+      inputs = if law then numbered 0 (argumentTypes (proofType (scope owner) shapes ty)) else args
       arbitraryInputs = arguments theories (law,rank) inputs (Writer 0 [])
   in if law && not valid then Left (Invalid p 99 n)
      else if law then checkCases test shapes inputs arbitraryInputs
@@ -175,7 +175,7 @@ verifyAll _ _ _ _ _ [] = Right ()
 verifyAll world evidence models theories shapes (m:more) =
   let verifyOne owner env =
         let visible = visibleModels shapes owner env
-        in check world (visible evidence) (visible models) theories shapes owner env
+        in check world (visible evidence) (visible models) theories shapes
   in case m of
     Inferred owner _ env _ _ _ _ _ _ ->
       case bindRight (requests world m) (traverseEither (verifyOne owner env)) of

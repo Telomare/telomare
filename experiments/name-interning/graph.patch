@@ -1,0 +1,26 @@
+--- a/self-host/Bindings.surface
++++ b/self-host/Bindings.surface
+@@ -105,6 +105,15 @@
+   in mapRight (\ns -> (d,n,ns)) (uses False fuel (append jobs (map (inside []) rows)) [])
+
++-- Give each vertex its rank in name order. The graph drops references
++-- outside this group and visits roots in the same order as before.
++componentsByName rows =
++  let names = mapKeys (mapFromList nameOrder (map (\(_,k,_) -> (k,())) rows))
++      ids = mapFromList nameOrder (zip names (indices (length names)))
++      ident k = lookupMap nameOrder k ids
++      vertex (x,k,ks) = fmapMaybe (\i -> (x,i,mapMaybe ident ks)) (ident k)
++  in stronglyConnected compare (mapMaybe vertex rows)
++
+ bindingComponents fuel ds =
+-  mapRight (stronglyConnected nameOrder) (traverseEither (edges fuel) ds)
++  mapRight (componentsByName) (traverseEither (edges fuel) ds)
+
+ -- Header parameters bind names in both predicates. A constructor in
+@@ -130,5 +139,5 @@
+     Right defs ->
+       let graph = append (map binding defs) (map provider providers)
+-      in case concatMap loop (stronglyConnected nameOrder graph) of
++      in case concatMap loop (componentsByName graph) of
+         (p,n):_ -> Left (Invalid p 69 n)
+         [] -> Right ()

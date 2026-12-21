@@ -25,18 +25,15 @@ import Tokens
 nonzero (Known name) = sameText name "Positive"
 nonzero (Applied (Known name) _) = sameText name "NonEmpty"
 nonzero _ = False
-refined (Applied (Applied (Known op) t) rest) (x:xs) w =
+assumeInputs (Applied (Applied (Known op) t) rest) (x:xs) w =
   let next = case x of
         PackFix (Runtime a _) -> if nonzero t then emit (Assume [] a) w else w
         _ -> w
-  in if sameText op "->" then refined rest xs next else w
-refined _ _ w = w
-assumeInputs world owner d args w = case entry (scope world owner) (bindingName d) of
-  Just (Entry _ _ (Scheme _ t)) -> refined t args w
-  _ -> w
+  in if sameText op "->" then assumeInputs rest xs next else w
+assumeInputs _ _ w = w
 
 localBindings owner env ds outer =
-  let bind (Binding p n ar _ _ _) = (n,closure owner (Local p n ds) ar env)
+  let bind (Binding p n ar _ _ _) = (n,sourceClosure owner (Local p n ds) ar env)
   in append (map bind ds) outer
 
 -- A proof host assumes the guard, then calls the function. Evaluating
@@ -60,7 +57,7 @@ postTask _ _ _ _ = []
 conditions _ _ _ _ _ _ Nothing w = Right ([],[],w)
 conditions world p entering inline (Here owner env) args (Just (Header q pat cs)) w =
   let ps = unpackParameters (length args) pat
-  in case matchRow (work world) q (scope world owner) ps args env w of
+  in case matchRow (work world) q (scope owner) ps args env w of
     Left e -> Left e
     Right (test,inner,next) ->
       let local = Here owner inner
@@ -74,7 +71,7 @@ conditions world p entering inline (Here owner env) args (Just (Header q pat cs)
 invokeBody world entering (Here owner env) (Binding p n ar bodies sig hdr) args later rest vs w plan rank =
   let home = Here owner env
       matrix = map (compose (unpackParameters ar) fst) bodies
-  in case covers (work world) (scope world owner) matrix of
+  in case covers (work world) (scope owner) matrix of
     Left e -> Left e
     Right total -> case conditions world p entering True home args hdr w of
       Left e -> Left e
@@ -134,7 +131,7 @@ recursiveCall world p (Code owner ref ar) env (Binding q n count rows sig hdr) a
     Left e -> Left e
     Right (pre,post,next) ->
       let value = embed (Closure (Code owner ref ar) env args)
-          site = append (spelling owner) (refKey ref)
+          site = append (spelling (ownerName owner)) (refKey ref)
           d = Binding q n count rows sig hdr
       in case flatten (work world) (counter next) value of
         Left e -> Left e
@@ -188,14 +185,16 @@ witness world p code fields args later rest vs w plan rank =
 saturated world p (Code owner ref ar) env args later rest vs w plan rank =
   let home = Here owner env
       code = Code owner ref ar
+      call origin (Defined key rec ty d) =
+        if rec then recursiveCall world p (Code origin (Named (Defined key rec ty d)) ar) env d args later rest vs w plan rank
+        else invokeBody world False (Here origin env) d args later rest vs (assumeInputs ty args w) plan rank
   in case ref of
     Builtin n -> builtin p n args later rest vs w plan rank
     Construct i counts -> result p (construct p i counts args w) later rest vs w plan rank
-    Named key -> case target world key of
+    Named def -> call owner def
+    Deferred key -> case target world key of
       Nothing -> Left (Invalid p 14 key)
-      Just (Target _ rec d) ->
-        if rec then recursiveCall world p code env d args later rest vs w plan rank
-        else invokeBody world False home d args later rest vs (assumeInputs world owner d args w) plan rank
+      Just (Target origin def) -> call origin def
     Lambda site n pat body ->
       invokeBody world False home (Binding site [] n [(pat,body)] Nothing Nothing) args later rest vs w plan rank
     Local site name ds -> case find (compose (sameText name) bindingName) ds of
@@ -206,7 +205,7 @@ saturated world p (Code owner ref ar) env args later rest vs w plan rank =
       _ -> Left Limit
     Witness fields -> witness world p code (Just fields) args later rest vs w plan rank
     StructuralMap -> witness world p code Nothing args later rest vs w plan rank
-    MakeBundle n fields -> bundle world p owner n fields args later rest vs w plan rank
+    MakeBundle n fields -> bundle world p (ownerName owner) n fields args later rest vs w plan rank
     Operations _ -> Left (Invalid p 19 [])
     Universal (0:2:key) _ -> case args of
       [fn,PackFix (Runtime x _)] -> case assign (Abstract [0,3] []) w of

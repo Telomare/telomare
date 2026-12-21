@@ -1,0 +1,118 @@
+--- a/self-host/Calls.surface
++++ b/self-host/Calls.surface
+@@ -193,12 +193,12 @@
+     Construct i counts -> result p (construct p i counts args w) later rest vs w plan rank
+     Named key def ->
+-      let call rec d =
+-            if rec then recursiveCall world p (Code owner (Named key (Just (rec,d))) ar) env d args later rest vs w plan rank
++      let call i rec d =
++            if rec then recursiveCall world p (Code owner (Named key (Just (i,rec,d))) ar) env d args later rest vs w plan rank
+             else invokeBody world False home d args later rest vs (assumeInputs world owner d args w) plan rank
+       in case def of
+-        Just (rec,d) -> call rec d
++        Just (i,rec,d) -> call i rec d
+         Nothing -> case target world key of
+           Nothing -> Left (Invalid p 14 key)
+-          Just (Target _ rec d) -> call rec d
++          Just (Target _ i rec d) -> call i rec d
+     Lambda site n pat body ->
+       invokeBody world False home (Binding site [] n [(pat,body)] Nothing Nothing) args later rest vs w plan rank
+--- a/self-host/Closures.surface
++++ b/self-host/Closures.surface
+@@ -17,5 +17,5 @@
+ data Evidence = Conversion Nat (List Nat) | LayerMap | Lift
+
+-data FunctionRef = Named (List Nat) (Maybe (Bool,Binding (Fix Indexed)))
++data FunctionRef = Named (List Nat) (Maybe (Nat,Bool,Binding (Fix Indexed)))
+                 | Local Pos (List Nat) (List (Binding (Fix Indexed)))
+                 | Lambda Pos Nat (Fix Pattern) (Fix Indexed)
+@@ -32,5 +32,6 @@
+ ownerName (Source _ n _ _) = n
+ ownerName (Synthetic n) = n
+-ownerKey owner = spelling (ownerName owner)
++ownerKey (Source i _ _ _) = [0,i]
++ownerKey (Synthetic n) = 1:spelling n
+
+ data Code = Code Origin FunctionRef Nat
+@@ -59,5 +60,6 @@
+ spelling n = length n:n
+ site (Pos l c) = [l,c]
+-refKey (Named n _) = 0:spelling n
++refKey (Named n Nothing) = 0:0:spelling n
++refKey (Named _ (Just (i,_,_))) = [0,1,i]
+ refKey (Local p n _) = 1:append (site p) (spelling n)
+ refKey (Lambda p _ _ _) = 2:site p
+--- a/self-host/Link.surface
++++ b/self-host/Link.surface
+@@ -19,9 +19,9 @@
+ import Tokens
+
+-data Target = Target Origin Bool (Binding (Fix Indexed))
++data Target = Target Origin Nat Bool (Binding (Fix Indexed))
+ data World = World (Map (List Nat) Origin) (Map (List Nat) Target)
+                    (Map (List Nat) (Fix Value)) (List (Fix List))
+
+-targetName (Target _ _ d) = bindingName d
++targetName (Target _ _ _ d) = bindingName d
+ origin (World modules _ _ _) name = fromMaybe (Synthetic name) (lookupMap nameOrder name modules)
+ scope (Source _ _ env _) = env
+@@ -38,5 +38,5 @@
+       row d = case entry env (bindingName d) of
+         Nothing -> Left Limit
+-        Just e -> Right (symbol e,Target owner rec d)
++        Just e -> Right (symbol e,rec,d)
+   in traverseEither row (flattenComponent component)
+
+@@ -49,9 +49,10 @@
+ linkModule theories (World modules globals values fuel) (Inferred owner _ env shapes _ providers (Definitions _ groups _) _ goals) =
+   let info = Source (mapSize modules) owner env (mapFromListWith compare append (map goal goals))
++      defineTarget m (k,r,d) = insertMap nameOrder k (Target info (mapSize m) r d) m
+       insert m (k,v) = insertMap nameOrder k v m
+       updated = foldl insert values (append (concatMap (generated (origin (World modules globals values fuel) "Prelude")) shapes) (map (providerValue owner theories) providers))
+   in case traverseEither (targetRows info env) groups of
+     Left e -> Left e
+-    Right defs -> Right (World (insertMap nameOrder owner info modules) (foldl insert globals (concat defs)) updated fuel)
++    Right defs -> Right (World (insertMap nameOrder owner info modules) (foldl defineTarget globals (concat defs)) updated fuel)
+
+ link fuel checked =
+@@ -65,6 +66,6 @@
+ kernelPrimitive name (Scheme _ ty) = closure [] (Builtin name) (arity ty) []
+
+-named key (Target owner rec d) = case d of
+-  Binding _ _ n _ _ _ -> sourced owner (Named key (Just (rec,d))) n []
++named key (Target owner i rec d) = case d of
++  Binding _ _ n _ _ _ -> sourced owner (Named key (Just (i,rec,d))) n []
+
+ global world p key = case target world key of
+@@ -86,5 +87,5 @@
+       private = concatMap hidden shapes
+       mask _ (Entry key Function (Scheme _ t)) m = case lookupMap nameOrder key globals of
+-        Just (Target origin _ _) ->
++        Just (Target origin _ _ _) ->
+           if not (sameText (ownerName origin) owner) && any (\k -> mentions k t) private
+           then insertMap nameOrder key (closure [] (Universal key (arity t)) (arity t) []) m else m
+@@ -127,5 +128,5 @@
+ -- recursive program is always checked and emitted from its own body.
+ equationModels theories (World modules globals values fuel) =
+-  let add k (Target owner True d) m = case structuralMap theories (scope owner) d of
++  let add k (Target owner _ True d) m = case structuralMap theories (scope owner) d of
+         Just count -> insertMap nameOrder k (closure k StructuralMap count []) m
+         Nothing -> m
+--- a/self-host/ProofRoots.surface
++++ b/self-host/ProofRoots.surface
+@@ -28,5 +28,5 @@
+   let select d = case entry env (bindingName d) of
+         Just (Entry key _ (Scheme _ ty)) -> case target world key of
+-          Just (Target _ rec _) ->
++          Just (Target _ _ rec _) ->
+             if sameText key "step" then Right Nothing
+             else Right (fmapMaybe (\why -> Request why ty d) (reason reasons rec d))
+--- a/self-host/Specialize.surface
++++ b/self-host/Specialize.surface
+@@ -168,5 +168,5 @@
+
+ instantiate world p owner ref env = case ref of
+-  Named key (Just (_,d)) -> Right (key,homeOf owner ref env,d)
++  Named key (Just (_,_,d)) -> Right (key,homeOf owner ref env,d)
+   Local q n ds -> case find (compose (sameText n) bindingName) ds of
+     Just d -> Right (n,homeOf owner ref env,d)

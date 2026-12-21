@@ -11,7 +11,7 @@ import Recursion
 import Syntax
 import Tokens
 
-data LexicalScope = Here (List Nat) (List (List Nat,Fix Value))
+data LexicalScope = Here ModuleInfo (List (List Nat,Fix Value))
 data Action = Eval LexicalScope (Fix Indexed) (List (Fix Value))
             | Use Pos (Fix Value) (List (Fix Value))
             | Rows Pos LexicalScope Nat (List (Fix Pattern,Fix Indexed)) (List (Fix Value)) (List (Fix Value)) Bool

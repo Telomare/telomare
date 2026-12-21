@@ -48,7 +48,7 @@ checkRequests = do
     , "label CheckHeader = \"header\""
     , "label CheckConstant = \"constant\""
     , "label CheckCycle = \"cycle\""
-    , "describe (Request why _ d) = case bindingPos d of"
+    , "describe (Request why _ _ d) = case bindingPos d of"
     , "  Pos line col -> (line,col,line,label why)"
     , "inspect name files = case inferBundle name files of"
     , "  Left issue -> reportIssue issue"
@@ -140,6 +140,22 @@ main = do
       either fail (const (pure ())) (decodeProgram result)
       expect swap (pair 5 3)
       expect "import Util; step ((n,_),_) = case wrap n of Box x -> (x+1,True)" (pair 4 1)
+      -- The callbacks have identical private names and source positions.
+      -- Queued instances must retain distinct keys and defining scopes.
+      let side name amount = unlines
+            [ "export (" ++ name ++ ")"
+            , "bump x = x + " ++ amount
+            , "inner x = bump x"
+            , name ++ " = inner" ]
+          root = unlines
+            [ "import A", "import B"
+            , "bump x = x + 9"
+            , "walk f 0 = 0"
+            , "walk f n = f (walk f (n-1))"
+            , "step ((n,m),_) = (walk left n,walk right m)" ]
+          modules = [("Root",root),("A",side "left" "2"),("B",side "right" "3")]
+      linked <- run (bundle "Root" modules [("Prelude","")]) >>= checked
+      execute linked (pair 6 15)
       expect "step ((n,m),_) = if m == 0 then (0,0) else (n/m,n%m)" (pair 0 3)
       expect "count 0 = 0; count n = 1 + count (n-1); step ((n,_),_) = (count n,0)" (pair 3 0)
       expect "step (_,(_,PackFix xs)) = (size xs,0); size [] = 0; size (_:xs) = 1 + size xs" (pair 5 0)
