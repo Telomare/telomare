@@ -74,7 +74,9 @@ main = do
       invalid 77 "data Tree = Leaf | Branch Tree Tree; bad = descend (structure Tree) visit; visit keep call (R (child,_)) x = child" []
       invalid 76 "interface Op a where\n  step :: a -> a" []
       invalid 79 "export (Edit, description); data Edit a = Set a; description = structure Edit" []
-      invalid 79 "export (Secret, read); data Secret = A | B; read A = 0" []
+      let partial = "export (Secret, read); data Secret = A | B; read A = 0"
+      _ <- accept partial (requestFor partial [])
+      invalid 79 "export (Secret, read); data Secret = A | B; read v requires (case v of A -> True; B -> False); read A = 0" []
       invalid 79 "export (Box, structure Box); data Secret = A; data Box = Box Secret" []
       invalid 79 "export (make); data Hidden = Hidden; make = Hidden" []
       invalid 69 "interface I a where\n  op :: a -> a\nimplementation i :: I Nat where\n  bad x = x" []

@@ -8,6 +8,7 @@ import Environment
 import Exports
 import Equations
 import InferTypes
+import Graph
 import Index
 import Inference
 import Map
@@ -18,9 +19,21 @@ import Syntax
 import Theories
 import Tokens
 
+-- A law's interpretation is fixed where its source is still available.
+-- Generated equations check the actual methods of the provider.
+data LawForm = BooleanTest | ClientEquation | ProviderEquation
+data ProofReason = CheckLaw LawForm | CheckMethod | CheckSignature | CheckHeader
+                 | CheckConstant | CheckCycle
+
+-- Keep declaration order for independent proofs and dependency order
+-- for linking. Both views share the indexed bindings.
+data Definitions = Definitions (List (Binding (Fix Indexed)))
+                               (List (Component (Binding (Fix Indexed))))
+                               (Map (List Nat) ProofReason)
+
 data Inferred = Inferred (List Nat) Scope Scope (List Description) (List Theory)
-                         (List ProviderInfo) (List (Binding (Fix Indexed)))
-                         (List (Item (Fix Expr))) (List Obligation)
+                         (List ProviderInfo) Definitions
+                         (List (Pos,List Nat,Entry)) (List Obligation)
 
 api (Inferred _ public _ _ _ _ _ _ _) = public
 ownerOf (Inferred owner _ _ _ _ _ _ _ _) = owner
@@ -42,7 +55,7 @@ lawNames _ = []
 -- and values of its carrier. Check the inferred inputs before a proof
 -- can discard an unused premise or close a reflexive goal.
 checkGuarded theories env (Theorem (Equation p n _ (_:_) _)) =
-  let name = append "@law." n
+  let name = lawName n
       invalid = Left (Invalid p 99 name)
   in case entry env name of
     Just (Entry _ _ (Scheme _ ty)) ->
@@ -75,12 +88,20 @@ layerProvider True owner env =
   else env
 layerProvider _ _ env = env
 
+proofReasons items proofs private =
+  let law (Theorem (Proposition _ n _ _)) = [(lawName n,CheckLaw BooleanTest)]
+      law (Theorem (Equation _ n _ _ _)) = [(lawName n,CheckLaw ClientEquation)]
+      law _ = []
+      generated d = (snd (declSite d),CheckLaw ProviderEquation)
+      method (d,_) = (bindingName d,CheckMethod)
+  in mapFromList nameOrder (concat [concatMap law items,map generated proofs,map method private])
+
 checkBodies fuel owner main shipped initial env items shapes theories localShapes localTheories providers =
   let private = concatMap privateFields providers
       fields (ProviderInfo p n _ _ _ ds) = (p,n,map (compose bindingName fst) ds)
       overrides = map (\(d,t) -> (bindingName d,t)) private
-      signatures = concat [concatMap entries localShapes,concatMap own localTheories,
-                            map (providerEntry owner) providers,concatMap (derived env) items]
+      witnesses = append (map (providerEntry owner) providers) (concatMap (derived env) items)
+      signatures = concat [concatMap entries localShapes,concatMap own localTheories,witnesses]
       names = map (\(p,n,_) -> (p,n)) signatures
       proofs = concatMap (providerLaws theories) providers
       -- Inherited equations are additional source for this module.
@@ -103,12 +124,13 @@ checkBodies fuel owner main shipped initial env items shapes theories localShape
               let infer = inferBindings budget owner main (overlay locals env) theories shapes overrides
               in case bindRight (checkProviders budget (map fields providers) numberedRows) (\_ -> infer numberedRows) of
                 Left e -> Left e
-                Right (inside,goals) -> case bindRight (traverseEither (checkGuarded theories inside) items) (\_ ->
+                Right ((inside,goals),components) -> case bindRight (traverseEither (checkGuarded theories inside) items) (\_ ->
                     publish fuel initial inside (map snd sites) theories localShapes numberedRows items) of
                   Left e -> Left e
                   Right public ->
                     let exposed = layerProvider shipped owner public
-                    in Right (Inferred owner exposed inside localShapes localTheories providers numberedRows items goals)
+                        defs = Definitions numberedRows components (proofReasons items proofs private)
+                    in Right (Inferred owner exposed inside localShapes localTheories providers defs witnesses goals)
 
 checkDeclarations fuel owner main shipped initial items earlierShapes earlierTheories =
   case prepareDomains fuel owner initial items of

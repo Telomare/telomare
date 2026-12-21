@@ -48,15 +48,13 @@ providerValue owner theories (ProviderInfo _ name theory _ params _) =
   let fields = map (\(_,m,_) -> m) (members theories theory)
   in (localSymbol owner name,closure owner (MakeBundle name fields) (length params) [])
 
-linkModule theories (World modules globals values fuel) (Inferred owner _ env shapes _ providers rows _ goals) =
+linkModule theories (World modules globals values fuel) (Inferred owner _ env shapes _ providers (Definitions _ groups _) _ goals) =
   let info = ModuleInfo env (mapFromListWith compare append (map goal goals))
       insert m (k,v) = insertMap nameOrder k v m
       updated = foldl insert values (append (concatMap generated shapes) (map (providerValue owner theories) providers))
-  in case bindingComponents fuel rows of
+  in case traverseEither (targetRows owner env) groups of
     Left e -> Left e
-    Right groups -> case traverseEither (targetRows owner env) groups of
-      Left e -> Left e
-      Right defs -> Right (World (insertMap nameOrder owner info modules) (foldl insert globals (concat defs)) updated fuel)
+    Right defs -> Right (World (insertMap nameOrder owner info modules) (foldl insert globals (concat defs)) updated fuel)
 
 link fuel checked =
   let theories = concatMap declared checked
@@ -98,8 +96,7 @@ visibleModels shapes owner env (World modules globals values fuel) =
 -- Layer conversions stay abstract in all client proofs. Equations can
 -- additionally use functor laws, while Boolean tests execute the methods.
 witnessModels theories checked (World modules globals values fuel) =
-  let entries (Inferred owner _ env _ _ providers _ items _) =
-        append (map (providerEntry owner) providers) (concatMap (derived env) items)
+  let entries (Inferred _ _ _ _ _ _ _ witnesses _) = witnesses
       install (layers,functors) (_,_,Entry key Provider (Scheme _ t)) =
         let unchanged = (layers,functors)
             add theory =

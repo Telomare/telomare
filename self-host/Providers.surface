@@ -90,8 +90,9 @@ privateFields (ProviderInfo _ _ _ _ _ ds) = ds
 binary p n a b = embed (EApp (embed (EApp (embed (EVar p n)) a)) b)
 comparison p (EqualTo a b) = binary p "@sides" a b
 comparison p (DistinctFrom a b) = binary p "@apart" a b
+lawName n = append "@law." n
 lawClause p n args body =
-  Clause (Definition p (append "@law." n) (length args) (pack p (map binder args)) body)
+  Clause (Definition p (lawName n) (length args) (pack p (map binder args)) body)
 lawDecl (Proposition p n args body) = lawClause p n args body
 lawDecl (Equation p n args guards goal) =
   let given test x = binary p "@given" (comparison p test) x
@@ -123,7 +124,7 @@ providerLaws theories (ProviderInfo p n theory sig params fields) =
       replace (i,law) = case lawDecl law of
         Clause (Definition q name ar pat result) ->
           let args = append (map binder inputs) (unpackParameters ar pat)
-              key = append "@law." (qualify n (qualify (showNat i) name))
+              key = lawName (qualify n (qualify (showNat i) name))
           in [Clause (Definition q key (length args) (pack q args) (embed (ELet p body result)))]
         _ -> []
   in concatMap replace (numbered 0 reqs)

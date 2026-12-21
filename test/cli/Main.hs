@@ -393,25 +393,26 @@ contentStore dir = do
       flags = ["--store",root]
       runTests more status messages = do
         (code,out,err) <- readProcessWithExitCode "newlang" (["test",file] ++ flags ++ more) ""
-        unless (code == status && null err && all (`isInfixOf` out) messages)
+        unless (code == status && null err && all (`isInfixOf` out) messages &&
+                not ("proof @Counts.tally " `isInfixOf` out))
           (fail (show (code,out,err,messages)))
       failed = ExitFailure 1
       old = copyFile "examples/surface/Counts.surface" helper
       warm = runTests [] ExitSuccess ["prelude [cached]","infer Counts.tally [cached]",
-                                      "specialize testSum [cached]","proof @Counts.tally [cached]","proof testSum [cached]",
+                                      "specialize testSum [cached]","proof testSum [cached]",
                                       "0 ran, 3 cached, 0 failed"]
   old
   copyFile "examples/surface/CountTests.surface" file
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   exists <- doesDirectoryExist root
   when exists (fail "--no-cache populated the store")
-  runTests [] ExitSuccess ["proof @Counts.tally [miss]","proof testThree [miss]","3 ran, 0 cached, 0 failed"]
+  runTests [] ExitSuccess ["proof testThree [miss]","3 ran, 0 cached, 0 failed"]
   warm
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
   runTests [] failed ["PASS testEmpty [ran]","FAIL testThree [ran]","PASS testSum [cached]",
                       "infer Tests.testThree [cached]","specialize testThree [miss]","specialize testSum [cached]",
-                      "proof @Counts.tally [miss]","proof testThree [miss]","proof testSum [cached]",
+                      "proof testThree [miss]","proof testSum [cached]",
                       "2 ran, 1 cached, 1 failed"]
   runTests [] failed ["FAIL testThree [cached]","0 ran, 3 cached, 1 failed"]
   old
@@ -436,7 +437,7 @@ contentStore dir = do
     files <- listDirectory (results </> shard)
     forM_ files $ \f -> writeFile (results </> shard </> f) "true"
   runTests [] ExitSuccess ["prelude [miss]","infer Counts.tally [miss]","specialize testSum [miss]",
-                           "proof @Counts.tally [miss]","proof testSum [miss]","3 ran, 0 cached, 0 failed"]
+                           "proof testSum [miss]","3 ran, 0 cached, 0 failed"]
   warm
   let src = dir </> "Canonical.core"
       address body = do
@@ -465,7 +466,7 @@ proofStore dir = do
       store = ["--store",dir </> "proofs"]
       verify = ["check",file] ++ store
       run = ["stream",file,"--backend","interpreter"] ++ store
-      names = ["@Counts.tally","@Incremental.nextIndex","@Incremental.double","step"]
+      names = ["@Incremental.nextIndex","@Incremental.double","step"]
       hits = ["proof " ++ name ++ " [cached]" | name <- names]
       misses = ["proof " ++ name ++ " [miss]" | name <- names]
       restore = copyFile "examples/surface/Counts.surface" helper
@@ -512,7 +513,6 @@ proofStore dir = do
                           | line <- lines original])
   check verify "" ExitSuccess "ok\n"
     ["infer Counts.countItems [cached]","infer Incremental.nextIndex [cached]",
-     "specialize @Counts.countItems [cached]","proof @Counts.countItems [cached]",
      "specialize @Incremental.nextIndex [cached]","specialize step [cached]"]
   let moved = dir </> "App.surface"
   copyFile file moved
@@ -531,14 +531,14 @@ proofStore dir = do
     ["infer Counts.tally [miss]","infer Incremental.nextIndex [cached]",
      "infer Incremental.double [cached]","infer Incremental.step [cached]",
      "specialize @Incremental.nextIndex [miss]","specialize @Incremental.double [cached]",
-     "specialize step [miss]","proof @Counts.tally [miss]","proof @Incremental.nextIndex [miss]",
+     "specialize step [miss]","proof @Incremental.nextIndex [miss]",
      "proof @Incremental.double [cached]","proof step [miss]"]
   check run "3\n" ExitSuccess "(5, 6)\n" hits
   -- The client depends on the imported type even if its own source and
   -- the provider's allocation of inference variables stay the same.
   let constant x = writeFile helper ("export (tally)\ntally [] = " ++ x ++ "\ntally (_:xs) = tally xs\n")
   constant "0"
-  check verify "" ExitSuccess "ok\n" ["specialize @Counts.tally [miss]"]
+  check verify "" ExitSuccess "ok\n" ["specialize @Incremental.nextIndex [miss]"]
   constant "False"
   check verify "" (ExitFailure 1) "" ["in definition nextIndex","cannot unify Bool with Nat"]
   restore
@@ -605,12 +605,12 @@ proofStore dir = do
       group = "infer Mutual.even,odd "
   copyFile "test/cases/ok_mutual.surface" mutual
   check verifyMutual "" ExitSuccess "ok\n" [group ++ "[miss]"]
-  check verifyMutual "" ExitSuccess "ok\n" [group ++ "[cached]","specialize @Mutual.odd [cached]"]
+  check verifyMutual "" ExitSuccess "ok\n" [group ++ "[cached]","specialize step [cached]"]
   src <- readFile' mutual
   writeFile mutual (unlines [if line == "odd (PackFix []) = 0" then "odd (PackFix []) = 2" else line
                             | line <- lines src])
   check verifyMutual "" ExitSuccess "ok\n"
-    [group ++ "[miss]","specialize @Mutual.even [miss]","specialize @Mutual.odd [miss]"]
+    [group ++ "[miss]","specialize step [miss]","proof step [miss]"]
   check (["stream",mutual,"--backend","interpreter"] ++ store) "1\n" ExitSuccess "2\n" [group ++ "[cached]"]
   let retry = dir </> "Retry.surface"
       runRetry = ["stream",retry,"--backend","interpreter"] ++ store

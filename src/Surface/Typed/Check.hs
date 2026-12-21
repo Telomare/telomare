@@ -397,7 +397,16 @@ definitionsUsing checker owner promises initial defs = foldM group (initial,[]) 
       bindings <- forM checked $ \(n,t,d) -> do
         sig <- at (defPos d) ("in definition " ++ n) (generalize inherited t)
         pure (n,sig)
-      pure (bindings,views ++ [d | (_,_,d) <- checked])
+      -- Erasure makes lists and natural numbers look alike. Preserve
+      -- just the argument positions licensed by the inferred scheme.
+      let inputs (T "->" [a,b]) = a : inputs b
+          inputs _ = []
+          ranks d (Forall _ _ t) =
+            [i | (i,a) <- zip [0..] (take (defArity d) (inputs t)), a == nat || a == positive]
+          annotate (_,_,d) (_,sig) = case scc of
+            G.CyclicSCC _ -> d {defRankArgs = ranks d sig}
+            _ -> d
+      pure (bindings,views ++ zipWith annotate checked bindings)
     isMain = maybe False snd owner
 
 -- A top-level group generalizes its own variables. Never replay a group
@@ -459,7 +468,7 @@ cachedGroup checker context (owner,main) promises env ds check raw = StateT $ \s
       -- Only the closed schemes and generated definitions escape. Private
       -- unification solutions cannot be reached by subsequent groups.
       replay = do
-        ((bindings,bodies),size) <- Proof.memo checker label "infer/9/" input compute
+        ((bindings,bodies),size) <- Proof.memo checker label "infer/10/" input compute
         let symbols = M.fromList ([(key n,"@" ++ owner ++ "." ++ n) | n <- names,global n] ++
                                   [(k,symbol e) | (k,e) <- imports])
             name n | Just suffix <- stripPrefix "@@view." n, Just i <- readMaybe suffix =

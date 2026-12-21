@@ -4,7 +4,6 @@ import Bundle
 import Environment
 import InferTypes
 import Map
-import Patterns
 import Source
 import Structures
 import Syntax
@@ -44,28 +43,13 @@ safe _ _ _ = True
 publicShape terms (Description _ n key _ _) = memberMap nameOrder (shapeName n) terms
 descriptionKey (Description _ _ key _ _) = key
 
-hiddenPattern _ _ [] = Right False
-hiddenPattern [] _ _ = Left Limit
-hiddenPattern (_:fuel) hidden (PackFix pat:rest) =
-  let more = hiddenPattern fuel hidden
-  in case pat of
-    PCon _ n args -> if elemBy sameText n hidden then Right True else more (append args rest)
-    PCons _ a b -> more (a:b:rest)
-    PPair _ a b -> more (a:b:rest)
-    _ -> more rest
-
-privateMatch fuel env public hidden (Binding p n ar rows _ header) =
-  let requiresGuard (Header _ _ cs) = any (\(k,_) -> case k of
-        Requires -> True
-        _ -> False) cs
-      matrix = map (compose (unpackParameters ar) fst) rows
-  in if null hidden || not (memberMap nameOrder n public) || maybe False requiresGuard header then Right ()
-     else case hiddenPattern fuel hidden (map fst rows) of
+checkContract fuel localNames public (Binding p n _ _ _ (Just header)) =
+  let hidden x = not (memberMap nameOrder x public) && elemBy sameText x localNames
+  in if not (memberMap nameOrder n public) then Right ()
+     else case contractNames fuel header of
        Left e -> Left e
-       Right False -> Right ()
-       Right True -> case covers fuel env matrix of
-         Left e -> Left e
-         Right total -> if total then Right () else Left (Invalid p 79 n)
+       Right ns -> if any hidden ns then Left (Invalid p 79 n) else Right ()
+checkContract _ _ _ _ = Right ()
 
 publicScope fuel env localTypes localNames theories shapes rows explicit names =
   let wanted n = elemBy sameText n names
@@ -86,9 +70,7 @@ publicScope fuel env localTypes localNames theories shapes rows explicit names =
       allowed (_,Entry _ _ (Scheme _ t)) = valid t
       permitted d = valid (carrier d) && all valid (allFields d)
       orphan key = elemBy sameText (append key ":Layer") (map domainKey (mapValues publicTypes))
-      hiddenCtor n = not (memberMap nameOrder n publicTerms) &&
-        maybe False (compose isConstructor form) (entry env n)
-      check = privateMatch fuel env publicTerms (filter hiddenCtor localNames)
+      check = checkContract fuel localNames publicTerms
       hidden (_,m,e) = not (maybe False (compose (sameText (symbol e)) symbol) (lookupMap nameOrder m publicTerms))
   in case find hidden methodNames of
     Just (p,n,_) -> Left (Invalid p 63 n)

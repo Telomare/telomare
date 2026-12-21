@@ -89,7 +89,7 @@ numbers a b = pairV (N (fromInteger a)) (N (fromInteger b))
 
 factorial, loop :: String
 factorial = "step ((n,_),_) = (f n,0); f n decreasing n; f 0 = 1; f n = n * f (n-1)"
-loop = "step = snd; loop x = loop x"
+loop = "step (_, (s,i)) = (s,loop i); loop x = loop x"
 
 smoke :: Runner -> Int -> IO ()
 smoke run tag = do

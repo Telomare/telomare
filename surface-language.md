@@ -24,8 +24,10 @@ The host prints their tree encodings `2`, `1` and `(1, 1)`. A pair
 `(0,n)` is the numeral `n+1`. The tree program prints `(2, 1)` and
 `(2, 0)`. The build writes `Main.core` and `Main.cost.core`.
 
-`types` shows the inferred public interface. `check` also checks the
-closed values and the specialized program, if present. Libraries can
+`types` shows the public interface. The marker `[checked at use]` means
+the function has an inferred type without an explicit promise that
+every call at that type is safe. `check` also checks the specialized
+program, if present. Libraries can
 omit `step`. With `--store DIR`, `check` can
 [reuse inferred types, specializations and proofs](docs/store.md#incremental-proof-checking)
 for unchanged definitions. Use `ir` to see the executable first-order program after
@@ -455,11 +457,22 @@ pick b xs d = if b then first xs else d
 use xs d = pick (nonempty xs) xs d
 ```
 
-`first` consumes `NonEmpty a`. The requirement on `pick` is
-`b implies nonempty xs`. The guard in `use` discharges it. Passing
+`first` consumes `NonEmpty a`. Calling `pick` needs a proof that `xs`
+is nonempty when `b` is true. The guard in `use` discharges it. Passing
 `first` to `map` requires a list of nonempty lists. The
 [lists example](examples/surface/Lists.surface) also shows `Positive`
 as the divisor domain of `%`, `/`, `mod` and `div`.
+
+`types` shows `pick : Bool -> List a -> a -> a [checked at use]`.
+Only explicit contracts appear in the interface. A client can import
+`pick` and call `pick False [] 0`. Calling `pick True [] 0` fails.
+A partial match in the body may inspect a private constructor. A public
+`requires` or `ensures` clause must use names the client can see.
+
+An unused `bad n = 10 % 0` now passes a library check, with or without
+a local `let`. Calling it fails. Strict initialization still checks
+`bad = const id (10 % 0)` because constructing the function evaluates
+the division. In `bad = \n -> 10 % 0` the division waits for an argument.
 
 Use a complete signature to promise admissibility throughout a domain,
 or state a narrower contract in a header.
@@ -491,10 +504,24 @@ to check a list from an untrusted source.
 
 ## Recursion and representations
 
+Every definition is typechecked. Recursion alone no longer asks for
+a proof on arbitrary arguments. For example, a library containing
+`loop x = loop x` passes `check`. A client can import it and leave it
+unused. Calling `loop` fails termination checking, even in a proof or
+the right side of a strict `let` whose result is discarded. Giving it
+`loop :: Nat -> Nat` makes the library check fail immediately.
+
+To keep independent checking for a public operation, give it a complete
+signature or a contract that states its admissible inputs. Strict
+initialization, laws and implementation obligations are still checked
+even in libraries without a `step`.
+
 Recursive equations can match constructors and call themselves on
-subtrees. For arithmetic recursion the checker tries structural descent,
-then natural argument projections. [GCD](examples/surface/Gcd.surface)
-reports `gcd decreasing argument 2`. A computed measure can be written
+subtrees. If structural descent fails, the checker can try a natural
+argument as a measure. For [GCD](examples/surface/Gcd.surface),
+`types` reports `gcd : Nat -> Nat -> Nat [checked at use]`. The
+specialized program proves descent on the second argument.
+A computed measure can be written
 explicitly, as in the [measured driver](examples/surface/Measured.surface).
 The compiler verifies decreases and retains the rank for fuel analysis.
 
@@ -710,10 +737,8 @@ bare tags. Other host constructors use `(tag, [fields])` with tags
 numbered from zero. See [binding generation](docs/execution.md#host-bindings-haskell-and-c).
 
 This implementation supports regular direct recursive fields and
-structural interpreters with first-order residual operations. Inference
-of guarded conditions covers simple equations and binder-free tests.
-Some obligations, especially through local binders and higher-order
-parameters, are checked at specialization. Give an explicit contract to
+structural interpreters with first-order residual operations.
+Give an explicit contract to
 publish a stable boundary. The symbolic proof can reject a valid program
 when it lacks a necessary fact. Independent callback answers can lose
 correlations between repeated calls.

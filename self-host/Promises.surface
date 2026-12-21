@@ -13,13 +13,12 @@ import Equations
 import InferTypes
 import IR
 import Link
+import ProofRoots
 import Providers
 import Recursion
 import Rewrite
-import Source
 import Specialize
 import Structures
-import Syntax
 import Theories
 import Tokens
 import Verify
@@ -131,110 +130,55 @@ checkCases test shapes args (values,w) =
           let more = nested shapes cs w
           in if null more || length more > 64 then Left e else check more
 
-prefix s n = sameText (take (length s) n) s
--- A partial definition can leave a refinement to its callers only if
--- the condition depends on an input and can be stated in their scope.
--- Track the tests selecting an occurrence, not unrelated body names.
-refinement PositiveValue = True
-refinement NonemptyList = True
-refinement Character = True
-refinement _ = False
-
-conditions _ _ _ [] = Right []
-conditions [] _ _ _ = Left Limit
-conditions (_:fuel) world owner ((tests,PackFix (Indexed i node)):more) =
-  let child x = (tests,x)
-      next = case node of
-        EApp f x -> child f:child x:more
-        EPair a b -> child a:child b:more
-        EIf _ c a b -> child c:(c:tests,a):(c:tests,b):more
-        EAnn _ x _ -> child x:more
-        _ -> more
-      here = if any refinement (requirements world owner i) then embed (Indexed i node):tests else []
-  in mapRight (append here) (conditions fuel world owner next)
-
--- Returning a reason requests a universal proof. A successful proof
--- discharges the checks, so no hidden guard has to be published.
-guardRisk world owner env public (Binding p n ar [(pat,body)] _ _) =
-  let params = unpackParameters ar pat
-      simple (PackFix (PVar _ x)) = Just [x]
-      simple (PackFix PWild) = Just []
-      simple _ = Nothing
-      exported = isJust (entry public n)
-      private x = isNothing (entry public x) &&
-        maybe False (compose (sameText (localSymbol owner x)) symbol) (entry env x)
-      fuel = work world
-  in case traverseMaybe simple params of
-    Nothing -> Right Nothing
-    Just names -> case conditions fuel world owner [([],body)] of
-      Left e -> Left e
-      Right [] -> Right Nothing
-      Right xs ->
-        let input x = elemBy sameText x (concat names)
-            hidden x = not (input x) && private x
-            risk ns = if not (any input ns) then Just False
-                      else if exported && any hidden ns then Just True else Nothing
-        in mapRight risk (freeNames fuel xs)
-guardRisk _ _ _ _ _ = Right Nothing
-
-check world evidence models theories shapes owner env public predicates (Binding p n ar rows sig hdr) =
+check world evidence models theories shapes owner env (Request why ty (Binding p n ar rows sig hdr)) =
   let d = Binding p n ar rows sig hdr
-      law = prefix "@law." n
-      equation = law && not (elemBy sameText n predicates)
-      required = law || isJust sig || isJust hdr || prefix "@impl." n
-      verifyBody ty =
-        let ts = argumentTypes ty
-            args = numbered 0 ts
-            rank = case mapMaybe (ranking theories) ts of
-              [one] -> if law then Just one else Nothing
-              _ -> Nothing
-            valid = case splitInputs ar ty [] of
-              Just (_,Known name) -> sameText name "Bool"
-              _ -> False
-            ground (_,t) (PackFix (Runtime (Register i))) = [([0,i],t)]
-            ground _ _ = []
-            retry e = if law then case arguments theories (False,Nothing) args (Writer 0 []) of
-                (vs,w) -> case promise evidence owner d vs True w of
-                  Right program -> if byEquations theories args (concat (zipWith ground args vs)) program then Right () else Left e
-                  _ -> Left e
-              else Left e
-            context = if equation then models else if law then evidence else world
-            test (vs,w) = case promise context owner d vs law w of
-              Left e -> Left e
-              Right program -> case verify (work world) program of
-                Right _ -> Right ()
-                Left e -> retry e
-            inputs = if law then numbered 0 (argumentTypes (proofType env shapes ty)) else args
-            arbitraryInputs = arguments theories (law,rank) inputs (Writer 0 [])
-        in if law && not valid then Left (Invalid p 99 n)
-           else if law then checkCases test shapes inputs arbitraryInputs
-           else test arbitraryInputs
-  in case entry env n of
-    Just (Entry key _ (Scheme _ ty)) -> case target world key of
-      Just (Target _ rec _) ->
-        if sameText key "step" then Right ()
-        else if required || rec || (ar == 0 && arity ty == 0) then verifyBody ty
-        else case guardRisk world owner env public d of
-          Left e -> Left e
-          Right Nothing -> Right ()
-          Right (Just hidden) -> case verifyBody ty of
-            Left e -> if hidden then Left (Invalid p 79 n) else Left e
-            Right _ -> Right ()
-      _ -> Left Limit
-    _ -> Left Limit
+      law = case why of
+        CheckLaw _ -> True
+        _ -> False
+      context = case why of
+        CheckLaw BooleanTest -> evidence
+        CheckLaw _ -> models
+        _ -> world
+      -- Strict initialization evaluates the right side even if it
+      -- returns a function. Stop before invoking that function.
+      ts = case why of
+        CheckConstant -> []
+        _ -> argumentTypes ty
+      args = numbered 0 ts
+      rank = case mapMaybe (ranking theories) ts of
+        [one] -> if law then Just one else Nothing
+        _ -> Nothing
+      valid = case splitInputs ar ty [] of
+        Just (_,Known name) -> sameText name "Bool"
+        _ -> False
+      ground (_,t) (PackFix (Runtime (Register i))) = [([0,i],t)]
+      ground _ _ = []
+      retry e = if law then case arguments theories (False,Nothing) args (Writer 0 []) of
+          (vs,w) -> case promise evidence owner d vs True w of
+            Right program -> if byEquations theories args (concat (zipWith ground args vs)) program then Right () else Left e
+            _ -> Left e
+        else Left e
+      test (vs,w) = case promise context owner d vs law w of
+        Left e -> Left e
+        Right program -> case verify (work world) program of
+          Right _ -> Right ()
+          Left e -> retry e
+      inputs = if law then numbered 0 (argumentTypes (proofType env shapes ty)) else args
+      arbitraryInputs = arguments theories (law,rank) inputs (Writer 0 [])
+  in if law && not valid then Left (Invalid p 99 n)
+     else if law then checkCases test shapes inputs arbitraryInputs
+     else test arbitraryInputs
 
 verifyAll _ _ _ _ _ [] = Right ()
-verifyAll world evidence models theories shapes (Inferred owner public env _ _ _ rows items _:more) =
-  -- Use the parsed distinction between Boolean tests and equations.
-  -- Generated provider obligations are all equations.
-  let predicate (Theorem (Proposition _ n _ _)) = Just (append "@law." n)
-      predicate _ = Nothing
-      predicates = mapMaybe predicate items
-      visible = visibleModels shapes owner env
-      verifyOne = check world (visible evidence) (visible models) theories shapes owner env public predicates
-  in case traverseEither verifyOne rows of
-    Left e -> Left (owner,e)
-    Right _ -> verifyAll world evidence models theories shapes more
+verifyAll world evidence models theories shapes (m:more) =
+  let verifyOne owner env =
+        let visible = visibleModels shapes owner env
+        in check world (visible evidence) (visible models) theories shapes owner env
+  in case m of
+    Inferred owner _ env _ _ _ _ _ _ ->
+      case bindRight (requests world m) (traverseEither (verifyOne owner env)) of
+        Left e -> Left (owner,e)
+        Right _ -> verifyAll world evidence models theories shapes more
 
 verifyModules world modules =
   let theories = concatMap declared modules

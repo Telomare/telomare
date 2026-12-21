@@ -62,13 +62,19 @@ data Header = Header
   } deriving (Show,Generic,Binary)
 
 -- | One named definition of a store: its clauses and any contract.
-data Def = Def
+data Def = Definition
   { defName :: String
   , defPos :: Pos
   , defClauses :: [Clause]
   , defHeader :: Maybe Header
   , defSig :: Maybe [Expr]          -- ^ @f :: A -> B@: predicates, result last
+  , defRankArgs :: [Int]           -- ^ Natural arguments eligible for inferred descent after type erasure.
   } deriving (Show,Generic,Binary)
+
+pattern Def :: String -> Pos -> [Clause] -> Maybe Header -> Maybe [Expr] -> Def
+pattern Def n p cs h sig <- Definition n p cs h sig _
+  where Def n p cs h sig = Definition n p cs h sig []
+{-# COMPLETE Def #-}
 
 defArity :: Def -> Int
 defArity d = case defClauses d of

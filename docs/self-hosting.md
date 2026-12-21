@@ -92,11 +92,98 @@ takes the same verified program through [Core emission](#from-verified-calls-to-
 | --- | --- |
 | [Bundle](../self-host/Bundle.surface) | Located declarations in dependency order. The implicit Prelude is a source module. Siblings, library files and the entry have distinct roles. |
 | [Bindings](../self-host/Bindings.surface) and [Index](../self-host/Index.surface) | Grouped clauses, lexical dependencies and a separate identity for each expression occurrence. A refinement attaches to an occurrence even when other uses have the same source position. |
-| [CheckModules](../self-host/CheckModules.surface) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. |
-| [Link](../self-host/Link.surface) and [Specialize](../self-host/Specialize.surface) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. A work list visits each new instance. |
+| [CheckModules](../self-host/CheckModules.surface) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. Bindings retain declaration order and the dependency groups used for inference. |
+| [Link](../self-host/Link.surface) and [ProofRoots](../self-host/ProofRoots.surface) | Resolved targets and an ordered list of independent proof requests per module. Each request identifies a binding, its inferred type and the reason for the check. |
+| [Specialize](../self-host/Specialize.surface) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. A work list visits each new instance. |
 | [IR](../self-host/IR.surface) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
 | [Promises](../self-host/Promises.surface) and [Verify](../self-host/Verify.surface) | Independent declaration checks and a consistent order for each recursive group. This includes calls inside proof-only expressions. |
 | [Output](../self-host/Output.surface) | A prefix stream with distinct registers and literals, a return for each block and the chosen rank information for each instance. |
+
+### Independent proofs
+
+Inference records requirements at expression occurrences. A proof request
+chooses a declaration to check on arbitrary inputs. Many occurrence
+requirements can be discharged in the same proof, and a helper without
+its own request can still be checked through its callers.
+
+The module checker records the origin of Boolean laws, client equations,
+provider equations and method bodies while it has the source declarations.
+After linking, `ProofRoots` selects the other requests from signatures,
+headers, strict constants and nullary cycles. A declaration needs just
+one request. A signed recursive function gets a signature check. An
+ordinary recursive helper gets checked through its callers. A nullary
+cycle still needs checking on entry to the store. The driver checks the
+specialized `step` separately.
+
+[FrontCheck](../self-host/FrontCheck.hs) inspects the requests before
+running the prover. Neither the unused division nor the version wrapped
+in a `let` from the design review generates a request. Both still have
+an obligation on the divisor when called.
+
+Strict initialization and invocation can require different arguments.
+Checking `bad = const id (10 % 0)` must evaluate the division even though
+the result is a function. Checking `bad = \n -> 10 % 0` must stop after
+creating the closure. Using the inferred arrow type to skip both missed
+the first error. Applying the result to an arbitrary input would reject
+the second. `CheckConstant` evaluates the right side with no arguments.
+Cycles and explicit promises keep their independent checks.
+
+When introducing this pass after `8fc08d0`, we replayed 453 typed
+requests, 91 source fixtures and 41 example builds with the rebuilt
+compiler. All 585 replies matched the saved replies byte for byte. The
+previous self-hosted compiler built the new sources, then the resulting
+compiler rebuilt those same sources. The two 1,049,272-record replies
+were identical, including both the step and the predictor.
+
+After dropping the independent request for ordinary recursive functions,
+579 of those 585 replies stayed identical. Five invalid programs still
+failed, with the recursion error reported from a different proof. Only
+the unused `Loop` library changed from rejection to acceptance. The new
+[client tests](../test/cli/Typed.hs) import that same library, pass the
+function to a callback consumer that ignores it, or invoke it. Only the
+invocation needs a termination proof.
+
+The expanded comparison matched all 461 typed cases, including 273
+rejections, 115 successful checks and 73 streams. The outputs and next
+states agreed on all 905 steps. For unchanged input bundles we reused
+replies from the preceding replay. Starting from the updated seed and
+starting from the previous self-hosted compiler gave the same 1,049,257
+records for the self-build. Rebuilding again reproduced both artifacts
+byte for byte.
+
+The seed used to discover the measure for [GCD](../examples/surface/Gcd.surface)
+as a side effect of proving its declaration. Removing that proof exposed
+the dependency. [Descent](../src/Surface/Descent.hs) now tries measures
+on the specialized instance. Trying every runtime parameter also accepted
+four list traversals outside the structural descent rules. Type erasure
+had lost the distinction between a list and a natural number. The type
+checker now records eligible argument positions, and specialization maps
+those positions to parameters after expanding callback captures.
+
+Each retry must keep its own mapping. One [seed test](../test/Main.hs)
+combines GCD with a recursive callback passed to `foldl` on `[()]`.
+The seed needs to unfold the fold and infer GCD's measure in the same
+program. Self-host still rejects that callback even on its own, as it
+did before the change to proof requests.
+
+### Keeping inferred requirements at their uses
+
+The next comparison covered 479 typed cases. Both compilers agreed on
+284 rejections, 122 successful checks and 73 streams, including the
+output and next state on all 905 steps. Of the 461 existing cases, only
+`Impossible`, `PrivateGuard` and `PrivateMatch` changed outcome. All
+three libraries now pass. Replaying their original input bundles gave
+the same result as checking the expanded examples. New clients exercise
+both sides of the guards and both constructors of the opaque type.
+All 91 source fixtures and 41 example builds kept byte-identical replies.
+The fresh seed bootstrap, the build by the previous self-hosted compiler
+and the new compiler's rebuild agreed on all 1,045,592 records, including
+the step and the predictor.
+
+Removing the seed's inferred headers also removed the need to order
+independent proofs by dependency and rewrite a definition after checking
+it. [Verification](../src/Surface/Typed/Verify.hs) now returns success
+or an error. The same definitions go to each proof and to the executable.
 
 ### What the experiments changed
 
@@ -377,14 +464,15 @@ An implementation can also refer to itself through its methods.
 provider to its fields when checking for cycles. This catches
 `CircularMapping` before the specializer runs out of work.
 
-For unannotated functions, [Promises](../self-host/Promises.surface)
-tracks which tests guard a refinement on a simple clause. A check that
-depends on no parameter, or that would expose a private helper in a
-public contract, must be discharged in the definition. This catches
-`Impossible` and `PrivateGuard` even if the function has no callers.
-This is a limited check on direct obligations. It does not reconstruct
-all the preconditions the seed can infer through calls. For an explicit
-precondition using an abstract callback, the proof host checks the call
+The seed used to reconstruct candidate preconditions from a subset
+of source expressions. Self-host looked for closed or private guards
+on simple clauses. Both walks stopped at a `let`, making acceptance
+depend on the spelling of the same computation. Both now check
+`Impossible` and `PrivateGuard` through their callers. Only explicit
+contracts have to be expressible in the public scope.
+[Exports](../self-host/Exports.surface) checks their free names,
+including constructors in patterns, before specialization.
+For an explicit precondition using an abstract callback, the proof host checks the call
 again after assuming its guard. The second evaluation can introduce a
 fresh result, as in `FreshCallback`.
 
@@ -765,10 +853,11 @@ after a loop, addition or subtraction now contribute their own reports. The seed
 [eliminates bindings](../experiments/let-optimization/README.md) without
 rescanning the translator's main expression for each local name.
 
-The seed [checks dependencies first](../experiments/verification-order/README.md)
-to infer the demand analysis loop's termination measure. It can verify
-the translator's [explicit signature](../experiments/predictor-proof/README.md)
-without exploring the entire generated program.
+The seed used to need [dependency ordering](../experiments/verification-order/README.md)
+to infer the demand analysis loop's termination measure. It now chooses
+the measure during specialization. It can verify the translator's
+[explicit signature](../experiments/predictor-proof/README.md) without
+exploring the entire generated program.
 
 For build parity, emit the public files in newlang and
 round-trip them through the existing readers. Preserve shared subterms
@@ -1436,9 +1525,9 @@ step (_, (s,i)) =
 pick [] _ x = x
 ```
 
-`newlang types EmptyFold.surface` reports that `pick` requires a match
-on `Nil`. The guard establishes that condition at every call. The
-traversal consumes `forest s` while `xs` stays empty. At `fb2bc75`,
+`pick` requires a match on `Nil`. The guard establishes that condition
+at every call. The traversal consumes `forest s` while `xs` stays empty.
+At `fb2bc75`,
 `newlang check EmptyFold.surface` failed at the callback application
 in [Prelude.surface](../lib/Prelude.surface) even though calling
 `pick xs s i` directly in the same branch succeeded.
@@ -1472,9 +1561,9 @@ step (_, (s,i)) =
 pick [] x = x
 ```
 
-`newlang types MappedGuard.surface` reports that `pick` requires a match
-on `Nil`. The guard proves that match because `map` produces one element
-per input element. The callback always sees the original `xs`, even as
+`pick` requires a match on `Nil`. The guard proves that match because
+`map` produces one element per input element. The callback always sees
+the original `xs`, even as
 the second map consumes `forest s`. At `cf3f926`, `newlang check MappedGuard.surface`
 failed at [Prelude.surface:239](../lib/Prelude.surface#L239) even though
 the seed accepted a direct call to `pick xs s` in the same branch.

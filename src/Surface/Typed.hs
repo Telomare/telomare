@@ -19,7 +19,7 @@ import Surface.Resolve (fvDef)
 import Surface.Syntax
 import Surface.Typed.Check
 import qualified Surface.Typed.Calculus as Calculus
-import Surface.Typed.Conditions (published,matching)
+import Surface.Typed.Conditions (published)
 import qualified Surface.Typed.Data as D
 import Surface.Typed.Environment
 import qualified Surface.Typed.Equation as EQ
@@ -51,8 +51,8 @@ library = run $ do
   primitives <- lift kernel
   src <- lift (parseTyped "<lib/Prelude.surface>" preludeSource)
   result <- checkModule Proof.verify "Prelude" False initial [primitives] src
-  checked <- lift (verifyInterfaces Proof.verify primitives (obligations result) (M.singleton "Prelude" (erasedModule result)))
-  let runtime = modDefs (executable "Prelude" (checked M.! "Prelude"))
+  lift (verifyInterfaces Proof.verify primitives (obligations result) (M.singleton "Prelude" (erasedModule result)))
+  let runtime = modDefs (executable "Prelude" (erasedModule result))
   state <- get
   pure (union (exportsEnv result) initial,primitives {modDefs = modDefs primitives ++ runtime},state,rewrites result)
 
@@ -133,7 +133,7 @@ inferModules checker source mainName = run $ do
     else do
       -- The bundled prelude is a single closed, verified provider.
       -- Its version covers the primitive environment and proof rules too.
-      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/42/"
+      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/44/"
         (kernelSource,extraPrelude,preludeSource) (liftEither library)
       put state
       pure (env,runtime,rules)
@@ -165,13 +165,9 @@ checkAll checker source mainName = do
   let entry = done M.! mainName
       rules = preRules ++ concatMap rewrites (M.elems done)
       candidates = concatMap obligations (M.elems done)
-  verified <- verifyInterfaces checker prelude candidates (M.map erasedModule done)
-  annotations <- forM (M.toList done) $ \(owner,m) -> do
-        let public = S.fromList (map symbol (M.elems (terms (exportsEnv m))))
-        notes <- liftEither (mapM (published owner public)
-                  [d | d <- modDefs (verified M.! owner),S.member (defName d) public])
-        pure [note | note <- notes,owner == mainName,not (null note)]
-  pure (prelude,(M.mapWithKey executable verified,publicAPI entry ++ concat annotations),
+      modules = M.map erasedModule done
+  verifyInterfaces checker prelude candidates modules
+  pure (prelude,(M.mapWithKey executable modules,publicAPI entry),
         Opt.rewrite (symbols entry) rules (source M.! mainName),entry)
 
 executable :: String -> Module -> Module
@@ -305,8 +301,13 @@ checkModule checker owner main outer dependencies' parsed = do
                      map ("  " ++) (map EQ.renderRule (EQ.rules alg) ++ map EQ.renderMapLaw (EQ.mapLaws alg) ++
                                    map EQ.renderLayerLaw (EQ.layerLaws alg))
                    | alg <- publishedInterfaces] ++
-            [if take 10 n == "structure " then n else n ++ " : " ++ display ty |
+            [if take 10 n == "structure " then n else n ++ " : " ++ display ty ++ status e |
               (n,e) <- M.toList public,let Forall _ _ ty = scheme e]
+      -- A successfully inferred arrow alone is not a totality promise.
+      templates = S.fromList [defName d | (_,d,T "->" [_,_],False,_) <- candidates,
+                               defName d /= "step"]
+      status e | symbol e `S.member` templates = " [checked at use]"
+               | otherwise = ""
       providers = nub (map EQ.provider (M.elems imported))
       dependencies = modImports m ++ [(noPos,n) | n <- providers,n /= "Prelude",n `notElem` map snd (modImports m)]
       erased = Module dependencies [] (concatMap D.generated descriptions' ++
@@ -316,11 +317,6 @@ checkModule checker owner main outer dependencies' parsed = do
       candidates = [(owner,d,proofInputs ty,M.member (defName source) promises || isJust (defSig source) || isJust (defHeader source),theories) |
                     source <- ds, Just e <- [M.lookup (defName source) own],
                     let Forall _ _ ty = scheme e, d <- defs, defName d == symbol e]
-      hiddenNames = S.fromList constructors S.\\ M.keysSet public
-      partial = [source | source <- ds,Just e <- [M.lookup (defName source) public],
-                 d <- defs,defName d == symbol e,not (isJust (defHeader d >>= hdRequires)),
-                 length (defClauses source) == length (defClauses d),
-                 not (covers checked (map clPats (defClauses source)))]
   let linked = M.fromList [(defName d,d) | m' <- erased:dependencies', d <- modDefs m']
       -- Client reasoning can unfold local definitions, mapping selectors,
       -- the list projection aliases and two prelude combinators.
@@ -393,6 +389,10 @@ checkModule checker owner main outer dependencies' parsed = do
         reject (if layerUse then "cannot prove layer equation from the interface laws"
                 else if mapping then "cannot prove mapping equation from the interface laws"
                 else "cannot prove equation from the interface laws")
-  matches <- liftEither (mapM (matching hiddenNames) partial)
-  pure (CheckedModule interface erased (api ++ matches) candidates (M.map symbol (terms checked))
+  -- Check the source names before erasure can hide a constructor or
+  -- introduce an internal predicate. Only explicit contracts are public.
+  let hiddenTerms = M.keysSet own S.\\ M.keysSet public
+  notes <- liftEither (mapM (published hiddenTerms)
+             [d | d <- modDefs m, M.member (defName d) public, isJust (defHeader d)])
+  pure (CheckedModule interface erased (api ++ filter (not . null) notes) candidates (M.map symbol (terms checked))
         (concatMap Opt.methods algs ++ concat rules))

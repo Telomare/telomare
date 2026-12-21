@@ -114,9 +114,9 @@ walk typed pos local external = definition M.empty
           pat (PCon p n xs) = PCon <$> pos p <*> pure n <*> mapM pat xs
           pat p = pure p
       (inner,) <$> mapM pat ps
-    definition sc (Def n p cs h sig) =
-      Def <$> use sc n <*> pos p <*> mapM (clause sc) cs <*> traverse (header sc) h
-          <*> traverse (types sc) sig
+    definition sc (Definition n p cs h sig ranks) =
+      Definition <$> use sc n <*> pos p <*> mapM (clause sc) cs <*> traverse (header sc) h
+                 <*> traverse (types sc) sig <*> pure ranks
     clause sc (Clause p ps e) = do
       (inner,ps') <- patterns sc ps
       Clause <$> pos p <*> pure ps' <*> expr inner e

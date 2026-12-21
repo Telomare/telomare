@@ -421,4 +421,4 @@ inferBindings fuel owner main env theories shapes overrides bindings =
     Left e -> Left e
     Right components ->
       let root = Groups (Group owner main False) env components ModuleEnd
-      in run fuel ctx (Next [root] initial)
+      in mapRight (\answer -> (answer,components)) (run fuel ctx (Next [root] initial))

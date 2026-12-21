@@ -1,7 +1,12 @@
 # What should a surface definition promise?
 
-Design review of the self-hosted compiler. The experiments used temporary
-compilers. The language and the shipping checks are unchanged.
+This review records experiments on the compiler at `8fc08d0`. Since then
+both compilers have adopted the [narrower recursion rule](#a-smaller-change-worth-trying-first)
+and stopped publishing inferred conditions. An unannotated helper
+keeps its proof obligations at each use. Public contracts must be explicit.
+See the [current language rules](../surface-language.md#recursion-and-representations)
+and [proof requests](self-hosting.md#independent-proofs). The examples
+and measurements below describe the original experiments.
 
 **I would make a function body available for specialization by default and
 require a universal proof when the author makes a promise.** Recursion by

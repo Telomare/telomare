@@ -87,6 +87,7 @@ data ES = ES
   , esUnfold :: Maybe Unfold
   , esCanSplit :: Bool                  -- ^ in a retried body, outside another split
   , esInsts :: IM.IntMap Inst
+  , esRanks :: IM.IntMap [Name]          -- ^ eligible projections after flattening callbacks
   , esKeys :: M.Map Shape Int
   , esGrowth :: M.Map Pos Growth
   , esOverride :: IM.IntMap V
@@ -1028,10 +1029,12 @@ createInst r args shape depth = do
   let inst = Inst iid (defName d) (defPos d) (rbParams rb) (Block body ra) measureBlock (drIsNat r)
                (defName d == "same" && posFile (defPos d) == "<prelude>")
                (isJust (defSig d) || isJust (defHeader d >>= hdRequires) || isJust (defHeader d >>= hdEnsures))
+  let ranks = [x | (k,VAtom (AVar x)) <- zip [0..] args', k `elem` defRankArgs d]
   modify (\s -> s { esBlock = esBlock saved, esCanSplit = esCanSplit saved, esOverride = esOverride saved
                   , esMatched = esMatched saved
                   , esCur = esCur saved, esPos = esPos saved, esGrowth = esGrowth saved
-                  , esInsts = IM.insert iid inst (esInsts s) })
+                  , esInsts = IM.insert iid inst (esInsts s)
+                  , esRanks = IM.insert iid ranks (esRanks s) })
   pure iid
 
 -- Modules --------------------------------------------------------------------
@@ -1094,7 +1097,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/33/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/34/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -1122,7 +1125,7 @@ elaborateEntry predicate proof test prelude mods mainName = do
       stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
         p : _ -> p
         [] -> noPos
-      st0 targets budget = ES proof 0 [] targets IS.empty budget False IM.empty M.empty M.empty IM.empty
+      st0 targets budget = ES proof 0 [] targets IS.empty budget False IM.empty IM.empty M.empty M.empty IM.empty
                M.empty Nothing 0 noPos M.empty (resRecursive res) mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)
@@ -1153,8 +1156,8 @@ elaborateEntry predicate proof test prelude mods mainName = do
             -- Fresh IDs can change between specialization attempts.
             keys = esKeys st
             retried = IS.fromList (M.elems (M.restrictKeys keys targets))
-        pure (Descent.analyzeDescent retried raw,keys,esMatches st)
-  (first,keys,matches) <- attempt S.empty Nothing
+        pure (Descent.analyzeDescent retried raw,keys,esMatches st,esRanks st)
+  (first,keys,matches,ranks) <- attempt S.empty Nothing
   let original = Descent.analyzed first
       failed = Descent.unbounded first
       affected = M.filter (`IS.member` failed) keys
@@ -1172,11 +1175,13 @@ elaborateEntry predicate proof test prelude mods mainName = do
       callback SFun{} = True
       callback _ = False
       helpers = M.keysSet (M.filterWithKey eligible affected)
-      choose [] = original
-      choose (budget:rest)
-        | Right (candidate,_,_) <- attempt targets budget
-        , IS.null (Descent.unbounded candidate) = Descent.analyzed candidate
-        | otherwise = choose rest
+      budgets = Nothing : [Just (Unfold helpers 32 1024 False) | not (S.null helpers)]
+      retries = [(rs,c) | b <- budgets, Right (c,_,_,rs) <- [attempt targets b]]
+      -- Prefer structural bounds. One group may need unfolding while
+      -- another needs a natural measure in the same specialization.
       chosen | S.null targets = original
-             | otherwise = choose (Nothing : [Just (Unfold helpers 32 1024 False) | not (S.null helpers)])
+             | c:_ <- [c | (_,c) <- retries, IS.null (Descent.unbounded c)] = Descent.analyzed c
+             | IS.null failed = original
+             | p:_ <- mapMaybe (uncurry Descent.inferMeasures) ((ranks,first):retries) = p
+             | otherwise = original
   pure (chosen, resWarnings res)

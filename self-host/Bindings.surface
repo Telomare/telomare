@@ -1,7 +1,7 @@
 -- Form declaration groups before inference. A definition can be used
 -- before its first clause. Only an actual cycle forces monomorphism.
 export (Binding, constructor Binding, ContractInfo, Header, bindingName, bindingPos,
-        groupDeclarations, bindingComponents, checkProviders, freeNames, captures, unpackParameters, nameOrder)
+        groupDeclarations, bindingComponents, checkProviders, contractNames, captures, unpackParameters, nameOrder)
 import Bundle
 import Graph
 import Map
@@ -68,43 +68,53 @@ local env (Clause (Definition _ _ _ pat x)) = [inside env (pat,x)]
 local env (Contract _ _ _ pat cs) = [Scope env [pat] (map snd cs)]
 local _ (Signature _ _ _) = []
 
-uses _ [] out = Right out
-uses [] _ _ = Left Limit
-uses (_:fuel) (Scope env [] xs:jobs) out =
-  uses fuel (foldr (\x rest -> Body env x:rest) jobs xs) out
-uses (_:fuel) (Scope env (PackFix pat:ps) xs:jobs) out =
+uses _ _ [] out = Right out
+uses _ [] _ _ = Left Limit
+uses constructors (_:fuel) (Scope env [] xs:jobs) out =
+  uses constructors fuel (foldr (\x rest -> Body env x:rest) jobs xs) out
+uses constructors (_:fuel) (Scope env (PackFix pat:ps) xs:jobs) out =
   let more = case pat of
         PVar _ n -> Scope (n:env) ps xs
         PCons _ a b -> Scope env (a:b:ps) xs
         PPair _ a b -> Scope env (a:b:ps) xs
         PCon _ _ args -> Scope env (append args ps) xs
         _ -> Scope env ps xs
-  in uses fuel (more:jobs) out
-uses (_:fuel) (Body env (PackFix (Indexed _ x)):jobs) out =
+      names = case pat of
+        PCon _ n _ -> if constructors then n:out else out
+        _ -> out
+  in uses constructors fuel (more:jobs) names
+uses constructors (_:fuel) (Body env (PackFix (Indexed _ x)):jobs) out =
   let child = Body env
   in case x of
-    EVar _ n -> uses fuel jobs (if elemBy sameText n env then out else n:out)
-    EUnit _ -> uses fuel jobs out
-    ENat _ _ -> uses fuel jobs out
-    EPair a b -> uses fuel (child a:child b:jobs) out
-    EApp f a -> uses fuel (child f:child a:jobs) out
-    EIf _ c a b -> uses fuel (child c:child a:child b:jobs) out
-    EAnn _ a _ -> uses fuel (child a:jobs) out
-    ELambda _ _ pat body -> uses fuel (inside env (pat,body):jobs) out
-    ECase _ a arms -> uses fuel (child a:append (map (inside env) arms) jobs) out
+    EVar _ n -> uses constructors fuel jobs (if elemBy sameText n env then out else n:out)
+    EUnit _ -> uses constructors fuel jobs out
+    ENat _ _ -> uses constructors fuel jobs out
+    EPair a b -> uses constructors fuel (child a:child b:jobs) out
+    EApp f a -> uses constructors fuel (child f:child a:jobs) out
+    EIf _ c a b -> uses constructors fuel (child c:child a:child b:jobs) out
+    EAnn _ a _ -> uses constructors fuel (child a:jobs) out
+    ELambda _ _ pat body -> uses constructors fuel (inside env (pat,body):jobs) out
+    ECase _ a arms -> uses constructors fuel (child a:append (map (inside env) arms) jobs) out
     ELet _ ds body ->
       let localEnv = foldr (\d ns -> snd (declSite d):ns) env ds
-      in uses fuel (append (concatMap (local localEnv) ds) (Body localEnv body:jobs)) out
+      in uses constructors fuel (append (concatMap (local localEnv) ds) (Body localEnv body:jobs)) out
 
 edges fuel (Binding p n ar rows sig header) =
   let jobs = maybe [] (\h -> [headerJobs [] h]) header
       d = Binding p n ar rows sig header
-  in mapRight (\ns -> (d,n,ns)) (uses fuel (append jobs (map (inside []) rows)) [])
+  in mapRight (\ns -> (d,n,ns)) (uses False fuel (append jobs (map (inside []) rows)) [])
 
 bindingComponents fuel ds =
   mapRight (stronglyConnected nameOrder) (traverseEither (edges fuel) ds)
 
-freeNames fuel xs = uses fuel (map (Body []) xs) []
+-- Header parameters bind names in both predicates. A constructor in
+-- a pattern is visible to clients too. Measures are local evidence.
+contractNames fuel (Header _ pat cs) =
+  let visible (Decreasing,_) = []
+      visible (_,x) = [x]
+  in case concatMap visible cs of
+    [] -> Right []
+    xs -> uses True fuel [Scope [] [pat] xs] []
 
 -- The implementation is a static record of references to its methods.
 -- Include those edges before specialization, where a cycle through the
@@ -130,4 +140,4 @@ captures fuel ds env =
       jobs (Binding _ _ _ rows _ header) = append (map (inside ns) rows)
         (maybe [] (\h -> [headerJobs ns h]) header)
       keep names = filter (\(n,_) -> elemBy sameText n names) env
-  in either (const env) keep (uses fuel (concatMap jobs ds) [])
+  in either (const env) keep (uses False fuel (concatMap jobs ds) [])

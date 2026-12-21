@@ -70,13 +70,14 @@ check shows which work depends on the implementation of `tally`.
 
 | Definition | Type inference | Specialization | Symbolic proof |
 | --- | --- | --- | --- |
-| `Counts.tally` | Miss | Miss | Miss |
+| `Counts.tally` | Miss | In caller | In caller |
 | `Incremental.nextIndex` | Cached | Miss | Miss |
 | `Incremental.double` | Cached | Cached | Cached |
 | `step` | Cached | Miss | Miss |
 
 The edit preserves the type of `tally`, so `nextIndex` keeps its inferred
-type. Specializing `nextIndex` needs the new body of `tally`. Look for
+type. The recursive function `tally` has no separate promise. Specializing
+`nextIndex` needs the new body of `tally` and checks its descent. Look for
 `infer Incremental.nextIndex [cached]` and
 `specialize @Incremental.nextIndex [miss]` in the trace.
 

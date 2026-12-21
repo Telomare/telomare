@@ -1779,7 +1779,7 @@ main = do
     Left msg -> check "bound callback expansion" ("callback too large" `isInfixOf` msg) msg
     Right _ -> check "bound callback expansion" False "unbounded work building a key"
 
-  section "termination inference before checking callers"
+  section "termination inference at demanded instances"
   let caller = ["call :: Nat -> Nat", "call n = bridge n", "bridge n = count n",
                 "step ((_,n),_) = (0,call n)"]
       counting = ["count 0 = 0", "count n = 1 + count (n - 1)"]
@@ -1798,6 +1798,30 @@ main = do
   forM_ [caller ++ counting,counting ++ caller] $ \src -> do
     c <- either fail pure (compileInstance src)
     checkResult c (N 4) 4
+  -- The third source argument has a different runtime position in
+  -- each specialization because the second callback captures i.
+  projected <- either fail pure $ compileInstance
+    [ "run f a 0 = f a"
+    , "run f a b = run f b (a % b)"
+    , "step (_, (s,i)) = let a = spine i in (s,run id a 6 + run (\\x -> x + spine i) a 6)" ]
+  checkResult projected (N 21) 27
+  checkResult projected (N 14) 18
+  -- The fold needs unfolding in the very same program that needs
+  -- a numeric measure for gcd. Neither retry alone suffices.
+  mixed <- either fail pure $ compileInstance
+    [ "gcd a 0 = a", "gcd a b = gcd b (a % b)"
+    , "walk [] n = n + 1", "walk (y:ys) n = foldl (\\r _ -> walk ys r) n [()]"
+    , "step (_, (s,i)) = (s,walk (forest i) 0 + gcd (spine i) 6)" ]
+  checkResult mixed (N 21) 4
+  -- A projection that works on the executable path still has to
+  -- decrease at a recursive call used only in an assertion.
+  case compileInstance
+    [ "run a 0 = a"
+    , "run a b = assert (\\_ -> const True (run a b)) (run b (a % b))"
+    , "step (_, (s,i)) = (s,run (spine i) 6)" ] of
+    Left msg -> check "proof-only calls constrain inferred ranks"
+      ("cannot bound the recursion" `isInfixOf` msg) msg
+    Right _ -> check "proof-only calls constrain inferred ranks" False "accepted nondecrease"
 
   section "arbitrary inputs in signature proofs"
   -- The recursive call to length keeps each match in the ordinary main

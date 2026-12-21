@@ -13,6 +13,66 @@ import Surface.Interp (interp)
 import Surface.IR (ppProgram,progInsts)
 import System.FilePath ((</>), (<.>))
 
+-- Observe the requested proofs before any of them can fail. In particular,
+-- a safe use of a signed function can't tell us if its own proof ran.
+checkRequests :: IO ()
+checkRequests = do
+  client <- loadClient "self-host/FrontMain.surface"
+    [ "import Bindings", "import CheckModules", "import Link", "import ProofRoots"
+    , "import SourceRequest", "import Tokens"
+    , "label (CheckLaw BooleanTest) = \"boolean\""
+    , "label (CheckLaw ClientEquation) = \"equation\""
+    , "label (CheckLaw ProviderEquation) = \"provider\""
+    , "label CheckMethod = \"method\""
+    , "label CheckSignature = \"signature\""
+    , "label CheckHeader = \"header\""
+    , "label CheckConstant = \"constant\""
+    , "label CheckCycle = \"cycle\""
+    , "describe (Request why _ d) = case bindingPos d of"
+    , "  Pos line col -> (line,col,line,label why)"
+    , "inspect name files = case inferBundle name files of"
+    , "  Left issue -> reportIssue issue"
+    , "  Right modules -> case link (replicate 20000 ()) modules of"
+    , "    Left e -> reportIssue (name,e)"
+    , "    Right world -> case traverseEither (requests world) modules of"
+    , "      Left e -> reportIssue (name,e)"
+    , "      Right groups -> (0,map describe (concat groups))"
+    , "step (_,(_,input)) = (0,requestBundle inspect input)" ]
+  let src = unlines
+        [ "export (divide, step)"
+        , "ordinary x = x"
+        , "signed :: Nat -> Nat"
+        , "signed x = if x == 0 then 0 else signed (x - 1)"
+        , "guarded n requires n > 0"
+        , "guarded n = 10 % n"
+        , "spin x = spin x"
+        , "constant = 3"
+        , "bad n = 12 % 0"
+        , "wrapped n = let q = 1 in 12 % 0"
+        , "hidden n = n > 2"
+        , "divide n m = if hidden n then 10 % m else 0"
+        , "law test x = x + 0 == x"
+        , "law identity x = x + 0 === x"
+        , "interface Op a where"
+        , "  op :: a -> a"
+        , "  law unchanged x = op x === x"
+        , "implementation natOp :: Op Nat where"
+        , "  op x = x"
+        , "alias = spin"
+        , "cycle = cycle"
+        , "step (_, (s,_)) = (s,signed 2)" ]
+      input = bundle "Root" [("Root",src)] [("Prelude","")]
+      -- Generated provider equations and method bindings follow the
+      -- ordinary source bindings, regardless of their source positions.
+      expected = [(4,"signature"),(6,"header"),(8,"constant"),
+                  (13,"boolean"),(14,"equation"),(20,"constant"),(21,"cycle"),
+                  (17,"provider"),(19,"method")]
+  result <- either fail pure (interp (cIR client) (boundary zeroV input))
+  let reply = sndV result
+      actual = [(line,decodeText reason) | (line,reason) <- map row (fromListV (sndV reply))]
+  unless (not (isZero result) && isZero (fstV reply)) (fail (diagnostic reply))
+  unless (actual == expected) (fail ("unexpected proof requests " ++ show actual))
+
 main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
@@ -50,9 +110,10 @@ main = do
           (fail (src ++ " expected " ++ show k ++ " got " ++ diagnostic reply))
       pair a b = pairV (N a) (N b)
       factorial = "step ((n,_),_) = (f n,0); f n decreasing n; f 0 = 1; f n = n * f (n-1)"
-      looping = "loop x = loop x; step = snd"
+      looping = "loop x = loop x; step (_, (s,i)) = (s,loop i)"
   case options of
     [] -> do
+      checkRequests
       let swap = "step (_, (s,i)) = (i,s)"
       result <- runBoth compiler swap (input swap)
       either fail (const (pure ())) (decodeProgram result)
@@ -79,8 +140,8 @@ main = do
       expect (update "[]") (pair 3 0)
       reject 92 (update "[x,x]")
       reject 96 (update "[assert (\\_ -> False) x]")
-      -- A definition checked for all callers cannot assume this step's initial value.
-      reject 92 (unlines ["walk ys [] = ys",
+      -- An explicit promise cannot assume this step's initial value.
+      reject 92 (unlines ["walk :: List a -> List b -> List a", "walk ys [] = ys",
             "walk ys (_:xs) = walk (case ys of [] -> []; [x] -> []) xs",
             "step (_, (s,PackFix xs)) = (s,walk [s] xs)"])
       let second initial = unlines ["rev ys [] = ys","rev ys (x:xs) = rev (x:ys) xs",
@@ -88,12 +149,15 @@ main = do
       expect (second "[s,s]") (pair 3 0)
       reject 92 (second "[s]")
       reject 93 "divide x = 12 % x; step _ = (divide 0,0)"
-      reject 93 "bad x = x % 0; step = snd"
+      expect "bad x = x % 0; step = snd" (pair 3 5)
+      reject 93 "bad x = x % 0; step _ = (bad 1,0)"
       reject 97 "use rank x requires rank x < 5; use rank x = x; step = snd"
       let guarded divisor = unlines ["export (divide)","hidden n = n > 2",
                                     "divide n m = if hidden n then 10 % " ++ divisor ++ " else 0",
                                     "step = snd"]
-      reject 79 (guarded "m")
+      expect (guarded "m") (pair 3 5)
+      reject 79 (unlines ["export (divide)", "hidden n = n > 2",
+                         "divide n m requires hidden n", "divide n m = m", "step = snd"])
       expect (guarded "n") (pair 3 5)
       -- The caller supplies the list spine. Check every element with
       -- the specialized predicate, including heads beyond the first.
@@ -286,7 +350,8 @@ main = do
       reject 14 "helper = snd"
       reject 97 "step ((n,m),_) = (f n m,0); f x y requires y > 0; f x y = x/y"
       reject 90 "f n decreasing n; f n = f n; step = snd"
-      reject 90 "f n = g n; g n = f n; step = snd"
+      expect "f n = g n; g n = f n; step = snd" (pair 3 5)
+      reject 90 "f n = g n; g n = f n; step ((n,_),_) = (f n,0)"
       reject 93 "step ((n,m),_) = (n/m,0)"
       reject 90 looping
       -- Growth on a recursive path, directly and through a second definition.
@@ -308,7 +373,7 @@ main = do
         , "walk f g n = walk (wrap g) g (n-1)"
         , "step ((n,_),_) = (0,[" ++ intercalate "," calls ++ "])" ])
         (pairV zeroV (listV (map N [6..19])))
-      reject 90 "loop n = if n == 0 then loop (n-1) else 0; step = snd"
+      reject 90 "loop n = if n == 0 then loop (n-1) else 0; step ((n,_),_) = (loop n,0)"
       reject 99 "law wrong x y = x * y === x + y; step = snd"
       reject 96 "step ((n,_),_) = (assert (\\x -> x > 0) n,0)"
       -- Equal lengths do not imply equal trees, and a predicate on a

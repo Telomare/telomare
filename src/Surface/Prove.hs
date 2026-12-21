@@ -14,7 +14,7 @@
 --                  assumed by the statements that follow the call
 --   5. Arithmetic  exact linear feasibility over the naturals
 --   6. Induction   on demand, for a predicate of a recursive call's result
-module Surface.Prove (Failure (..), prove, totalLength, proveInvariant) where
+module Surface.Prove (Failure (..), prove, provesBody, totalLength, proveInvariant) where
 
 import Control.Monad
 import Data.Containers.ListUtils (nubOrd)
@@ -1331,7 +1331,16 @@ runReduced cx start action
 -- and the instances whose recursive calls' measures were shown to sum to at
 -- most the caller's (11.3a).
 prove :: Program -> ([Failure], IS.IntSet)
-prove prog =
+prove = fst . checks
+
+-- Probe one proposed measure in isolation, without relying on the
+-- arguments of a convenient caller. A probe supplies no proof evidence
+-- to lowering. The selected program must still pass the complete check.
+provesBody :: Program -> Int -> Bool
+provesBody prog = snd (checks prog)
+
+checks :: Program -> (([Failure], IS.IntSet), Int -> Bool)
+checks prog =
   let erased = eraseProgram prog
       einsts = progInsts erased
       sccs = T.bodyGroups insts
@@ -1438,7 +1447,10 @@ prove prog =
         | not (needsProof duties (progMain prog)) = S.empty
         | gBudget g3 <= 0 = S.insert (Failure (progStepPos prog) "the prover gave up on step (too many cases)") (gFails g3)
         | otherwise = gFails g3
-  in (S.toList (S.union fails2 mainFails), IS.difference linear duties)
+      independent i = case IM.lookup i insts of
+        Nothing -> False
+        Just inst -> let (_,fs,_) = verify cx0 g0 (i,inst) in S.null fs
+  in ((S.toList (S.union fails2 mainFails), IS.difference linear duties), independent)
 
 -- | The parameters an instance tests, directly or through projections.
 scrutinized :: Inst -> [Int]

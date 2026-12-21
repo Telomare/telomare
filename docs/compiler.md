@@ -135,10 +135,13 @@ never need to repeat the paths to bound variables.
 
 ### Proof obligations
 
-The interface checker follows dependencies between linked definitions,
-including references in contracts. It checks callees before callers so
-that inferred termination measures and preconditions are available when
-checking a caller's signature. This order applies only to verification.
+The interface checker specializes each explicit promise with arbitrary
+admissible inputs. It follows linked references, including those inside
+contracts. It also checks the strict initializers of each module.
+Verification leaves the definitions unchanged. Requirements in an
+unannotated helper stay on their expressions, where a caller's branch
+facts may discharge them. Each specialization must establish termination,
+including any inferred measure.
 
 Contracts, annotations, match coverage and measure decrease all
 become "this value is nonzero" obligations in the intermediate form. The
@@ -834,11 +837,15 @@ the model with the Haskell compiler and arena.
 
 * First-class modules. Use imports and pass individual operations as
   static arguments.
-* General inference for computed measures. The checker tries structural
-  descent and natural argument projections. Use `decreasing` for a
-  computed rank.
-* Implicit preconditions (9.5) propagate through unfolded (non-recursive)
-  callers and one level of recursive function. A recursive caller that
+* General inference for computed measures. After structural descent and
+  specialization retries, the seed tries the `Nat` and `Positive`
+  parameters of an unbounded, directly recursive instance. It
+  adds a decrease check before every self-call, including proof-only
+  calls. A trial checks the body on arbitrary arguments. The ordinary
+  prover checks the chosen program again before lowering. For computed
+  ranks or measured mutual recursion, use `decreasing`.
+* Proofs of partial operations (9.5) can use facts from unfolded callers
+  and one level of recursive function. A recursive caller that
   relies on a callee's partial match needs a stated contract.
 * Rule 6 tries one folded result at a time. Arithmetic predicates may
   capture the function's arguments and use primitives and prelude

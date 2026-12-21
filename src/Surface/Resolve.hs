@@ -3,7 +3,7 @@
 -- (13.4), and finds which definitions are recursive (item 11).
 module Surface.Resolve
   ( Resolved (..), resolveProgram
-  , fvExpr, fvDef, fvTypedDef, reachableDefs, patVars, dataDefs, builtinNames
+  , fvExpr, fvDef, fvTypedDef, contractNames, reachableDefs, patVars, dataDefs, builtinNames
   ) where
 
 import Control.Monad (forM_, when)
@@ -31,43 +31,60 @@ patVars p = case p of
   _ -> []
 
 fvExpr :: Expr -> S.Set String
-fvExpr = freeExpr True
+fvExpr = freeExpr Linked
 
-freeExpr :: Bool -> Expr -> S.Set String
-freeExpr predicates e = case e of
+-- Type annotations become executable predicates after linking. A public
+-- source contract also exposes constructor names used only in patterns.
+data References = Source | Contract | Linked deriving Eq
+
+contractNames :: [Pat] -> [Expr] -> S.Set String
+contractNames _ [] = S.empty
+contractNames ps xs = under Contract ps (S.unions (map (freeExpr Contract) xs))
+
+under :: References -> [Pat] -> S.Set String -> S.Set String
+under mode ps body =
+  let vars = S.fromList (map snd (concatMap patVars ps))
+      names (PCon _ n args) = n : concatMap names args
+      names (PPair a b) = names a ++ names b
+      names _ = []
+      free = body `S.difference` vars
+  in if mode == Contract then S.union free (S.fromList (concatMap names ps)) else free
+
+freeExpr :: References -> Expr -> S.Set String
+freeExpr mode e = case e of
   EVar _ x -> S.singleton x
   ENat _ -> S.empty
   EUnreachable -> S.empty
   EApp a b -> S.union (fvExpr a) (fvExpr b)
-  ELam _ ps b -> fvExpr b `S.difference` S.fromList (map snd (concatMap patVars ps))
-  ELet _ ds b -> S.unions (fvExpr b : map (freeDef predicates) ds) `S.difference` S.fromList (map defName ds)
+  ELam _ ps b -> under mode ps (fvExpr b)
+  ELet _ ds b -> S.unions (fvExpr b : map (freeDef mode) ds) `S.difference` S.fromList (map defName ds)
   EIf _ a b c -> S.unions [fvExpr a, fvExpr b, fvExpr c]
   ECase _ s alts ->
-    S.unions (fvExpr s : [ fvExpr b `S.difference` S.fromList (map snd (patVars p)) | (p, b) <- alts ])
+    S.unions (fvExpr s : [ under mode [p] (fvExpr b) | (p, b) <- alts ])
   EPair a b -> S.union (fvExpr a) (fvExpr b)
-  EAnn _ a b | predicates -> S.union (fvExpr a) (fvExpr b)
+  EAnn _ a b | mode == Linked -> S.union (fvExpr a) (fvExpr b)
              | otherwise -> fvExpr a
-  where fvExpr = freeExpr predicates
+  where fvExpr = freeExpr mode
 
 -- | Free names of a definition (its own name included if it recurses).
 fvDef :: Def -> S.Set String
-fvDef = freeDef True
+fvDef = freeDef Linked
 
 -- A type variable sharing a term's spelling does not add a recursive
 -- edge. In the linked language the same fields hold executable predicates.
 fvTypedDef :: Def -> S.Set String
-fvTypedDef = freeDef False
+fvTypedDef = freeDef Source
 
-freeDef :: Bool -> Def -> S.Set String
-freeDef predicates d = S.unions (map clause (defClauses d) ++ [hdr, sig])
+freeDef :: References -> Def -> S.Set String
+freeDef mode d = S.unions (map clause (defClauses d) ++ [hdr, sig])
   where
-    fvExpr = freeExpr predicates
-    clause c = fvExpr (clBody c) `S.difference` S.fromList (map snd (concatMap patVars (clPats c)))
+    fvExpr = freeExpr mode
+    clause c = under mode (clPats c) (fvExpr (clBody c))
     hdr = case defHeader d of
       Nothing -> S.empty
-      Just h -> S.unions [ fvExpr x | Just x <- [hdRequires h, hdEnsures h, hdDecreasing h] ]
-                  `S.difference` S.fromList (map snd (concatMap patVars (hdParams h)))
-    sig | predicates = maybe S.empty (S.unions . map fvExpr) (defSig d)
+      Just h -> under mode (hdParams h) $ S.unions
+        [fvExpr x | Just x <- [hdRequires h, hdEnsures h, hdDecreasing h]]
+    sig | mode == Linked = maybe S.empty (S.unions . map fvExpr) (defSig d)
         | otherwise = S.empty
 
 -- | Transitive dependencies within one scope, including the roots.

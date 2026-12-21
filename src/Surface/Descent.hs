@@ -1,8 +1,9 @@
 -- | Forward must analysis on specialized, single-assignment blocks. The
 -- only control-flow joins within an instance are the results of RIf.
 -- Across instances we can use the results of bounded dependencies.
-module Surface.Descent (Descent(..), analyzeDescent) where
+module Surface.Descent (Descent(..), analyzeDescent, inferMeasures) where
 
+import Control.Monad (foldM, guard)
 import Data.Graph (SCC(..), flattenSCC)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
@@ -12,7 +13,39 @@ import Data.Maybe (fromMaybe, listToMaybe)
 import Surface.Descent.Domain
 import qualified Surface.Descent.Returns as Returns
 import Surface.IR
+import Surface.Prove (provesBody)
 import Surface.Termination (dependencyGroups, instCalls, unboundedInstances)
+import Surface.Transition (bodyGroups)
+
+-- After structural descent and specialization retries, try a natural
+-- parameter from the typed definition. The same projection must work
+-- at every recursive call, including calls made inside proof blocks.
+inferMeasures :: IM.IntMap [Name] -> Descent -> Maybe Program
+inferMeasures ranks (Descent prog _ failed) = do
+  guard (IS.fromList singles == failed)
+  foldM choose prog singles
+  where
+    singles = [i | CyclicSCC [i] <- bodyGroups (progInsts prog), IS.member i failed]
+    choose current i =
+      let inst = progInsts current IM.! i
+          trial (k,x) =
+            let ranked = inst { instMeasure = Just (Block [] (AVar x))
+                              , instBody = mark inst k (AVar x) (instBody inst) }
+            in current { progInsts = IM.insert i ranked (progInsts current) }
+          eligible = IM.findWithDefault [] i ranks
+      in listToMaybe
+           [p | arg@(_,x) <- zip [0..] (instParams inst), x `elem` eligible,
+                let p = trial arg, provesBody p i]
+    mark inst k parent = walk
+      where
+        i = instId inst
+        walk (Block ss a) = Block (concatMap insert ss) a
+        insert s@(SLet _ (RCall j args _ _)) | i == j =
+          [SDecr (instPos inst) i j (args !! k) parent, s]
+        insert (SLet x (RIf c a b)) = [SLet x (RIf c (walk a) (walk b))]
+        insert (SOblig ob b) = [SOblig ob (walk b)]
+        insert (SAssume b) = [SAssume (walk b)]
+        insert s = [s]
 
 -- Preserve the shape and cost of code already justified by direct
 -- matches. Only groups needing more evidence (including specialization

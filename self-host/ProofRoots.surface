@@ -1,0 +1,35 @@
+-- Select independent proofs in declaration order. The executable step
+-- has its own specialized check in Pipeline.
+export (Request, constructor Request, requests)
+import Bindings
+import Bundle
+import CheckModules
+import Environment
+import InferTypes
+import Link
+import Map
+import Syntax
+import Tokens
+
+data Request = Request ProofReason Ty (Binding (Fix Indexed))
+
+-- Only declarations can promise facts independently of a caller.
+-- Inferred requirements stay on the expressions that created them.
+reason reasons rec (Binding _ n ar _ sig hdr) =
+  case lookupMap nameOrder n reasons of
+    Just why -> Just why
+    Nothing ->
+      if isJust sig then Just CheckSignature
+      else if isJust hdr then Just CheckHeader
+      else if ar == 0 then Just (if rec then CheckCycle else CheckConstant)
+      else Nothing
+
+requests world (Inferred _ _ env _ _ _ (Definitions rows _ reasons) _ _) =
+  let select d = case entry env (bindingName d) of
+        Just (Entry key _ (Scheme _ ty)) -> case target world key of
+          Just (Target _ rec _) ->
+            if sameText key "step" then Right Nothing
+            else Right (fmapMaybe (\why -> Request why ty d) (reason reasons rec d))
+          _ -> Left Limit
+        _ -> Left Limit
+  in mapRight catMaybes (traverseEither select rows)

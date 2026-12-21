@@ -730,7 +730,7 @@ typedTestsWith observe dir = do
   api (example "Lists") ["heads : List (NonEmpty a) -> List a",
                          "divisors : List Positive -> List Bool"]
   api (example "Tree") ["sameTree : (a -> b -> Bool) -> Tree a -> Tree b -> Bool"]
-  api (example "Gcd") ["gcd decreasing argument 2"]
+  api (example "Gcd") ["gcd : Nat -> Nat -> Nat [checked at use]"]
   exposed <- success ["types",example "Private"] ""
   unless ("type Edit a" `isInfixOf` exposed && not (any (`isInfixOf` exposed) ["Change","structure","Idle"]))
     (fail exposed)
@@ -762,14 +762,14 @@ typedTestsWith observe dir = do
   accept "Scoped" ["pick :: a -> a -> a","pick x y = let keep z = z in keep x",
                    "both = (pick 1 2, pick True False)"]
   accept "Guard" ["quotient :: Nat -> Nat -> Nat", "quotient a b requires b > 0", "quotient a b = a / b"]
+  api (scratch "Guard") ["quotient a b requires (b > 0)"]
   accept "Guarded" ["q :: Nat -> Nat", "q n = if n > 0 then 10 % n else 0"]
   accept "Conditional" ["first (x:_) = x","pick b xs d = if b then first xs else d",
                         "use xs d = pick (nonempty xs) xs d", "closed = pick False [] 0"]
-  api (scratch "Conditional") ["pick : Bool -> List a -> a -> a",
-                               "pick b xs d requires (b implies nonempty xs)"]
+  api (scratch "Conditional") ["pick : Bool -> List a -> a -> a [checked at use]"]
   accept "Head" ["first :: NonEmpty a -> a","first (x:_) = x"]
   accept "Match" ["data Opt a = None | Some a","first (Some x) = x"]
-  api (scratch "Match") ["first requires a match on (Some x)"]
+  api (scratch "Match") ["first : Opt a -> a [checked at use]"]
   let ambiguous = ["forget = derive empty both choice named","empty _ = 0","both _ _ _ = 0",
                    "choice _ _ _ = 0","named _ f = f"]
   accept "Explicit" ("forget :: a -> Nat":ambiguous)
@@ -779,10 +779,35 @@ typedTestsWith observe dir = do
   reject "Leak" ["import Private","inspect = structure Edit"] "no visible structure"
   reject "Ctor" ["import Private","inspect (Write x) = x"] "private name Write"
   reject "Hidden" ["export (expose)","data Secret = A | B","expose = A"] "private domain"
-  reject "PrivateGuard" ["export (divide)", "hidden n = n > 2",
-                         "divide n m = if hidden n then 10 % m else 0"] "private name in public contract"
-  reject "PrivateMatch" ["export (Secret, read)", "data Secret = A | B",
-                         "read A = 0"] "private constructor"
+  -- Only explicit promises are part of the public interface. Moving
+  -- the expression under a let cannot change the independent checks.
+  let privateGuard = ["export (divide, wrapped)", "hidden n = n > 2",
+                      "divide n m = if hidden n then 10 % m else 0",
+                      "wrapped n m = let q = 1 in if hidden n then 10 % m else 0"]
+      template name = do
+        listing <- success ["types",scratch name] ""
+        unless ("[checked at use]" `isInfixOf` listing &&
+                not (any (`isInfixOf` listing) ["requires","hidden","SecretA","SecretB"]))
+          (fail ("unexpected public template " ++ listing))
+  accept "PrivateGuard" privateGuard
+  template "PrivateGuard"
+  accept "SafeGuardClient" ["import PrivateGuard","step _ = (divide 2 0,wrapped 3 1)"]
+  reject "UnsafeGuardClient" ["import PrivateGuard","step _ = (divide 3 0,0)"] "expected Positive"
+  reject "UnsafeWrappedClient" ["import PrivateGuard","step _ = (wrapped 3 0,0)"] "expected Positive"
+  reject "PrivatePre" ["export (f)","hidden n = n > 2","f n requires hidden n","f n = n"]
+    "private name in public contract"
+  reject "PrivatePost" ["export (f)","hidden n = n >= 0","f n ensures hidden","f n = n + 1"]
+    "private name in public contract"
+  accept "ShadowedGuard" ["export (f)","hidden n = n > 2","f hidden requires hidden > 0",
+                          "f n = 12 % n"]
+  accept "PrivateMatch" ["export (Secret, makeA, makeB, readSecret)", "data Secret = SecretA | SecretB",
+                         "makeA = SecretA", "makeB = SecretB", "readSecret SecretA = 0"]
+  template "PrivateMatch"
+  accept "SafeMatchClient" ["import PrivateMatch", "step _ = (readSecret makeA,0)"]
+  reject "UnsafeMatchClient" ["import PrivateMatch", "step _ = (readSecret makeB,0)"] "no clause"
+  reject "PrivatePattern" ["export (Secret, f)", "data Secret = SecretA | SecretB",
+    "f v requires (case v of SecretA -> True; SecretB -> False)", "f SecretA = 0", "f SecretB = 1"]
+    "private name in public contract"
   reject "BadPost" ["pick x y ensures \\r -> r > 0", "pick x y = x + y"] "postcondition"
   reject "HiddenShape" ["export (Edit, description)","data Edit a = Set a",
                         "description = structure Edit"] "structure escapes"
@@ -916,7 +941,16 @@ typedTestsWith observe dir = do
     "the value must satisfy its annotation"
   reject "CapturedCheck" [zipped,"use p = let f = pick p in f (snd p)",
     "pick (x,_) = extendTree (assert (\\_ -> False) x)"] "the value must satisfy its annotation"
-  reject "Impossible" ["bad x = x % 0"] "expected Positive"
+  accept "Impossible" ["bad x = x % 0","wrapped x = let q = 1 in x % 0"]
+  reject "ImpossibleCall" ["import Impossible","step _ = (0,bad 1)"] "expected Positive"
+  reject "ImpossibleLet" ["import Impossible","step _ = (0,wrapped 1)"] "expected Positive"
+  reject "ImpossiblePromise" ["bad :: Nat -> Nat","bad x = x % 0"] "expected Positive"
+  reject "ImpossibleConstant" ["bad x = x % 0","unused = bad 1"] "expected Positive"
+  accept "LazyLambda" ["bad = \\n -> 10 % 0"]
+  reject "StrictAlias" ["bad = let x = 10 % 0 in id"] "expected Positive"
+  reject "StrictArgument" ["bad = const id (10 % 0)"] "expected Positive"
+  reject "StrictClosure" ["loop x = loop x","bad = const id (loop 0)"] "cannot bound"
+  reject "ImpossibleProof" ["bad x = x % 0","law check n = bad n == 0"] "expected Positive"
   accept "PositiveSquare" ["step ((n,_),_) = ((),1 / ((n+1)*(n+1)))"]
   fixture "SquareRemainder" ["step ((_,n),_) = ((),17 % ((n+1)*(n+1)))"]
   program (scratch "SquareRemainder") "0\n1\n2\n3\n4\n" "0\n1\n8\n1\n17\n"
@@ -933,7 +967,22 @@ typedTestsWith observe dir = do
   reject "Callback" ["use :: (Nat -> Bool) -> Nat -> Nat",
                      "use f n = if f n then 0 else 10 % n",
                      "step (_, (s,_)) = (s,use (\\x -> True) 0)"] "cannot prove"
-  reject "Loop" ["loop x = loop x"] "cannot bound"
+  -- A recursive definition alone promises no independent proof. The
+  -- demand can cross modules, occur in a proof, or discard its result.
+  accept "Loop" ["loop x = loop x"]
+  api (scratch "Loop") ["loop : a -> b [checked at use]"]
+  fixture "LoopAlias" ["import Loop", "alias = loop", "safe :: Nat -> Nat", "safe n = n"]
+  outTypes <- lines <$> success ["types",scratch "LoopAlias"] ""
+  unless (all (`elem` outTypes) ["alias : a -> b [checked at use]", "safe : Nat -> Nat"])
+    (fail ("unexpected inferred and declared types " ++ show outTypes))
+  accept "IdleClient" ["import Loop", "step = snd"]
+  accept "UnusedCallback" ["import Loop", "step (_, (s,i)) = (s,const i loop)"]
+  reject "ActiveClient" ["import Loop", "step (_, (s,i)) = (s,loop i)"] "cannot bound"
+  reject "StrictLoop" ["loop x = loop x", "c = 1 + loop 0"] "cannot bound"
+  reject "DiscardedLoop" ["loop x = loop x", "step (_, (s,i)) = let y = loop i in (s,i)"] "cannot bound"
+  reject "SignedLoop" ["loop :: Nat -> Nat", "loop x = loop x"] "cannot bound"
+  reject "GuardedLoop" ["loop x requires x > 0", "loop x = loop x"] "cannot bound"
+  reject "LawLoop" ["loop x = loop x", "law test n = const True (loop n)"] "cannot bound"
   reject "Store" ["bad = (id,0)"] "cannot store"
   reject "TreeAsNumber" ["step (_, (s,x)) = (s,x + 1)"] "cannot unify"
   reject "Child" ["data Tree = Leaf | Branch Tree Tree",

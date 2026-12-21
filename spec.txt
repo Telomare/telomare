@@ -228,8 +228,10 @@ explicit promises independently of current callers.
      have their own namespace. An unresolved reference is an error.
 
 13.4 A module can export a type, individual constructors and the ability
-     to inspect its structure separately. A public type, contract or
-     inferred requirement must not leak private names. For example,
+     to inspect its structure separately. A public type or contract
+     must not leak private names. This includes constructors used in
+     patterns inside a public precondition or postcondition. Private
+     helpers and constructors may occur in the body. For example,
 
          export (Edit, keep, set, replace, equalEdit)
 
@@ -378,17 +380,25 @@ explicit promises independently of current callers.
     proof, including exhausted proof search, rejects the claim. The
     compiler cannot insert a runtime assertion in its place.
 
-9.5 A partial match requires proof that some case applies. A helper can
-    infer a requirement and pass it to callers. Branch facts can discharge
-    the requirement under precisely the guard that makes the call safe.
+9.5 Check a partial match or refinement at the point of use in each
+    demanded specialization. An inferred type alone does not promise
+    that every application is safe. Do not infer a public precondition
+    from the body. Branch facts can discharge a requirement under the
+    guard that makes the call safe.
 
         first (x:_) = x
         pick b xs d = if b then first xs else d
         use xs d = pick (nonempty xs) xs d
 
     Here pick requires nonempty xs when b is true. The test in use
-    establishes that condition. A callback must be safe at every call.
-    Equality of results alone says nothing about call order or count.
+    establishes that condition. The same rule applies across modules.
+    A callback must be safe at every call. Equality of results alone
+    says nothing about call order or count.
+
+    An unused function can contain an unprovable requirement, even one
+    independent of its parameters. Its body must still typecheck. Check
+    strict initialization even when the result is a function. Evaluating
+    a lambda does not evaluate its body.
 
 9.6 Infer a recursive group with monomorphic assumptions within the
     group. Generalize remaining free type variables at its boundary.
@@ -712,6 +722,17 @@ explicit promises independently of current callers.
 11. Termination and fuel
 
 11.1 Self recursion, mutual recursion and non-tail calls are permitted.
+     Typecheck every definition. Recursion alone does not require an
+     independent proof for a function with parameters. Check termination
+     of each demanded specialization, including calls in proof expressions
+     and calls whose results are discarded. Creating a closure does not
+     by itself demand a call.
+
+     The entry step, strict initialization, declared signatures and
+     contracts (including explicit measures), laws and implementations
+     retain their checks. An imported function with an inferred type
+     can therefore pass a library check and fail when a client calls it.
+
      The compiler turns each recursive group into a bounded machine.
      A transition can enter a call or resume a saved continuation.
      Non-tail calls save pending work as data. For a single return
@@ -779,6 +800,7 @@ explicit promises independently of current callers.
      the fuel still incur the costs of the selected plan.
 
 11.5 The compiler tries structural descent and natural argument projections.
+     One choice must justify every recursive edge of the instance.
      A computed rank may require an explicit decreasing clause.
 
 11.6 There is no unchecked recursion or general lexicographic rank.

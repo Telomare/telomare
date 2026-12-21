@@ -2,18 +2,14 @@
 -- synthetic step is never passed to code generation or cost analysis.
 module Surface.Typed.Verify (Candidate, verifyInterfaces) where
 
-import Control.Monad (foldM)
 import Control.Monad.Except (MonadError, catchError, throwError)
-import Data.Graph (flattenSCCs, stronglyConnComp)
-import Data.List (isInfixOf, isPrefixOf, stripPrefix)
+import Data.List (isPrefixOf, stripPrefix)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes)
 import qualified Data.Set as S
 import Surface.Elab (specialize)
 import Surface.ProofCache (Checker, Goal(Promise), checkPromise)
-import Surface.Resolve (fvDef, fvExpr, patVars, reachableDefs, resolveProgram, resRecursive)
+import Surface.Resolve (reachableDefs, resolveProgram, resRecursive)
 import Surface.Syntax
-import Surface.Typed.Conditions (suggest)
 import Surface.Typed.Equation (Algebra, methods, methodType)
 import Surface.Typed.Types
 
@@ -67,84 +63,44 @@ host algebras d ty = Def "step" site [Clause site [PWild] (ELet site vars body)]
         in EIf site pre call (ENat 0)
       _ -> call
 
--- Try the unmodified program first, including the ordinary structural
--- origin check. If it has no structural bound, try a finite set of natural
--- projections. Every candidate goes through the same decrease prover.
-ranked :: Def -> Type -> [Def]
-ranked d ty = case hdDecreasing hdr of
-  Just _ -> []
-  Nothing -> [d {defHeader = Just hdr {hdDecreasing = Just (EVar p x)}} |
-                (PVar _ x,t) <- zip (hdParams hdr) (inputs ty), t == nat || t == positive]
-  where
-    p = defPos d
-    params = [PVar p ("@rank" ++ show i) | i <- [1..defArity d]]
-    hdr = maybe (Header p params Nothing Nothing Nothing) id (defHeader d)
-
 verifyInterfaces :: MonadError String m => Checker m -> Module -> [Candidate]
-                 -> M.Map String Module -> m (M.Map String Module)
+                 -> M.Map String Module -> m ()
 verifyInterfaces check prelude candidates modules = do
-  verified <- foldM verify modules ordered
+  mapM_ verify candidates
   -- A store evaluates all its nullary bindings on entry. Check those
   -- together once, including ones unused by any individual proof.
-  mapM_ (checkStore verified) (M.toList verified)
-  pure verified
+  mapM_ checkStore (M.toList modules)
   where
-    -- A caller's proof specializes its dependencies, so install their
-    -- inferred measures and preconditions first. Follow the same linked
-    -- references as checkProof, including contracts and generated helpers
-    -- that have no proof candidate of their own.
-    byName = M.fromList [(defName d,c) | c@(_,d,_,_,_) <- candidates]
-    ordered = catMaybes $ flattenSCCs $ stronglyConnComp
-      [(M.lookup (defName d) byName,defName d,S.toList (fvDef d))
-      | m <- M.elems modules, d <- modDefs m]
     recursive = resRecursive (resolveProgram prelude modules "")
     -- @universal is a special proof binder in the elaborator. Its name
     -- is impossible to spell as a source identifier.
     marker = Def "@universal" noPos [Clause noPos [] (ENat 0)] Nothing Nothing
     proofPrelude = prelude {modDefs = marker:modDefs prelude}
-    checkStore mods (owner,m) = case [defName d | d <- modDefs m, defArity d == 0, defName d /= "step"] of
+    checkStore (owner,m) = case [defName d | d <- modDefs m, defArity d == 0, defName d /= "step"] of
       [] -> pure ()
-      roots -> checkProof (owner ++ " constants") mods owner
+      roots -> checkProof (owner ++ " constants") owner
                  (Def "step" noPos [Clause noPos [PWild] (ENat 0)] Nothing Nothing) roots
     -- Typed definitions have unique resolved names. Follow their free
     -- references (including contracts) without rebuilding the entire
     -- prelude's store for each synthetic host. Retain declaration order.
-    checkProof label mods owner entry roots = do
+    checkProof label owner entry roots = do
       -- The program's step is the sole unqualified client definition.
       -- Replace it even when proving a different module.
       let withoutStep m = m {modDefs = filter ((/= "step") . defName) (modDefs m)}
-          linked = M.adjust (\m -> m {modDefs = entry : modDefs m}) owner (M.map withoutStep mods)
+          linked = M.adjust (\m -> m {modDefs = entry : modDefs m}) owner (M.map withoutStep modules)
           index = M.fromList [(defName d,d) | m <- proofPrelude : M.elems linked, d <- modDefs m]
           used = reachableDefs index ("step":roots)
           keep m = m {modDefs = filter ((`S.member` used) . defName) (modDefs m)}
       (ir,_) <- specialize check (Promise label) Nothing (keep proofPrelude) (M.map keep linked) owner
       checkPromise check label ir
-    verify mods (owner,d,t,promised,algebras)
-      | defName d == "step" = pure mods
-      | null (inputs t), not (("@" ++ owner ++ ".@impl.") `isPrefixOf` defName d) = pure mods
-      | not promised && not rec, Nothing <- inferred = pure mods
-      | otherwise = ((attempt d >> pure mods) `catchError` retry) `catchError` \msg ->
+    verify (owner,d,t,promised,algebras)
+      | defName d == "step" = pure ()
+      | null (inputs t), not (("@" ++ owner ++ ".@impl.") `isPrefixOf` defName d) = pure ()
+      | not promised && not recursiveValue = pure ()
+      | otherwise = checkProof label owner (host algebras d t) [] `catchError` \msg ->
           throwError (show (defPos d) ++ ": checking " ++ label ++ "\n" ++ msg)
       where
-        retry msg
-          | rec && "no argument gets structurally smaller" `isInfixOf` msg =
-              tryRanks msg (ranked d t)
-          | not promised, Just h <- inferred, Just req <- hdRequires h
-          , let params = S.fromList (map snd (concatMap patVars (hdParams h)))
-          , not (S.disjoint params (fvExpr req)) = do
-              let guarded = d {defHeader = Just h}
-              attempt guarded
-              pure (install guarded)
-          | otherwise = throwError msg
-        tryRanks msg [] = throwError msg
-        tryRanks msg (candidate:rest) =
-          (attempt candidate >> pure (install candidate)) `catchError` const (tryRanks msg rest)
+        recursiveValue = defArity d == 0 && defPos d `S.member` recursive
         label = case stripPrefix ("@" ++ owner ++ ".@law.") (defName d) of
           Just name -> "law " ++ name
           Nothing -> defName d
-        inferred = suggest (M.fromList [(defName x,x) | m <- M.elems mods,x <- modDefs m]) d
-        rec = defPos d `S.member` recursive
-        install candidate = M.adjust (\m -> m {modDefs = map replace (modDefs m)}) owner mods
-          where replace old | defName old == defName d = candidate
-                            | otherwise = old
-        attempt candidate = checkProof label (install candidate) owner (host algebras candidate t) []
