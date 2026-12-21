@@ -950,27 +950,35 @@ callDef r args later
       unless (isFun res) $
         contractPost True (defPos d) r (take (defArity d) args) res
       pure res
+    -- flatV serializes an impossible runtime field as zero (toAtom).
+    -- Check exactly that argument at this call boundary. Matching the
+    -- sentinel directly would propagate it through even exhaustive
+    -- coverage tests, turning their result into a false obligation.
+    actual VUnreachable = natV' 0
+    actual (VPair a b v) = VPair (actual a) (actual b) v
+    actual v = v
     emitInstance p shape fs = do
       let leaves = reverse (fsLeaves fs)
+          inputs = map actual args
       keys <- gets esKeys
       iid <- case M.lookup shape keys of
         Just i -> pure i
-        Nothing -> createInst r args shape (fsDepth fs)
-      contractPre True p r args
-      coverCond True p r args
+        Nothing -> createInst r inputs shape (fsDepth fs)
+      contractPre True p r inputs
+      coverCond True p r inputs
       -- Establish descent before unfolding the call or assuming its
       -- postcondition. Both rely on the induction hypothesis.
       cur <- gets esCur
       case cur of
         Just (caller, callerM) -> do
-          m <- measureOf r args
+          m <- measureOf r inputs
           case (m, callerM) of
             (Just m', Just m0) -> emit (SDecr p caller iid m' m0)
             _ -> pure ()
         Nothing -> pure ()
       res <- emitLet (RCall iid leaves (map (const Nothing) leaves) Nothing)
       let resV = VAtom res
-      contractPost False p r args resV
+      contractPost False p r inputs resV
       pure resV
 
 -- Count only new peaks on re-entry. A fixed callback (10.3) hits esKeys,

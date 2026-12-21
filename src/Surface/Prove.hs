@@ -1113,6 +1113,19 @@ slice target n (Block ss r) = (Block kept result, inputs)
               let left = if p `elem` [PMul,PLt,PEq] then Spine else need
               in putRhs rhs [want left a,want Spine b]
 
+-- A decision used only to compute a value can multiply the worlds in
+-- which a later, unrelated decrease must be checked. First try a stronger
+-- goal with a fresh arbitrary result in its place. Keep all checks and
+-- caller-dependent calls. Slicing again drops their unused dependencies.
+abstractChoices :: IS.IntSet -> Block -> Block
+abstractChoices bad (Block ss r) = Block (map abstract ss) r
+  where
+    abstract (SLet x (RIf c a b))
+      | not (needsProof bad a || needsProof bad b) = SUniversal x
+      | otherwise = SLet x (RIf c (abstractChoices bad a) (abstractChoices bad b))
+    abstract (SLet x (RCall i _ _ _)) | IS.notMember i bad = SUniversal x
+    abstract s = s
+
 -- Driver ---------------------------------------------------------------------
 
 emptyW :: W
@@ -1349,9 +1362,13 @@ prove prog =
             -- a tighter measure bound cannot invalidate a safe proof.
             dutiesHere = IM.keysSet (cxBad cx)
             reduced
-              | needsProof dutiesHere body = runReduced cx (fresh g) (start sliced)
-              | otherwise = ([],fresh g)
-            sliced = fst (slice (InstanceProof dutiesHere) Unused body)
+              | not (needsProof dutiesHere body) = ([],fresh g)
+              | succeeds trial && not (gNonLinear (snd trial)) = trial
+              | otherwise = runReduced cx (fresh g) (start sliced)
+            trim = fst . slice (InstanceProof dutiesHere) Unused
+            sliced = trim body
+            simple = trim (abstractChoices dutiesHere sliced)
+            trial = unPM (start simple cx Direct) emptyW (fresh g) { gBudget = 4096 }
             full = unPM (start body cx Verify) emptyW (fresh g)
             succeeds (_,result) = S.null (gaveUp inst result)
             (paths,g')

@@ -94,6 +94,7 @@ dataDefs (DataDecl p name cons) = Def name p (map clause cons ++ [Clause p [PWil
 
 data RS = RS
   { rsEdges :: M.Map Pos (S.Set Pos)
+  , rsUsed :: S.Set Pos
   , rsErrs :: [String]
   , rsWarns :: [String]
   , rsDefs :: [(Pos, String, Bool)]       -- ^ position, name, report if unused
@@ -104,7 +105,7 @@ type R = State RS
 
 resolveProgram :: Module -> M.Map String Module -> String -> Resolved
 resolveProgram prelude mods mainName =
-  let st = execState run (RS M.empty [] [] [])
+  let st = execState run (RS M.empty S.empty [] [] [])
       nodes = [ (p, p, S.toList ts) | (p, ts) <- M.toList (rsEdges st) ]
       recs = S.fromList (concat
         [ case scc of
@@ -112,7 +113,7 @@ resolveProgram prelude mods mainName =
             AcyclicSCC p | p `S.member` M.findWithDefault S.empty p (rsEdges st) -> [p]
                          | otherwise -> []
         | scc <- stronglyConnComp nodes ])
-      used = S.unions (M.elems (rsEdges st))
+      used = rsUsed st
       unused = [ show p ++ ": warning: " ++ n ++ " is defined but never used"
                | (p, n, True) <- rsDefs st, not (p `S.member` used)
                , n `notElem` ["step", "Input", "Output"], take 1 n /= "@" ]
@@ -147,9 +148,6 @@ report, warning :: Pos -> String -> R ()
 report p msg = modify (\s -> s { rsErrs = (show p ++ ": " ++ msg) : rsErrs s })
 warning p msg = modify (\s -> s { rsWarns = (show p ++ ": warning: " ++ msg) : rsWarns s })
 
-edge :: Pos -> Pos -> R ()
-edge from to = modify (\s -> s { rsEdges = M.insertWith S.union from (S.singleton to) (rsEdges s) })
-
 bindVars :: Scope -> [Pat] -> R Scope
 bindVars sc ps = do
   let vs = concatMap patVars ps
@@ -161,40 +159,45 @@ bindVars sc ps = do
 
 def :: Scope -> Def -> R ()
 def sc d = do
-  let me = defPos d
-  modify (\s -> s { rsEdges = M.insertWith S.union me S.empty (rsEdges s) })
+  -- Form recursive groups at the scope where the names are bound.
+  -- A local helper calling its enclosing function contributes a free
+  -- reference to that function. It need not become a separate recursive
+  -- instance with a measure of its own. Keep occurrence tracking for
+  -- unused-name warnings independent of this graph.
+  let deps = S.fromList [p | n <- S.toList (fvDef d), Just (Just p) <- [M.lookup n sc]]
+  modify (\s -> s { rsEdges = M.insertWith S.union (defPos d) deps (rsEdges s) })
   forM_ (defClauses d) $ \c -> do
     sc' <- bindVars sc (clPats c)
-    expr me sc' (clBody c)
+    expr sc' (clBody c)
   forM_ (defHeader d) $ \h -> do
     sc' <- bindVars sc (hdParams h)
-    mapM_ (expr me sc') [ x | Just x <- [hdRequires h, hdEnsures h, hdDecreasing h] ]
-  forM_ (defSig d) (mapM_ (expr me sc))
+    mapM_ (expr sc') [ x | Just x <- [hdRequires h, hdEnsures h, hdDecreasing h] ]
+  forM_ (defSig d) (mapM_ (expr sc))
 
-expr :: Pos -> Scope -> Expr -> R ()
-expr me sc e = case e of
+expr :: Scope -> Expr -> R ()
+expr sc e = case e of
   EVar p x -> case M.lookup x sc of
     Nothing -> report p ("unbound name " ++ x)
-    Just (Just dp) -> edge me dp
+    Just (Just dp) -> modify (\s -> s {rsUsed = S.insert dp (rsUsed s)})
     Just Nothing -> pure ()
   ENat _ -> pure ()
   EUnreachable -> pure ()
-  EApp a b -> expr me sc a >> expr me sc b
+  EApp a b -> expr sc a >> expr sc b
   ELam _ ps b -> do
     sc' <- bindVars sc ps
-    expr me sc' b
+    expr sc' b
   ELet _ ds b -> do
     forM_ ds $ \d -> do
       when (defName d `M.member` sc) $ warning (defPos d) (defName d ++ " shadows an existing name")
       modify (\s -> s { rsDefs = (defPos d, defName d, True) : rsDefs s })
     let sc' = M.union (M.fromList [ (defName d, Just (defPos d)) | d <- ds ]) sc
     mapM_ (def sc') ds
-    expr me sc' b
-  EIf _ a b c -> mapM_ (expr me sc) [a, b, c]
+    expr sc' b
+  EIf _ a b c -> mapM_ (expr sc) [a, b, c]
   ECase _ s alts -> do
-    expr me sc s
+    expr sc s
     forM_ alts $ \(p, b) -> do
       sc' <- bindVars sc [p]
-      expr me sc' b
-  EPair a b -> expr me sc a >> expr me sc b
-  EAnn _ a b -> expr me sc a >> expr me sc b
+      expr sc' b
+  EPair a b -> expr sc a >> expr sc b
+  EAnn _ a b -> expr sc a >> expr sc b

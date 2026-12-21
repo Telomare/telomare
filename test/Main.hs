@@ -4,6 +4,7 @@ import Control.Exception (evaluate)
 import System.Timeout (timeout)
 import Control.Monad (forM_, replicateM, unless, when)
 import Control.Monad.State.Strict (liftIO)
+import Data.Either (isLeft)
 import Data.Bits (finiteBitSize)
 import qualified Data.ByteString.Char8 as Bytes
 import qualified Data.IntMap as IM
@@ -2219,6 +2220,47 @@ main = do
         (ir,_) <- elaborate pre (M.singleton "Coverage" m) "Coverage"
         pure (prove ir)
       proveFunction defs = proveSource (unlines (defs ++ ["step (_, (s,i)) = (s, f i)"]))
+
+  -- A failed earlier row refines x to a shape outside Atom in a
+  -- synthetic proof. The two recursive calls still cover every list.
+  _ <- either fail pure $ compileInstance
+    [ "data Atom = Reg Nat | Lit Nat"
+    , "data Meaning = Box (List Nat)"
+    , "value (Reg i) = Box [i]"
+    , "value (Lit x) = Box [x]"
+    , "word x = case value x of Box ys -> ys"
+    , "f :: List Nat -> List Atom -> List Nat"
+    , "f [0,3] [] = []"
+    , "f (0:2:_) [Reg i,b,c] = [i]"
+    , "f (0:0:_) [x,y] = append (word x) (word y)"
+    , "f _ _ = []"
+    , "step (_,(_,input)) = (0,f [0,0] (map (compose Reg spine) (forest input)))" ]
+
+  -- The lexical helper is acyclic. The call through it still needs
+  -- to decrease the enclosing function's measure.
+  let throughLocal count = compileInstance
+        [ "f n _ decreasing n"
+        , "f _ [] = 0"
+        , "f 0 _ = 1"
+        , "f n xs = let again ys = f " ++ count ++ " ys in again xs"
+        , "step ((n,_),_) = (f n [n],0)" ]
+  _ <- either fail pure (throughLocal "(n-1)")
+  check "a local helper cannot hide a nondecrease" (isLeft (throughLocal "n")) ""
+
+  -- Independent computations before a call cannot affect its counter.
+  -- Enumerating their joint truth table exhausts the proof budget.
+  let flags = ["x" ++ show k | k <- [1..17 :: Int]]
+      independent change = proveSource $ unlines
+        [ "f n " ++ unwords flags ++ " decreasing n"
+        , "f 0 " ++ unwords flags ++ " = 0"
+        , "f n " ++ unwords flags ++ " = if " ++
+          concat ["(if " ++ x ++ " == 0 then 0 else 1) + " | x <- flags] ++
+          "0 == 0 then 1 else f " ++ change ++ " " ++ unwords flags
+        , "step ((n,_),(s,i)) = (s,f n " ++ unwords (replicate 17 "i") ++ ")" ]
+  (counterErrors,_) <- independent "(n-1)"
+  check "independent choices before decrease" (null counterErrors) (show counterErrors)
+  (badCounter,_) <- independent "n"
+  check "independent choices cannot justify a nondecrease" (not (null badCounter)) ""
 
   -- A positive right-spine length suffices even for an opaque tree.
   forM_ [ ("i < s", "s", True), ("i < s", "i + s", True)
