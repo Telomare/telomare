@@ -1,0 +1,387 @@
+-- The work list suspends one scope at a time. Definition groups are
+-- monomorphic until every body and contract in the component is checked.
+export (inferBindings, special)
+import Arguments
+import Bindings
+import Bundle
+import DomainCheck
+import Environment
+import Families
+import Graph
+import Map
+import InferTypes
+import Patterns
+import Recursion
+import Source
+import Structures
+import Syntax
+import Theories
+import Tokens
+
+data Context = Context (List Unit) (List Theory) (List Description) (List (List Nat,Scheme))
+data ContinueWith = ModuleEnd | LetBody Pos Bool (Fix Indexed) Ty
+data Group = Group (List Nat) Bool Bool
+data Pending = Pending (Binding (Fix Indexed)) Ty (List Ty) Ty (Maybe Scheme)
+data Task = ExprAt Pos Bool Scope (Fix Indexed) Ty
+          | ArgumentAt Pos Bool Scope (Fix Indexed) Ty
+          | Supply Pos Bool (Fix Indexed) Ty Ty
+          | Call Pos Bool Scope (Fix Indexed) Ty Ty
+          | RequireData Pos Ty | Equal Pos Ty Ty
+          | Derivation Pos (Maybe Scheme) (List Ty) Ty
+          | Arm Pos Scope Ty Ty (Fix Pattern) (Fix Indexed)
+          | Check Group Scope Pending
+          | Groups Group Scope (List (Component (Binding (Fix Indexed)))) ContinueWith
+          | Publish Group Scope Nat (List Pending) (List View) (List (Pos,Ty,Ty))
+                    (List (Component (Binding (Fix Indexed)))) ContinueWith Bool
+
+data Next = Next (List Task) State | Finished Scope State
+resume rest result = mapRight (Next rest) result
+typed p t out rest state = resume rest (constrain p t out state)
+
+special name = elemBy sameText name
+  ["assert","derive","structure","layer","roll","descend","Nat","True","False","Unit","L","R","Cons","Nil","PackFix"]
+
+-- A name reference always opens a fresh instance of its quantifiers.
+reference p n env out rest state = case entry env n of
+  Nothing -> Left (Invalid p 14 n)
+  Just e -> case openType (scheme e) (store state) of
+    (t,next) -> typed p t out rest (update state next)
+
+structureArg (PackFix (Indexed _ (EApp (PackFix (Indexed _ (EVar _ tag))) (PackFix (Indexed _ (EVar _ name)))))) =
+  if sameText tag "structure" then Just name else Nothing
+structureArg _ = Nothing
+
+-- The child domain is fresh and abstract. The callback may only use
+-- the two supplied functions to consume a recursive field.
+descent p guarded env d visit out rest state = case d of
+  Description _ name key ks _ -> if recursive d then
+    case unknowns (length ks) (store state) of
+      (args,s) -> case fresh s of
+        (param,s1) -> case fresh s1 of
+          (result,s2) ->
+            let child = ChildType (mark s2)
+                tree = domainType key args
+                here = layerType d args child
+                goal = arrows [arrow child tree,arrows [child,param] result,here,param] result
+                t = arrows [tree,param] result
+            in Right (Next (ExprAt p guarded env visit goal:RequireData p tree:RequireData p param:
+                 RequireData p result:Equal p t out:rest) (update state s2))
+    else Left (Invalid p 73 name)
+
+applyExpr p guarded env f x out rest state = case fresh (store state) of
+  (t,next) -> Right (Next (ExprAt p guarded env f t:Call p guarded env x t out:rest) (update state next))
+
+namedApply shapes p guarded env n x out rest state =
+  let fallback = applyExpr p guarded env (embed (Indexed 0 (EVar p n))) x out rest state
+  in if sameText n "structure" then case x of
+       PackFix (Indexed _ (EVar _ name)) -> reference p (shapeName name) env out rest state
+       _ -> Left (Invalid p 73 n)
+     else if sameText n "layer" || sameText n "roll" then case structureArg x of
+       Nothing -> Left (Invalid p 73 n)
+       Just name -> case structureFor env shapes p name of
+         Left e -> Left e
+         Right d -> case conversion d (sameText n "layer") (store state) of
+           (t,next) -> typed p t out rest (update state next)
+     else fallback
+
+binaryApply shapes p guarded env n a b out rest state =
+  if sameText n "assert" then
+    Right (Next (ExprAt p guarded env b out:RequireData p out:
+      ArgumentAt p guarded env a (arrow out boolType):rest) (record state p (Assertion a) b))
+  else if sameText n "descend" then case structureArg a of
+    Nothing -> Left (Invalid p 73 n)
+    Just name -> case structureFor env shapes p name of
+      Left e -> Left e
+      Right d -> descent p guarded env d b out rest state
+  else applyExpr p guarded env (embed (Indexed 0 (EApp (embed (Indexed 0 (EVar p n))) a))) b out rest state
+
+app shapes p guarded env (PackFix (Indexed _ (EVar q n))) x out rest state =
+  namedApply shapes q guarded env n x out rest state
+app shapes p guarded env (PackFix (Indexed _ (EApp (PackFix (Indexed _ (EVar q n))) a))) x out rest state =
+  binaryApply shapes q guarded env n a x out rest state
+app _ p guarded env f x out rest state = applyExpr p guarded env f x out rest state
+
+invoke shapes p guarded env x ty out rest state = case resolve (store state) ty of
+  Left e -> Left e
+  Right f ->
+    let ordinaryCall = case fresh (store state) of
+          (arg,next) -> Right (Next (Equal p f (arrow arg out):ArgumentAt p guarded env x arg:rest) (update state next))
+    in case f of
+      Applied (Known key) family -> if sameText key "@derive" then case structureArg x of
+          Nothing -> Left (Invalid p 73 [])
+          Just name -> case structureFor env shapes p name of
+            Left e -> Left e
+            Right d -> case specialize d family (store state) of
+              (result,s) -> typed p result out rest (update state s)
+        else ordinaryCall
+      _ -> ordinaryCall
+
+-- A constructor's expected result may refine one of its fields before
+-- that field is examined (for example Just 1 at Maybe Positive).
+spineOf [] _ _ = Nothing
+spineOf (_:fuel) (PackFix (Indexed _ (EApp f x))) args = spineOf fuel f (x:args)
+spineOf _ (PackFix (Indexed _ (EVar p name))) args = Just (p,name,args)
+spineOf _ _ _ = Nothing
+
+constructorCall fuel env x = case spineOf fuel x [] of
+  Just (p,n,args) -> case entry env n of
+    Just (Entry _ (Constructor i counts) sig) ->
+      if maybe False (\a -> a == length args) (headMaybe (drop i counts)) then Just (p,sig,args) else Nothing
+    _ -> Nothing
+  _ -> Nothing
+
+checkArgument fuel p guarded env x t rest state =
+  let defaultCase = case fresh (store state) of
+        (ty,s) -> Right (Next (ExprAt p guarded env x ty:Supply p guarded x ty t:rest) (update state s))
+      check = ArgumentAt p guarded env
+  in case resolve (store state) t of
+    Left e -> Left e
+    Right expected -> case (expected,x) of
+      (Applied (Applied (Known op) a) b,PackFix (Indexed _ (EPair l r))) ->
+        if sameText op "," then Right (Next (check l a:check r b:RequireData p t:rest) state)
+        else defaultCase
+      _ -> case constructorCall fuel env x of
+        Nothing -> defaultCase
+        Just (q,sig,args) ->
+          let use = case expected of
+                Applied (Known n) _ -> not (sameText n "NonEmpty")
+                Applied (Applied (Known n) _) _ -> not (sameText n "->")
+                Known _ -> True
+                _ -> False
+          in if use then case openType sig (store state) of
+              (op,next) -> case unknowns (length args) next of
+                (inputs,s) -> Right (Next (Equal q op (arrows inputs t):append (zipWith check args inputs) rest)
+                                          (update state s))
+            else defaultCase
+
+expression (Context fuel theories shapes _) site guarded env (PackFix (Indexed index node)) out rest state =
+  let check = ExprAt site guarded env
+  in case node of
+    EVar p n -> reference p n env out rest state
+    EUnit p -> typed p unitType out rest state
+    ENat p _ -> typed p nat out rest state
+    EApp f x -> app shapes site guarded env f x out rest state
+    EAnn p x t -> case readSignature fuel env [] [t] of
+      Left e -> Left e
+      Right sig -> case openType sig (store state) of
+        (advertised,s) -> Right (Next (ArgumentAt p guarded env x advertised:Equal p advertised out:rest) (update state s))
+    EPair a b -> case fresh (store state) of
+      (x,s) -> case fresh s of
+        (y,next) ->
+          let t = productType x y
+          in Right (Next (check a x:check b y:RequireData site t:Equal site t out:rest) (update state next))
+    EIf p c a b ->
+      Right (Next (check c boolType:ExprAt p True env a out:ExprAt p True env b out:rest) state)
+    ECase p x arms ->
+      if null arms then Left (Invalid p 75 [])
+      else case fresh (store state) of
+        (subject,s) ->
+          let arm (pat,body) = Arm p env subject out pat body
+              work = check x subject:RequireData p subject:append (map arm arms) rest
+          in case covers fuel env (map (compose singleton fst) arms) of
+            Left e -> Left e
+            Right ok -> Right (Next work (update (if ok then state else record state p Complete (PackFix (Indexed index node))) s))
+    ELambda p n pat body -> case unknowns n (store state) of
+      (args,s) -> case fresh s of
+        (result,next) ->
+          let pats = unpackParameters n pat
+          in case patternScope fuel p env pats args next of
+            Left e -> Left e
+            Right (local,final) -> case covers fuel env [pats] of
+              Left e -> Left e
+              Right ok ->
+                let work = ExprAt p guarded local body result:Equal p (arrows args result) out:rest
+                in Right (Next work (update (if ok then state else record state p Complete (PackFix (Indexed index node))) final))
+    ELet p ds body -> case bindRight (groupDeclarations ds) (bindingComponents fuel) of
+      Left e -> Left e
+      Right groups ->
+        Right (Next (Groups (Group [] False guarded) env groups (LetBody p guarded body out):rest) state)
+
+-- Tie every knot in the group before opening a body. A signature
+-- constrains the parameters now and is checked for generality on exit.
+handlers _ [(pat,PackFix (Indexed _ (EApp (PackFix (Indexed _ (EApp (PackFix (Indexed _ (EApp (PackFix (Indexed _ (EApp (PackFix (Indexed _ (EVar p name))) a))) b))) c))) d)))] =
+  if sameText name "derive" then Just [a,b,c,d] else Nothing
+handlers _ _ = Nothing
+
+promise fuel env overrides name Nothing = Right (lookupBy sameText name overrides)
+promise fuel env _ _ (Just ts) = mapRight Just (readSignature fuel env [] ts)
+
+reserve (Context fuel _ _ overrides) (Group owner main guarded) (env,st,prev) (Binding p n ar rows sig hdr) =
+  let binding = Binding p n ar rows sig hdr
+      root = main && sameText n "step"
+      global = if null owner || root then n else localSymbol owner n
+      public = case owner of
+        [] -> []
+        _ -> overrides
+  in if special n then Left (Invalid p 76 n)
+     else case promise fuel env public n sig of
+       Left e -> Left e
+       Right expected -> case unknowns ar st of
+         (args,s) -> case fresh s of
+           (result,allocated) ->
+             let ty = arrows args result
+                 next = define env n (Entry global Function (mono ty))
+                 pending = Pending binding ty args result expected
+                 entryType = if root then case fresh allocated of
+                     (x,a) -> case fresh a of
+                       (y,b) -> unify p ty (arrow boundary (productType x y)) b
+                   else Right allocated
+                 declare state = case expected of
+                   Just scheme -> if ar == 0 && isJust (handlers p rows) then Right state
+                     else case openType scheme state of
+                       (advertised,opened) -> unify p ty advertised opened
+                   Nothing -> Right state
+             in mapRight (\state -> (next,state,pending:prev)) (bindRight entryType declare)
+
+conditionType _ Requires = boolType
+conditionType _ Decreasing = nat
+conditionType result Ensures = arrow result boolType
+
+contract _ _ _ _ _ Nothing st = Right ([],st)
+contract fuel env guarded args result (Just (Header p pat cs)) st =
+  let ps = unpackParameters (length args) pat
+  in case patternScope fuel p env ps args st of
+    Left e -> Left e
+    Right (local,next) ->
+      let one (k,x) = ExprAt p guarded local x (conditionType result k)
+      in Right (map one cs,next)
+
+clauseTasks fuel env p guarded args result advertised acc (pat,x) = case acc of
+  Left e -> Left e
+  Right (tasks,st) ->
+    let params = unpackParameters (length args) pat
+    in case patternScope fuel p env params args st of
+      Left e -> Left e
+      Right (local,next) ->
+        let check = if advertised then ArgumentAt p guarded local x result else ExprAt p guarded local x result
+        in Right (check:tasks,next)
+
+hasPre (Just (Header _ _ cs)) = any (\(k,_) -> case k of
+  Requires -> True
+  _ -> False) cs
+hasPre _ = False
+
+checkBinding fuel (Group owner main guarded) env (Pending (Binding p n ar rows sig hdr) ty args result advertised) rest state =
+  let branch = guarded || length rows > 1
+      row = clauseTasks fuel env p branch args result (isJust advertised)
+      patterns = map (compose (unpackParameters ar) fst) rows
+      body = case coversInputs fuel env (store state) args patterns of
+        Left e -> Left e
+        Right complete ->
+          if not complete && isJust advertised && not (hasPre hdr) then Left (Invalid p 75 n)
+          else case contract fuel env guarded args result hdr (store state) of
+            Left e -> Left e
+            Right (checks,s) -> case foldl row (Right ([],s)) rows of
+              Left e -> Left e
+              Right (tasks,next) ->
+                let work = append checks (append (reverse tasks) rest)
+                in Right (Next work (update state next))
+  in case handlers p rows of
+    Just xs -> if ar /= 0 || isJust hdr then Left (Invalid p 74 n)
+      else case unknowns 4 (store state) of
+        (ts,allocated) ->
+          let work = zipWith (ExprAt p guarded env) xs ts
+          in Right (Next (append work (Derivation p advertised ts ty:rest)) (update state allocated))
+    _ -> body
+
+-- A promise is universal. Rigid instantiation on a disposable store
+-- must not solve a variable captured from an enclosing definition.
+checkPromise p level (Scheme bs t) ty st =
+  let skolems = map (compose Rigid fst) (numbered (mark st) bs)
+      rigid = replaceSlots (numbered 0 skolems) t
+  in case generalize st level ty of
+    Left e -> Left e
+    Right inferred -> case openType inferred st of
+      (actual,s) -> case bindRight (unify p actual rigid s) (resolveLayers (limitOf s)) of
+        Left e -> Left e
+        Right checked ->
+          let escape i = case generalize checked (mark checked) (Meta i) of
+                Right (Scheme _ x) -> rigidIn (mark st) x
+                Left _ -> True
+          in if any escape (filter (\i -> i < level) (captured actual)) then Left (Invalid p 77 []) else Right ()
+
+captured (Applied a b) = append (captured a) (captured b)
+captured (Meta i) = [i]
+captured _ = []
+rigidIn start (Rigid i) = i >= start
+rigidIn start (Applied a b) = rigidIn start a || rigidIn start b
+rigidIn _ _ = False
+
+publishOne level recursiveGroup st (Pending (Binding p n ar rows sig hdr) ty args result expected) env =
+  let patterns = map (compose (unpackParameters ar) fst) rows
+      allow = not recursiveGroup && isNothing expected && not (hasPre hdr)
+      refined = map (refineLists allow st patterns) (numbered 0 args)
+      out = arrows refined result
+      signature = case expected of
+        Nothing -> generalize st level out
+        Just promised -> if isJust (handlers p rows) then generalize st level ty
+          else bindRight (checkPromise p level promised ty st) (\_ -> generalize st level out)
+  in case (entry env n,signature) of
+    (Just e,Right s) -> Right (define env n (Entry (symbol e) Function s))
+    (_,Left e) -> Left e
+    _ -> Left Limit
+
+startGroup ctx group env component more finish rest (State st views goals) =
+  let prepare acc d = bindRight acc (\current -> reserve ctx group current d)
+      recursiveGroup = case component of
+        Acyclic _ -> False
+        Cyclic _ -> True
+  in case foldl prepare (Right (env,st,[])) (flattenComponent component) of
+    Left e -> Left e
+    Right (scope,s,prev) ->
+      let pending = reverse prev
+          publish = Publish group scope (mark st) pending views (pendingLayers st) more finish recursiveGroup
+          checks = map (Check group scope) pending
+      in Right (Next (append checks (publish:rest)) (State (withPairs s []) [] goals))
+
+pendingLayers st = pending st
+publish theories group env level pending saved pairs more finish cycle rest (State st views goals) =
+  case solveViews theories level views saved st of
+    Left e -> Left e
+    Right (solved,deferred) -> case resolveLayers (limitOf solved) solved of
+      Left e -> Left e
+      Right s ->
+        let add acc d = bindRight acc (publishOne level cycle s d)
+        in case foldl add (Right env) pending of
+          Left e -> Left e
+          Right next -> Right (Next (Groups group next more finish:rest) (State (withPairs s pairs) deferred goals))
+
+advance (Context fuel theories shapes overrides) task rest state =
+  let ctx = Context fuel theories shapes overrides
+  in case task of
+    ExprAt p g env x t -> expression ctx p g env x t rest state
+    ArgumentAt p g env x t -> checkArgument fuel p g env x t rest state
+    Supply p g x a b -> resume rest (argument theories g p x a b state)
+    Call p g env x ty out -> invoke shapes p g env x ty out rest state
+    RequireData p t -> resume rest (asData p t state)
+    Equal p a b -> typed p a b rest state
+    Derivation p sig args out -> case deriveFamily p sig args (store state) of
+      Left e -> Left e
+      Right t -> typed p t out rest state
+    Arm p env t result pat x -> case patternScope fuel p env [pat] [t] (store state) of
+      Left e -> Left e
+      Right (local,s) -> Right (Next (ExprAt p True local x result:rest) (update state s))
+    Check group env binding -> checkBinding fuel group env binding rest state
+    Groups group env (component:more) finish -> startGroup ctx group env component more finish rest state
+    Groups _ env [] ModuleEnd -> Right (Finished env state)
+    Groups _ env [] (LetBody p g x t) -> Right (Next (ExprAt p g env x t:rest) state)
+    Publish group env level pending saved pairs more finish cycle ->
+      publish theories group env level pending saved pairs more finish cycle rest state
+
+run _ _ (Finished env (State _ [] goals)) = Right (env,reverse goals)
+run _ _ (Finished _ _) = Left Limit
+run _ _ (Next [] _) = Left Limit
+run [] _ _ = Left Limit
+run (_:remaining) ctx (Next (task:rest) state) = case advance ctx task rest state of
+  Left e -> Left e
+  Right next -> run remaining ctx next
+
+inferBindings fuel owner main env theories shapes overrides bindings =
+  let ctx = Context fuel theories shapes overrides
+      limit = length fuel
+      initial = State (beginStore limit (map domainKey (mapValues (domains env)))) [] []
+  in case bindingComponents fuel bindings of
+    Left e -> Left e
+    Right components ->
+      let root = Groups (Group owner main False) env components ModuleEnd
+      in run fuel ctx (Next [root] initial)

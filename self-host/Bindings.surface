@@ -1,0 +1,114 @@
+-- Form declaration groups before inference. A definition can be used
+-- before its first clause. Only an actual cycle forces monomorphism.
+export (Binding, constructor Binding, ContractInfo, Header, bindingName, bindingPos,
+        groupDeclarations, bindingComponents, captures, unpackParameters, nameOrder)
+import Bundle
+import Graph
+import Map
+import Order
+import Syntax
+import Tokens
+
+data ContractInfo r = Header Pos (Fix Pattern) (List (Condition,r))
+data Binding r = Binding Pos (List Nat) Nat (List (Fix Pattern,r))
+                         (Maybe (List (Fix Domain))) (Maybe (ContractInfo r))
+
+bindingName (Binding _ n _ _ _ _) = n
+bindingPos (Binding p _ _ _ _ _) = p
+nameOrder = compareList compare
+
+data Partial r = Partial Pos (Maybe Nat) (List (Fix Pattern,r))
+                       (Maybe (List (Fix Domain))) (Maybe (ContractInfo r))
+
+addDecl (Partial p ar rows sig header) (Signature q n ts) =
+  if isJust sig then Left (Invalid q 55 n) else Right (Partial p ar rows (Just ts) header)
+addDecl (Partial p ar rows sig header) (Contract q n count pat cs) =
+  if isJust header || maybe False (\k -> k /= count) ar then Left (Invalid q 55 n)
+  else Right (Partial p (Just count) rows sig (Just (Header q pat cs)))
+addDecl (Partial p ar rows sig header) (Clause (Definition q n count pat x)) =
+  if maybe False (\k -> k /= count) ar || (count == 0 && nonempty rows) then Left (Invalid q 56 n)
+  else Right (Partial (if null rows then q else p) (Just count) ((pat,x):rows) sig header)
+
+collect index order [] = Right (index,reverse order)
+collect index order (d:ds) = case declSite d of
+  (p,name) ->
+    let previous = lookupMap nameOrder name index
+        group = fromMaybe (Partial p Nothing [] Nothing Nothing) previous
+        names = if isJust previous then order else name:order
+    in case addDecl group d of
+      Left e -> Left e
+      Right v -> collect (insertMap nameOrder name v index) names ds
+
+finish index name = case lookupMap nameOrder name index of
+  Just (Partial p (Just ar) (row:rows) sig header) ->
+    Right (Binding p name ar (reverse (row:rows)) sig header)
+  Just (Partial p _ _ _ _) -> Left (Invalid p 57 name)
+  Nothing -> Left Limit
+
+groupDeclarations ds = case collect emptyMap [] ds of
+  Left e -> Left e
+  Right (index,names) -> traverseEither (finish index) names
+
+-- Arity, not the shape of the last parameter, determines how much of
+-- the left-associated product belongs to the argument list.
+unpack 0 _ acc = acc
+unpack 1 pat acc = pat:acc
+unpack n (PackFix (PPair _ a b)) acc = unpack (n - 1) a (b:acc)
+unpack _ _ _ = []
+unpackParameters n pat = unpack n pat []
+
+-- Include proof expressions and binders in the same traversal as the
+-- clauses. An inner group shadows all its names on every right hand side.
+data Job = Body (List (List Nat)) (Fix Indexed)
+         | Scope (List (List Nat)) (List (Fix Pattern)) (List (Fix Indexed))
+
+inside env (pat,x) = Scope env [pat] [x]
+headerJobs env (Header _ pat cs) = Scope env [pat] (map snd cs)
+local env (Clause (Definition _ _ _ pat x)) = [inside env (pat,x)]
+local env (Contract _ _ _ pat cs) = [Scope env [pat] (map snd cs)]
+local _ (Signature _ _ _) = []
+
+uses _ [] out = Right out
+uses [] _ _ = Left Limit
+uses (_:fuel) (Scope env [] xs:jobs) out =
+  uses fuel (foldr (\x rest -> Body env x:rest) jobs xs) out
+uses (_:fuel) (Scope env (PackFix pat:ps) xs:jobs) out =
+  let more = case pat of
+        PVar _ n -> Scope (n:env) ps xs
+        PCons _ a b -> Scope env (a:b:ps) xs
+        PPair _ a b -> Scope env (a:b:ps) xs
+        PCon _ _ args -> Scope env (append args ps) xs
+        _ -> Scope env ps xs
+  in uses fuel (more:jobs) out
+uses (_:fuel) (Body env (PackFix (Indexed _ x)):jobs) out =
+  let child = Body env
+  in case x of
+    EVar _ n -> uses fuel jobs (if elemBy sameText n env then out else n:out)
+    EUnit _ -> uses fuel jobs out
+    ENat _ _ -> uses fuel jobs out
+    EPair a b -> uses fuel (child a:child b:jobs) out
+    EApp f a -> uses fuel (child f:child a:jobs) out
+    EIf _ c a b -> uses fuel (child c:child a:child b:jobs) out
+    EAnn _ a _ -> uses fuel (child a:jobs) out
+    ELambda _ _ pat body -> uses fuel (inside env (pat,body):jobs) out
+    ECase _ a arms -> uses fuel (child a:append (map (inside env) arms) jobs) out
+    ELet _ ds body ->
+      let localEnv = foldr (\d ns -> snd (declSite d):ns) env ds
+      in uses fuel (append (concatMap (local localEnv) ds) (Body localEnv body:jobs)) out
+
+edges fuel (Binding p n ar rows sig header) =
+  let jobs = maybe [] (\h -> [headerJobs [] h]) header
+      d = Binding p n ar rows sig header
+  in mapRight (\ns -> (d,n,ns)) (uses fuel (append jobs (map (inside []) rows)) [])
+
+bindingComponents fuel ds =
+  mapRight (stronglyConnected nameOrder) (traverseEither (edges fuel) ds)
+
+-- A static closure carries just its free local names. Keeping every
+-- earlier binding can duplicate a whole environment at each nested let.
+captures fuel ds env =
+  let ns = map bindingName ds
+      jobs (Binding _ _ _ rows _ header) = append (map (inside ns) rows)
+        (maybe [] (\h -> [headerJobs ns h]) header)
+      keep names = filter (\(n,_) -> elemBy sameText n names) env
+  in either (const env) keep (uses fuel (concatMap jobs ds) [])

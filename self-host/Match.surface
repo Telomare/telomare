@@ -1,0 +1,83 @@
+-- Match a complete row, including all arguments and nested fields.
+-- A test and its projections are total even on a failing path.
+export (matchRow)
+import Bundle
+import Closures
+import Emit
+import Environment
+import IR
+import Patterns
+import Recursion
+import Syntax
+import Tokens
+
+-- Follow the tag chain once. A one-alternative payload needs no test.
+selectTag [] _ x test w = (x,test,w)
+selectTag [_] _ x test w = (x,test,w)
+selectTag (_:counts) i x test w = case projectField False x w of
+  (tag,a) -> case projectField True x a of
+    (payload,b) -> case prim EqNat tag (boolean (i > 0)) b of
+      (matches,c) -> case both test matches c of
+        (ok,next) -> if i == 0 then (payload,ok,next)
+          else selectTag counts (i-1) payload ok next
+
+split [] _ todo w = (todo,w)
+split [pat] x todo w = ((pat,dynamic x):todo,w)
+split (pat:ps) x todo w = case projectField False x w of
+  (a,s) -> case projectField True x s of
+    (b,t) -> split ps b ((pat,dynamic a):todo) t
+
+check p env pat x test todo w = case shapeOf env pat of
+  Left e -> Left e
+  Right (Literal n) -> case prim EqNat x (Constant n) w of
+    (matched,s) -> case both test matched s of
+      (ok,next) -> Right (ok,todo,next)
+  Right (Branch i counts args) ->
+    let result = case pat of
+          PackFix (PPair _ _ _) -> (x,test,w)
+          PackFix (PCons _ _ _) -> case prim LtNat zero x w of
+            (matched,s) -> case both test matched s of
+              (ok,next) -> (x,ok,next)
+          PackFix (PNil _) -> case negateTest x w of
+            (matched,s) -> case both test matched s of
+              (ok,next) -> (x,ok,next)
+          PackFix (PCon _ name _) ->
+            if sameText name "True" || sameText name "False" then
+              case prim EqNat x (Constant i) w of
+                (matched,s) -> case both test matched s of
+                  (ok,next) -> (x,ok,next)
+            else selectTag counts i x test w
+          _ -> (x,test,w)
+    in case result of
+      (payload,ok,next) -> case split args payload todo next of
+        (more,done) -> Right (ok,more,done)
+  Right Wild -> Right (test,todo,w)
+
+walk _ _ _ [] local test w = Right (test,local,w)
+walk [] _ _ _ _ _ _ = Left Limit
+walk (_:fuel) p env ((PackFix (PVar _ n),value):todo) local test w =
+  walk fuel p env todo ((n,value):local) test w
+walk (_:fuel) p env ((PackFix PWild,_):todo) local test w = walk fuel p env todo local test w
+walk (_:fuel) p env ((pat,value):todo) local test w = case runtime p value of
+  Left e -> Left e
+  Right x -> case check p env pat x test todo w of
+    Left e -> Left e
+    Right (ok,more,next) -> walk fuel p env more local ok next
+
+-- A typed sum starts with a pair even when its first tag is zero.
+-- A failing outer pattern may project an arbitrary value, so these
+-- facts apply only to whole arguments, never to speculative fields.
+paired env (PackFix (PCon _ name _)) =
+  case entry env name of
+    Just (Entry key (Constructor _ (_:_:_)) _) ->
+      not (elemBy sameText key ["True","False","Cons","Nil"])
+    _ -> False
+paired _ (PackFix (PPair _ _ _)) = True
+paired _ _ = False
+shapeFact env (pat,PackFix (Runtime x)) w = if paired env pat then emit (Assume [] x) w else w
+shapeFact _ _ w = w
+
+matchRow fuel site env patterns args local w =
+  let pairs = zip patterns args
+  in if length patterns == length args then walk fuel site env pairs local truth (foldr (shapeFact env) w pairs)
+     else Left Limit

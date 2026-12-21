@@ -1,0 +1,23 @@
+import Syntax
+import Tokens
+
+-- Items keep their source order. A builder is joined to its signature
+-- when declarations are grouped, with the same rules as other bindings.
+data Relation r = EqualTo r r | DistinctFrom r r
+data Law r = Proposition Pos (List Nat) (List (Pos,List Nat)) r
+           | Equation Pos (List Nat) (List (Pos,List Nat)) (List (Relation r)) (Relation r)
+data Member r = Method Pos (List Nat) (List (Fix Domain)) | Axiom (Law r)
+data Item r = Import Pos (List Nat)
+            | Exports Pos (List (Pos,List Nat))
+            | Algebraic Pos (List Nat) (List (List Nat)) (List (List Nat,List (Fix Domain)))
+            | Wire Pos (List Nat) (Fix Domain)
+            | Derive Pos (List Nat)
+            | Define (Declaration r)
+            | Theorem (Law r)
+            | Interface Pos (List Nat) (List Nat) (List (List Nat)) (List (Member r))
+            | Implementation Pos (List Nat) (List Nat) (Fix Domain) (List (Definition r))
+            | Builder Pos (List Nat) (List (Pos,List Nat)) (List (Definition r))
+
+importsOf items = foldr (\item xs -> case item of
+  Import p name -> (p,name):xs
+  _ -> xs) [] items

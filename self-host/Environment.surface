@@ -1,0 +1,84 @@
+-- A name available in another module keeps the identity of its owner.
+-- Domains and terms occupy separate namespaces. A constructor carries
+-- its alternative number and the complete list of field counts.
+import Bindings
+import Bundle
+import InferTypes
+import Map
+import Tokens
+
+data Form = Function | Constructor Nat (List Nat) | Selector | Provider | Shape
+data Entry = Entry (List Nat) Form Scheme
+data Kind = DomainKey (List Nat) (List Bool)
+data Scope = Scope (Map (List Nat) Kind) (Map (List Nat) Entry)
+
+noScope = Scope emptyMap emptyMap
+terms (Scope _ ts) = ts
+domains (Scope ds _) = ds
+domainKey (DomainKey key _) = key
+symbol (Entry key _ _) = key
+scheme (Entry _ _ s) = s
+form (Entry _ f _) = f
+
+qualify owner name = append owner (46:name)
+localSymbol owner name = 64:qualify owner name
+
+entry env name = lookupMap nameOrder name (terms env)
+domain env name = lookupMap nameOrder name (domains env)
+define (Scope ds ts) name e = Scope ds (insertMap nameOrder name e ts)
+nameType (Scope ds ts) name desc = Scope (insertMap nameOrder name desc ds) ts
+overlay (Scope d t) (Scope b v) = Scope (unionMap nameOrder d b) (unionMap nameOrder t v)
+
+-- Two imports may publish the same ancestor, never two homonyms.
+mergeEntries key tag p table [] = Right table
+mergeEntries key tag p table ((name,v):more) = case lookupMap nameOrder name table of
+  Nothing -> mergeEntries key tag p (insertMap nameOrder name v table) more
+  Just old ->
+    if sameText (key v) (key old) then mergeEntries key tag p table more
+    else Left (Invalid p tag name)
+
+mergeScopes p (Scope ds ts) (Scope d t) = case mergeEntries domainKey 62 p ds (mapEntries d) of
+  Left e -> Left e
+  Right names -> mapRight (Scope names) (mergeEntries symbol 63 p ts (mapEntries t))
+
+-- Only the kernel is intrinsic. All ordinary library schemes come from
+-- the same analysis of source definitions as the entry module.
+primitive name ar t = (name,Entry name Function (Scheme (replicate ar False) t))
+con name index counts ar t = (name,Entry name (Constructor index counts) (Scheme (replicate ar False) t))
+builtins =
+  let a = Slot 0
+      b = Slot 1
+      fixed = Applied (Known "Fix") a
+      arithmetic name = primitive name 0 (arrows [nat,nat] nat)
+      division name = primitive name 0 (arrows [nat,Known "Positive"] nat)
+      ordering name = primitive name 0 (arrows [nat,nat] boolType)
+      functions =
+        [ primitive "fst" 2 (arrow (productType a b) a)
+        , primitive "snd" 2 (arrow (productType a b) b)
+        , primitive "withNat" 1 (arrows [a,arrow nat a,hostTree] a)
+        , primitive "spine" 0 (arrow hostTree nat)
+        , primitive "same" 0 (arrows [hostTree,hostTree] boolType)
+        , primitive "natTree" 0 (arrow nat hostTree)
+        , primitive "boolTree" 0 (arrow boolType hostTree)
+        , primitive "nonempty" 1 (arrow (list a) boolType)
+        , primitive "shorter" 2 (arrows [list a,list b] boolType)
+        , primitive "dropLength" 2 (arrows [list a,list b] (list a))
+        , primitive "lengthProduct" 2 (arrows [list a,list b] nat)
+        , primitive "firstOrLeaf" 0 (arrow (list hostTree) hostTree)
+        , primitive "tailOrEmpty" 0 (arrow (list hostTree) (list hostTree))
+        , primitive "prependLeaves" 1 (arrows [hostTree,list a] hostTree)
+        , con "False" 0 [0,0] 0 boolType
+        , con "True" 1 [0,0] 0 boolType
+        , con "Unit" 0 [0] 0 unitType
+        , con "Nil" 0 [0,2] 1 (list a)
+        , con "Cons" 1 [0,2] 1 (arrows [a,list a] (list a))
+        , con "L" 0 [1,1] 2 (arrow a (Applied (Applied (Known "+") a) b))
+        , con "R" 1 [1,1] 2 (arrow b (Applied (Applied (Known "+") a) b))
+        , con "PackFix" 0 [1] 1 (arrow (Applied a fixed) fixed) ]
+      values = concat [functions,map arithmetic ["+","-","*"],map division ["/","%","div","mod"],
+                       map ordering ["==","/=","<","<=",">",">="]]
+      scalar n = (n,DomainKey n [])
+      types = append (map scalar ["Nat","Positive","Bool","Unit","Text","Char"])
+        [("Fix",DomainKey "Fix" [True]),("List",DomainKey "List" [False]),
+         ("NonEmpty",DomainKey "NonEmpty" [False]),("Sum",DomainKey "+" [False,False])]
+  in Scope (mapFromList nameOrder types) (mapFromList nameOrder values)

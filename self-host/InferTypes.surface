@@ -1,0 +1,209 @@
+-- Type application is binary. The same decomposition unifies List a
+-- with f x and Either e a with f x. Quantified slots are disjoint from
+-- inference variables, including those captured by a local definition.
+import Bundle
+import Map
+import Tokens
+
+data Ty = Meta Nat | Slot Nat | Rigid Nat | ChildType Nat | Known (List Nat) | Applied Ty Ty
+data Scheme = Scheme (List Bool) Ty
+data Cell = Free Nat Bool | Link Ty
+data Layers = Layers (List (List Nat)) (List (Pos,Ty,Ty))
+data Store = Store Nat (Map Nat Cell) Nat Layers
+
+beginStore limit keys = Store 0 emptyMap limit (Layers keys [])
+mark (Store n _ _ _) = n
+limitOf (Store _ _ n _) = n
+mono t = Scheme [] t
+nat = Known "Nat"
+boolType = Known "Bool"
+unitType = Known "Unit"
+list t = Applied (Known "List") t
+hostTree = Applied (Known "Fix") (Known "List")
+productType a b = Applied (Applied (Known ",") a) b
+arrow a b = Applied (Applied (Known "->") a) b
+arrows args result = foldr arrow result args
+boundary = productType (productType nat nat) (productType hostTree hostTree)
+mismatch p = Left (Invalid p 60 [])
+
+cell (Store _ cells _ _) i = lookupMap compare i cells
+change (Store n cells limit layers) i x = Store n (insertMap compare i x cells) limit layers
+freshAt restricted (Store n cells limit layers) =
+  (Meta n,Store (n + 1) (insertMap compare n (Free n restricted) cells) limit layers)
+fresh st = freshAt False st
+allocate [] st = ([],st)
+allocate (b:bs) st = case freshAt b st of
+  (x,next) -> case allocate bs next of
+    (xs,final) -> (x:xs,final)
+unknowns n st = allocate (replicate n False) st
+
+replaceSlots env (Slot i) = fromMaybe (Slot i) (lookup i env)
+replaceSlots env (Applied a b) = Applied (replaceSlots env a) (replaceSlots env b)
+replaceSlots _ t = t
+numbered n [] = []
+numbered n (x:xs) = (n,x):numbered (n+1) xs
+openType (Scheme [] t) st = (t,st)
+openType (Scheme bs t) st = case allocate bs st of
+  (xs,next) -> (replaceSlots (numbered 0 xs) t,next)
+
+-- Layer is a directed type function. Resolve its carrier before
+-- comparing heads. Several carriers may share the same layer.
+knownLayers (Store _ _ _ (Layers keys _)) = keys
+pending (Store _ _ _ (Layers _ pairs)) = pairs
+withPairs (Store n cells limit (Layers keys _)) pairs = Store n cells limit (Layers keys pairs)
+stuck (Applied (Known name) _) = sameText name "@layer"
+stuck _ = False
+
+sameHead (Meta a) (Meta b) = a == b
+sameHead (Slot a) (Slot b) = a == b
+sameHead (ChildType a) (ChildType b) = a == b
+sameHead (Rigid a) (Rigid b) = a == b
+sameHead (Known a) (Known b) = sameText a b
+sameHead (Applied a b) (Applied c d) = sameHead a c && sameHead b d
+sameHead _ _ = False
+
+layerOf 0 _ _ _ _ = Left Limit
+layerOf n st (Meta i) args original = case cell st i of
+  Just (Link t) -> layerOf (n-1) st t args original
+  _ -> Right original
+layerOf n st (Applied f a) args original = layerOf (n-1) st f (a:args) original
+layerOf n st (Known name) args original =
+  let key = append name ":Layer"
+  in if sameText name "Fix" then case args of
+       [f] -> Right f
+       _ -> Left Limit
+     else if elemBy sameText key (knownLayers st) then Right (foldl Applied (Known key) args)
+     else Left (Invalid atStart 64 key)
+layerOf _ _ _ _ original = Right original
+
+follow 0 _ _ = Left Limit
+follow n st (Meta i) = case cell st i of
+  Just (Link t) -> follow (n-1) st t
+  Just (Free _ _) -> Right (Meta i)
+  Nothing -> Left Limit
+follow n st (Applied (Known key) t) =
+  let ty = Applied (Known key) t
+  in if sameText key "@layer" then case layerOf (limitOf st) st t [] ty of
+    Right (Meta i) -> follow (n-1) st (Meta i)
+    other -> other
+  else Right ty
+follow _ _ t = Right t
+resolve st t = follow (mark st + 1) st t
+
+-- Lower the levels of all free variables reachable from a solution.
+-- Otherwise a let could generalize a variable owned by an outer lambda.
+-- A stored value cannot contain a function or a static implementation.
+static (64:name) = not (sameText name "layer")
+static name = sameText name "->"
+inspect _ _ _ _ [] st = Right st
+inspect 0 _ _ _ _ _ = Left Limit
+inspect fuel p skip level ((restricted,t):todo) st = case resolve st t of
+  Left e -> Left e
+  Right (Meta i) ->
+    if maybe False (\j -> j == i) skip then Left (Invalid p 43 [])
+    else case cell st i of
+      Just (Free k dataOnly) ->
+        let next = change st i (Free (min level k) (restricted || dataOnly))
+        in inspect (fuel-1) p skip level todo next
+      _ -> Left Limit
+  Right (Applied f x) ->
+    let require = case f of
+          Known n -> restricted || not (static n)
+          Applied (Known n) _ -> restricted || not (static n)
+          _ -> True
+    in inspect (fuel-1) p skip level ((restricted,f):(require,x):todo) st
+  Right (Known name) ->
+    if restricted && static name then Left (Invalid p 61 name)
+    else inspect (fuel-1) p skip level todo st
+  Right (ChildType start) -> if level < start then Left (Invalid p 77 "descend")
+    else inspect (fuel-1) p skip level todo st
+  Right _ -> inspect (fuel-1) p skip level todo st
+
+requireData p t st = inspect (limitOf st) p Nothing (mark st) [(True,t)] st
+
+sameMeta i (Meta j) = i == j
+sameMeta _ _ = False
+solveVar p i t st =
+  if sameMeta i t then Right st
+  else case cell st i of
+    Just (Free level restricted) ->
+      mapRight (\next -> change next i (Link t)) (inspect (limitOf st) p (Just i) level [(restricted,t)] st)
+    _ -> Left Limit
+
+-- Never split a product or an arrow by binding a constructor variable
+-- to its partially applied head.
+ordinary (Known n) = not (static n || sameText n "," || sameText n "Fix")
+ordinary (Applied f _) = ordinary f
+ordinary _ = True
+
+pairStep p (Meta i) y rest st = mapRight (\s -> (rest,s)) (solveVar p i y st)
+pairStep p x (Meta i) rest st = mapRight (\s -> (rest,s)) (solveVar p i x st)
+pairStep p (Known a) (Known b) rest st =
+  if sameText a b then Right (rest,st) else Left (Invalid p 60 (append a (32:b)))
+pairStep p (ChildType a) (ChildType b) rest st = if a == b then Right (rest,st) else mismatch p
+pairStep p (Rigid a) (Rigid b) rest st = if a == b then Right (rest,st) else mismatch p
+pairStep p (Applied a b) (Applied c d) rest st = case (resolve st a,resolve st c) of
+  (Right x,Right y) ->
+    let allowed = case (x,y) of
+          (Meta _,_) -> ordinary y
+          (_,Meta _) -> ordinary x
+          _ -> True
+    in if allowed then Right ((a,c):(b,d):rest,st) else mismatch p
+  _ -> Left Limit
+pairStep p _ _ _ _ = mismatch p
+
+-- Two stuck projections become the same after their carriers unify.
+sameProjection st a b = case (generalize st (mark st) a,generalize st (mark st) b) of
+  (Right (Scheme _ x),Right (Scheme _ y)) -> sameHead x y
+  _ -> False
+
+solve fuel _ _ _ decreasing fuel
+solve _ _ [] st = Right st
+solve 0 _ _ _ = Left Limit
+solve fuel p ((a,b):rest) st = case (resolve st a,resolve st b) of
+  (Right x,Right y) ->
+    let defer = (stuck x || stuck y) && not (unknown x || unknown y)
+    in if defer then solve (fuel-1) p rest (if sameProjection st x y then st else withPairs st ((p,x,y):pending st))
+       else case pairStep p x y rest st of
+         Left e -> Left e
+         Right (todo,next) -> solve (fuel-1) p todo next
+  _ -> Left Limit
+
+unknown (Meta _) = True
+unknown _ = False
+
+resolveLayers 0 _ = Left Limit
+resolveLayers n st = case pending st of
+  [] -> Right st
+  (p,a,b):more ->
+    let pairs = (p,a,b):more
+        retry acc (site,x,y) = bindRight acc (solve (limitOf st) site [(x,y)])
+    in case foldl retry (Right (withPairs st [])) pairs of
+      Left e -> Left e
+      Right next -> if length (pending next) < length pairs then resolveLayers (n-1) next
+                    else Left (Invalid p 65 "Layer")
+
+unify p a b st = solve (limitOf st) p [(a,b)] st
+
+-- Rebuild the solved type in one postorder pass. Free variables at
+-- this level become slots numbered in order of first occurrence.
+data TypeAction = VisitType Ty | ApplyType
+closeType _ _ _ _ [] [t] _ bs = Right (Scheme (reverse bs) t)
+closeType _ _ _ _ [] _ _ _ = Left Limit
+closeType 0 _ _ _ _ _ _ _ = Left Limit
+closeType fuel st level n (ApplyType:rest) (x:f:stack) env bs =
+  closeType (fuel-1) st level n rest (Applied f x:stack) env bs
+closeType _ _ _ _ (ApplyType:_) _ _ _ = Left Limit
+closeType fuel st level n (VisitType t:rest) stack env bs = case resolve st t of
+  Left e -> Left e
+  Right (Applied a b) -> closeType (fuel-1) st level n (VisitType a:VisitType b:ApplyType:rest) stack env bs
+  Right (Meta i) -> case cell st i of
+    Just (Free k restricted) ->
+      if k < level then closeType (fuel-1) st level n rest (Meta i:stack) env bs
+      else case lookup i env of
+        Just slot -> closeType (fuel-1) st level n rest (Slot slot:stack) env bs
+        Nothing -> closeType (fuel-1) st level (n+1) rest (Slot n:stack) ((i,n):env) (restricted:bs)
+    _ -> Left Limit
+  Right x -> closeType (fuel-1) st level n rest (x:stack) env bs
+
+generalize st level t = closeType (limitOf st) st level 0 [VisitType t] [] [] []

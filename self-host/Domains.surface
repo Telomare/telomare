@@ -1,0 +1,61 @@
+-- One token at a time. A parenthesized arrow belongs to one argument,
+-- while an outer arrow separates the domains in a signature.
+export (Domains, signature, annotation, fields, domainToken, finishDomains, parseDomains)
+import Syntax
+import Tokens
+import Recursion
+
+data Part = Part (Maybe (Fix Domain)) (List (Fix Domain)) (List (Fix Domain))
+data Mode = Arguments | Single | Fields
+data Domains = Domains Mode Part (List Part)
+
+start = Part Nothing [] []
+signature = Domains Arguments start []
+annotation = Domains Single start []
+fields = Domains Fields start []
+
+add Fields [] (Part (Just prev) args xs) x = Part (Just x) args (prev:xs)
+add _ _ (Part (Just prev) args xs) x = Part (Just (embed (DApply prev x))) args xs
+add _ _ (Part Nothing args xs) x = Part (Just x) args xs
+
+function args x = foldl (\r l -> embed (DArrow l r)) x args
+tuple xs x = foldl (\r l -> embed (DPair l r)) x xs
+
+close (Part Nothing [] []) = Just (embed (DName (Pos 0 0) "Unit"))
+close (Part (Just x) args xs) = Just (tuple xs (function args x))
+close _ = Nothing
+
+allowsArrow Arguments _ = True
+allowsArrow _ (_:_) = True
+allowsArrow _ _ = False
+
+-- Nothing means the caller owns this delimiter. An unfinished group
+-- or missing operand will then be rejected by finishDomains.
+domainToken (Domains mode part stack) (Token p tok) =
+  let put x = Just (Domains mode (add mode stack part x) stack)
+  in case tok of
+    Var w -> put (embed (DName p w))
+    Con w -> put (embed (DName p w))
+    Symbol 40 -> Just (Domains mode start (part:stack))
+    Symbol 41 -> case stack of
+      [] -> Nothing
+      parent:rest -> fmapMaybe (\x -> Domains mode (add mode rest parent x) rest) (close part)
+    Symbol 44 -> case part of
+      Part (Just x) args xs -> if null stack then Nothing
+        else Just (Domains mode (Part Nothing [] (function args x:xs)) stack)
+      _ -> Nothing
+    Op w -> case part of
+      Part (Just x) args xs -> if sameText w "->" && allowsArrow mode stack
+        then Just (Domains mode (Part Nothing (x:args) xs) stack) else Nothing
+      _ -> Nothing
+    _ -> Nothing
+
+finishDomains (Domains Fields (Part Nothing [] []) []) = Just []
+finishDomains (Domains Fields (Part (Just x) [] xs) []) = Just (reverse (x:xs))
+finishDomains (Domains _ (Part (Just x) args []) []) = Just (reverse (x:args))
+finishDomains _ = Nothing
+
+parseDomains state [] = finishDomains state
+parseDomains state (t:ts) = case domainToken state t of
+  Nothing -> Nothing
+  Just next -> parseDomains next ts

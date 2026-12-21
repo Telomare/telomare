@@ -1,0 +1,108 @@
+-- Link by resolved identity. A use of an imported method or constructor
+-- always refers to the defining module, even after a re-export.
+import Arguments
+import Bindings
+import Bundle
+import CheckModules
+import Closures
+import Environment
+import Equations
+import Graph
+import Generated
+import InferTypes
+import Map
+import Providers
+import Syntax
+import Theories
+import Tokens
+
+data Target = Target (List Nat) Bool (Binding (Fix Indexed))
+data ModuleInfo = ModuleInfo Scope (Map Nat (List Requirement))
+data World = World (Map (List Nat) ModuleInfo) (Map (List Nat) Target)
+                   (Map (List Nat) (Fix Value)) (List Unit)
+
+targetName (Target _ _ d) = bindingName d
+scope (World modules _ _ _) owner = case lookupMap nameOrder owner modules of
+  Nothing -> noScope
+  Just (ModuleInfo env _) -> env
+requirements (World modules _ _ _) owner i = case lookupMap nameOrder owner modules of
+  Nothing -> []
+  Just (ModuleInfo _ goals) -> fromMaybe [] (lookupMap compare i goals)
+target (World _ globals _ _) key = lookupMap nameOrder key globals
+work (World _ _ _ fuel) = fuel
+
+targetRows owner env component =
+  let rec = case component of
+        Cyclic _ -> True
+        Acyclic _ -> False
+      row d = case entry env (bindingName d) of
+        Nothing -> Left Limit
+        Just e -> Right (symbol e,Target owner rec d)
+  in traverseEither row (flattenComponent component)
+
+goal (Obligation _ requirement (PackFix (Indexed i _))) = (i,[requirement])
+
+providerValue owner theories (ProviderInfo _ name theory _ params _) =
+  let fields = map (\(_,m,_) -> m) (members theories theory)
+  in (localSymbol owner name,closure owner (MakeBundle name fields) (length params) [])
+
+linkModule theories (World modules globals values fuel) (Inferred owner _ env shapes _ providers rows _ goals) =
+  let info = ModuleInfo env (mapFromListWith compare append (map goal goals))
+      insert m (k,v) = insertMap nameOrder k v m
+      updated = foldl insert values (append (concatMap generated shapes) (map (providerValue owner theories) providers))
+  in case bindingComponents fuel rows of
+    Left e -> Left e
+    Right groups -> case traverseEither (targetRows owner env) groups of
+      Left e -> Left e
+      Right defs -> Right (World (insertMap nameOrder owner info modules) (foldl insert globals (concat defs)) updated fuel)
+
+link fuel checked =
+  let theories = concatMap declared checked
+      add acc m = bindRight acc (\world -> linkModule theories world m)
+  in foldl add (Right (World emptyMap emptyMap emptyMap fuel)) checked
+
+arity (Applied (Applied (Known op) _) t) = if sameText op "->" then 1 + arity t else 0
+arity _ = 0
+
+kernelPrimitive name (Scheme _ ty) = closure [] (Builtin name) (arity ty) []
+
+global world p key = case target world key of
+  Nothing -> Left (Invalid p 14 key)
+  Just (Target owner _ (Binding _ _ n _ _ _)) -> Right (closure owner (Named key) n [])
+
+constructor key i counts =
+  if elemBy sameText key ["False","True","Unit","Nil"] then literal i
+  else if sameText key "Cons" then closure [] (Builtin "Cons") 2 []
+  else if sameText key "@packFix" || sameText key "PackFix" then closure [] (Builtin "PackFix") 1 []
+  else closure [] (Construct i counts) (fromMaybe 0 (headMaybe (drop i counts))) []
+
+-- Use the induction rule only in proofs of equations. The actual
+-- recursive program is always checked and emitted from its own body.
+equationModels (World modules globals values fuel) =
+  let add k (Target _ _ d) m = if listMap d
+        then insertMap nameOrder k (closure [] (Universal (0:2:k) 2) 2 []) m else m
+  in World modules globals (foldMapEntries add values globals) fuel
+
+resolveName world owner p n =
+  let env = scope world owner
+  in case entry env n of
+    Nothing -> if elemBy sameText n ["assert","layer","roll","descend"] then Right (closure [] (Builtin n) 2 [])
+      else if sameText n "derive" then Right (closure [] (Builtin n) 5 [])
+      else Left (Invalid p 14 n)
+    Just (Entry key form sig) -> case form of
+      Constructor i counts -> Right (constructor key i counts)
+      Selector -> Right (closure owner (Select n) 1 [])
+      Provider -> case world of
+        World _ _ providers _ -> case lookupMap nameOrder key providers of
+          Just v -> Right v
+          Nothing -> Left (Invalid p 73 n)
+      Shape -> case world of
+        World _ _ generated _ -> case lookupMap nameOrder key generated of
+          Just v -> Right v
+          Nothing -> Left (Invalid p 73 n)
+      Function -> case world of
+        World _ _ values _ -> case lookupMap nameOrder key values of
+          Just model -> Right model
+          Nothing -> if isJust (target world key) then global world p key
+            else if sameText key n then Right (kernelPrimitive key sig)
+            else Left (Invalid p 14 key)

@@ -1,0 +1,165 @@
+-- Check proof-only code in the same control flow as executable code.
+-- Every incoming path must justify the same order on a recursive group.
+export (verify, verifyWith)
+import Bundle
+import Descent
+import IR
+import FoldCall
+import Linear
+import Ranks
+import Symbolic
+import Tokens
+
+data Task = Size Nat Atom | Bound Nat Nat Atom | Run (Fix Statement) | Check Pos Claim Atom | Refine Atom
+          | Save Bool Atom | Alias Nat Atom
+data Path = Path Facts (Maybe Atom) (Maybe Atom) (List Task)
+
+schedule xs rest = foldr (\stmt todo -> Run stmt:todo) rest xs
+reason Matches = 92
+reason Positive = 93
+reason Nonempty = 94
+reason Unicode = 95
+reason AssertionHolds = 96
+reason Precondition = 97
+reason Postcondition = 98
+reason TheoremHolds = 99
+
+edge facts source dest actuals own incoming =
+  let inferred = compatibleRanks facts source dest actuals
+      pairs = case (own,incoming) of
+        (Just x,Just y) -> if proven facts (strictly (measure facts x) (measure facts y))
+                           then (Stated,Stated):inferred else inferred
+        _ -> inferred
+  in EdgeOf (instanceId source) (instanceId dest) pairs
+
+-- In the trial, a branch with no check and no local recursive edge
+-- may produce any value. Keep all proof expressions intact. The full
+-- walk is still available if the result matters to a later obligation.
+free _ _ [] = True
+free [] _ _ = False
+free (_:fuel) group (PackFix stmt:rest) = case stmt of
+  Assign _ (Invoke _ i _) -> not (any (\d -> instanceId d == i) group) && free fuel group rest
+  Assign _ _ -> free fuel group rest
+  Assume xs _ -> free fuel group (append xs rest)
+  Require _ _ xs (Constant n) -> n > 0 && free fuel group (append xs rest)
+  Choose _ _ a _ b _ -> free fuel group (append a (append b rest))
+  _ -> False
+
+advance (trial,group,summary) source facts own incoming task rest paths edges =
+  let go next todo = Right (Path next own incoming todo:paths,edges)
+      branchOn yes test todo todoPaths =
+        foldr (\f ps -> Path f own incoming todo:ps) todoPaths (branch facts yes test)
+      assume x = Right (branchOn True x rest paths,edges)
+  in case task of
+    Bound i n a ->
+      let upper = plus (constant n) (measure facts (Register i))
+      in if proven facts (minus upper (measure facts a)) then go facts rest else Left Limit
+    Size i a -> if equivalent (constraints facts) (measure facts (Register i)) (measure facts a)
+                then go facts rest else Left Limit
+    Alias i a -> go (assign facts i (Copy a)) rest
+    Check p claim x -> if holds facts x || null (branch facts False x) then assume x
+                       else Left (Invalid p (reason claim) [])
+    Refine x -> assume x
+    Save True x -> Right (Path facts (Just x) incoming rest:paths,edges)
+    Save False x -> Right (Path facts own (Just x) rest:paths,edges)
+    Run (PackFix stmt) -> case stmt of
+      Require p claim xs x -> go facts (schedule xs (Check p claim x:rest))
+      Assume xs x -> go facts (schedule xs (Refine x:rest))
+      SetRank here xs x -> go facts (schedule xs (Save here x:rest))
+      Impossible p -> Left (Invalid p 92 [])
+      Choose i test yes a no b ->
+        let arm xs x = schedule xs (Alias i x:rest)
+            other = branchOn False test (arm no b) paths
+        in if trial && free (replicate 1024 ()) group (append yes no)
+           then go (plain facts i (variable i)) rest
+           else Right (branchOn True test (arm yes a) other,edges)
+      Assign i (Invoke p j args) ->
+        let more = case find (\inst -> instanceId inst == j) group of
+              Just dest -> edge facts source dest args own incoming:edges
+              Nothing -> edges
+            next = summarize facts i summary j args
+        in Right (Path next own Nothing rest:paths,more)
+      Assign i op -> go (assign facts i op) rest
+
+walk _ _ _ [] edges = Right edges
+walk [] _ _ _ _ = Left Limit
+walk (_:fuel) group source (Path _ _ _ []:paths) edges = walk fuel group source paths edges
+walk (_:fuel) group source (Path facts own incoming (task:rest):paths) edges =
+  case advance group source facts own incoming task rest paths edges of
+    Left e -> Left e
+    Right (more,updated) -> walk fuel group source more updated
+
+checkBlock fuel group source facts (Block xs _) =
+  walk fuel group source [Path facts Nothing Nothing (schedule xs [])] []
+
+-- Prove a return-size summary by induction on completed evaluations.
+-- The trial assumes just that summary on self calls. A failed trial
+-- exports nothing. The ordinary proof separately certifies every edge.
+candidate fuel inst (k,param) = case bodyOf inst of
+  Block xs result ->
+    let guess = (instanceId inst,Exact k)
+        done = Size param result
+        path = Path (initial (parameters inst)) Nothing Nothing (schedule xs [done])
+    in case walk fuel (False,[],([],[guess])) inst [path] [] of
+      Right _ -> Just guess
+      Left _ -> Nothing
+
+positions _ [] = []
+positions i (a:xs) = (i,a):positions (i+1) xs
+inferSize fuel inst =
+  let args = positions 0 (parameters inst)
+  in case bodyOf inst of
+    Block xs _ -> if length args /= 1 || length xs > 8 then Nothing
+      else headMaybe (mapMaybe (candidate (take 48 fuel) inst) args)
+
+-- A successful recursive parser often returns a payload and the
+-- unconsumed suffix under a tag. Try a two-cell allowance on a unary
+-- result only after ordinary descent fails. Prove the bound on every
+-- return, then recheck every recursive edge with that one hypothesis.
+boundedOrder fuel [inst] (known,sizes) failure = case (parameters inst,bodyOf inst) of
+  ([param],Block xs result) ->
+    let guess = (instanceId inst,AtMost 0 2)
+        summary = (known,guess:sizes)
+        todo = schedule xs [Bound param 2 result]
+        path = Path (initial [param]) Nothing Nothing todo
+    in case walk fuel (False,[inst],summary) inst [path] [] of
+      Right edges -> selectRanks fuel [inst] edges
+      Left _ -> Left failure
+  _ -> Left failure
+boundedOrder _ _ _ failure = Left failure
+
+ordersFor fuel group summary =
+  let check trial inst = checkBlock fuel (trial,group,summary) inst (initial (parameters inst)) (bodyOf inst)
+      choose edges = selectRanks fuel group (concat edges)
+      run trial = bindRight (traverseEither (check trial) group) choose
+      full = \_ -> case run True of
+        Right ranks -> Right ranks
+        Left _ -> case run False of
+          Left (Invalid p 90 n) -> boundedOrder fuel group summary (Invalid p 90 n)
+          outcome -> outcome
+  in case traverseMaybe (structural fuel group) group of
+    Just edges -> case choose edges of
+      Right orders -> Right orders
+      Left _ -> full ()
+    Nothing -> full ()
+
+groupsOf _ [] state = Right state
+groupsOf fuel (group:groups) ((known,sizes),orders) =
+  case ordersFor fuel group (known,sizes) of
+    Left e -> Left e
+    Right ranks ->
+      let more = mapMaybe (inferSize fuel) group
+          summary = (append group known,append more sizes)
+      in groupsOf fuel groups (summary,append ranks orders)
+
+verifyWith fuel facts (Program instances main) =
+  let root = Instance (length instances) "step" atStart [] main Nothing
+  in case proofGroups fuel instances of
+    Left e -> Left e
+    Right groups -> case groupsOf fuel groups (([],[]),[]) of
+      Left e -> Left e
+      Right (summary,orders) -> case structural fuel [] root of
+        Just _ -> Right orders
+        Nothing -> mapRight (\_ -> orders) (checkBlock fuel (False,[],summary) root facts main)
+
+verify fuel program = verifyWith fuel (initial [0,1,2,3]) program

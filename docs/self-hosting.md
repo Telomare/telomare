@@ -47,6 +47,116 @@ and cache reuse can stay separate. A future distribution could ship the
 compiler Core and a runner to avoid building the Haskell seed on every
 installation.
 
+## The module front end
+
+[FrontMain.surface](../self-host/FrontMain.surface) implements the path
+from a [source bundle](../self-host/README.md#bundle-protocol) to
+verified first-order code. It shares the lexer and expression parser
+with the single-file bootstrap. It has its own module, inference,
+specialization and verification passes. The existing single-file
+compiler still demonstrates the remaining path to Core and the
+predictor for its smaller source language.
+
+| Boundary | What the next pass can rely on |
+| --- | --- |
+| [Bundle](../self-host/Bundle.surface) | Located declarations in dependency order. The implicit Prelude is a source module. Siblings, library files and the entry have distinct roles. |
+| [Bindings](../self-host/Bindings.surface) and [Index](../self-host/Index.surface) | Grouped clauses, lexical dependencies and a separate identity for each expression occurrence. A refinement attaches to an occurrence even when other uses have the same source position. |
+| [CheckModules](../self-host/CheckModules.surface) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. |
+| [Link](../self-host/Link.surface) and [Specialize](../self-host/Specialize.surface) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. A work list visits each new instance. |
+| [IR](../self-host/IR.surface) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
+| [Promises](../self-host/Promises.surface) and [Verify](../self-host/Verify.surface) | Independent declaration checks and a consistent order for each recursive group. This includes calls inside proof-only expressions. |
+| [Output](../self-host/Output.surface) | A prefix stream with distinct registers and literals, a return for each block and the chosen rank information for each instance. |
+
+### What the experiments changed
+
+Checking only the reachable step would be simpler. It would let an
+unused implementation violate an inherited law, or a constant hide
+a nonterminating call. The compiler builds additional proof programs
+for declarations. Universal operations remain abstract in these
+programs. A concrete specialization still has to pass verification.
+
+Inlining the full arithmetic prover into every termination check made
+the compiler's own source a poor fit. For example, the size bound of
+`filter` holds for both predicate results, even if the predicate
+itself contains a large decision tree. [Descent](../self-host/Descent.surface)
+first follows projections of nonempty parameters and simple counter
+decrements. Each arm contributes edges independently. A single rank
+must work on every incoming and outgoing edge of a function. When
+this fails, [Verify](../self-host/Verify.surface) tries arbitrary
+results for choices without proof duties or recursive edges, then
+uses the original branches. Losing precision cannot make an invalid
+obligation pass.
+
+The slower check keeps structural descent separate from right-spine
+arithmetic. For example, the left child of a pair can have a longer
+spine than the pair. [Linear](../self-host/Linear.surface) projects
+integer constraints. [Symbolic](../self-host/Symbolic.surface) records
+projections, comparisons and bounded polynomial identities. A tail
+computed before a pattern test can use the test's nonempty fact
+inside the selected arm.
+
+[PrefixTree](../examples/surface/PrefixTree.surface) needs one more
+fact. A call parses the first child and returns the input for the
+second under two pairs. For a unary function the checker can try
+`spine(result) <= spine(input) + 2`. It checks every return under
+this induction hypothesis and proves strict descent at each call
+before using its result. No parser name or constructor is trusted.
+A failed trial supplies no evidence. An analogous exact-size trial
+handles [Prelude](../lib/Prelude.surface)'s length traversal.
+
+For equations, a straight-line program using only abstract methods can
+be read as terms. [Rewrite](../self-host/Rewrite.surface) qualifies each
+operation by its dictionary, matches the guards of a rule against ground
+hypotheses and conducts a bounded search from both sides. A unit for
+one dictionary cannot simplify an application of another dictionary.
+Mapping, order and numeric obligations have separate interpretations.
+An equation about a concrete implementation still has to hold for its
+actual methods. Generated laws also count toward the module's work
+budget. A short implementation can inherit dozens of equations.
+
+### Seed regressions found during the build
+
+* A sequence of independent choices before a decrement exhausted the
+  seed's path budget. [Prove](../src/Surface/Prove.hs) tries fresh
+  arbitrary values for independent computations and slices again.
+  A failed trial falls back to the original proof.
+* During a synthetic proof an unreachable field could propagate
+  through an exhaustive match as a false obligation.
+  [Elab](../src/Surface/Elab.hs) now uses the same zero representation
+  at recursive call checks and when flattening arguments.
+* An acyclic local helper that calls its enclosing function was counted
+  as a second recursive function. [Resolve](../src/Surface/Resolve.hs)
+  computes dependencies from each definition's free names in its own
+  scope. The call still has to decrease the enclosing measure. A
+  regression test checks the same program with an unchanged argument.
+
+### Scope of the milestone
+
+The first-order rebuild produced 538 instances. Running that compiler
+on the same bundle reproduced the complete reply, including positions,
+rank selections and every instruction. The emitted compiler also
+compiled factorial (4 gave 24) and rejected a call with an unchanged
+argument. Across the 41 runnable examples in `examples/surface`, the
+emitted programs matched the seed on four inputs each.
+
+For these measurements a temporary evaluator prepared the first-order
+instructions as Haskell functions and used the host's numeral test
+and tree equality. The checked-in `frontend-test --rebuild` uses the
+slower reference interpreter, including the emitted definitions of
+both tests. The accelerated rebuild alone took about 44 minutes.
+For a quick check, run the default suite first.
+
+The [bundle checks](../self-host/README.md#bundle-checks) distinguish
+parsing, inference, verified emission and execution of the emitted
+compiler. The last of these exercises self-compilation at the
+first-order boundary. The Core self-build and build parity criteria
+above still require a backend for this representation. In particular
+the next pass needs the measures and call evidence before erasure.
+Search limits, specialized equation reasoning and the set of inferred
+size summaries can still reject programs the seed accepts. Diagnostics
+use module names, positions and numeric codes. The inspection adapter
+does not implement the seed's warning, optimization or report interfaces.
+
 ## Start with one complete path
 
 The [single-file lexer](../self-host/README.md),

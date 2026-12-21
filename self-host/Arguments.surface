@@ -1,0 +1,101 @@
+-- Directional checks at an application. Keep logical refinements as
+-- obligations. A coercion on a future callback input cannot be proved
+-- using the current caller's branch.
+import Bundle
+import InferTypes
+import Structures
+import Syntax
+import Theories
+import Tokens
+
+data View = View Pos Ty (List Nat) Ty
+data Requirement = PositiveValue | NonemptyList | Character | Assertion (Fix Indexed) | Complete
+data Obligation = Obligation Pos Requirement (Fix Indexed)
+data State = State Store (List View) (List Obligation)
+
+store (State s _ _) = s
+update (State _ views goals) s = State s views goals
+record (State s views goals) p test x = State s views (Obligation p test x:goals)
+constrain p a b state = mapRight (update state) (unify p a b (store state))
+asData p t state = mapRight (update state) (requireData p t (store state))
+
+weaken _ _ [] st = Right st
+weaken 0 _ _ _ = Left Limit
+weaken fuel p ((a,b):rest) st = case (resolve st a,resolve st b) of
+  (Right x,Right y) ->
+    let normal = unify p x y st
+    in case (x,y) of
+      (Applied (Applied (Known f) arg) r,Applied (Applied (Known g) param) s) ->
+        if sameText f "->" && sameText g "->" then weaken (fuel-1) p ((param,arg):(r,s):rest) st
+        else case normal of
+          Left e -> Left e
+          Right next -> weaken (fuel-1) p rest next
+      (Applied (Known f) t,Applied (Known g) u) ->
+        if sameText f "NonEmpty" && sameText g "List" then weaken (fuel-1) p ((t,u):rest) st
+        else case normal of
+          Left e -> Left e
+          Right next -> weaken (fuel-1) p rest next
+      (Known f,Known g) ->
+        if sameText g "Nat" && elemBy sameText f ["Positive","Char"] then weaken (fuel-1) p rest st
+        else case normal of
+          Left e -> Left e
+          Right next -> weaken (fuel-1) p rest next
+      _ -> case normal of
+        Left e -> Left e
+        Right next -> weaken (fuel-1) p rest next
+  _ -> Left Limit
+
+argument theories guarded p expr actual expected (State st views goals) =
+  let current = State st views goals
+      proof test = record current p test expr
+      supply = mapRight (update current) (weaken (limitOf st) p [(actual,expected)] st)
+  in case (resolve st actual,resolve st expected) of
+    (Right x,Right (Applied (Known key) t)) ->
+      if isJust (findTheory theories key)
+      then Right (State st (View p x key t:views) goals)
+      else if sameText key "NonEmpty" then case x of
+        Applied (Known n) u -> if sameText n "List" then constrain p t u (proof NonemptyList) else supply
+        Meta _ -> if guarded then constrain p x (list t) (proof NonemptyList) else supply
+        _ -> supply
+      else supply
+    (Right x,Right (Known key)) ->
+      if sameText key "Positive" && (sameTy x nat || (guarded && flexible x))
+      then constrain p x nat (proof PositiveValue)
+      else if sameText key "Char" && sameTy x nat then Right (proof Character)
+      else supply
+    (Right _,Right _) -> supply
+    _ -> Left Limit
+flexible (Meta _) = True
+flexible _ = False
+
+viewSource st (View _ t _ _) = either (const t) id (resolve st t)
+stronger theories (View _ _ key _) (View _ _ parent _) = entails theories key parent
+
+-- Only a requested interface can become the inferred one. Importing
+-- an unrelated common descendant must not change a library signature.
+solveViews theories level [] deferred st = Right (st,deferred)
+solveViews theories level (View p x key t:rest) deferred st =
+  let v = View p x key t
+      source = viewSource st v
+  in case source of
+    Meta i -> case cell st i of
+      Just (Free k _) ->
+        if k < level then solveViews theories level rest (v:deferred) st
+        else
+          let uses = v:filter (\u -> sameTy source (viewSource st u)) rest
+              best = find (\a -> all (stronger theories a) uses) uses
+          in case best of
+            Nothing -> Left (Invalid p 72 key)
+            Just (View _ _ child carrier) ->
+              case unify p source (Applied (Known child) carrier) st of
+                Left e -> Left e
+                Right next -> case unify p t carrier next of
+                  Left e -> Left e
+                  Right final -> solveViews theories level rest deferred final
+      _ -> Left Limit
+    Applied (Known child) carrier -> if entails theories child key then
+      case unify p carrier t st of
+        Left e -> Left e
+        Right next -> solveViews theories level rest deferred next
+      else Left (Invalid p 72 key)
+    _ -> Left (Invalid p 72 key)

@@ -75,6 +75,7 @@ emit (_:fuel) (ResolvedBody (PackFix node):rest) out = case node of
 problem (Duplicate (Pos l c) (Pos line col) name) = (2,[(l,c,13,line:col:name)])
 problem (Unbound (Pos l c) name) = (2,[(l,c,14,name)])
 problem (Multiple (Pos l c) (Pos line col) name) = (3,[(l,c,25,line:col:name)])
+problem (NeedsModule (Pos l c)) = (3,[(l,c,0,[])])
 problem Exhausted = (4,[])
 
 withResolved accept budget defs = case resolve budget defs of

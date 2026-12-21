@@ -1,0 +1,65 @@
+-- Generate ordinary closures for structure interpretations. Index zero
+-- is reserved for compiler expressions with no source obligations.
+export (generated, descent)
+import Bindings
+import Bundle
+import Closures
+import Environment
+import InferTypes
+import Providers
+import Recursion
+import Structures
+import Syntax
+import Tokens
+
+node x = embed (Indexed 0 x)
+var n = node (EVar atStart n)
+app a b = node (EApp a b)
+call n xs = foldl app (var n) xs
+number i = node (ENat atStart i)
+label n = foldr (\c xs -> node (EPair (number c) xs)) (number 0) n
+params p names = pack p (map (\n -> embed (PVar p n)) names)
+combine _ [] = var "@unit"
+combine op (x:xs) = case reverse (x:xs) of
+  y:ys -> foldl (\b a -> call op [a,b]) y ys
+  [] -> var "@unit"
+
+shape (Description p name key ks cs) =
+  let d = Description p name key ks cs
+      fields = append (fieldInputs d) (if recursive d then [carrier d] else [])
+      slots = map (\(i,t) -> (t,append "@field" (showNat i))) (numbered 0 fields)
+      args = append ["@unit","@both","@choice","@named"] (map snd slots)
+      field t = var (fromMaybe "@missing" (lookupBy sameTy t slots))
+      prefix = length name + 1
+      title n = if sameText (take prefix n) (append name ".") then drop prefix n else n
+      arm (n,ts) = call "@named" [label (title n),combine "@both" (map field ts)]
+      body = combine "@choice" (map arm cs)
+      ref = Lambda p (length args) (params p args) body
+  in closure (append "@shape:" key) ref (length args) []
+
+identity = closure [] (Builtin "@identity") 1 []
+derived (Description p name key ks cs) =
+  let d = Description p name key ks cs
+      layerShape = layerDescription d
+      op t = var (if sameTy t (Slot (length ks)) then "@h" else "@id")
+      mapping = call "@map" (var "@shape":map op (fieldInputs layerShape))
+      mapper = closure "Prelude" (Named (localSymbol "Prelude" "deriveMap")) 0 []
+      local = [("@id",identity),("@map",mapper),("@shape",shape layerShape)]
+      fun = closure (append "@map:" key) (Lambda p 1 (params p ["@h"]) mapping) 1 local
+      bundle env = closure key (Operations (map fst env)) 1 env
+      ops = bundle [("fmap",fun)]
+      iso = bundle [("observe",identity),("build",identity),("layerOps",ops)]
+      item suffix x = (localSymbol key suffix,x)
+  in [item "embed" identity,item "project" identity,item "Layer.functor" ops,
+      item "recursive" iso,item "corecursive" iso,item "iso" iso]
+
+generated (Description p name key ks cs) =
+  let d = Description p name key ks cs
+      extra = if recursive d then derived d else []
+  in (append "@shape:" key,shape d):extra
+
+descent p visit =
+  let body = call "@visit" (map var ["@id","@descend","@tree","@param"])
+      row = (params p ["@tree","@param"],body)
+      d = Binding p "@descend" 2 [row] Nothing Nothing
+  in closure "@descent" (Local p "@descend" [d]) 2 [("@visit",visit),("@id",identity)]

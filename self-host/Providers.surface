@@ -1,0 +1,115 @@
+-- Desugar builders and named implementations to independently checkable
+-- private definitions. Keep the promise for each method, including its
+-- own universal variables after the builder's arguments.
+import Bindings
+import Bundle
+import DomainCheck
+import Environment
+import InferTypes
+import Recursion
+import Source
+import Syntax
+import Theories
+import Tokens
+
+data ProviderInfo = ProviderInfo Pos (List Nat) Theory Scheme (List (Pos,List Nat))
+                                 (List (Binding (Fix Expr),Scheme))
+
+pack _ [] = embed PWild
+pack p (x:xs) = foldl (\acc pat -> embed (PPair p acc pat)) x xs
+binder (p,x) = embed (PVar p x)
+methodName n m = append "@impl." (qualify n m)
+
+splitInputs 0 t acc = Just (reverse acc,t)
+splitInputs n (Applied (Applied (Known key) t) r) acc =
+  if sameText key "->" then splitInputs (n-1) r (t:acc) else Nothing
+splitInputs _ _ _ = Nothing
+
+field name params inputs carrier slots bodies (_,m,Entry _ _ (Scheme (_:bs) (Applied _ t))) =
+  case find (\(Definition _ n _ _ _) -> sameText n m) bodies of
+    Nothing -> Left (Invalid atStart 69 m)
+    Just (Definition p _ ar pat x) ->
+      let args = append (map binder params) (unpackParameters ar pat)
+          d = Binding p (methodName name m) (ar + length params) [(pack p args,x)] Nothing Nothing
+          replace = (0,carrier):numbered 1 (map (compose Slot fst) (numbered (length slots) bs))
+          expected = arrows inputs (replaceSlots replace t)
+      in Right (d,Scheme (append slots bs) expected)
+field _ _ _ _ _ _ _ = Left Limit
+
+witness theories (Applied (Known key) _) = isJust (findTheory theories key)
+witness _ _ = False
+
+buildProvider theories p name params bodies (Scheme slots t) =
+  let sig = Scheme slots t
+      names = map (\(Definition q n _ _ _) -> (q,n)) bodies
+  in case splitInputs (length params) t [] of
+    Just (inputs,Applied (Known key) carrier) -> case findTheory theories key of
+      Nothing -> Left (Invalid p 67 key)
+      Just theory ->
+        let required = members theories theory
+            build = field name params inputs carrier slots bodies
+        in if length names /= length required || not (all (witness theories) inputs)
+           then Left (Invalid p 69 name)
+           else bindRight (validateNames 13 [] params) (\_ ->
+             bindRight (validateNames 69 [] names) (\_ ->
+               mapRight (ProviderInfo p name theory sig params) (traverseEither build required)))
+    _ -> Left (Invalid p 69 name)
+
+piece name (Define d) = sameText name (snd (declSite d))
+piece name (Builder _ n _ _) = sameText name n
+piece _ _ = False
+provider fuel env theories items (Implementation p name iface carrier bodies) =
+  let result = embed (DApply (embed (DName p iface)) carrier)
+  in mapRight singleton (bindRight (readSignature fuel env [] [result])
+       (buildProvider theories p name [] bodies))
+provider fuel env theories items (Builder p name params bodies) =
+  case filter (piece name) items of
+    [Define (Signature _ _ ts),Builder _ _ _ _] ->
+      if length ts == length params + 1 then mapRight singleton
+        (bindRight (readSignature fuel env [] ts) (buildProvider theories p name params bodies))
+      else Left (Invalid p 69 name)
+    _ -> Left (Invalid p 69 name)
+provider _ _ _ _ _ = Right []
+
+providerEntry owner (ProviderInfo p n _ sig _ _) = (p,n,Entry (localSymbol owner n) Provider sig)
+privateFields (ProviderInfo _ _ _ _ _ ds) = ds
+
+-- Encode relation operands as applications so that type inference sees
+-- both sides, including guards. Keep the relation itself for proof.
+binary p n a b = embed (EApp (embed (EApp (embed (EVar p n)) a)) b)
+comparison p (EqualTo a b) = binary p "@sides" a b
+comparison p (DistinctFrom a b) = binary p "@apart" a b
+lawClause p n args body =
+  Clause (Definition p (append "@law." n) (length args) (pack p (map binder args)) body)
+lawDecl (Proposition p n args body) = lawClause p n args body
+lawDecl (Equation p n args guards goal) =
+  let given test x = binary p "@given" (comparison p test) x
+  in lawClause p n args (foldr given (comparison p goal) guards)
+
+declarations providers (Define (Signature p n ts)) =
+  if any (\(ProviderInfo _ k _ _ _ _) -> sameText n k) providers then []
+  else [Signature p n ts]
+declarations _ (Define d) = [d]
+declarations _ (Theorem law) = [lawDecl law]
+declarations _ _ = []
+
+-- Check inherited laws at the concrete methods of this implementation.
+-- Locally bind each operation to the private definition with the builder
+-- arguments already supplied. The builder arguments are quantified too.
+providerLaws theories (ProviderInfo p n theory sig params fields) =
+  let ops = members theories theory
+      reqs = concatMap axioms (mapMaybe (findTheory theories) (lineage theory))
+      ref name = embed (EVar p name)
+      names = map (\(i,_) -> append "@input" (showNat i)) (numbered 0 params)
+      inputs = map (\name -> (p,name)) names
+      capture (_,m,_) =
+        let applied = foldl (\f x -> embed (EApp f (ref x))) (ref (methodName n m)) names
+        in Clause (Definition p m 0 (embed PWild) applied)
+      body = map capture ops
+      replace (i,law) = case lawDecl law of
+        Clause (Definition q name ar pat result) ->
+          let args = append (map binder inputs) (unpackParameters ar pat)
+              key = append "@law." (qualify n (qualify (showNat i) name))
+          in [Clause (Definition q key (length args) (pack q args) (embed (ELet p body result)))]
+        _ -> []
+  in concatMap replace (numbered 0 reqs)

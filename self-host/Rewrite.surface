@@ -1,0 +1,150 @@
+-- Ground equations over abstract dictionaries. Only the variables
+-- quantified in a rule may be substituted. Ground inputs are rigid.
+export (byEquations)
+import Environment
+import Equations
+import InferTypes
+import IR
+import Source
+import Structures
+import Theories
+import Tokens
+
+data Predicate = Rel Bool LawTerm LawTerm
+data Rule = Rule (List (List Nat)) (List Predicate) Predicate
+
+relation (EqualTo x y) = Rel True (term x) (term y)
+relation (DistinctFrom x y) = Rel False (term x) (term y)
+rule (Equation _ _ params guards result) =
+  Just (Rule (map snd params) (map relation guards) (relation result))
+rule _ = Nothing
+
+fit names (LawVar n) t env =
+  if elemBy sameText n names then case lookupBy sameText n env of
+    Just old -> if same old t then Just env else Nothing
+    Nothing -> Just ((n,t):env)
+  else if same (LawVar n) t then Just env else Nothing
+fit names (LawApp f a) (LawApp g b) env = bindMaybe (fit names f g env) (fit names a b)
+fit _ _ _ _ = Nothing
+
+match names (Rel k a b) env (Rel j c d) =
+  let go (x,y) = bindMaybe (fit names a x env) (fit names b y)
+  in if iff k j then mapMaybe go [(c,d),(d,c)] else []
+
+extend names facts envs condition =
+  take 48 (concatMap (\env -> concatMap (match names condition env) facts) envs)
+satisfy names facts = foldl (extend names facts)
+direct facts goal (Rule names guards r) =
+  nonempty (satisfy names facts (match names r [] goal) guards)
+
+sub names env (LawVar n) =
+  if elemBy sameText n names then lookupBy sameText n env else Just (LawVar n)
+sub names env (LawApp f x) = case (sub names env f,sub names env x) of
+  (Just a,Just b) -> Just (LawApp a b)
+  _ -> Nothing
+sub _ _ _ = Nothing
+
+size (LawApp f x) = 1 + size f + size x
+size _ = 1
+edges (Rule names guards (Rel True x y)) =
+  let edge (a,b) = if size a >= size b then [(names,guards,a,b)] else []
+  in concatMap edge [(x,y),(y,x)]
+edges _ = []
+
+apply facts t (names,guards,lhs,rhs) = case fit names lhs t [] of
+  Nothing -> []
+  Just env -> mapMaybe (\e -> sub names e rhs) (satisfy names facts [env] guards)
+
+-- Rewrite each argument and the saturated application, never a partial
+-- application. A method has exactly one arity within the theory.
+steps facts rules t =
+  let top = concatMap (apply facts t) rules
+  in case t of
+    LawApp f x -> append top (append (map (LawApp f) (steps facts rules x))
+      (map (\g -> LawApp g x) (inside facts rules f)))
+    _ -> top
+inside facts rules (LawApp f x) =
+  append (map (LawApp f) (steps facts rules x)) (map (\g -> LawApp g x) (inside facts rules f))
+inside _ _ _ = []
+
+freshTerm seen t = if size t > 64 || any (same t) seen then seen else t:seen
+search 0 _ _ _ _ _ _ = False
+search n facts rules xs ys left right =
+  if any (\t -> any (same t) right) xs || any (\t -> any (same t) left) ys then True
+  else if null xs && null ys then False
+  else
+    let advance old ts = foldl freshTerm old (take n (concatMap (steps facts rules) ts))
+        a = advance left xs
+        b = advance right ys
+        i = length a - length left
+        j = length b - length right
+    in search (n-1-i-j) facts rules (take i a) (take j b) a b
+
+prove rules facts (Rel k a b) =
+  let goal = Rel k a b
+  in (k && same a b) || any (direct facts goal) rules ||
+     (k && search 96 facts (concatMap edges rules) [a] [b] [a] [b])
+
+-- Read only straight-line proof programs. A hypothesis must be the
+-- implication constructor emitted for a law's guard. Any other code,
+-- including another proof obligation, disqualifies this strategy.
+data Value = Ground LawTerm | Goal Predicate (List Predicate)
+get env (Register i) = fromMaybe (Ground (LawVar [0,i])) (lookup i env)
+get _ _ = Ground LawOther
+operand env a = case get env a of
+  Ground t -> if valid t then Just t else Nothing
+  _ -> Nothing
+valid LawOther = False
+valid _ = True
+
+readOp env methods (Abstract key args) =
+  case (lookupBy sameText key methods,traverseMaybe (operand env) args) of
+    (Just n,Just ts) -> Just (Ground (foldl LawApp (LawVar n) ts))
+    _ -> Nothing
+readOp env _ (Primitive Same x y) = case (operand env x,operand env y) of
+  (Just a,Just b) -> Just (Goal (Rel True a b) [])
+  _ -> Nothing
+readOp env _ (Primitive EqNat x (Constant 0)) = case get env x of
+  Goal (Rel k a b) [] -> Just (Goal (Rel (not k) a b) [])
+  _ -> Nothing
+readOp _ _ _ = Nothing
+
+check rules methods env [PackFix (Require _ TheoremHolds [] x)] = case get env x of
+  Goal r facts -> prove rules facts r
+  _ -> False
+check rules methods env (PackFix (Assign _ (Abstract [0,3] [])):rest) = check rules methods env rest
+check rules methods env (PackFix (Assign i op):rest) = case readOp env methods op of
+  Just v -> check rules methods ((i,v):env) rest
+  Nothing -> False
+check rules methods env (PackFix (Choose i test [] x [] (Constant 1)):rest) =
+  case (get env test,get env x) of
+    (Goal premise [],Goal r facts) -> check rules methods ((i,Goal r (premise:facts)):env) rest
+    _ -> False
+check _ _ _ _ = False
+
+witness theories (i,Applied (Known k) _) = fmapMaybe (\t -> (i,t)) (findTheory theories k)
+witness _ _ = Nothing
+-- Prefix every operation with its dictionary index. Two independent
+-- arguments can implement the same interface in different ways.
+rename key names (LawVar n) = if elemBy sameText n names then LawVar n else LawVar (qualify key n)
+rename key names (LawApp f x) = LawApp (rename key names f) (rename key names x)
+rename _ _ _ = LawOther
+
+qualifiedRule key (Rule names gs goal) =
+  let name = rename key names
+      side (Rel k a b) = Rel k (name a) (name b)
+  in Rule names (map side gs) (side goal)
+dictionary theories (i,t) =
+  let ops = concatMap methodTypes (members theories t)
+      entry (n,_) = let q = qualify [i] n in (q,q)
+      homogeneous (_,ty) = carrierMethod ty && not (predicate ty)
+      rules = map (qualifiedRule [i]) (mapMaybe rule (laws theories t))
+  in if all homogeneous ops then Just (map entry ops,rules) else Nothing
+byEquations theories args (Program [] (Block xs _)) =
+  case traverseMaybe (dictionary theories) (mapMaybe (witness theories) args) of
+    Just (d:ds) -> check (concatMap snd (d:ds)) (concatMap fst (d:ds)) [] xs
+    _ -> False
+byEquations _ _ _ = False
+
+predicate (Applied _ t) = predicate t
+predicate t = sameTy t boolType

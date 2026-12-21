@@ -81,7 +81,7 @@ main = do
     Left e | reason `isInfixOf` e -> check src (request src) 2 (listV [record p k payload])
     other -> fail (src ++ " unexpected seed result " ++ show other)
   check "invalid request" (request "'\xd800") 1 zeroV
-  check "unsupported" (request "step \"a\" = x") 3 (listV [record (Pos "" 1 6) 0 (listV [N 3,N 97])])
+  check "string pattern" (request "step \"a\" = x") 2 (listV [record (Pos "" 1 12) 14 (text "x")])
   forM_ unsupported $ \(src,p,k,payload) -> check src (request src) 3 (listV [record p k payload])
   case seed unchanged of
     Left e | "cannot bound the recursion" `isInfixOf` e -> pure ()

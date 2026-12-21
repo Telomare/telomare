@@ -1,6 +1,100 @@
 # A bootstrap compiler written in newlang
 
-The compiler reads one module containing `step` and helpers.
+There are two paths through this directory. [FrontMain.surface](FrontMain.surface)
+checks a bundle of modules and emits verified first-order code. The
+[single-file bootstrap](#single-file-bootstrap) already emits executable
+Core and a digits report for a smaller language.
+
+## Checking a source bundle
+
+Run the seed-built front end on a file with imports from the repository root.
+
+```sh
+cabal build exe:newlang
+cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs --ir examples/surface/Tree.surface
+```
+
+The driver supplies sibling files and the shipped library. For `--ir`
+it runs the seed-built front end with the IR interpreter. The compiled
+step selects the reachable files, checks the implicit Prelude from source,
+checks the entry module and emits first-order instructions. The adapter
+validates and prints the resulting program. This output is for inspection.
+It still needs a lowering pass to run as a Core file.
+
+[InferMain.surface](InferMain.surface) exposes the intermediate module
+interfaces. An inferred interface can still have pending obligations.
+[FrontMain.surface](FrontMain.surface) checks declarations and the
+specialized program before [Output.surface](Output.surface) erases the
+proof expressions. See the [pass boundaries and experiments](../docs/self-hosting.md#the-module-front-end).
+
+### Bundle checks
+
+```sh
+cabal test parser-test inference-test frontend-test --test-show-details=direct
+cabal test parser-test --test-options=--modules
+cabal test inference-test --test-options='Prelude FrontMain'
+cabal test frontend-test --test-options=--prelude
+cabal test frontend-test --test-options='--examples Tree TreeFolds Gcd PrefixTree Fibonacci'
+cabal test frontend-test --test-options=--self
+cabal test frontend-test --test-options=--rebuild
+```
+
+The default tests include small requests through both the seed's Core
+and IR interpreters. The larger checks use the IR interpreter. The
+examples mode executes the emitted program and compares its answers
+with the seed on four inputs. The self check reads the compiler sources
+as a bundle, compiles them, then runs the resulting front end on a
+factorial program and an invalid loop. The rebuild check additionally
+compares the complete first-order replies from two successive builds
+on that same bundle. Allow extra time for these
+checks. A compiler built this way is still a first-order program.
+
+### Bundle protocol
+
+The step input is `(2, entryName, [(origin, moduleName, source)])`.
+Names and source text are lists of Unicode scalar values. Origin 0
+means a sibling and 1 means a shipped module. Include the named entry
+among the siblings and Prelude among the shipped modules. A sibling
+wins an ordinary import. The implicit Prelude comes from the library.
+Missing modules, cycles, conflicting imports and duplicate files within
+one origin give diagnostics.
+
+The state stays zero. The output is `(status, [(line,column,tag,payload)])`.
+Status 0 is success, 1 indicates invalid framing, 2 reports a source
+error, 3 marks unsupported syntax and 4 indicates a work limit or unsupported internal form. Source
+diagnostics start with record 80 naming the module, followed by the
+source position, diagnostic number and details. Tags 90 through 99 cover
+termination, match coverage, refinements, contracts and laws.
+
+On successful inference, record 80 begins a module and includes its
+pending obligation count. Record 81 names a domain with its arity,
+and 82 names a term with its quantifier count. The following prefix
+type uses 83 for a named type, 84 for a quantified slot and 85 for
+application.
+
+The verified program uses the following records. Every atom takes two
+numbers, `[0,register]` or `[1,literal]`. The four entry registers are
+the two input sizes followed by state and input.
+
+| Tag | Payload |
+| --- | --- |
+| 100 | Instance ID, order, order parameter, arity, parameter registers and name |
+| 101–104 | Destination followed by operands for copy, pair, first or second |
+| 105 | Destination, primitive number and two atoms |
+| 106 | Destination, callee ID and argument atoms |
+| 107 | Destination and test, followed by the two arm blocks |
+| 108 | Return atom closing the current block |
+| 109 | Start of the entry block |
+
+Order 0 means no selected rank, 1 a strict subtree, 2 a shorter spine
+and 3 a stated measure. [FrontReply.hs](FrontReply.hs) checks register
+scope and call arities. Its interpreter needs only the executable
+instructions. The stream does not carry a replayable proof or the
+measure code needed to generate bounded Core loops.
+
+## Single-file bootstrap
+
+The single-file compiler reads one module containing `step` and helpers.
 It supports variables, wildcards in patterns, unit, tuples, local
 values, natural numbers, strings, lambdas, [tree callbacks](#tree-callbacks), Boolean conditionals, single-arm cases,
 two-arm list cases, ordered natural number matches, unary and binary functions
@@ -135,8 +229,8 @@ ASCII character and two Unicode examples. It also compiles the prelude definitio
 with `findGroup`, `findBucket` and `findClass`. It splits the first four
 Unicode runs across two groups to exercise both levels of lookup and
 checks every input through the end of that table and two beyond it.
-The scanner as a whole still needs imports, data declarations and
-matches that inspect more than one argument.
+The scanner as a whole needs imports, data declarations and matches
+that inspect more than one argument. The bundle front end supports them.
 
 For a larger probe, use `step ((_,c),_) = ((),classify c)`, the four
 scanner definitions from `findClass` through `classify`, the prelude's
@@ -185,15 +279,19 @@ recurses on the token list and closes blocks by descending the stack.
 
 ## Parsing a module
 
-[Parser.surface](Parser.surface) reads the located tokens from
-`lexSource` and produces the trees in [Syntax.surface](Syntax.surface).
+[ReadModule.surface](ReadModule.surface) groups the located tokens
+into imports, exports, data declarations, wire aliases, interfaces,
+implementations, builders, laws and value declarations. It uses
+[Domains.surface](Domains.surface) for types and [Parser.surface](Parser.surface)
+for expressions, patterns and declaration groups. [Source.surface](Source.surface)
+and [Syntax.surface](Syntax.surface) define the trees.
 Definitions are separated by layout or semicolons. A top-level definition
-can omit its parameters. Patterns allow unqualified names, wildcards, naturals,
-unit, grouping, tuples, list literals and cons. Expressions
+can omit its parameters. Patterns allow unqualified binders, wildcards, naturals,
+unit, grouping, tuples, constructors, strings, list literals and cons. Expressions
 allow variable references including qualified names, natural and string literals, unit, grouping,
 tuples, application, lambdas with one or more patterns, `True`, `False`,
 `PackFix`, `Cons`, `Nil`, list literals, infix `:`, `&&`, `||`, `if … then … else …`,
-`let … in …` with a block of named values and `case … of` with a block
+`let … in …` with a block of local declarations and `case … of` with a block
 of alternatives. In [nested blocks](../docs/self-hosting.md#nested-let-layout),
 an `in` aligned with its `let` closes that binding group and leaves
 the enclosing group open.
@@ -212,7 +310,7 @@ operator's position.
 Both expressions and patterns expand `[x,y]` to two cons cells ending in
 `Nil`. All three constructors carry the opening bracket's position.
 The brackets and commas pay for those leaves within the two-nodes-per-token
-budget. A string expression expands to a list of decoded code points.
+budget. A string expression or pattern expands to a list of decoded code points.
 Each character adds four nodes at the cost of no extra tokens, so the
 adapter adds four units per character. The constructors and naturals
 carry the opening quote's position. An empty string has the same
@@ -252,6 +350,17 @@ applications, wildcards and natural patterns use line and column zero in this en
 | 15 | Lambda at the backslash, with arity | Packed parameter pattern and body |
 | 16 | Natural literal with its value | None |
 | 17 | Natural pattern with its value | None |
+| 18 | Constructor pattern | Field patterns |
+| 19 | Annotation | Expression and domain |
+| 21 | Named domain | None |
+| 22–24 | Domain pair, application or arrow | Two domains |
+| 25–27 | Signature, contract or condition | Domains, or parameters and conditions, or expression |
+| 28–30 | Import, name or export list | Exported names for tag 30 |
+| 31–32 | Data declaration or constructor | Parameters and constructors, or fields |
+| 33–34 | Wire alias or layer request | Domain for tag 33 |
+| 36–39 | Proposition, equation, equality or disequality | Parameters and body, guards and goal, or operands |
+| 40–41 | Interface or method | Parameter, parents and members, or signature domains |
+| 42–43 | Implementation or builder | Interface and carrier, or parameters, then definitions |
 
 Status 2 includes lexer errors. Parser diagnostic tags 4–11 indicate
 the expected block start, name, argument, equals sign, expression,
@@ -263,15 +372,14 @@ expects `in` after a local block. The second example above
 returns `[2, [1, 13, 8, 6, 41]]` because the parser found `)` where
 it needed another expression.
 
-Status 3 reports a recognized unsupported token, such as a string pattern
-or a parameter on a local function. It makes no claim about the
+Status 3 reports a recognized unsupported token. It makes no claim about the
 validity of the rest of the source. Status 4 with no records would
 indicate that the adapter exhausted its tree traversal bound.
 
 [ParserCheck.hs](ParserCheck.hs) compares both Core and the IR
-interpreter with the typed seed parser on 234 modules, including 128
+interpreter with the typed seed parser on 438 syntax trees, including 128
 nested pairs, a 128-field tuple, chains of 128 names or colons and 32 nested
-conditionals or lambdas. It checks 46 diagnostics and four malformed requests.
+conditionals or lambdas. It checks 45 diagnostics and four malformed requests.
 The arena forecast for the swap above is
 19,897 instructions through lexing and 23,886 through parsing, including
 the respective output encodings. Both fit the default limit.

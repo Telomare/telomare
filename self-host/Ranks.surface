@@ -1,0 +1,88 @@
+-- Each recursive edge contributes a relation between the caller and
+-- callee's possible ranks. Solve these relations for the whole component,
+-- never selecting a different argument for each arm.
+export (Rank, ChildOf, SpineOf, Stated, Edge, EdgeOf, proofGroups,
+        choices, compatibleRanks, selectRanks, calls, parameters, bodyOf, measureOf)
+import Bundle
+import Graph
+import IR
+import Linear
+import Symbolic
+import Tokens
+
+data Rank = ChildOf Nat | SpineOf Nat | Stated
+data Edge = EdgeOf Nat Nat (List (Rank,Rank))
+
+parameters (Instance _ _ _ args _ _) = args
+bodyOf (Instance _ _ _ _ body _) = body
+measureOf (Instance _ _ _ _ _ rank) = rank
+
+-- Include proof-only invocations and reject circular measures even
+-- if specializing one particular branch could hide the cycle.
+collect _ [] out = Right out
+collect [] _ _ = Left Limit
+collect (_:fuel) (PackFix stmt:rest) out = case stmt of
+  Assign _ (Invoke _ i _) -> collect fuel rest (i:out)
+  Assign _ _ -> collect fuel rest out
+  Choose _ _ yes _ no _ -> collect fuel (append yes (append no rest)) out
+  Require _ _ xs _ -> collect fuel (append xs rest) out
+  Assume xs _ -> collect fuel (append xs rest) out
+  SetRank _ xs _ -> collect fuel (append xs rest) out
+  Impossible _ -> collect fuel rest out
+calls fuel (Block xs _) = collect fuel xs []
+
+row fuel inst = case calls fuel (bodyOf inst) of
+  Left e -> Left e
+  Right body -> case measureOf inst of
+    Nothing -> Right ((inst,[]),instanceId inst,body)
+    Just rank -> mapRight (\deps -> ((inst,deps),instanceId inst,append body deps)) (calls fuel rank)
+
+component (Acyclic (inst,_)) = Right [inst]
+component (Cyclic members) =
+  let ids = map (compose instanceId fst) members
+  in case find (\(_,deps) -> any (\i -> elem i ids) deps) members of
+    Just (Instance _ n p _ _ _,_) -> Left (Invalid p 89 n)
+    Nothing -> Right (map fst members)
+
+proofGroups fuel instances =
+  bindRight (traverseEither (row fuel) instances) (\rows -> traverseEither component (stronglyConnected compare rows))
+
+sameRank (ChildOf a) (ChildOf b) = a == b
+sameRank (SpineOf a) (SpineOf b) = a == b
+sameRank Stated Stated = True
+sameRank _ _ = False
+
+choices inst =
+  let args = parameters inst
+      stated = if isJust (measureOf inst) then [Stated] else []
+  in if null stated then append (map ChildOf args) (map SpineOf args) else stated
+
+-- Structural descent is by node count. A left child can have a longer
+-- spine than its parent, so never mix these two orders in one cycle.
+compatibleRanks facts source dest actuals =
+  let check a (b,x) =
+        let structural = if structurallySmaller facts a x then [(ChildOf a,ChildOf b)] else []
+            shorter = strictly (measure facts (Register a)) (measure facts x)
+        in if proven facts shorter then (SpineOf a,SpineOf b):structural else structural
+      targets = zip (parameters dest) actuals
+  in if instanceId source == instanceId dest then concatMap (\(k,x) -> check k (k,x)) targets
+     else concatMap (\a -> concatMap (check a) targets) (parameters source)
+
+permitted picked (EdgeOf caller target pairs) =
+  let agrees i rank = maybe True (sameRank rank) (lookup i picked)
+  in any (\(a,b) -> agrees caller a && agrees target b) pairs
+
+search _ _ [] = Nothing
+search _ _ (([],chosen):_) = Just chosen
+search [] _ _ = Nothing
+search (_:fuel) edges ((inst:rest,chosen):todo) =
+  let extend rank = (rest,(instanceId inst,rank):chosen)
+      ok pair = all (permitted (snd pair)) edges
+  in search fuel edges (append (filter ok (map extend (choices inst))) todo)
+
+selectRanks fuel [] _ = Right []
+selectRanks _ _ [] = Right []
+selectRanks fuel (inst:more) edges = case search fuel edges [(inst:more,[])] of
+  Just chosen -> Right chosen
+  Nothing -> case inst of
+    Instance _ n p _ _ _ -> Left (Invalid p 90 n)

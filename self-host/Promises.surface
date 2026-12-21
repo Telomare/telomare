@@ -1,0 +1,180 @@
+-- Verify signatures and laws independently of concrete step callers.
+-- Universal functions and dictionaries are static. Their applications
+-- introduce arbitrary fresh values in the proof program.
+export (verifyModules)
+import Bindings
+import Bundle
+import CheckModules
+import Closures
+import Emit
+import Environment
+import Equations
+import InferTypes
+import IR
+import Link
+import Providers
+import Recursion
+import Rewrite
+import Specialize
+import Structures
+import Theories
+import Tokens
+import Verify
+
+inputs (Applied (Applied (Known op) t) rest) =
+  if sameText op "->" then t:inputs rest else []
+inputs _ = []
+
+universal key n = closure [] (Universal key n) n []
+method key (_,name,Entry _ _ (Scheme _ (Applied _ t))) =
+  (name,universal (qualify key name) (arity t))
+method key (_,name,_) = (name,universal (qualify key name) 0)
+
+-- Finite observations of a total order are represented by its ranks.
+-- This interpretation applies only to one order on an abstract carrier.
+ranking theories (Applied (Known n) (Slot i)) = case findTheory theories n of
+  Just theory -> fmapMaybe (\op -> (i,op)) (orderOp theories theory)
+  _ -> Nothing
+ranking _ _ = Nothing
+
+opaque theories key member = case member of
+  (_,n,Entry _ _ (Scheme _ (Applied _ (Applied (Known family) _)))) ->
+    case findTheory theories family of
+      Just t ->
+        let fields = map (method (qualify key n)) (members theories t)
+        in (n,closure [] (Operations (map fst fields)) 1 fields)
+      Nothing -> method key member
+  _ -> method key member
+
+operation order word maps key member = case member of
+  (_,n,_) ->
+    let usual = if maps n then (n,universal (0:2:qualify key n) 2) else method key member
+        combine = case word of
+          Just (op,e,commutative) ->
+            let name = (if commutative then 1 else 0):key
+            in if sameText op n then (n,universal (0:0:name) 2)
+               else if sameText e n then (n,universal (0:1:name) 0) else usual
+          _ -> usual
+    in if maybe False (sameText n) order then (n,closure [] (Builtin "<=") 2 []) else combine
+
+-- Model each runtime field independently. A product of naturals
+-- contains numerals even though arbitrary boundary trees need not.
+sample (Applied (Applied (Known op) a) b) w =
+  if sameText op "," then case sample a w of
+    (x,s) -> case sample b s of
+      (y,t) -> pair x y t
+  else (Register (counter w),reserve 1 w)
+sample (Known name) w =
+  let x = Register (counter w)
+      next = reserve 1 w
+  in if sameText name "Nat" then prim Add zero x next
+     else if sameText name "Bool" then prim LtNat zero x next
+     else if sameText name "Unit" then (zero,w)
+     else (x,next)
+sample _ w = (Register (counter w),reserve 1 w)
+
+arbitrary theories (law,rank) (i,t) w =
+  let key = [i]
+      x = Register (counter w)
+      next = reserve 1 w
+      positive = (dynamic x,emit (Assume [] x) next)
+      runtime = (dynamic x,next)
+      function = (universal key (arity t),w)
+  in case t of
+    Applied (Known name) _ -> case findTheory theories name of
+      Just theory ->
+        let order = if isJust rank then fmapMaybe snd (ranking theories t) else Nothing
+            word = monoid theories theory
+            interpret = if law then operation order word (mapping theories theory) key else opaque theories key
+            env = map interpret (members theories theory)
+        in (closure [] (Operations (map fst env)) 1 env,w)
+      Nothing -> if sameText name "NonEmpty" then positive else runtime
+    Known name -> if sameText name "Positive" then positive
+      else if sameText name "Nat" then case prim Add zero x next of
+        (a,out) -> (dynamic a,out)
+      else if sameText name "Unit" then (literal 0,w)
+      else if sameText name "Bool" then case prim LtNat zero x next of
+        (b,out) -> (dynamic b,out)
+      else runtime
+    Slot j ->
+      if maybe False (\(k,_) -> k == j) rank then case prim Add zero x next of
+        (a,out) -> (dynamic a,out)
+      else runtime
+    Applied (Applied (Known op) _) _ ->
+      if sameText op "," then case sample t w of
+        (v,out) -> (dynamic v,out)
+      else if arity t > 0 then function else runtime
+    _ -> if arity t > 0 then function else runtime
+
+arguments theories rank [] w = ([],w)
+arguments theories rank (a:xs) w = case arbitrary theories rank a w of
+  (v,next) -> case arguments theories rank xs next of
+    (vs,final) -> (v:vs,final)
+
+-- A universal algebraic value is one arbitrary constructor payload.
+-- Split one argument on its outer shape, keeping every field opaque.
+headKey (Known key) = Just key
+headKey (Applied f _) = headKey f
+headKey _ = Nothing
+
+cases shapes (i,t) =
+  let matches key (Description _ _ n _ _) = sameText key n
+  in case bindMaybe (headKey t) (\k -> find (matches k) shapes) of
+    Just (Description _ _ _ _ cs) -> Just (i,map (compose length snd) cs)
+    _ -> Nothing
+
+hosts shapes args (values,w) = case headMaybe (mapMaybe (cases shapes) args) of
+  Nothing -> [(values,w)]
+  Just (index,counts) ->
+    let replace x = append (take index values) (x:drop (index+1) values)
+        make (i,n) =
+          let start = counter w
+              fields = map Register (range start (start+n))
+          in case tuple fields (reserve n w) of
+            (payload,next) -> case inject counts i payload next of
+              (x,out) -> (replace (dynamic x),out)
+    in map make (numbered 0 counts)
+
+prefix s n = sameText (take (length s) n) s
+check world models theories shapes owner env (Binding p n ar rows sig hdr) =
+  let d = Binding p n ar rows sig hdr
+      law = prefix "@law." n
+      required = law || isJust sig || isJust hdr || prefix "@impl." n
+      verifyBody ty =
+        let ts = inputs ty
+            args = numbered 0 ts
+            rank = case mapMaybe (ranking theories) ts of
+              [one] -> if law then Just one else Nothing
+              _ -> Nothing
+            valid = case splitInputs ar ty [] of
+              Just (_,Known name) -> sameText name "Bool"
+              _ -> False
+            retry e = if law then case arguments theories (False,Nothing) args (Writer 0 []) of
+                (vs,w) -> case promise world owner d vs True w of
+                  Right program -> if byEquations theories args program then Right () else Left e
+                  _ -> Left e
+              else Left e
+            test (vs,w) = case promise (if law then models else world) owner d vs law w of
+              Left e -> Left e
+              Right program -> case verify (work world) program of
+                Right _ -> Right ()
+                Left e -> retry e
+            arbitraryInputs = arguments theories (law,rank) args (Writer 0 [])
+        in if law && not valid then Left (Invalid p 99 n)
+           else if law then mapRight (const ()) (traverseEither test (hosts shapes args arbitraryInputs))
+           else test arbitraryInputs
+  in case entry env n of
+    Just (Entry key _ (Scheme _ ty)) -> case target world key of
+      Just (Target _ rec _) ->
+        if sameText key "step" || (not required && not rec && (ar > 0 || arity ty > 0))
+        then Right () else verifyBody ty
+      _ -> Left Limit
+    _ -> Left Limit
+
+verifyAll _ _ _ _ [] = Right ()
+verifyAll world models theories shapes (Inferred owner _ env _ _ _ rows _ _:more) =
+  case traverseEither (check world models theories shapes owner env) rows of
+    Left e -> Left (owner,e)
+    Right _ -> verifyAll world models theories shapes more
+
+verifyModules world modules = verifyAll world (equationModels world) (concatMap declared modules) (concatMap described modules) modules

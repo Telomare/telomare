@@ -1,0 +1,221 @@
+export (specialize, runCall, promise)
+import Arguments
+import Bindings
+import Bundle
+import Calls
+import Closures
+import Emit
+import Graph
+import IR
+import Link
+import Kernel
+import Map
+import Match
+import Recursion
+import Syntax
+import Structures
+import Tasks
+import Tokens
+
+-- Argument refinements are attached to occurrences, not spellings.
+check p PositiveValue = [CheckValue p Positive]
+check p NonemptyList = [CheckValue p Nonempty]
+check p Character = [CheckValue p Unicode]
+check _ _ = []
+partial Complete = True
+partial _ = False
+
+location (EVar p _) = p
+location (ENat p _) = p
+location (EIf p _ _ _) = p
+location (ECase p _ _) = p
+location (ELet p _ _) = p
+location (ELambda p _ _ _) = p
+location (EUnit p) = p
+location (EAnn p _ _) = p
+location _ = atStart
+
+group (Acyclic d) = (False,[d])
+group (Cyclic ds) = (True,ds)
+
+readExpr world (Here owner env) index x args rest vs w plan rank =
+  let local = Here owner env
+      eval expr = Do (Eval local expr [])
+      push jobs = stepOn jobs vs w plan rank
+      needs = requirements world owner index
+      p = location x
+      checks = concatMap (check p) needs
+      after = append checks rest
+  in case x of
+    EVar q n -> case lookupBy sameText n env of
+      Just v -> push (Do (Use q v args):after)
+      Nothing -> case resolveName world owner q n of
+        Left e -> Left e
+        Right v -> push (Do (Use q v args):after)
+    EUnit _ -> resume p (literal 0) args after vs w plan rank
+    ENat _ n -> resume p (literal n) args after vs w plan rank
+    EAnn _ expr _ -> push (Do (Eval local expr args):after)
+    EPair a b -> push (eval a:eval b:Tuple p:Continue p args:after)
+    EApp (PackFix (Indexed i (EVar q key))) (PackFix (Indexed j (EVar site name))) ->
+      if sameText key "structure" then case resolveName world owner site (shapeName name) of
+        Left e -> Left e
+        Right v -> push (Do (Use q v args):after)
+      else push (eval (embed (Indexed j (EVar site name))):ApplyArg local (embed (Indexed i (EVar q key))) args:after)
+    EApp f a -> push (eval a:ApplyArg local f args:after)
+    ELambda q ar pat body ->
+      let free = captures (work world) [Binding q [] ar [(pat,body)] Nothing Nothing] env
+          v = closure owner (Lambda q ar pat body) ar free
+      in push (Do (Use q v args):after)
+    EIf q c a b -> push (eval c:Decide q (Eval local a args) (Eval local b args):after)
+    ECase q value arms ->
+      let total = not (any partial needs)
+      in push (eval value:CaseArms q local arms args total:after)
+    ELet q ds body -> case bindRight (groupDeclarations ds) (bindingComponents (work world)) of
+      Left e -> Left e
+      Right components -> push (LocalGroups q local (map group components) body args:after)
+
+locals world p local [] body args rest vs w = stepOn (Do (Eval local body args):rest) vs w
+locals world p (Here owner env) ((False,[Binding q n ar [(pat,x)] _ Nothing]):groups) body args rest vs w =
+  let local = Here owner env
+      bind = SaveLocal n p local groups body args
+      free = captures (work world) [Binding q n ar [(pat,x)] Nothing Nothing] env
+      value = closure owner (Lambda q ar pat x) ar free
+  in if ar == 0 then stepOn (Do (Eval local x []):bind:rest) vs w
+     else stepOn (bind:rest) (value:vs) w
+locals world p (Here owner env) ((_,ds):groups) body args rest vs w =
+  let local = Here owner (localBindings owner (captures (work world) ds env) ds env)
+  in stepOn (LocalGroups p local groups body args:rest) vs w
+
+rows world p local ar [] values later total rest vs w plan rank =
+  let next = if total then w else emit (Impossible p) w
+  in deliver (embed Unreachable) rest vs next plan rank
+rows world p (Here owner env) ar ((pat,x):more) values later total rest vs w plan rank =
+  let patterns = unpackParameters ar pat
+  in case matchRow (work world) p (scope world owner) patterns values env w of
+    Left e -> Left e
+    Right (test,inside,next) ->
+      let yes = Eval (Here owner inside) x later
+          no = Rows p (Here owner env) ar more values later total
+      in if total && null more then stepOn (Do yes:rest) vs next plan rank
+         else fork test yes no rest vs next plan rank
+
+act world (Eval local (PackFix (Indexed i x)) args) = readExpr world local i x args
+act world (Use p v args) = use world p v args
+act world (Rows p local ar arms args later total) = rows world p local ar arms args later total
+
+move world (Do action) rest vs w plan rank = act world action rest vs w plan rank
+move world (ApplyArg local f args) rest (x:vs) w plan rank =
+  stepOn (Do (Eval local f (x:args)):rest) vs w plan rank
+move world (Continue p args) rest (v:vs) w plan rank = resume p v args rest vs w plan rank
+move world (Tuple p) rest (b:a:vs) w plan rank = case (runtime p a,runtime p b) of
+  (Right x,Right y) -> result p (Right (pair x y w)) [] rest vs w plan rank
+  _ -> Left (Invalid p 19 [])
+move world (Decide p yes no) rest (v:vs) w plan rank = case runtime p v of
+  Left e -> Left e
+  Right x -> fork x yes no rest vs w plan rank
+move world (CaseArms p local arms args total) rest (v:vs) w plan rank =
+  rows world p local 1 arms [v] args total rest vs w plan rank
+move world (SecondArm test no outer) rest (v:vs) (Writer i yes) plan rank =
+  stepOn (Do no:Join test outer yes v:rest) vs (Writer i []) plan rank
+move world (Join test outer yes a) rest (b:vs) (Writer i no) plan rank =
+  case joinValues (work world) atStart test yes a no b (Writer i outer) of
+    Left e -> Left e
+    Right (v,next) -> deliver v rest vs next plan rank
+move world (CompareResults p later) rest (b:a:vs) w plan rank =
+  stepOn (Do (Use p (closure [] (Builtin "@sides") 2 []) (a:b:later)):rest) vs w plan rank
+move world (LiftMap p key probe input later) rest (v:vs) w plan rank = case runtime p v of
+  Left e -> Left e
+  Right body -> case assign (Abstract (0:2:key) [probe,body,input]) w of
+    (x,next) -> resume p (dynamic x) later rest vs next plan rank
+move world (CallInstance p i args) rest vs w plan rank = case assign (Invoke p i args) w of
+  (x,next) -> deliver (dynamic x) rest vs next plan rank
+move world (CheckValue p what) rest (v:vs) w plan rank = case runtime p v of
+  Left e -> Left e
+  Right x -> deliver v rest vs (checkValue p what x w) plan rank
+move world (Start p what action) rest vs w plan rank = capture p what action rest vs w plan rank
+move world (Stop p what saved) rest (v:vs) w plan rank =
+  finishCheck p what saved v rest vs w plan rank
+move world (Post p what local expr) rest (v:vs) w plan rank =
+  capture p what (Eval local expr [v]) rest (v:vs) w plan rank
+move world (LocalGroups p local groups body args) rest vs w plan rank =
+  locals world p local groups body args rest vs w plan rank
+move world (SaveLocal n p (Here owner env) groups body args) rest (v:vs) w plan rank =
+  let local = Here owner ((n,v):env)
+  in stepOn (LocalGroups p local groups body args:rest) vs w plan rank
+move _ _ _ _ _ _ _ = Left Limit
+
+execute _ _ (Machine [] [v] w plan rank) = Right (v,w,plan,rank)
+execute _ [] _ = Left Limit
+execute world (_:fuel) (Machine (job:rest) vs w plan rank) =
+  case move world job rest vs w plan rank of
+    Left e -> Left e
+    Right next -> execute world fuel next
+execute _ _ _ = Left Limit
+
+instantiate world p owner ref env = case ref of
+  Named key -> case target world key of
+    Just (Target _ _ d) -> Right (key,Here owner env,d)
+    Nothing -> Left (Invalid p 14 key)
+  Local q n ds -> case find (compose (sameText n) bindingName) ds of
+    Just d -> Right (n,Here owner (localBindings owner env ds env),d)
+    Nothing -> Left (Invalid q 14 n)
+  _ -> Left Limit
+
+instanceBody world p (PackFix (Closure (Code owner ref _) env args)) w plan =
+  let inputs code d = case code of
+        Named _ -> assumeInputs world owner d args w
+        _ -> w
+  in case instantiate world p owner ref env of
+    Left e -> Left e
+    Right (key,home,d) -> case invokeBody world True home d args [] [] [] (inputs ref d) plan Nothing of
+      Left e -> Left e
+      Right start -> case execute world (work world) start of
+        Left e -> Left e
+        Right (v,next,discovered,rank) -> case runtime p v of
+          Left e -> Left e
+          Right a -> Right (key,Block (statements next) a,counter next,discovered,rank)
+instanceBody _ _ _ _ _ = Left Limit
+
+drain _ _ _ (Plan _ []) done = Right (reverse done)
+drain _ [] _ _ _ = Left Limit
+drain world (_:fuel) n (Plan index (Pending i p params v:todo)) done =
+  case instanceBody world p v (Writer n []) (Plan index todo) of
+    Left e -> Left e
+    Right (key,body,next,plan,rank) ->
+      drain world fuel next plan (Instance i key p params body rank:done)
+
+runWith world p fn args writer =
+  let root = Do (Use p fn args)
+      machine = Machine [root] [] writer (Plan emptyMap []) Nothing
+  in case execute world (work world) machine of
+    Left e -> Left e
+    Right (v,w,plan,_) -> case runtime p v of
+      Left e -> Left e
+      Right result -> mapRight (\instances -> Program (append kernel instances) (Block (statements w) result))
+                               (drain world (work world) (counter w) plan [])
+
+runCall world p fn args start = runWith world p fn args (Writer start [])
+
+-- A promise starts inside the declaration, under its precondition.
+-- Apply the remaining arguments of a curried result before discarding
+-- static values. The enclosing proof is never serialized.
+promise world owner (Binding p n ar rows sig hdr) args theorem w =
+  let d = Binding p n ar rows sig hdr
+      start = invokeBody world True (Here owner []) d (take ar args) (drop ar args)
+                         [] [] w (Plan emptyMap []) Nothing
+  in case bindRight start (execute world (work world)) of
+    Left e -> Left e
+    Right (v,next,plan,_) ->
+      let check = if theorem then mapRight (\a -> oblige p TheoremHolds a next) (runtime p v)
+                  else Right next
+      in case check of
+        Left e -> Left e
+        Right final -> mapRight (\instances -> Program instances (Block (statements final) zero))
+                                (drain world (work world) (counter final) plan [])
+
+specialize world owner = case global world atStart "step" of
+  Left e -> Left e
+  Right fn -> case pair (Register 0) (Register 1) (Writer 4 []) of
+    (sizes,w) -> case pair (Register 2) (Register 3) w of
+      (trees,next) -> case pair sizes trees next of
+        (input,out) -> runWith world atStart fn [dynamic input] out

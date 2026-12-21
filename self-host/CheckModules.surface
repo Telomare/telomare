@@ -1,0 +1,129 @@
+-- The result of inference is deliberately open: the proof pass still
+-- needs source clauses, their resolved scopes, and all obligations.
+import Arguments
+import Bindings
+import Bundle
+import DomainCheck
+import Environment
+import Exports
+import Equations
+import InferTypes
+import Index
+import Inference
+import Map
+import Providers
+import Source
+import Structures
+import Syntax
+import Theories
+import Tokens
+
+data Inferred = Inferred (List Nat) Scope Scope (List Description) (List Theory)
+                         (List ProviderInfo) (List (Binding (Fix Indexed)))
+                         (List (Item (Fix Expr))) (List Obligation)
+
+api (Inferred _ public _ _ _ _ _ _ _) = public
+ownerOf (Inferred owner _ _ _ _ _ _ _ _) = owner
+described (Inferred _ _ _ ds _ _ _ _ _) = ds
+declared (Inferred _ _ _ _ ts _ _ _ _) = ts
+
+findModule checked n = find (compose (sameText n) ownerOf) checked
+imported checked current [] = Right current
+imported checked current ((p,n):rest) = case findModule checked n of
+  Nothing -> Left (Invalid p 54 n)
+  Just m -> case mergeScopes p current (api m) of
+    Left e -> Left e
+    Right next -> imported checked next rest
+
+lawNames (Theorem law) = [lawSite law]
+lawNames _ = []
+wires (Wire p n t) = [(p,n,t)]
+wires _ = []
+checkWire fuel env (p,n,t) = if isJust (domain env n) then Left (Invalid p 62 n)
+  else case readDomains fuel env True [] [t] of
+    Right ([ty],_) -> if stored ty then Right (p,n) else Left (Invalid p 61 n)
+    Right _ -> Left Limit
+    Left e -> Left e
+
+proofEntries =
+  let a = Slot 0
+      comparison = Scheme [False] (arrows [a,a] boolType)
+      proof n t = (atStart,n,Entry n Function t)
+  in [proof "@sides" comparison,proof "@apart" comparison,
+      proof "@given" (mono (arrows [boolType,boolType] boolType))]
+
+layerProvider True owner env =
+  if sameText owner "Recursion" then nameType env "Layer" (DomainKey "@layer" [False,False])
+  else env
+layerProvider _ _ env = env
+
+checkBodies fuel owner main shipped initial env items shapes theories localShapes localTheories providers =
+  let private = concatMap privateFields providers
+      overrides = map (\(d,t) -> (bindingName d,t)) private
+      signatures = concat [concatMap entries localShapes,concatMap own localTheories,
+                            map (providerEntry owner) providers,concatMap (derived env) items]
+      names = map (\(p,n,_) -> (p,n)) signatures
+      proofs = concatMap (providerLaws theories) providers
+      -- Inherited equations are additional source for this module.
+      -- A short implementation can instantiate a large ancestor theory.
+      budget = append (replicate (256 * length proofs) ()) fuel
+      source = append (concatMap (declarations providers) items) proofs
+      reserved = find (\(_,n) -> special n || sameText n "step") names
+  in case bindRight (maybe (Right ()) (\(p,n) -> Left (Invalid p 76 n)) reserved) (\_ -> groupDeclarations source) of
+    Left e -> Left e
+    Right groups ->
+      let sites = append names (map (\d -> (bindingPos d,bindingName d)) groups)
+          rows = append groups (map fst private)
+      in case validateNames 63 [] sites of
+        Left e -> Left e
+        Right _ -> case addEntries noScope (append signatures proofEntries) of
+          Left e -> Left e
+          Right locals -> case indexBindings budget rows of
+            Left e -> Left e
+            Right numberedRows -> case inferBindings budget owner main (overlay locals env) theories shapes overrides numberedRows of
+              Left e -> Left e
+              Right (inside,goals) -> case publish fuel initial inside (map snd sites) theories localShapes numberedRows items of
+                Left e -> Left e
+                Right public ->
+                  let exposed = layerProvider shipped owner public
+                  in Right (Inferred owner exposed inside localShapes localTheories providers numberedRows items goals)
+
+checkDeclarations fuel owner main shipped initial items earlierShapes earlierTheories =
+  case prepareDomains fuel owner initial items of
+    Left e -> Left e
+    Right env -> case descriptions fuel env items of
+      Left e -> Left e
+      Right localShapes -> case readTheories fuel owner env earlierTheories items of
+        Left e -> Left e
+        Right localTheories ->
+          let theories = append localTheories earlierTheories
+              shapes = append localShapes earlierShapes
+              validate = traverseEither (validateTheory fuel theories) localTheories
+          in case bindRight validate (\_ -> traverseEither (provider fuel env theories items) items) of
+            Left e -> Left e
+            Right providers ->
+              let bodies = checkBodies fuel owner main shipped initial env items shapes theories localShapes localTheories
+              in bindRight (validateNames 68 [] (concatMap lawNames items)) (\_ ->
+                bindRight (traverseEither (checkWire fuel env) (concatMap wires items)) (\aliases ->
+                  bindRight (validateNames 62 [] aliases) (\_ -> bodies (concat providers))))
+
+-- A string can contribute four expression nodes per character.
+space (Token _ (Str xs)) n = n + 1 + length xs
+space _ n = n + 1
+inferModule entryName earlier (ParsedModule shipped owner tokens items) =
+  let primitive = case findModule earlier "Prelude" of
+        Nothing -> builtins
+        Just m -> overlay (api m) builtins
+      base = layerProvider shipped owner primitive
+      fuel = replicate (128 + 12 * foldr space 0 tokens) ()
+  in case imported earlier noScope (importsOf items) of
+    Left e -> Left e
+    Right scope -> checkDeclarations fuel owner (sameText entryName owner) shipped (overlay scope base) items
+      (concatMap described earlier) (concatMap declared earlier)
+
+inferAll entryName earlier [] = Right (reverse earlier)
+inferAll entryName earlier (m:rest) = case inferModule entryName earlier m of
+  Left e -> Left (moduleName m,e)
+  Right checked -> inferAll entryName (checked:earlier) rest
+
+inferBundle entryName files = bindRight (loadModules entryName files) (inferAll entryName [])

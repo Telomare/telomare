@@ -1,0 +1,64 @@
+export (indexBindings)
+import Bindings
+import Bundle
+import Recursion
+import Syntax
+import TreeFold
+
+parts (Signature _ _ _) = []
+parts (Clause (Definition _ _ _ _ x)) = [x]
+parts (Contract _ _ _ _ cs) = map snd cs
+
+children (EApp a b) = [a,b]
+children (EPair a b) = [a,b]
+children (EIf _ x a b) = [x,a,b]
+children (EAnn _ x _) = [x]
+children (ELambda _ _ _ x) = [x]
+children (ECase _ x arms) = x:map snd arms
+children (ELet _ ds x) = x:concatMap parts ds
+children _ = []
+
+locals [] [] = Right []
+locals (Signature p n ts:ds) xs = mapRight (Cons (Signature p n ts)) (locals ds xs)
+locals (Clause (Definition p n k pat _):ds) (x:xs) =
+  mapRight (Cons (Clause (Definition p n k pat x))) (locals ds xs)
+locals (Contract p n k pat cs:ds) xs =
+  let header = Contract p n k pat (zip (map fst cs) xs)
+  in if length xs < length cs then Left Limit
+     else mapRight (Cons header) (locals ds (drop (length cs) xs))
+locals _ _ = Left Limit
+
+replace (EVar p n) [] = Right (EVar p n)
+replace (EUnit p) [] = Right (EUnit p)
+replace (ENat p n) [] = Right (ENat p n)
+replace (EPair _ _) [a,b] = Right (EPair a b)
+replace (EApp _ _) [a,b] = Right (EApp a b)
+replace (EIf p _ _ _) [x,a,b] = Right (EIf p x a b)
+replace (EAnn p _ t) [a] = Right (EAnn p a t)
+replace (ELambda p n pat _) [x] = Right (ELambda p n pat x)
+replace (ECase p _ arms) (x:xs) = Right (ECase p x (zip (map fst arms) xs))
+replace (ELet p ds _) (x:xs) = mapRight (\local -> ELet p local x) (locals ds xs)
+replace _ _ = Left Limit
+
+join node results i = mapRight (\x -> (embed (Indexed i x),i+1)) (replace node results)
+view (PackFix node) i = case children node of
+  [] -> mapRight Leaf (join node [] i)
+  x:xs -> Right (Children node x xs)
+
+number fuel [] i = Right ([],i)
+number fuel ((key,x):xs) i = case foldTreeWith view join Limit fuel x i of
+  Left e -> Left e
+  Right (y,j) -> mapRight (\(ys,k) -> ((key,y):ys,k)) (number fuel xs j)
+
+contract _ Nothing i = Right (Nothing,i)
+contract fuel (Just (Header p pat cs)) i =
+  mapRight (\(xs,k) -> (Just (Header p pat xs),k)) (number fuel cs i)
+
+walk _ _ [] = Right []
+walk fuel i (Binding p n ar rows sig hdr:ds) = case number fuel rows i of
+  Left e -> Left e
+  Right (xs,j) -> case contract fuel hdr j of
+    Left e -> Left e
+    Right (header,k) -> mapRight (Cons (Binding p n ar xs sig header)) (walk fuel k ds)
+
+indexBindings fuel = walk fuel 1

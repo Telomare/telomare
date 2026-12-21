@@ -190,6 +190,24 @@ test-suite parser-test
     other-modules:    StepChecks
     build-depends:    newlang:internal
 
+test-suite frontend-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    ghc-options:      -rtsopts -with-rtsopts=-A64m
+    hs-source-dirs:   self-host
+    main-is:          FrontCheck.hs
+    other-modules:    StepChecks, SourceBundle, FrontReply
+    build-depends:    newlang:internal
+
+test-suite inference-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    ghc-options:      -rtsopts -with-rtsopts=-A64m
+    hs-source-dirs:   self-host
+    main-is:          InferenceCheck.hs
+    other-modules:    StepChecks, SourceBundle
+    build-depends:    newlang:internal
+
 test-suite resolver-test
     import:           shared
     type:             exitcode-stdio-1.0

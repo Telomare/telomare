@@ -3,7 +3,7 @@ export (Side, First, Second, Binding, constructor Binding, InPattern, InLet, pos
         Subtraction, RFlip, RFold, Direction, FromLeft, FromRight, RMap, RReverse, RCons, RNil, RAppend, RConcat, RNot, RNat, RNatOp, RLength, Less, Truth, EmptyTree, RIf, Forest, Pack, RCase, RLet, RLambda,
         MapMode, Each, Flatten, Predicate, Query, Filter, Exists, ForAll, TakeWhile, DropWhile, Span, Break, mapName,
         RElem, RElemBy, REqualBy,
-        ResolveError, Duplicate, Unbound, Multiple, Exhausted, resolve)
+        ResolveError, Duplicate, Unbound, Multiple, NeedsModule, Exhausted, resolve)
 import TreeFold
 import Recursion
 import Syntax
@@ -27,7 +27,7 @@ data Resolved r = Local Pos Binding | Self Pos | Projection Pos Side
                 | RAppend Pos | RConcat Pos | RNot Pos | RNat Pos Nat | RNatOp Pos NatOp | RLength Pos
                 | RElem Pos | RElemBy Pos | REqualBy Pos
 data ResolveError = Duplicate Pos Pos (List Nat) | Unbound Pos (List Nat)
-                  | Multiple Pos Pos (List Nat) | Exhausted
+                  | Multiple Pos Pos (List Nat) | NeedsModule Pos | Exhausted
 
 -- A cheap checksum discards most misses before comparing full names.
 -- Keep the spelling to disambiguate collisions.
@@ -64,6 +64,7 @@ bind origin outer body (Env env) ((PackFix node,path):rest) =
       split a b = next ((a,First:path):(b,Second:path):rest)
   in case node of
     PPair _ a b -> Right (split a b)
+    PCon p _ _ -> Left (NeedsModule p)
     PCons _ x xs -> Right (split x xs)
     PVar p name -> case lookupBy sameKey (key name) env of
       Just prior -> Left (Duplicate p (position prior) name)
@@ -129,6 +130,10 @@ equations (Definition p name n pat body,arms) =
 
 -- Collect the whole let group before resolving any right-hand side.
 -- Only names in this group can conflict. Outer names may be shadowed.
+localValue (Clause (Definition p n 0 _ x)) = Right (p,n,x)
+localValue (Clause (Definition p n ar pat x)) = Right (p,n,embed (ELambda p ar pat x))
+localValue row = Left (NeedsModule (fst (declSite row)))
+
 locals env [] = Right env
 locals env ((p,name,_):defs) = case lookupBy sameKey (key name) env of
   Just prior -> Left (Multiple p (position prior) name)
@@ -150,6 +155,8 @@ traversals = map (\mode -> (mapName mode,mode))
 primitive p name =
   if sameText name "fst" then Right (Projection p First)
   else if sameText name "snd" then Right (Projection p Second)
+  else if sameText name "div" then Right (RNatOp p Divide)
+  else if sameText name "mod" then Right (RNatOp p Remainder)
   else if sameText name "extendTree" then Right (Addition p)
   else if sameText name "trimTree" then Right (Subtraction p)
   else if sameText name "fewerChildren" then Right (Less p)
@@ -202,6 +209,7 @@ view names top (Rows p path arms) =
 view names top (Body (Env env) (PackFix node)) =
   let child = Body (Env env)
   in case node of
+    EAnn p _ _ -> Left (NeedsModule p)
     ENat p n -> Right (resolved (RNat p n))
     EVar p name -> mapRight resolved (reference names top env p name)
     EUnit p -> Right (resolved (RUnit p))
@@ -212,15 +220,17 @@ view names top (Body (Env env) (PackFix node)) =
     EIf p test yes no -> Right (Children (Conditional p) (child test) [child yes,child no])
     ECase p x arms ->
       Right (Children (Cases p (map fst arms)) (child x) (map (scope (Just (p,[])) (Env env)) arms))
-    ELet p defs body -> case locals [] defs of
+    ELet p rows body -> case traverseEither localValue rows of
       Left e -> Left e
-      Right local ->
-        let inside = Body (Env (foldr Cons env local))
-            items = foldr (\(_,_,x) rest -> inside x:rest) [inside body] defs
-            sites = map fst defs
-        in case items of
-          x:xs -> Right (Children (Locals p sites) x xs)
-          [] -> Left Exhausted
+      Right defs -> case locals [] defs of
+        Left e -> Left e
+        Right local ->
+          let inside = Body (Env (foldr Cons env local))
+              items = foldr (\(_,_,x) rest -> inside x:rest) [inside body] defs
+              sites = map fst defs
+          in case items of
+            x:xs -> Right (Children (Locals p sites) x xs)
+            [] -> Left Exhausted
 
 combineExpr Tuple [(a,_),(b,_)] = Right (RPair a b)
 combineExpr Call [(f,_),(x,_)] = Right (RApp f x)

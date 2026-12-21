@@ -280,7 +280,7 @@ main = do
   -- An earlier pass takes precedence even when the pattern repeats a name.
   check "invalid request" (request "'\xd800") 1 zeroV
   check "missing body" (request "step (x,x) =") 2 (listV [record (Pos "" 1 13) 8 (listV [N 8])])
-  check "unsupported" (request "step \"a\" = x") 3 (listV [record (Pos "" 1 6) 0 (listV [N 3,N 97])])
+  check "string pattern" (request "step \"a\" = x") 2 (listV [record (Pos "" 1 12) 14 (text "x")])
   checkBudget
   putStrLn ("Matched " ++ show (length programs) ++ " resolved trees and " ++ show (length invalid)
             ++ " name errors. Core tree size " ++ show (termSize (cStep compiled)))

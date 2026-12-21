@@ -1,21 +1,70 @@
 import Main
 import Parser
+import ReadModule
+import Source
 import Syntax
 import Tokens
 
 -- Spend one unit per node of the two trees.
 data Pending = Def (Definition (Fix Expr)) | Pat (Fix Pattern) | Exp (Fix Expr)
-             | LocalDef Pos (List Nat) (Fix Expr)
+             | Record Pos Nat (List Nat) | Dom (Fix Domain)
+
+noSite = Pos 0 0
+nameNode tag (p,n) = Record p tag n
+conditionTag Requires = 0
+conditionTag Ensures = 1
+conditionTag Decreasing = 2
+conditionNodes (k,x) = [Record noSite 27 [conditionTag k],Exp x]
+
+declNodes True (Clause (Definition p n 0 _ x)) = [Record p 14 n,Exp x]
+declNodes _ (Clause d) = [Def d]
+declNodes _ (Signature _ n ts) = Record noSite 25 (length ts:n):map Dom ts
+declNodes _ (Contract p n ar pat cs) =
+  let tailNodes = concatMap conditionNodes cs
+  in Record p 26 (ar:length cs:n):(if ar == 0 then tailNodes else Pat pat:tailNodes)
+
+relationNodes (EqualTo a b) = [Record noSite 38 [],Exp a,Exp b]
+relationNodes (DistinctFrom a b) = [Record noSite 39 [],Exp a,Exp b]
+lawNodes (Proposition p n args x) = Record p 36 (length args:n):append (map (compose wordNode snd) args) [Exp x]
+lawNodes (Equation p n args cs result) =
+  Record p 37 (length args:length cs:n):append (map (compose wordNode snd) args)
+    (append (concatMap relationNodes cs) (relationNodes result))
+memberNodes (Method p n ts) = Record p 41 (length ts:n):map Dom ts
+memberNodes (Axiom law) = lawNodes law
+branchNodes (name,ts) = Record noSite 32 (length ts:name):map Dom ts
+wordNode n = Record noSite 29 n
+
+itemNodes (Define d) = declNodes False d
+itemNodes (Import p n) = [Record p 28 n]
+itemNodes (Exports p names) = Record noSite 30 [length names]:map (nameNode 29) names
+itemNodes (Algebraic p n params cs) =
+  Record p 31 (length params:length cs:n):append (map wordNode params) (concatMap branchNodes cs)
+itemNodes (Wire p n t) = [Record p 33 n,Dom t]
+itemNodes (Derive p n) = [Record p 34 n]
+itemNodes (Theorem law) = lawNodes law
+itemNodes (Interface p n a parents ms) =
+  Record p 40 (length parents:length ms:n):wordNode a:append (map wordNode parents) (concatMap memberNodes ms)
+itemNodes (Implementation p n iface t ds) =
+  Record p 42 (length ds:n):wordNode iface:Dom t:map Def ds
+itemNodes (Builder p n args ds) =
+  Record p 43 (length args:length ds:n):append (map (compose wordNode snd) args) (map Def ds)
 
 write _ [] out = (0,reverse out)
 write [] _ _ = (4,[])
 write (_:fuel) (Def (Definition (Pos l c) name n pat body):rest) out =
   let next = Exp body:rest
   in write fuel (if n == 0 then next else Pat pat:next) ((l,c,0,n:name):out)
-write (_:fuel) (LocalDef (Pos l c) name value:rest) out =
-  write fuel (Exp value:rest) ((l,c,14,name):out)
+write (_:fuel) (Record (Pos l c) tag payload:rest) out =
+  write fuel rest ((l,c,tag,payload):out)
+write (_:fuel) (Dom (PackFix node):rest) out = case node of
+  DName (Pos l c) w -> write fuel rest ((l,c,21,w):out)
+  DPair a b -> write fuel (Dom a:Dom b:rest) ((0,0,22,[]):out)
+  DApply f x -> write fuel (Dom f:Dom x:rest) ((0,0,23,[]):out)
+  DArrow a b -> write fuel (Dom a:Dom b:rest) ((0,0,24,[]):out)
 write (_:fuel) (Pat (PackFix node):rest) out = case node of
   PVar (Pos l c) w -> write fuel rest ((l,c,1,w):out)
+  PCon (Pos l c) w args ->
+    write fuel (foldr (\x xs -> Pat x:xs) rest args) ((l,c,18,length args:w):out)
   PWild -> write fuel rest ((0,0,2,[]):out)
   -- Only the resolver produces a parameter shared by several clauses.
   PAliases _ -> (4,[])
@@ -25,6 +74,7 @@ write (_:fuel) (Pat (PackFix node):rest) out = case node of
   PNil (Pos l c) -> write fuel rest ((l,c,10,[]):out)
   PCons (Pos l c) x xs -> write fuel (Pat x:Pat xs:rest) ((l,c,11,[]):out)
 write (_:fuel) (Exp (PackFix node):rest) out = case node of
+  EAnn (Pos l c) x t -> write fuel (Exp x:Dom t:rest) ((l,c,19,[]):out)
   ENat (Pos l c) n -> write fuel rest ((l,c,16,[n]):out)
   EVar (Pos l c) w -> write fuel rest ((l,c,5,w):out)
   EApp f x -> write fuel (Exp f:Exp x:rest) ((0,0,8,[]):out)
@@ -36,8 +86,9 @@ write (_:fuel) (Exp (PackFix node):rest) out = case node of
     let add (pat,x) pending = Pat pat:Exp x:pending
     in write fuel (Exp value:foldr add rest arms) ((l,c,12,[length arms]):out)
   ELet (Pos l c) bindings body ->
-    let add (p,name,x) pending = LocalDef p name x:pending
-    in write fuel (foldr add (Exp body:rest) bindings) ((l,c,13,[length bindings]):out)
+    write fuel (append (concatMap (declNodes True) bindings) (Exp body:rest)) ((l,c,13,[length bindings]):out)
+
+lexicalFailure l c e = failure l c e
 
 reason BlockStart = 4
 reason Name = 5
@@ -73,6 +124,8 @@ withDefinitions accept tokens = case parseTokens tokens of
 
 parseRequest accept = requestWith (withDefinitions accept)
 
-reply budget defs = write budget (map Def defs) []
+reply tokens = case parseModule tokens of
+  Left e -> diagnose e
+  Right items -> write (foldr treeSpace [] tokens) (concatMap itemNodes items) []
 
-step ((_,size), (_,input)) = (0,parseRequest reply size input)
+step ((_,size), (_,input)) = (0,requestWith reply size input)

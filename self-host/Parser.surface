@@ -1,5 +1,6 @@
 export (Expected, BlockStart, Name, Argument, Equals, Body, Delimiter, BlockEnd, FileEnd, ThenWord, ElseWord, OfWord, Arrow, InWord,
-        ParseError, ExpectedAt, Qualified, Unsupported, parseTokens)
+        ParseError, ExpectedAt, Qualified, Unsupported, parseTokens, parseDeclarations, parseExpression, operator, keyword)
+import Domains
 import Parsing
 import Recursion
 import Syntax
@@ -12,12 +13,38 @@ data ParseError = ExpectedAt Expected (Maybe Token) | Qualified Pos | Unsupporte
 -- save heads until the delimiter so x:y:ys groups as x:(y:ys).
 data Context = Tuple Pos (List (Pos,Fix Pattern)) | Elements Pos (List (Fix Pattern)) | Alternative
 data Frame = Frame Context (List (Pos,Fix Pattern))
-data State = Need (List Frame) | Have Pos (Fix Pattern) Frame (List Frame)
+           | Field Pos (List Nat) (List (Fix Pattern))
+data State = Collect Pos (List Nat) (List (Fix Pattern)) (List Frame)
+           | Need (List Frame) | Have Pos (Fix Pattern) Frame (List Frame)
 
 finishField p value [] = Done value
+finishField _ value (Field q w xs:rest) = More (Collect q w (value:xs) rest)
 finishField p value (frame:rest) = More (Have p value frame rest)
 
-patternField (Need stack) (Token p t) = case t of
+constructorPattern p w [] =
+  if sameText w "Nil" then embed (PNil p)
+  else if sameText w "Unit" then embed (PUnit p)
+  else embed (PCon p w [])
+constructorPattern p w [x,xs] =
+  if sameText w "Cons" then embed (PCons p x xs)
+  else embed (PCon p w [x,xs])
+constructorPattern p w args = embed (PCon p w args)
+
+startsPattern (Con _) = True
+startsPattern (Str _) = True
+startsPattern (Var _) = True
+startsPattern (Number _) = True
+startsPattern (Symbol 40) = True
+startsPattern (Symbol 91) = True
+startsPattern _ = False
+
+patternAtom stack (Token p t) = case t of
+  Con w -> case stack of
+    Frame _ _:rest -> More (Collect p w [] stack)
+    _ -> finishField p (constructorPattern p w []) stack
+  Str word ->
+    let add n xs = embed (PCons p (embed (PNat p n)) xs)
+    in finishField p (foldr add (embed (PNil p)) word) stack
   Number n -> finishField p (embed (PNat p n)) stack
   Symbol 40 -> More (Need (Frame (Tuple p []) []:stack))
   Symbol 41 -> case stack of
@@ -31,7 +58,7 @@ patternField (Need stack) (Token p t) = case t of
     if elem 46 w then Stop (Qualified p)
     else finishField p (embed (if sameText w "_" then PWild else PVar p w)) stack
   _ -> Stop (ExpectedAt Argument (Just (Token p t)))
-patternField (Have q x (Frame context heads) rest) (Token p t) =
+patternEnd q x (Frame context heads) rest (Token p t) =
   if operator ":" t then More (Need (Frame context ((q,x):heads):rest))
   else
     let pat = foldl patternCons x heads
@@ -48,6 +75,15 @@ patternField (Have q x (Frame context heads) rest) (Token p t) =
         Symbol 41 -> finishField start (foldl patternPair pat prev) rest
         _ -> Stop (ExpectedAt Delimiter (Just (Token p t)))
 
+patternEnd _ _ _ _ token = Stop (ExpectedAt Argument (Just token))
+
+patternField (Need stack) token = patternAtom stack token
+patternField (Have q x frame rest) token = patternEnd q x frame rest token
+patternField (Collect p w xs (frame:rest)) (Token q t) =
+  if startsPattern t then patternAtom (Field p w xs:frame:rest) (Token q t)
+  else patternEnd p (constructorPattern p w (reverse xs)) frame rest (Token q t)
+patternField (Collect _ _ _ []) token = Stop (ExpectedAt Argument (Just token))
+
 operator word (Op w) = sameText w word
 operator _ _ = False
 
@@ -57,7 +93,7 @@ patternPair r (p,l) = embed (PPair p l r)
 
 -- Keep the application to the left of '(' while parsing its argument.
 -- Extend applications to the left and build tuples from right to left.
-data Infix = Prepend | Conjunction | Disjunction | Numeric NatOp
+data Infix = Prepend | Conjunction | Disjunction | Numeric NatOp | NamedOp (List Nat)
 data Group = Group Pos (Maybe (Fix Expr)) (List (Fix Expr))
            | Literal Pos (Maybe (Fix Expr)) (List (Fix Expr))
            | Binary Pos Infix (Fix Expr)
@@ -66,58 +102,33 @@ data Group = Group Pos (Maybe (Fix Expr)) (List (Fix Expr))
            | No Pos (Maybe (Fix Expr)) (Fix Expr) (Fix Expr)
            | Subject Pos (Maybe (Fix Expr))
            | Arm Cases (Fix Pattern)
-           | Binding Locals Pos (List Nat)
+           | Binding Locals Head
            | InBody Locals
            | LambdaBody Pos (Maybe (Fix Expr)) Nat (Fix Pattern)
 
 data Cases = Cases Pos (Maybe (Fix Expr)) (Fix Expr) (List (Fix Pattern,Fix Expr))
-data Locals = Locals Pos (Maybe (Fix Expr)) (List (Pos,List Nat,Fix Expr))
+data Locals = Locals Pos (Maybe (Fix Expr)) (List (Declaration (Fix Expr)))
 
 attach Nothing x = Just x
 attach (Just f) x = Just (embed (EApp f x))
 
--- Classify the first token outside the subset once, after parsing.
--- This says where parsing stopped, without validating the rest of the file.
-moreTerms Equals = True
-moreTerms BlockEnd = True
-moreTerms Delimiter = True
-moreTerms _ = False
-
-beyond want t = case t of
-  Number _ -> True
-  Str _ -> True
-  Con _ -> True
-  Keyword w -> not (elemBy sameText w ["if","then","else","case","of","let","in"])
-  Symbol 91 -> True
-  Symbol 40 -> moreTerms want
-  Var _ -> moreTerms want
-  Op w -> case want of
-    Argument -> sameText w "="
-    BlockEnd -> not (sameText w "=")
-    Delimiter -> not (sameText w "=")
-    ThenWord -> not (sameText w "=")
-    ElseWord -> not (sameText w "=")
-    OfWord -> not (sameText w "=")
-    _ -> sameText w "\\"
-  _ -> False
-
-explain (ExpectedAt want (Just (Token p t))) =
-  if beyond want t then Unsupported (Token p t)
-  else ExpectedAt want (Just (Token p t))
-explain err = err
-
--- A single loop owns the token cursor for the whole module.
-data Head = Head Pos (List Nat) Nat (Fix Pattern)
-data Start = Named (List Nat) | Anonymous Head (Maybe (Fix Expr)) (List Group)
+-- A local group suspends the enclosing declaration. A contract stores
+-- the completed conditions in reverse while reading the current one.
+data Head = Head Pos (List Nat) Nat (Fix Pattern) (Maybe (Condition,List (Condition,Fix Expr)))
+data Start = Named (List Nat) (List Group) | Anonymous Head (Maybe (Fix Expr)) (List Group)
 data Phase = Naming | Parameter Pos Start (Maybe (Nat,Fix Pattern)) State
            | Ready Pos Start Nat (Fix Pattern) | Reading Head (Maybe (Fix Expr)) Bool (List Group)
+           | Backtick Head (Maybe (Fix Expr)) Pos (List Group)
+           | EndTick Head (Maybe (Fix Expr)) Pos (List Nat) (List Group)
            | OperatorEnd Head (Maybe (Fix Expr)) Pos Token (List Group)
            | Opening Head Cases (List Group) | NextArm Head Cases (List Group)
            | Matching Head Cases (List Group) State
            | OpenLet Head Locals (List Group) | NextLocal Head Locals (List Group)
-           | LocalEquals Head Locals Pos (List Nat) (List Group)
+           | NameOp Pos (List Group) | CloseOp Pos (List Nat) (List Group)
+           | Sig Pos (List Nat) (List Group) Domains
+           | Annotate Head Pos (Fix Expr) (List Group) Domains
            | ExpectIn Head Locals (List Group)
-data ModuleState = ModuleState (List (Definition (Fix Expr))) Phase
+data ModuleState = ModuleState (List (Declaration (Fix Expr))) Phase
 
 more defs phase = More (ModuleState defs phase)
 expected what token = Stop (ExpectedAt what (Just token))
@@ -131,19 +142,45 @@ parameter defs p start prev state token = case patternField state token of
     Nothing -> more defs (Ready p start 1 pat)
     Just (n,earlier) -> more defs (Ready p start (n + 1) (embed (PPair p earlier pat)))
 
-startBody defs p (Named name) n pat (Token q t) =
-  if operator "=" t then more defs (Reading (Head p name n pat) Nothing True [])
-  else expected Equals (Token q t)
+condition (Keyword w) =
+  if sameText w "requires" then Just Requires
+  else if sameText w "ensures" then Just Ensures
+  else if sameText w "decreasing" then Just Decreasing
+  else Nothing
+condition _ = Nothing
+
+startBody defs p (Named name stack) n pat (Token q t) =
+  let start header = more defs (Reading (Head p name n pat header) Nothing True stack)
+  in if operator "=" t then start Nothing
+     else if n == 0 && operator "::" t then more defs (Sig p name stack signature)
+     else case condition t of
+       Just key -> start (Just (key,[]))
+       Nothing -> expected Equals (Token q t)
 startBody defs p (Anonymous h f rest) n pat (Token q t) =
   if operator "->" t then more defs (Reading h Nothing True (LambdaBody p f n pat:rest))
   else expected Arrow (Token q t)
 
-fieldEnd defs (Head p name n pat) (Just body) [] (Token q t) =
-  let complete = Definition p name n pat body:defs
+complete defs d [] (Token q t) = case t of
+  Symbol 59 -> more (d:defs) Naming
+  Close -> Done (reverse (d:defs))
+  _ -> expected BlockEnd (Token q t)
+complete defs d (Binding (Locals p f prev) outer:rest) (Token q t) =
+  let locals = Locals p f (d:prev)
   in case t of
-    Symbol 59 -> more complete Naming
-    Close -> Done (reverse complete)
+    Symbol 59 -> more defs (NextLocal outer locals rest)
+    Close -> more defs (ExpectIn outer locals rest)
     _ -> expected BlockEnd (Token q t)
+complete _ _ _ token = expected BlockEnd token
+
+finishBody defs (Head p name n pat Nothing) x stack token =
+  complete defs (Clause (Definition p name n pat x)) stack token
+finishBody defs (Head p name n pat (Just (key,prev))) x stack (Token q t) =
+  let done = (key,x):prev
+  in case condition t of
+    Just next -> more defs (Reading (Head p name n pat (Just (next,done))) Nothing True stack)
+    Nothing -> complete defs (Contract p name n pat (reverse done)) stack (Token q t)
+
+fieldEnd defs h (Just body) [] token = finishBody defs h body [] token
 fieldEnd _ _ (Just _) _ token = expected Delimiter token
 fieldEnd _ _ Nothing _ token = expected Body token
 
@@ -163,6 +200,7 @@ level Disjunction = 0
 level Conjunction = 1
 level (Numeric Plus) = 4
 level (Numeric Minus) = 4
+level (NamedOp _) = 5
 level (Numeric Times) = 5
 level (Numeric Divide) = 5
 level (Numeric Remainder) = 5
@@ -170,9 +208,11 @@ level (Numeric _) = 2
 level Prepend = 3
 
 -- Reduce equal precedence only for left-associative operators.
+tighter prev (NamedOp _) = level prev >= 5
 tighter prev (Numeric op) = level prev >= level (Numeric op)
 tighter prev op = level prev > level op
 
+binary p (NamedOp name) x y = applyTwo p name x y
 binary p (Numeric op) a b = applyTwo p (natName op) a b
 
 binary p Prepend x xs = consAt p xs x
@@ -226,12 +266,7 @@ delimiter defs h (Just x) (frame:rest) (Token q t) = case frame of
       Symbol 59 -> more defs (NextArm h cases rest)
       Close -> endCase defs h cases rest
       _ -> expected BlockEnd (Token q t)
-  Binding (Locals p f prev) site name ->
-    let locals = Locals p f ((site,name,x):prev)
-    in case t of
-      Symbol 59 -> more defs (NextLocal h locals rest)
-      Close -> more defs (ExpectIn h locals rest)
-      _ -> expected BlockEnd (Token q t)
+  Binding _ _ -> finishBody defs h x (frame:rest) (Token q t)
   InBody _ -> expected Delimiter (Token q t)
   Binary _ _ _ -> expected Delimiter (Token q t)
   LambdaBody _ _ _ _ -> expected Delimiter (Token q t)
@@ -246,6 +281,11 @@ delimiter defs h current stack token = fieldEnd defs h current stack token
 -- that already has an argument. Grouping resets that distinction.
 atom defs h current x stack = more defs (Reading h (attach current x) (isJust current) stack)
 
+-- An annotation binds outside infix operators, inside a lambda body.
+annotate defs h p (Just x) (Binary q op y:rest) = annotate defs h p (Just (binary q op y x)) rest
+annotate defs h p (Just x) stack = more defs (Annotate h p x stack annotation)
+annotate _ _ p Nothing _ = expected Body (Token p (Op "::"))
+
 readExpr defs h current trailing stack (Token p t) = case t of
   Number n -> atom defs h current (embed (ENat p n)) stack
   Str word ->
@@ -253,17 +293,17 @@ readExpr defs h current trailing stack (Token p t) = case t of
     in atom defs h current (foldr add (nilAt p) word) stack
   Var w ->
     if isJust current && (sameText w "mod" || sameText w "div")
-    then Stop (Unsupported (Token p t))
+    then infixExpr defs h current stack (Token p t) (NamedOp w)
     else atom defs h current (embed (EVar p w)) stack
-  Con w ->
-    if elemBy sameText w ["True","False","PackFix","Cons","Nil"] then atom defs h current (embed (EVar p w)) stack
-    else Stop (Unsupported (Token p t))
+  Con w -> atom defs h current (embed (if sameText w "Unit" then EUnit p else EVar p w)) stack
+  Symbol 96 -> more defs (Backtick h current p stack)
   Symbol 40 -> more defs (Reading h Nothing True (Group p current []:stack))
   Symbol 91 -> more defs (Reading h Nothing True (Literal p current []:stack))
   _ -> case infixOp t of
     Just op -> infixExpr defs h current stack (Token p t) op
     Nothing ->
-       if trailing && keyword "if" t then more defs (Reading h Nothing True (Guard p current:stack))
+       if operator "::" t then annotate defs h p current stack
+       else if trailing && keyword "if" t then more defs (Reading h Nothing True (Guard p current:stack))
        else if trailing && keyword "case" t then more defs (Reading h Nothing True (Subject p current:stack))
        else if trailing && keyword "let" t then more defs (OpenLet h (Locals p current []) stack)
        else if trailing && operator "\\" t then more defs (Parameter p (Anonymous h current stack) Nothing (Need []))
@@ -280,28 +320,55 @@ readArm defs h cases rest state token = case patternField state token of
   More next -> more defs (Matching h cases rest next)
   Done pat -> more defs (Reading h Nothing True (Arm cases pat:rest))
 
+named defs stack p w =
+  if elem 46 w then Stop (Qualified p)
+  else more defs (Parameter p (Named w stack) Nothing (Need []))
+
+beginDecl defs stack (Token p t) = case t of
+  Var w -> named defs stack p w
+  Con w -> named defs stack p w
+  Symbol 40 -> more defs (NameOp p stack)
+  _ -> expected Name (Token p t)
+
 advance (ModuleState defs Naming) (Token p t) = case t of
   Symbol 59 -> more defs Naming
   Close -> case defs of
     [] -> expected Name (Token p t)
     _ -> Done (reverse defs)
-  Var w -> if elem 46 w then Stop (Qualified p)
-           else more defs (Parameter p (Named w) Nothing (Need []))
-  _ -> expected Name (Token p t)
-advance (ModuleState defs (Parameter p (Named name) Nothing (Need []))) (Token q t) =
-  if operator "=" t then startBody defs p (Named name) 0 (embed PWild) (Token q t)
-  else parameter defs p (Named name) Nothing (Need []) (Token q t)
+  _ -> beginDecl defs [] (Token p t)
+advance (ModuleState defs (NameOp p stack)) (Token q t) = case t of
+  Op w -> more defs (CloseOp p w stack)
+  _ -> expected Name (Token q t)
+advance (ModuleState defs (CloseOp p w stack)) (Token q t) = case t of
+  Symbol 41 -> more defs (Parameter p (Named w stack) Nothing (Need []))
+  _ -> expected Delimiter (Token q t)
+advance (ModuleState defs (Sig p name stack state)) token = case domainToken state token of
+  Just next -> more defs (Sig p name stack next)
+  Nothing -> case finishDomains state of
+    Just ts -> complete defs (Signature p name ts) stack token
+    Nothing -> expected Body token
+advance (ModuleState defs (Annotate h p x stack state)) token = case domainToken state token of
+  Just next -> more defs (Annotate h p x stack next)
+  Nothing -> case finishDomains state of
+    Just [t] -> case collapse (Just (embed (EAnn p x t))) stack of
+      (y,remaining) -> delimiter defs h y remaining token
+    _ -> expected Body token
+advance (ModuleState defs (Parameter p (Named name stack) Nothing (Need []))) (Token q t) =
+  if startsPattern t then parameter defs p (Named name stack) Nothing (Need []) (Token q t)
+  else startBody defs p (Named name stack) 0 (embed PWild) (Token q t)
 advance (ModuleState defs (Parameter p start prev state)) token =
   parameter defs p start prev state token
 advance (ModuleState defs (Ready p start n pat)) (Token q t) =
-  let next = parameter defs p start (Just (n,pat)) (Need [])
-  in case t of
-    Var _ -> next (Token q t)
-    Number _ -> next (Token q t)
-    Symbol 40 -> next (Token q t)
-    Symbol 91 -> next (Token q t)
-    _ -> startBody defs p start n pat (Token q t)
+  if startsPattern t then parameter defs p start (Just (n,pat)) (Need []) (Token q t)
+  else startBody defs p start n pat (Token q t)
 advance (ModuleState defs (Reading h current trailing stack)) token = readExpr defs h current trailing stack token
+advance (ModuleState defs (Backtick h x p stack)) (Token q t) = case t of
+  Var name -> more defs (EndTick h x p name stack)
+  Con name -> more defs (EndTick h x p name stack)
+  _ -> expected Name (Token q t)
+advance (ModuleState defs (EndTick h x p name stack)) (Token q t) = case t of
+  Symbol 96 -> infixExpr defs h x stack (Token p t) (NamedOp name)
+  _ -> expected Delimiter (Token q t)
 advance (ModuleState defs (OperatorEnd h f start (Token p t) rest)) (Token _ next) = case (t,next) of
   (Op name,Symbol 41) -> atom defs h f (embed (EVar start name)) rest
   _ -> expected Body (Token p t)
@@ -319,21 +386,32 @@ advance (ModuleState defs (OpenLet h locals rest)) (Token p t) = case t of
 advance (ModuleState defs (NextLocal h locals rest)) (Token p t) = case t of
   Symbol 59 -> more defs (NextLocal h locals rest)
   Close -> more defs (ExpectIn h locals rest)
-  Var w -> if elem 46 w then Stop (Qualified p)
-           else more defs (LocalEquals h locals p w rest)
-  _ -> expected Name (Token p t)
-advance (ModuleState defs (LocalEquals h locals p w rest)) (Token q t) =
-  if operator "=" t then more defs (Reading h Nothing True (Binding locals p w:rest))
-  else if operator "::" t then Stop (Unsupported (Token q t))
-  else expected Equals (Token q t)
+  _ -> beginDecl defs (Binding locals h:rest) (Token p t)
 advance (ModuleState defs (ExpectIn h locals rest)) (Token p t) =
   if keyword "in" t then more defs (Reading h Nothing True (InBody locals:rest))
   else expected InWord (Token p t)
 
-parseTokens :: List Token -> Either ParseError (List (Definition (Fix Expr)))
-parseTokens (Token _ Open:ts) =
-  case parseLoop advance (\_ -> ExpectedAt BlockEnd Nothing) (ModuleState [] Naming) ts of
+parseFrom phase ts =
+  case parseLoop advance (\_ -> ExpectedAt BlockEnd Nothing) (ModuleState [] phase) ts of
     Parsed defs [Token _ End] -> Right defs
     Parsed _ rest -> Left (ExpectedAt FileEnd (headMaybe rest))
-    Rejected e -> Left (explain e)
-parseTokens ts = Left (ExpectedAt BlockStart (headMaybe ts))
+    Rejected e -> Left e
+
+parseDeclarations (Token _ Open:ts) = parseFrom Naming ts
+parseDeclarations ts = Left (ExpectedAt BlockStart (headMaybe ts))
+
+parseExpression ts =
+  let p = Pos 0 0
+      h = Head p [] 0 (embed PWild) Nothing
+  in case parseFrom (Reading h Nothing True []) (append ts [Token p Close,Token p End]) of
+    Right [Clause (Definition _ _ _ _ x)] -> Right x
+    Right _ -> Left (ExpectedAt Body (headMaybe ts))
+    Left e -> Left e
+
+-- The single-step client has no way to validate a contract. Never drop
+-- one while projecting a module onto that older interface.
+plain (Clause d) = Right d
+plain d = Left (Unsupported (Token (fst (declSite d)) (Var (snd (declSite d)))))
+
+parseTokens :: List Token -> Either ParseError (List (Definition (Fix Expr)))
+parseTokens tokens = bindRight (parseDeclarations tokens) (traverseEither plain)

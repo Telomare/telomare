@@ -1,0 +1,86 @@
+-- Only compile-time values may contain closures. Flattening an instance
+-- removes its runtime leaves, returning the call arguments and a closed
+-- template for compiling the body once.
+import Bindings
+import Bundle
+import Environment
+import IR
+import Map
+import Recursion
+import Syntax
+import Tokens
+import TreeFold
+
+data FunctionRef = Named (List Nat)
+                | Local Pos (List Nat) (List (Binding (Fix Indexed)))
+                | Lambda Pos Nat (Fix Pattern) (Fix Indexed)
+                | Builtin (List Nat)
+                | Construct Nat (List Nat)
+                | Select (List Nat)
+                | MakeBundle (List Nat) (List (List Nat))
+                | Operations (List (List Nat))
+                | Universal (List Nat) Nat
+
+data Code = Code (List Nat) FunctionRef Nat
+data Value r = Runtime Atom | Closure Code (List (List Nat,r)) (List r)
+             | Choice Atom r r | Unreachable
+
+dynamic a = embed (Runtime a)
+closure owner ref ar env = embed (Closure (Code owner ref ar) env [])
+literal n = dynamic (Constant n)
+runtime p (PackFix (Runtime a)) = Right a
+runtime _ (PackFix Unreachable) = Right zero
+runtime p _ = Left (Invalid p 19 [])
+
+-- Use the lexical site and module as a code identity, never the tree
+-- representation or the line number alone. Length-prefix all names.
+spelling n = length n:n
+site (Pos l c) = [l,c]
+refKey (Named n) = 0:spelling n
+refKey (Local p n _) = 1:append (site p) (spelling n)
+refKey (Lambda p _ _ _) = 2:site p
+refKey (Builtin n) = 3:spelling n
+refKey (Construct i counts) = 4:i:length counts:counts
+refKey (Select n) = 5:spelling n
+refKey (MakeBundle n _) = 6:spelling n
+refKey (Operations ns) = 7:length ns:concatMap spelling ns
+refKey (Universal n ar) = 8:ar:spelling n
+codeKey (Code owner ref ar) names count =
+  concat [spelling owner,refKey ref,[ar,count,length names],concatMap spelling names]
+
+data Shape = ApplyClosure Code (List (List Nat)) | Alternatives Atom
+data Layout = Layout Nat (List Atom) (List Nat)
+push xs rev = foldl (flip Cons) rev xs
+
+-- Give every occurrence a separate register. The correspondence with
+-- caller atoms is recorded by the order of the leaves, never their IDs.
+leaf a (Layout next args shape) =
+  (dynamic (Register next),Layout (next+1) (a:args) (0:shape))
+
+view (PackFix (Runtime a)) layout = Right (Leaf (leaf a layout))
+view (PackFix Unreachable) (Layout next args shape) =
+  Right (Leaf (embed Unreachable,Layout next args (1:shape)))
+view (PackFix (Choice test yes no)) _ = Right (Children (Alternatives test) yes [no])
+view (PackFix (Closure code env xs)) (Layout next args shape) =
+  let names = map fst env
+      slots = append (map snd env) xs
+  in case slots of
+    [] ->
+      let key = push (2:codeKey code [] 0) shape
+      in Right (Leaf (embed (Closure code [] []),Layout next args key))
+    a:rest -> Right (Children (ApplyClosure code names) a rest)
+
+join (Alternatives test) [a,b] (Layout next args shape) =
+  Right (embed (Choice (Register next) a b),Layout (next+1) (test:args) (3:shape))
+join (ApplyClosure code names) values (Layout next args shape) =
+  let env = zip names values
+      xs = drop (length names) values
+      key = push (2:codeKey code names (length xs)) shape
+  in Right (embed (Closure code env xs),Layout next args key)
+join _ _ _ = Left Limit
+
+flatten fuel start value =
+  case foldTreeWith view join Limit fuel value (Layout start [] []) of
+    Left e -> Left e
+    Right (template,Layout next args shape) ->
+      Right (reverse shape,reverse args,range start next,template,next)

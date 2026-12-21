@@ -346,6 +346,7 @@ patternType _ _ _ = Nothing
 match (PackFix node) t rest = case node of
   PWild -> Right rest
   PAliases _ -> Right rest
+  PCon p _ _ -> Left (UnsupportedPattern p)
   PNat p _ -> Left (UnsupportedPattern p)
   PNil p -> Left (UnsupportedPattern p)
   PCons p _ _ -> Left (UnsupportedPattern p)

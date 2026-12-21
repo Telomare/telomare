@@ -1,0 +1,118 @@
+export (publish)
+import Bindings
+import Bundle
+import Environment
+import InferTypes
+import Map
+import Patterns
+import Source
+import Structures
+import Syntax
+import Theories
+import Tokens
+
+requested (Exports p names) = [(p,names)]
+requested _ = []
+
+isConstructor (Constructor _ _) = True
+isConstructor _ = False
+constructorName n = append "constructor " n
+visibleName (64:_) = False
+visibleName _ = True
+
+validate env localNames localTypes theories (p,n) =
+  let named = memberMap nameOrder n localTypes || elemBy sameText n localNames
+      matching k = sameText n (constructorName k) && maybe False (compose isConstructor form) (entry env k)
+  in if named || any matching localNames || isJust (lookupTheory env theories n)
+     then Right () else Left (Invalid p 78 n)
+
+headName (Known n) = Just n
+headName (Applied f _) = headName f
+headName _ = Nothing
+reader key = elemBy sameText key ["@interface.Recursion.Recursive","@interface.Recursion.Corecursive",
+                                    "@interface.Recursion.LayerIso"]
+
+safe private visible (Known key) = not (elemBy sameText key private)
+safe private visible (Applied (Known k) x) =
+  let hidden key = elemBy sameText key private
+      hiddenLayer key = hidden (append key ":Layer")
+  in if sameText k "@shape" then maybe False (\key -> elemBy sameText key visible) (headName x)
+     else not (hidden k || (reader k && maybe False hiddenLayer (headName x))) && safe private visible x
+safe private visible (Applied f x) = safe private visible f && safe private visible x
+safe _ _ _ = True
+
+publicShape terms (Description _ n key _ _) = memberMap nameOrder (shapeName n) terms
+descriptionKey (Description _ _ key _ _) = key
+
+hiddenPattern _ _ [] = Right False
+hiddenPattern [] _ _ = Left Limit
+hiddenPattern (_:fuel) hidden (PackFix pat:rest) =
+  let more = hiddenPattern fuel hidden
+  in case pat of
+    PCon _ n args -> if elemBy sameText n hidden then Right True else more (append args rest)
+    PCons _ a b -> more (a:b:rest)
+    PPair _ a b -> more (a:b:rest)
+    _ -> more rest
+
+privateMatch fuel env public hidden (Binding p n ar rows _ header) =
+  let requiresGuard (Header _ _ cs) = any (\(k,_) -> case k of
+        Requires -> True
+        _ -> False) cs
+      matrix = map (compose (unpackParameters ar) fst) rows
+  in if null hidden || not (memberMap nameOrder n public) || maybe False requiresGuard header then Right ()
+     else case hiddenPattern fuel hidden (map fst rows) of
+       Left e -> Left e
+       Right False -> Right ()
+       Right True -> case covers fuel env matrix of
+         Left e -> Left e
+         Right total -> if total then Right () else Left (Invalid p 79 n)
+
+publicScope fuel env localTypes localNames theories shapes rows explicit names =
+  let wanted n = elemBy sameText n names
+      selected = mapMaybe (lookupTheory env theories) names
+      inherited = concatMap lineage selected
+      methodNames = concatMap own (mapMaybe (findTheory theories) inherited)
+      method n = any (\(_,m,_) -> sameText n m) methodNames
+      keepType n (DomainKey key _) = elemBy sameText key inherited ||
+        (wanted n && memberMap nameOrder n localTypes)
+      keepTerm n e = method n || (elemBy sameText n localNames &&
+        ((wanted n && not (explicit && memberMap nameOrder n localTypes)) ||
+        (isConstructor (form e) && wanted (constructorName n))))
+      publicTypes = filterMapWithKey nameOrder keepType (domains env)
+      publicTerms = filterMapWithKey nameOrder keepTerm (terms env)
+      private = map domainKey (mapValues (differenceMap nameOrder localTypes publicTypes))
+      visible = filter (publicShape publicTerms) shapes
+      valid = safe private (map descriptionKey visible)
+      allowed (_,Entry _ _ (Scheme _ t)) = valid t
+      permitted d = valid (carrier d) && all valid (allFields d)
+      orphan key = elemBy sameText (append key ":Layer") (map domainKey (mapValues publicTypes))
+      hiddenCtor n = not (memberMap nameOrder n publicTerms) &&
+        maybe False (compose isConstructor form) (entry env n)
+      check = privateMatch fuel env publicTerms (filter hiddenCtor localNames)
+      hidden (_,m,e) = not (maybe False (compose (sameText (symbol e)) symbol) (lookupMap nameOrder m publicTerms))
+  in case find hidden methodNames of
+    Just (p,n,_) -> Left (Invalid p 63 n)
+    Nothing -> if any orphan private || not (all permitted visible) then Left (Invalid atStart 79 [])
+      else case find (compose not allowed) (mapEntries publicTerms) of
+        Just (n,_) -> Left (Invalid atStart 79 n)
+        Nothing -> mapRight (const (Scope publicTypes publicTerms)) (traverseEither check rows)
+
+handlers (PackFix (EApp (PackFix (EApp (PackFix (EApp (PackFix (EApp (PackFix (EVar _ n))
+         (PackFix (EVar _ a)))) (PackFix (EVar _ b)))) (PackFix (EVar _ c)))) (PackFix (EVar _ d)))) =
+  if sameText n "derive" then [a,b,c,d] else []
+handlers _ = []
+hiddenBy (Define (Clause (Definition _ _ 0 _ x))) = handlers x
+hiddenBy _ = []
+
+publish fuel initial env localNames theories shapes rows items =
+  let localTypes = differenceMap nameOrder (domains env) (domains initial)
+      hidden = concatMap hiddenBy items
+      defaults = foldl unique (mapKeys localTypes)
+        (filter (\n -> visibleName n && not (elemBy sameText n hidden)) localNames)
+      expose = publicScope fuel env localTypes localNames theories shapes rows
+  in case concatMap requested items of
+    [] -> expose False defaults
+    [(_,names)] -> bindRight (validateNames 78 [] names) (\_ ->
+      bindRight (traverseEither (validate env localNames localTypes theories) names)
+        (\_ -> expose True (map snd names)))
+    _:(p,_):_ -> Left (Invalid p 78 [])

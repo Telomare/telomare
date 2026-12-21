@@ -1,0 +1,32 @@
+-- Inspection endpoint for the inferred interface, before verification.
+import Bundle
+import CheckModules
+import Environment
+import InferTypes
+import Map
+import SourceRequest
+import Tokens
+
+data Pending = Emit Ty | Row Nat (List Nat)
+
+emit _ [] acc = (0,reverse acc)
+emit 0 _ _ = (4,[])
+emit n (Row tag payload:rest) acc = emit (n-1) rest ((0,0,tag,payload):acc)
+emit n (Emit (Known name):rest) acc = emit (n-1) rest ((0,0,83,name):acc)
+emit n (Emit (Slot i):rest) acc = emit (n-1) rest ((0,0,84,[i]):acc)
+emit n (Emit (Applied f x):rest) acc = emit (n-1) (Emit f:Emit x:rest) ((0,0,85,[]):acc)
+emit _ (Emit _:_) _ = (4,[])
+
+binding (n,Entry _ _ (Scheme slots t)) = [Row 82 (length slots:n),Emit t]
+domainRow (n,DomainKey _ ks) = Row 81 (length ks:n)
+moduleRows (Inferred owner public _ _ _ _ _ _ goals) =
+  Row 80 (length goals:owner):append (map domainRow (mapEntries (domains public)))
+    (concatMap binding (mapEntries (terms public)))
+
+infer name sources = case inferBundle name sources of
+  Left err -> reportIssue err
+  Right modules ->
+    let cost (FileText _ _ text) n = n + length text
+    in emit (1024 + 16 * foldr cost 0 sources) (concatMap moduleRows modules) []
+
+step (_,(_,input)) = (0,requestBundle infer input)

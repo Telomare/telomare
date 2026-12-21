@@ -1,0 +1,293 @@
+-- Symbolic values retain their spine length and, independently, a
+-- structural origin. A strict subtree need not have a shorter spine.
+import Bundle
+import IR
+import Linear
+import Map
+import Order
+import Tokens
+
+data Origin = Unknown | Parameter Nat | Child Nat Linear
+data Meaning = Input Nat | PathOf Nat (List (List (List Nat))) | App (List Nat) (List Atom) | Plain | Capped Nat Linear | Numeric | Invert Atom | Flag Atom | RemainderOf Linear Linear | Pair Atom Atom | Comparison Linear | Equality Linear Linear
+             | Difference Linear Linear | SumOf Atom Atom | Product Atom Atom | Division Atom Atom
+data Value = Value Linear Origin Meaning
+data Facts = Facts (Map Nat Value) (List Linear) (List (Nat,Bool,Atom))
+
+empty = Facts emptyMap [] []
+constraints (Facts _ rows _) = rows
+addRows (Facts values rows fields) extra = Facts values (append extra rows) fields
+bind (Facts values rows fields) i v = Facts (insertMap compare i v values) rows fields
+initial args = foldl (\facts i -> bind facts i (Value (variable i) (Parameter i) (Input i))) empty args
+
+value facts (Constant n) = Value (constant n) Unknown Numeric
+value (Facts values _ _) (Register i) = fromMaybe (Value (variable i) Unknown (Input i)) (lookupMap compare i values)
+size (Value n _ _) = n
+origin (Value _ o _) = o
+meaning (Value _ _ m) = m
+-- Match compilation may compute a tail before the guard which
+-- establishes that its parent is nonempty. Revisit the saturation
+-- when reading it in the chosen arm.
+measure facts x = case value facts x of
+  Value n _ (Difference a b) -> if proven facts (minus a b) then minus a b else n
+  v -> size v
+zeroSize = constant 0
+one = constant 1
+isPositive facts x = impliesRow (constraints facts) (strictly x zeroSize)
+isZero facts x = impliesRow (constraints facts) (minus zeroSize x)
+proven facts x = impliesRow (constraints facts) x
+impossible facts = refuted (constraints facts)
+eq a b = [minus a b,minus b a]
+
+-- Strict comparison and its complement are exact over integers.
+-- Equality's negative edge needs two cases.
+branches True (Comparison row) = [[row]]
+branches False (Comparison row) = [[strictly zeroSize row]]
+branches True (Equality a b) = [eq a b]
+branches False (Equality a b) = [[strictly a b],[strictly b a]]
+branches True (Difference a b) = [[strictly a b]]
+branches False (Difference a b) = [[minus b a]]
+branches _ _ = [[]]
+
+evidence facts positive test = case value facts test of
+  Value x _ m ->
+    let guard = if positive then strictly x zeroSize else minus zeroSize x
+        extra = case m of
+          Product a b -> if positive then [strictly (measure facts a) zeroSize,strictly (measure facts b) zeroSize] else []
+          Difference a b -> if positive then eq x (minus a b) else []
+          _ -> []
+    in map (\rows -> addRows facts (guard:append extra rows)) (branches positive m)
+
+holds facts test = case value facts test of
+  Value x _ m -> isPositive facts x || case m of
+    Comparison row -> proven facts row
+    Equality a b -> equivalent (constraints facts) a b
+    Difference a b -> proven facts (strictly a b)
+    Product a b -> isPositive facts (measure facts a) && isPositive facts (measure facts b)
+    _ -> False
+
+fails facts test = case value facts test of
+  Value x _ m -> isZero facts x || case m of
+    Comparison row -> proven facts (strictly zeroSize row)
+    Equality a b -> proven facts (strictly a b) || proven facts (strictly b a)
+    Difference a b -> proven facts (minus b a)
+    _ -> False
+
+-- Preserve the propositions behind normalized boolean tests. Nested
+-- comparisons and conjunctions share a finite amount of disjunction work.
+children _ (Invert x) b = [[(not b,x)]]
+children _ (Flag x) b = [[(b,x)]]
+children _ (Product x y) True = [[(True,x),(True,y)]]
+children _ (Product x y) False = [[(False,x)],[(False,y)]]
+children _ _ _ = [[]]
+
+expand _ [] acc = acc
+expand 0 paths acc = append (map fst paths) acc
+expand n ((facts,[]):paths) acc = expand (n-1) paths (facts:acc)
+expand n ((facts,(b,x):rest):paths) acc =
+  let add f todo = (f,append todo rest)
+      fork f = map (add f) (children facts (meaning (value facts x)) b)
+      more = concatMap fork (evidence facts b x)
+  in expand (n-1) (append more paths) acc
+
+branch facts positive test =
+  if (if positive then fails facts test else holds facts test) then []
+  else filter (compose not impossible) (expand 32 [(facts,[(positive,test)])] [])
+
+child (Value n (Parameter i) _) = Child i n
+child (Value _ (Child i n) _) = Child i n
+child _ = Unknown
+
+difference facts i o a b =
+  let d = minus a b
+      x = variable i
+      solved = if proven facts d then d else if proven facts (minus b a) then zeroSize else x
+      next = if equalLinear solved x then addRows facts [minus x d,minus a x] else facts
+  in bind next i (Value solved o (Difference a b))
+
+remainder a b (_,Value n _ (RemainderOf x y)) = equalLinear a x && equalLinear b y
+remainder _ _ _ = False
+prior (Facts values _ _) test = fmapMaybe snd (find test (mapEntries values))
+
+-- A bound with a nonnegative offset survives saturated tail
+-- projection. Even a zero value has tail size at most the smaller cap.
+bounded facts i extra n =
+  let upper = plus (constant extra) n
+      next = addRows facts [minus upper (variable i)]
+  in bind next i (Value (variable i) Unknown (Capped extra n))
+
+project facts i second x = case value facts x of
+  Value _ _ (Capped extra n) -> if second then bounded facts i (extra-1) n else plain facts i (variable i)
+  Value _ _ (Pair a b) -> bind facts i (value facts (if second then b else a))
+  Value _ _ (Division a b) ->
+    let limit = if second then strictly (measure facts b) (variable i) else minus (measure facts a) (variable i)
+        quotient = if second then [] else case valueOf (measure facts b) of
+          Just k -> [minus (measure facts a) (times k (variable i))]
+          _ -> []
+        m = RemainderOf (measure facts a) (measure facts b)
+        cached = if second then prior facts (remainder (measure facts a) (measure facts b)) else Nothing
+        fresh = Value (variable i) Unknown (if second then m else Numeric)
+    in bind (addRows facts (limit:quotient)) i (fromMaybe fresh cached)
+  Value n o m ->
+    let source = Value n o m
+        projected = child source
+        size = if isZero facts n then zeroSize else variable i
+    in case (x,facts) of
+      (Register k,Facts values rows fields) ->
+        let known = find (\(j,side,_) -> k == j && iff side second) fields
+            next = Facts values rows ((k,second,Register i):fields)
+        in case known of
+          Just (_,_,atom) -> bind facts i (value facts atom)
+          Nothing -> if second then difference next i projected n one
+                     else bind next i (Value size projected (Input i))
+      _ -> bind facts i (Value zeroSize Unknown Plain)
+
+boolean facts i m = bind (addRows facts [minus one (variable i)]) i (Value (variable i) Unknown m)
+plain facts i n = bind facts i (Value n Unknown Plain)
+
+numeral facts x = case meaning (value facts x) of
+  Numeric -> True
+  Invert _ -> True
+  Flag _ -> True
+  Comparison _ -> True
+  Equality _ _ -> True
+  Product _ _ -> True
+  SumOf _ _ -> True
+  _ -> False
+
+flag facts x = case meaning (value facts x) of
+  Invert _ -> True
+  Flag _ -> True
+  Comparison _ -> True
+  Equality _ _ -> True
+  _ -> False
+
+equality facts i x y =
+  let a = measure facts x
+      b = measure facts y
+      result = case (valueOf a,valueOf b) of
+        (_,Just 0) -> Invert x
+        (Just 0,_) -> Invert y
+        (_,Just 1) -> if flag facts x then Flag x else Equality a b
+        (Just 1,_) -> if flag facts y then Flag y else Equality a b
+        _ -> Equality a b
+  in boolean facts i result
+
+-- A bounded sum of monomials proves polynomial identities over spine
+-- lengths. Each unknown register is its own indeterminate. Compare
+-- trees by this method only when both are known numerals.
+data Work = Expand Atom | Combine Bool
+poly n _ _ _ decreasing n
+poly _ _ [] [result] = Just (sortBy (compareList compare) result)
+poly 0 _ _ _ = Nothing
+poly n facts (Expand x:rest) stack =
+  let next work = poly (n-1) facts work stack
+      push terms = poly (n-1) facts rest (terms:stack)
+  in case value facts x of
+    Value _ _ (SumOf a b) -> next (Expand a:Expand b:Combine False:rest)
+    Value _ _ (Product a b) -> next (Expand a:Expand b:Combine True:rest)
+    Value t _ _ -> case valueOf t of
+      Just k -> if k <= 16 then push (replicate k []) else Nothing
+      Nothing -> case x of
+        Register i -> push [[i]]
+        _ -> Nothing
+poly n facts (Combine product:rest) (a:b:stack) =
+  let limit = if product then length a * length b else length a + length b
+      mul x = map (\y -> sort (append x y)) b
+  in if limit > 64 then Nothing else
+     poly (n-1) facts rest ((if product then concatMap mul a else append a b):stack)
+poly _ _ _ _ = Nothing
+
+samePolynomial facts a b = case (poly 128 facts [Expand a] [],poly 128 facts [Expand b] []) of
+  (Just xs,Just ys) -> equalBy sameText xs ys
+  _ -> False
+
+-- Words over an implementation's inputs form the free monoid.
+-- A different dictionary is an opaque operation, never a shared unit.
+word facts key x = case meaning (value facts x) of
+  App (0:0:k) xs -> if sameText k key then xs else [x]
+  App (0:1:k) [] -> if sameText k key then [] else [x]
+  _ -> [x]
+
+-- The path of a lifted composition is the composition of the lifted
+-- paths. An empty path is the identity. Keep the witness on each lift.
+path facts x = case meaning (value facts x) of
+  Input j -> Just (j,[])
+  PathOf j ops -> Just (j,ops)
+  _ -> Nothing
+
+atomOrder (Register i) (Register j) = compare i j
+atomOrder (Constant i) (Constant j) = compare i j
+atomOrder (Register _) _ = LT
+atomOrder _ _ = GT
+normalizeWord (1:_) xs = sortBy atomOrder xs
+normalizeWord _ xs = xs
+
+abstract facts i [0,3] [] = bind facts i (Value (variable i) Unknown (Input i))
+abstract facts i (0:2:key) [Register probe,body,x] =
+  case (path facts body,path facts x) of
+    (Just (p,ops),Just (base,prev)) ->
+      if p == probe then
+        let work = append (map (Cons key) ops) prev
+        in if null work then bind facts i (value facts x)
+           else bind facts i (Value (variable i) Unknown (PathOf base work))
+      else plain facts i (variable i)
+    _ -> plain facts i (variable i)
+abstract facts i (0:0:key) [x,y] =
+  let xs = normalizeWord key (append (word facts key x) (word facts key y))
+  in case xs of
+    [a] -> bind facts i (value facts a)
+    [] -> bind facts i (Value (variable i) Unknown (App (0:1:key) []))
+    _ -> bind facts i (Value (variable i) Unknown (App (0:0:key) xs))
+abstract facts i [] _ = plain facts i (variable i)
+abstract facts i key [x] = case path facts x of
+  Just (base,ops) -> bind facts i (Value (variable i) Unknown (PathOf base ([key]:ops)))
+  Nothing -> bind facts i (Value (variable i) Unknown (App key [x]))
+abstract facts i key xs = bind facts i (Value (variable i) Unknown (App key xs))
+
+identical _ _ [] = True
+identical 0 _ _ = False
+identical n facts ((x,y):rest) =
+  let more = case (meaning (value facts x),meaning (value facts y)) of
+        (PathOf i as,PathOf j bs) -> if i == j && equalBy (equalBy sameText) as bs then Just rest else Nothing
+        (Input i,Input j) -> if i == j then Just rest else Nothing
+        (Pair a b,Pair c d) -> Just ((a,c):(b,d):rest)
+        (App f xs,App g ys) -> if sameText f g && length xs == length ys
+          then Just (append (zip xs ys) rest) else Nothing
+        _ -> Nothing
+      direct = sameAtom x y || (numeral facts x && numeral facts y &&
+        (equalLinear (measure facts x) (measure facts y) || samePolynomial facts x y))
+  in case (if direct then Just rest else more) of
+    Just todo -> identical (n-1) facts todo
+    _ -> False
+
+compute facts i op x y =
+  let a = measure facts x
+      b = measure facts y
+  in case op of
+    Add -> bind facts i (Value (plus a b) Unknown (if numeral facts x then SumOf x y else Plain))
+    Sub -> difference facts i Unknown a b
+    Mul ->
+      let m = case (valueOf a,valueOf b) of
+            (Just k,_) -> times k b
+            (_,Just k) -> times k a
+            _ -> variable i
+          known = isPositive facts a && isPositive facts b
+      in bind (if known then addRows facts [minus m a,minus m b] else facts) i (Value m Unknown (Product x y))
+    LtNat -> boolean facts i (Comparison (strictly b a))
+    EqNat -> equality facts i x y
+    DivMod -> bind facts i (Value (variable i) Unknown (Division x y))
+    Same -> if identical 128 facts [(x,y)] then plain facts i one
+      else if numeral facts x && numeral facts y then equality facts i x y else boolean facts i Plain
+    Numeral -> if numeral facts x then plain facts i one else boolean facts i Plain
+
+assign facts i op = case op of
+  Copy x -> bind facts i (value facts x)
+  PairOf x y -> bind facts i (Value (plus one (measure facts y)) Unknown (Pair x y))
+  Project second x -> project facts i second x
+  Primitive operation x y -> compute facts i operation x y
+  Abstract key args -> abstract facts i key args
+  Invoke _ _ _ -> plain facts i (variable i)
+
+structurallySmaller facts parent x = case origin (value facts x) of
+  Child i n -> parent == i && isPositive facts n
+  _ -> False

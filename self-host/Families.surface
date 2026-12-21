@@ -1,0 +1,102 @@
+export (deriveFamily, specialize, structureFor, conversion)
+import Bundle
+import DomainCheck
+import Environment
+import InferTypes
+import Structures
+import Tokens
+
+shapeKey (Description _ _ key _ _) = key
+structureFor env shapes p n = case entry env (shapeName n) of
+  Just (Entry _ Shape (Scheme _ (Applied _ (Known key)))) ->
+    case find (\d -> sameText (shapeKey d) key) shapes of
+      Nothing -> Left (Invalid p 73 n)
+      Just d -> Right d
+  _ -> Left (Invalid p 73 n)
+
+conversion d out st = case d of
+  Description _ _ key ks _ -> case unknowns (length ks) st of
+    (args,next) ->
+      let tree = domainType key args
+          body = layerType d args tree
+      in (if out then arrow tree body else arrow body tree,next)
+
+width (Slot i) = i + 1
+width (Applied f x) = max (width f) (width x)
+width _ = 0
+
+sub t args = replaceSlots (numbered 0 args) t
+algebra family left right =
+  let a = sub family left
+      b = sub family right
+      binary op = arrows [a,b] (sub family (zipWith op left right))
+  in [sub family (map (const unitType) left),binary productType,binary sumType,arrows [list nat,a] a]
+
+-- Probe at three distinct shapes. The probe is discarded. Every
+-- candidate must still pass with independent rigid left/right indices.
+recover (Applied f x) (Applied g y) (Applied h z) i =
+  case recover f g h i of
+    Just (a,j) -> case recover x y z j of
+      Just (b,k) -> Just (Applied a b,k)
+      _ -> Nothing
+    _ -> Nothing
+recover (Known a) (Known b) (Known c) i =
+  if sameText a b && sameText a c then Just (Known a,i) else Nothing
+recover a (Applied (Applied (Known b) _) _) (Applied (Applied (Known c) _) _) i =
+  if sameText b "," && sameText c "+" then Just (Slot i,i+1) else Nothing
+recover _ _ _ _ = Nothing
+
+solved st t = case generalize st (mark st) t of
+  Right (Scheme _ x) -> Right x
+  Left e -> Left e
+
+-- Coalesce only the indices identified by a second, unknown-field
+-- instantiation. Equality and mapping then differ without name tests.
+identify [] _ _ acc = reverse acc
+identify (x:xs) prev n acc = case find (\(a,_) -> sameTy a x) prev of
+  Just (_,i) -> identify xs prev n (Slot i:acc)
+  Nothing -> identify xs ((x,n):prev) (n+1) (Slot n:acc)
+
+probe p handlers st = case unknowns 3 st of
+  ([u,a,b],next) ->
+    let wanted = [u,arrows [u,u] a,arrows [u,u] b,arrows [list nat,u] u]
+    in case solve (limitOf st) p (zip handlers wanted) next of
+      Left e -> Left e
+      Right checked -> case traverseEither (solved checked) [u,a,b] of
+        Right [x,y,z] -> case recover x y z 0 of
+          Just (loose,n) -> case unknowns n st of
+            (fields,opened) -> case solve (limitOf st) p (zip handlers (algebra loose fields fields)) opened of
+              Left e -> Left e
+              Right s -> mapRight (\xs -> sub loose (identify xs [] 0 [])) (traverseEither (solved s) fields)
+          _ -> Left (Invalid p 74 [])
+        _ -> Left (Invalid p 74 [])
+  _ -> Left Limit
+
+deriveFamily p advertised handlers st =
+  let candidate = maybe (probe p handlers st) (\(Scheme _ t) -> Right t) advertised
+  in case candidate of
+    Right (Applied (Applied (Known op) a) b) ->
+      let t = Applied (Applied (Known op) a) b
+          n = width t
+          wants = algebra t (map Rigid (range 0 n)) (map Rigid (range n (n+n)))
+      in if sameText op "->" && length handlers == 4 then
+          mapRight (\_ -> Applied (Known "@derive") t) (solve (limitOf st) p (zip handlers wants) st)
+         else Left (Invalid p 74 [])
+    _ -> Left (Invalid p 74 [])
+
+rows 0 _ st = ([],st)
+rows n size st = case unknowns size st of
+  (args,s) -> case fresh s of
+    (child,next) -> case rows (n-1) size next of
+      (rest,final) -> ((args,child):rest,final)
+
+specialize (Description p name key ks cs) family st =
+  let d = Description p name key ks cs
+      inputs = fieldInputs d
+  in case rows (width family) (length ks) st of
+    (table,next) ->
+      let field t = sub family (map (\(args,_) -> sub t args) table)
+          child = sub family (map snd table)
+          result = sub family (map (\(args,c) -> layerType d args c) table)
+          out = if recursive d then arrow child result else field (carrier d)
+      in (arrows (map field inputs) out,next)

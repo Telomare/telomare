@@ -1,0 +1,216 @@
+export (parseModule)
+import Domains
+import Parser
+import Source
+import Syntax
+import Tokens
+
+-- Split only at the current layout and bracket depth. This pass knows
+-- nothing about expressions. Nested lets, cases and tuples stay intact.
+depth n Open = n + 1
+depth n Close = n - 1
+depth n (Symbol 40) = n + 1
+depth n (Symbol 91) = n + 1
+depth n (Symbol 41) = n - 1
+depth n (Symbol 93) = n - 1
+depth n _ = n
+
+splitAtTop stop n acc [] = (reverse acc,[])
+splitAtTop stop n acc (Token p t:rest) =
+  if n == 0 && stop t then (reverse acc,Token p t:rest)
+  else splitAtTop stop (depth n t) (Token p t:acc) rest
+
+separate stop = splitAtTop stop 0 []
+
+pieces stop n acc done end [] = reverse ((reverse acc,end):done)
+pieces stop n acc done end (Token p t:ts) =
+  if n == 0 && stop t then pieces stop 0 [] ((reverse acc,Token p t):done) end ts
+  else pieces stop (depth n t) (Token p t:acc) done end ts
+
+semi (Symbol 59) = True
+semi _ = False
+comma (Symbol 44) = True
+comma _ = False
+
+bad want ts = Left (ExpectedAt want (headMaybe ts))
+invalid p = bad Name [Token p Close]
+here (Token p _) = p
+
+blockItems (Token _ Open:ts) = case reverse ts of
+  Token p Close:rest ->
+    let rows = pieces semi 0 [] [] (Token p Close) (reverse rest)
+    in Right (filter (compose nonempty fst) rows)
+  _ -> bad BlockEnd (reverse ts)
+blockItems ts = bad BlockStart ts
+
+bare p name = if elem 46 name then Left (Qualified p) else Right name
+lower p name = if sameText name "_" then invalid p else bare p name
+named (Token p (Var w)) = mapRight (\n -> (p,n)) (lower p w)
+named t = bad Name [t]
+variable (Var _) = True
+variable _ = False
+isVar w (Var s) = sameText w s
+isVar _ _ = False
+
+oneDomain p ts = case parseDomains annotation ts of
+  Just [t] -> Right t
+  _ -> bad Body (append ts [Token p Close])
+
+alternative (Token p (Con name):ts,end) =
+  bindRight (bare p name) (\n -> case parseDomains fields ts of
+    Just args -> Right (n,args)
+    Nothing -> bad Body (append ts [end]))
+alternative (ts,end) = bad Name (append ts [end])
+
+algebraic p (Token q (Con name):ts) end =
+  let parts = span (\(Token _ t) -> variable t) ts
+  in bindRight (bare q name) (\n ->
+    bindRight (traverseEither named (fst parts)) (\args -> case snd parts of
+      Token _ (Op op):rest -> if sameText op "=" then
+          mapRight (Algebraic p n (map snd args))
+            (traverseEither alternative (pieces (operator "|") 0 [] [] end rest))
+        else bad Equals (snd parts)
+      _ -> bad Equals (append (snd parts) [end])))
+algebraic _ ts end = bad Name (append ts [end])
+
+exposed ([Token p (Var w)],_) = Right (p,w)
+exposed ([Token p (Con w)],_) = Right (p,w)
+exposed ([Token p (Var kind),Token _ (Con w)],_) =
+  if elemBy sameText kind ["structure","constructor"] then Right (p,append kind (32:w))
+  else invalid p
+exposed (ts,end) = bad Name (append ts [end])
+
+exports p (Token _ (Symbol 40):ts) = case reverse ts of
+  [Token _ (Symbol 41)] -> Right (Exports p [])
+  Token q (Symbol 41):rest -> mapRight (Exports p)
+    (traverseEither exposed (pieces comma 0 [] [] (Token q (Symbol 41)) (reverse rest)))
+  _ -> bad Delimiter (reverse ts)
+exports p ts = bad Delimiter ts
+
+-- A declaration ends at its real delimiter. Synthetic layout tokens
+-- preserve the source location on a missing right hand side.
+declaration (ts,end) =
+  let p = here end
+      input = Token p Open:append ts [Token p Close,Token p End]
+  in case parseDeclarations input of
+    Right [d] -> Right d
+    Right _ -> bad Name ts
+    Left e -> Left e
+
+method row = case declaration row of
+  Right (Clause d) -> Right d
+  Right _ -> bad Equals (fst row)
+  Left e -> Left e
+methods ts = bindRight (blockItems ts) (traverseEither method)
+
+rel (Op w) = sameText w "===" || sameText w "!=="
+rel _ = False
+
+relation (ts,end) = case separate rel ts of
+  (left,Token _ (Op w):right) ->
+    bindRight (parseExpression left) (\x -> mapRight
+      (\y -> if sameText w "===" then EqualTo x y else DistinctFrom x y) (parseExpression right))
+  _ -> bad Equals [end]
+
+conclusion p name args conditions body end =
+  if null conditions && null (snd (separate rel body))
+  then mapRight (Proposition p name args) (parseExpression body)
+  else mapRight (Equation p name args conditions) (relation (body,end))
+
+lawBody p name args (Token q t:ts) end =
+  if operator "=" t then conclusion p name args [] ts end
+  else if keyword "requires" t then case separate (operator "=") ts of
+    (conditions,eq:rest) -> bindRight
+      (traverseEither relation (pieces comma 0 [] [] eq conditions))
+      (\cs -> conclusion p name args cs rest end)
+    _ -> bad Equals [end]
+  else bad Equals [Token q t]
+lawBody _ _ _ [] end = bad Equals [end]
+
+readLaw (Token p (Var name):ts) end =
+  let parts = span (\(Token _ t) -> variable t) ts
+  in bindRight (lower p name) (\n -> bindRight (traverseEither named (fst parts))
+    (\args -> lawBody p n args (snd parts) end))
+readLaw ts end = bad Name (append ts [end])
+
+readMethod row = case declaration row of
+  Right (Signature p name ts) -> Right (Method p name ts)
+  Right _ -> bad Name (fst row)
+  Left e -> Left e
+
+member (Token p (Var name):ts,end) =
+  if sameText name "law" then case readLaw ts end of
+    Right (Equation q n args cs result) -> Right (Axiom (Equation q n args cs result))
+    Right _ -> bad Equals [end]
+    Left e -> Left e
+  else readMethod (Token p (Var name):ts,end)
+member row = bad Name (fst row)
+
+parent v ([Token p (Con n),Token q (Var a)],_) =
+  if sameText v a then bare p n else invalid q
+parent _ (ts,end) = bad Name (append ts [end])
+
+parents _ [] _ = Right []
+parents v (Token p t:ts) end =
+  if isVar "extends" t then traverseEither (parent v) (pieces comma 0 [] [] end ts)
+  else bad Name [Token p t]
+
+interfaceDecl p (Token q (Con name):Token r (Var v):ts) end =
+  let build n a = case separate (keyword "where") ts of
+        (supers,w:body) -> bindRight (parents a supers w) (\ps ->
+          bindRight (blockItems body) (\rows -> mapRight (Interface p n a ps) (traverseEither member rows)))
+        ([],[]) -> bad Name [end]
+        (supers,[]) -> mapRight (\ps -> Interface p n a ps []) (parents a supers end)
+  in bindRight (bare q name) (\n -> bindRight (lower r v) (build n))
+interfaceDecl _ ts end = bad Name (append ts [end])
+
+provider start (Token p (Var name):Token q (Op op):Token r (Con iface):ts) end =
+  if sameText op "::" then case separate (keyword "where") ts of
+    (domain,_:body) -> bindRight (lower p name) (\n -> bindRight (bare r iface) (\i ->
+      bindRight (oneDomain r domain) (\t -> mapRight (Implementation start n i t) (methods body))))
+    _ -> bad BlockStart [end]
+  else bad Delimiter [Token q (Op op)]
+provider _ ts end = bad Name (append ts [end])
+
+ordinary row = case separate (operator "=") (fst row) of
+  (Token p (Var name):args,_:Token q (Var w):Token r Open:rest) ->
+    if sameText w "implementation" && nonempty args then
+      bindRight (bare p name) (\n -> bindRight (traverseEither named args)
+        (\params -> mapRight (Builder p n params) (methods (Token r Open:rest))))
+    else bad Body [Token q (Var w)]
+  _ -> mapRight Define (declaration row)
+
+wireDecl p (Token _ (Con name):Token q (Op op):ts) =
+  if elemBy sameText name ["Input","Output"] && sameText op "=" then
+    mapRight (Wire p name) (oneDomain q ts)
+  else invalid p
+wireDecl p _ = invalid p
+
+layerDecl p [Token _ (Con tag),Token q (Con n)] =
+  if sameText tag "Layer" then mapRight (Derive p) (bare q n) else invalid p
+layerDecl p _ = invalid p
+
+item (Token p (Keyword kw):ts,end) =
+  if sameText kw "import" then case ts of
+    [Token q (Con n)] -> mapRight (Import p) (bare q n)
+    _ -> bad Name (append ts [end])
+  else if sameText kw "data" then algebraic p ts end
+  else bad Name [Token p (Keyword kw)]
+item (Token p (Var w):ts,end) =
+  if sameText w "export" then exports p ts
+  else if sameText w "wire" then wireDecl p ts
+  else if sameText w "derive" then layerDecl p ts
+  else if sameText w "law" then mapRight Theorem (readLaw ts end)
+  else if sameText w "interface" then interfaceDecl p ts end
+  else if sameText w "implementation" then provider p ts end
+  else ordinary (Token p (Var w):ts,end)
+item row = ordinary row
+
+parseModule :: List Token -> Either ParseError (List (Item (Fix Expr)))
+parseModule ts = case reverse ts of
+  Token _ End:rest -> case blockItems (reverse rest) of
+    Right rows -> traverseEither item rows
+    Left e -> case parseDeclarations ts of
+      Left err -> Left err
+      Right _ -> Left e
+  _ -> bad FileEnd (reverse ts)

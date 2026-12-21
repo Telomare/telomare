@@ -17,10 +17,29 @@ numeric = map (\op -> (natName op,op)) [Plus,Minus,Times,Divide,Remainder,Below,
 natOp name = lookupBy sameText name numeric
 
 data Pattern r = PVar Pos (List Nat) | PWild | PPair Pos r r | PUnit Pos | PNil Pos | PCons Pos r r | PNat Pos Nat
+               | PCon Pos (List Nat) (List r)
                | PAliases (List Pos)
 data Expr r = EVar Pos (List Nat) | EApp r r | EPair r r | EUnit Pos | ENat Pos Nat | EIf Pos r r r
             | ECase Pos r (List (Fix Pattern,r))
-            | ELet Pos (List (Pos,List Nat,r)) r
+            | ELet Pos (List (Declaration r)) r
+            | EAnn Pos r (Fix Domain)
             | ELambda Pos Nat (Fix Pattern) r
 
 data Definition r = Definition Pos (List Nat) Nat (Fix Pattern) r
+
+-- Keep the type language separate from terms. The outer arrows of a
+-- signature separate its arguments, including parenthesized functions.
+data Domain r = DName Pos (List Nat) | DApply r r | DPair r r | DArrow r r
+
+data Condition = Requires | Ensures | Decreasing
+data Declaration r = Clause (Definition r)
+                   | Signature Pos (List Nat) (List (Fix Domain))
+                   | Contract Pos (List Nat) Nat (Fix Pattern) (List (Condition,r))
+
+declSite (Clause (Definition p n _ _ _)) = (p,n)
+declSite (Signature p n _) = (p,n)
+declSite (Contract p n _ _ _) = (p,n)
+
+-- A source position need not identify a single expression. In particular
+-- a list literal and its desugared constructors share one position.
+data Indexed r = Indexed Nat (Expr r)

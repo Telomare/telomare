@@ -1,0 +1,29 @@
+-- Runtime definitions for the two recursive representation tests.
+-- These use the same primitives as ordinary generated code. The equality
+-- test descends only when both arguments are nonempty.
+export (kernel)
+import Bundle
+import IR
+import Recursion
+
+letAt i op = embed (Assign i op)
+arm i condition yes a no b = embed (Choose i condition yes a no b)
+call i j args = letAt i (Invoke atStart j args)
+r = Register
+
+numeral =
+  let inspect = [letAt 1 (Project False (r 0)),letAt 2 (Project True (r 0)),
+                 arm 3 (r 1) [] zero [call 4 0 [r 2]] (r 4)]
+      body = Block [arm 5 (r 0) inspect (r 3) [] truth] (r 5)
+  in Instance 0 "Nat" atStart [0] body Nothing
+
+sameTree =
+  let both = [letAt 2 (Project False (r 0)),letAt 3 (Project False (r 1)),
+              letAt 4 (Project True (r 0)),letAt 5 (Project True (r 1)),
+              call 6 1 [r 2,r 3],arm 7 (r 6) [call 8 1 [r 4,r 5]] (r 8) [] zero]
+      left = [arm 9 (r 1) both (r 7) [] zero]
+      empty = [arm 10 (r 1) [] zero [] truth]
+      body = Block [arm 11 (r 0) left (r 9) empty (r 10)] (r 11)
+  in Instance 1 "same" atStart [0,1] body Nothing
+
+kernel = [numeral,sameTree]

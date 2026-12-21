@@ -1,0 +1,159 @@
+-- Convert a type expression with its expected kind. The spine is
+-- collected before visiting arguments, so an unsaturated final slot
+-- can be checked without guessing from the spelling of a parameter.
+export (readSignature, readDomains, prepareDomains, domainType, namedSlots, domainSlots, isParameter)
+import Bindings
+import Bundle
+import Environment
+import InferTypes
+import Map
+import Scanner
+import Source
+import Syntax
+import Tokens
+import TreeFold
+
+isParameter (c:_) = classify c == 2
+isParameter [] = False
+
+data Job = Read Bool (Fix Domain) (List (Fix Domain)) (Maybe Params)
+data Op = Build Ty
+
+-- A use as a constructor propagates across data declarations. The
+-- discovery pass records demands. Only the final pass enforces them.
+data Params = Params Bool Bool (List (List Nat,Maybe Bool,Nat))
+
+parameter p n higher (Params discover closed vars) = case lookupBy sameText n vars of
+  Nothing ->
+    let k = length vars
+    in if closed then Left (Invalid p 64 n)
+       else Right (Slot k,Params discover closed ((n,Just higher,k):vars))
+  Just (previous,k) ->
+    let required = higher || fromMaybe False previous
+        rest = filter (\(name,_) -> not (sameText name n)) vars
+    in if not discover && maybe False (\b -> xor b higher) previous then Left (Invalid p 65 n)
+       else Right (Slot k,Params discover closed ((n,Just required,k):rest))
+
+namedSlots names = map (\(i,n) -> (n,Nothing,i)) (numbered 0 names)
+domainSlots names kinds = zipWith (\(i,n) b -> (n,Just b,i)) (numbered 0 names) kinds
+
+build t args vars = case args of
+  [] -> Right (Leaf (t,vars))
+  -- A Children event passes the original state to its first child.
+  -- Carry the head's slot update explicitly across that edge.
+  Read k x xs _:rest -> Right (Children (Build t) (Read k x xs (Just vars)) rest)
+
+finish (Build f) xs vars = Right (foldl Applied f xs,vars)
+job higher x = Read higher x [] Nothing
+known name = if sameText name "Text" then list nat else Known name
+
+readName env higher p name args (Params discover closed vars) =
+  let params = Params discover closed vars
+      ar = length args
+  in if isParameter name then
+       if ar > 1 || (higher && ar /= 0) then Left (Invalid p 65 name)
+       else case parameter p name (higher || ar == 1) params of
+         Left e -> Left e
+         Right (slot,next) -> build slot (map (job False) args) next
+     else case domain env name of
+       Nothing -> Left (Invalid p 64 name)
+       Just (DomainKey key kinds) ->
+         let ok = if higher then length kinds == ar + 1 && not (fromMaybe True (headMaybe (reverse kinds)))
+                  else length kinds == ar
+         in if ok || discover then build (known key) (zipWith job kinds args) params
+            else Left (Invalid p 65 name)
+
+view env (Read higher (PackFix d) args saved) state =
+  let vars = fromMaybe state saved
+  in case d of
+    DApply f x -> Right (Continue (Read higher f (x:args) saved))
+    DName p name -> readName env higher p name args vars
+    DPair a b -> if higher || nonempty args then Left (Invalid atStart 65 ",")
+      else build (Known ",") [job False a,job False b] vars
+    DArrow a b -> if higher || nonempty args then Left (Invalid atStart 65 "->")
+      else build (Known "->") [job False a,job False b] vars
+
+readMany fuel env vars [] = Right ([],vars)
+readMany fuel env vars (x:xs) = case foldTreeWith (view env) finish Limit fuel (job False x) vars of
+  Left e -> Left e
+  Right (t,next) -> mapRight (\(ts,final) -> (t:ts,final)) (readMany fuel env next xs)
+
+readDomains fuel env closed initial ts = case readMany fuel env (Params False closed initial) ts of
+  Left e -> Left e
+  Right (types,Params _ _ vars) -> Right (types,vars)
+
+readSignature fuel env initial ts = case readDomains fuel env False initial ts of
+  Left e -> Left e
+  Right (types,vars) -> case reverse types of
+    [] -> Left Limit
+    x:xs -> Right (Scheme (replicate (length vars) False) (arrows (reverse xs) x))
+
+domainType key args = foldl Applied (Known key) args
+
+-- Input data slots start ordinary. Discover the least fixed point by
+-- propagating uses in an applied position or another unary slot.
+data Candidate = Candidate Pos (List Nat) (List (List Nat)) (List (Fix Domain)) Bool (List (List Nat))
+
+fieldsOf (Method _ _ ts) = ts
+fieldsOf _ = []
+candidate (Algebraic p name vs cs) = [Candidate p name vs (concatMap snd cs) False []]
+candidate (Interface p name v parents members) =
+  [Candidate p name [v] (concatMap fieldsOf members) True parents]
+candidate _ = []
+
+kindsOf env n = case domain env n of
+  Just (DomainKey _ ks) -> ks
+  Nothing -> []
+
+keyOf owner name False _ = qualify owner name
+keyOf owner name True ks = append (if or ks then "@family." else "@interface.") (qualify owner name)
+
+add owner layers env (Candidate p name vs _ iface _) =
+  if isJust (domain env name) then Left (Invalid p 62 name)
+  else case validateNames 65 [] (map (\v -> (p,v)) vs) of
+    Left e -> Left e
+    Right _ ->
+      let ks = replicate (length vs) False
+          key = keyOf owner name iface ks
+          base = nameType env name (DomainKey key ks)
+      in if elemBy sameText name layers then
+           Right (nameType base (append name ".Layer") (DomainKey (append key ":Layer") (append ks [False])))
+         else Right base
+
+discover fuel owner env (out,changed) (Candidate p n vs fields iface parents) =
+  case readMany fuel env (Params True (not iface) (namedSlots vs)) fields of
+    Left e -> Left e
+    Right (_,Params _ _ vars) ->
+      let inherited = any (\name -> or (kindsOf env name)) parents
+          demand v = inherited || maybe False (\(b,_) -> fromMaybe False b) (lookupBy sameText v vars)
+          ks = map demand vs
+          key = keyOf owner n iface ks
+          layerName = append n ".Layer"
+          next = nameType out n (DomainKey key ks)
+          result = if isJust (domain out layerName) then
+                     nameType next layerName (DomainKey (append key ":Layer") (append ks [False]))
+                   else next
+      in Right (result,changed || not (equalBy iff ks (kindsOf env n)))
+
+settle 0 _ _ _ _ = Left Limit
+settle n fuel owner cs env =
+  let one acc c = bindRight acc (\state -> discover fuel owner env state c)
+  in case foldl one (Right (env,False)) cs of
+    Left e -> Left e
+    Right (fixed,False) -> Right fixed
+    Right (next,True) -> settle (n-1) fuel owner cs next
+
+request (Derive p n) = [(p,n)]
+request _ = []
+prepareDomains fuel owner initial items =
+  let cs = concatMap candidate items
+      requests = concatMap request items
+      layers = map snd requests
+      start acc c = bindRight acc (\env -> add owner layers env c)
+      count (Candidate _ _ vs _ _ _) n = length vs + n
+      requested n (Candidate _ name _ _ iface _) = not iface && sameText name n
+  in case validateNames 62 [] requests of
+    Left e -> Left e
+    Right _ -> case find (\(_,n) -> isNothing (domain initial "Layer") || not (any (requested n) cs)) requests of
+      Just (p,n) -> Left (Invalid p 64 n)
+      Nothing -> bindRight (foldl start (Right initial) cs) (settle (foldr count 1 cs) fuel owner cs)

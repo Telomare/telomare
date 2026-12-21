@@ -1,0 +1,57 @@
+-- A prefix stream. A return closes a block, including each of the
+-- two arms of a conditional. Registers and literals have disjoint tags.
+export (encode)
+import Bundle
+import IR
+import Ranks
+import Tokens
+
+data Task = StatementOf (Fix Statement) | Return Atom | Header Instance | Entry
+
+atom (Register i) = [0,i]
+atom (Constant n) = [1,n]
+
+primitive Add = 0
+primitive Sub = 1
+primitive Mul = 2
+primitive LtNat = 3
+primitive EqNat = 4
+primitive DivMod = 5
+primitive Same = 6
+primitive Numeral = 7
+
+rankInfo (ChildOf i) = [1,i]
+rankInfo (SpineOf i) = [2,i]
+rankInfo Stated = [3,0]
+
+operation (Copy a) = Just (101,atom a)
+operation (PairOf a b) = Just (102,append (atom a) (atom b))
+operation (Project second a) = Just (if second then 104 else 103,atom a)
+operation (Primitive Numeral a _) = Just (106,0:atom a)
+operation (Primitive Same a b) = Just (106,1:append (atom a) (atom b))
+operation (Primitive op a b) = Just (105,primitive op:append (atom a) (atom b))
+operation (Invoke _ i args) = Just (106,i:concatMap atom args)
+operation (Abstract _ _) = Nothing
+
+block (Block xs result) rest = foldr (\x todo -> StatementOf x:todo) (Return result:rest) xs
+instructions inst rest = Header inst:block (bodyOf inst) rest
+
+stream _ _ [] acc = (0,reverse acc)
+stream [] _ _ _ = (4,[])
+stream (_:fuel) ranks (Header (Instance i key (Pos l c) args _ _):todo) acc =
+  let order = maybe [0,0] rankInfo (lookup i ranks)
+      payload = i:append order (length args:append args key)
+  in stream fuel ranks todo ((l,c,100,payload):acc)
+stream (_:fuel) ranks (Entry:todo) acc = stream fuel ranks todo ((0,0,109,[]):acc)
+stream (_:fuel) ranks (Return a:todo) acc = stream fuel ranks todo ((0,0,108,atom a):acc)
+stream (_:fuel) ranks (StatementOf (PackFix x):todo) acc = case x of
+  Assign i op -> case operation op of
+    Nothing -> (4,[])
+    Just (k,payload) -> stream fuel ranks todo ((0,0,k,i:payload):acc)
+  Choose i test yes a no b ->
+    let more = block (Block yes a) (block (Block no b) todo)
+    in stream fuel ranks more ((0,0,107,i:atom test):acc)
+  _ -> stream fuel ranks todo acc
+
+encode fuel (Program instances main) orders =
+  stream fuel orders (foldr instructions (Entry:block main []) instances) []

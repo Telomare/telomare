@@ -1,0 +1,90 @@
+-- Interface ancestry is identified by the declaring module. A diamond
+-- contributes one method for the common ancestor, in declaration order.
+import Bindings
+import Bundle
+import DomainCheck
+import Environment
+import Graph
+import InferTypes
+import Map
+import Source
+import Syntax
+import Tokens
+
+data Theory = Theory (List Nat) (List Nat) (List (List Nat))
+                     (List (Pos,List Nat,Entry)) (List (Law (Fix Expr)))
+
+theoryKey (Theory key _ _ _ _) = key
+theoryName (Theory _ n _ _ _) = n
+lineage (Theory key _ parents _ _) = append parents [key]
+own (Theory _ _ _ methods _) = methods
+axioms (Theory _ _ _ _ laws) = laws
+findTheory theories key = find (\a -> sameText (theoryKey a) key) theories
+lookupTheory env theories name = bindMaybe (domain env name) (compose (findTheory theories) domainKey)
+members theories t = concatMap (\k -> maybe [] own (findTheory theories k)) (lineage t)
+entails theories child parent = maybe False (\a -> elemBy sameText parent (lineage a)) (findTheory theories child)
+
+interfaceRow (Interface p n v ps ms) = [((p,n,v,ps,ms),n,ps)]
+interfaceRow _ = []
+method (Method p n ts) = [(p,n,ts)]
+method _ = []
+lawOf (Axiom law) = [law]
+lawOf _ = []
+
+lawSite (Equation p n _ _ _) = (p,n)
+lawSite (Proposition p n _ _) = (p,n)
+
+selectMethod fuel owner env key v ks (p,n,ts) =
+  case readSignature fuel env (domainSlots [v] ks) ts of
+    Left e -> Left e
+    Right (Scheme slots ty) ->
+      let t = arrow (Applied (Known key) (Slot 0)) ty
+      in Right (p,n,Entry (localSymbol owner n) Selector (Scheme slots t))
+
+unique xs x = if elemBy sameText x xs then xs else append xs [x]
+declare fuel owner env theories (p,n,v,ps,ms) =
+  let parent name = case lookupTheory env theories name of
+        Nothing -> Left (Invalid p 67 name)
+        Just t -> Right t
+      laws = concatMap lawOf ms
+  in case domain env n of
+    Nothing -> Left (Invalid p 64 n)
+    Just (DomainKey key ks) -> case bindRight (validateNames 67 [] (map (\base -> (p,base)) ps)) (\_ -> traverseEither parent ps) of
+      Left e -> Left e
+      Right parents ->
+        let ancestors = foldl unique [] (concatMap lineage parents)
+        in case traverseEither (selectMethod fuel owner env key v ks) (concatMap method ms) of
+          Left e -> Left e
+          Right methods ->
+            let t = Theory key n ancestors methods laws
+                methodNames = map (\(q,name,_) -> (q,name)) (members (t:theories) t)
+            in bindRight (validateNames 63 [] methodNames) (\_ ->
+               mapRight (\_ -> t:theories) (validateNames 68 [] (map lawSite laws)))
+
+buildTheory fuel owner env result (Acyclic row) =
+  bindRight result (\ts -> declare fuel owner env ts row)
+buildTheory _ _ _ _ (Cyclic ((p,n,_):_)) = Left (Invalid p 67 n)
+buildTheory _ _ _ _ (Cyclic []) = Left Limit
+
+readTheories fuel owner env others items =
+  let groups = stronglyConnected nameOrder (concatMap interfaceRow items)
+  in case foldl (buildTheory fuel owner env) (Right others) groups of
+    Left e -> Left e
+    Right all -> Right (take (length groups) all)
+
+-- The compiler alone introduces the two conversions and the four
+-- operation bundles for a directly recursive declaration.
+derived env (Derive p n) = case domain env n of
+  Nothing -> []
+  Just (DomainKey key ks) ->
+    let slots = map (compose Slot fst) (numbered 0 ks)
+        t = domainType key slots
+        f = domainType (append key ":Layer") slots
+        make suffix ty = (p,qualify n suffix,Entry (localSymbol key suffix) Provider (Scheme (map not ks) ty))
+        impl suffix iface carrier = case domain env iface of
+          Just (DomainKey name _) -> [make suffix (Applied (Known name) carrier)]
+          Nothing -> []
+    in concat [[make "embed" (arrow (Applied f t) t),make "project" (arrow t (Applied f t))],
+               impl "Layer.functor" "Functor" f,impl "recursive" "Recursive" t,
+               impl "corecursive" "Corecursive" t,impl "iso" "LayerIso" t]
+derived _ _ = []

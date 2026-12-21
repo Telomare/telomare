@@ -1,0 +1,81 @@
+-- Try the structural fragment first. Each projection remembers its
+-- original parameter. A nonempty descendant also witnesses a nonempty
+-- parent. Neither arm exports facts to the continuation.
+export (structural)
+import IR
+import Ranks
+
+data Witness = Root Nat | Below Nat | Shorter Nat | Test (List Nat) (List Nat)
+data Path = Path (List (Nat,Witness)) (List Nat) (List (Fix Statement))
+
+get env (Register i) = lookup i env
+get _ _ = Nothing
+evidence env a = case get env a of
+  Just (Root i) -> ([i],[])
+  Just (Below i) -> ([i],[])
+  Just (Shorter i) -> ([i],[])
+  Just (Test yes no) -> (yes,no)
+  Nothing -> ([],[])
+
+deriveFact env (Copy x) = get env x
+deriveFact env (Project _ x) = case get env x of
+  Just (Root i) -> Just (Below i)
+  Just (Below i) -> Just (Below i)
+  _ -> Nothing
+deriveFact env (Primitive Sub x (Constant k)) = case get env x of
+  Just (Root i) -> if k > 0 then Just (Shorter i) else Nothing
+  _ -> Nothing
+deriveFact env (Primitive EqNat x (Constant 0)) = case evidence env x of
+  (yes,no) -> Just (Test no yes)
+deriveFact env (Primitive EqNat x (Constant _)) =
+  Just (Test (fst (evidence env x)) [])
+deriveFact env (Primitive LtNat (Constant 0) x) = case evidence env x of
+  (yes,no) -> Just (Test yes no)
+deriveFact env (Primitive Mul a b) =
+  Just (Test (append (fst (evidence env a)) (fst (evidence env b))) [])
+deriveFact _ _ = Nothing
+
+-- A stated measure that is exactly a parameter has the same
+-- interpretation as the corresponding spine rank, including across
+-- mutual calls. Any computation in the measure needs the full prover.
+stated inst = case measureOf inst of
+  Just (Block [] (Register i)) -> Just i
+  _ -> Nothing
+
+relation src dest env known (i,x) = case get env x of
+  Just (Shorter k) -> if elem k known then
+    case (stated src,stated dest) of
+      (Just a,Just b) -> if a == k && b == i then [(Stated,Stated)] else []
+      _ -> [(SpineOf k,SpineOf i)]
+    else []
+  Just (Below k) -> if elem k known then [(ChildOf k,ChildOf i)] else []
+  _ -> []
+
+visit _ _ _ [] edges = Just edges
+visit [] _ _ _ _ = Nothing
+visit (_:fuel) group src (Path _ _ []:paths) edges = visit fuel group src paths edges
+visit (_:fuel) group src (Path env known (PackFix s:rest):paths) edges =
+  let run = visit fuel group src
+      next = Path env known rest:paths
+      arm xs more = Path env (append more known) xs
+  in case s of
+    Assign _ (Invoke _ j args) -> case find (\d -> instanceId d == j) group of
+      Nothing -> run next edges
+      Just dest ->
+        let pairs = concatMap (relation src dest env known) (zip (parameters dest) args)
+        in if null pairs then Nothing else run next (EdgeOf (instanceId src) j pairs:edges)
+    Assign i op -> case deriveFact env op of
+      Nothing -> run next edges
+      Just w -> run (Path ((i,w):env) known rest:paths) edges
+    Choose _ test yes _ no _ -> case evidence env test of
+      (a,b) -> run (arm yes a:arm no b:next) edges
+    Assume [] test -> run (arm rest (fst (evidence env test)):paths) edges
+    SetRank _ xs _ -> run (arm xs []:next) edges
+    Assume xs _ -> run (arm xs []:next) edges
+    Require _ _ xs (Constant n) -> if n > 0 then run (arm xs []:next) edges else Nothing
+    _ -> Nothing
+
+structural fuel group inst = case bodyOf inst of
+  Block xs _ ->
+    let env = map (\i -> (i,Root i)) (parameters inst)
+    in visit fuel group inst [Path env [] xs] []

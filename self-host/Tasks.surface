@@ -1,0 +1,76 @@
+-- A small continuation machine for specialization. Evaluating an
+-- expression always leaves exactly one value on the value stack.
+import Bindings
+import Bundle
+import Closures
+import Emit
+import IR
+import Link
+import Map
+import Recursion
+import Syntax
+import Tokens
+
+data LexicalScope = Here (List Nat) (List (List Nat,Fix Value))
+data Action = Eval LexicalScope (Fix Indexed) (List (Fix Value))
+            | Use Pos (Fix Value) (List (Fix Value))
+            | Rows Pos LexicalScope Nat (List (Fix Pattern,Fix Indexed)) (List (Fix Value)) (List (Fix Value)) Bool
+data Check = Prove Claim | Suppose | Measure Bool
+data Job = Do Action | Continue Pos (List (Fix Value))
+         | ApplyArg LexicalScope (Fix Indexed) (List (Fix Value))
+         | Tuple Pos | Decide Pos Action Action
+         | CaseArms Pos LexicalScope (List (Fix Pattern,Fix Indexed)) (List (Fix Value)) Bool
+         | SecondArm Atom Action (List (Fix Statement))
+         | Join Atom (List (Fix Statement)) (List (Fix Statement)) (Fix Value)
+         | CompareResults Pos (List (Fix Value))
+         | LiftMap Pos (List Nat) Atom Atom (List (Fix Value))
+         | CallInstance Pos Nat (List Atom) | CheckValue Pos Claim
+         | Start Pos Check Action | Stop Pos Check (List (Fix Statement))
+         | Post Pos Check LexicalScope (Fix Indexed)
+         | LocalGroups Pos LexicalScope (List (Bool,List (Binding (Fix Indexed)))) (Fix Indexed) (List (Fix Value))
+         | SaveLocal (List Nat) Pos LexicalScope (List (Bool,List (Binding (Fix Indexed)))) (Fix Indexed) (List (Fix Value))
+
+data Pending = Pending Nat Pos (List Nat) (Fix Value)
+data Plan = Plan (Map (List Nat) Nat) (List Pending)
+data Machine = Machine (List Job) (List (Fix Value)) Writer Plan (Maybe Block)
+
+stepOn jobs values w plan measure = Right (Machine jobs values w plan measure)
+deliver v rest values w = stepOn rest (v:values) w
+resume p v [] rest values w = deliver v rest values w
+resume p v later rest values w = stepOn (Do (Use p v later):rest) values w
+
+fork (Constant 0) _ no rest values w = stepOn (Do no:rest) values w
+fork (Constant _) yes _ rest values w = stepOn (Do yes:rest) values w
+fork test yes no rest values (Writer i outer) =
+  stepOn (Do yes:SecondArm test no outer:rest) values (Writer i [])
+
+result p x later rest values w plan measure = case x of
+  Left e -> Left e
+  Right (v,next) -> resume p (dynamic v) later rest values next plan measure
+
+proof test body p what w = case what of
+  Prove claim -> emit (Require p claim body test) w
+  Suppose -> emit (Assume body test) w
+  Measure own -> emit (SetRank own body test) w
+
+-- Isolate statements of an assertion, assumption or measure. They
+-- participate in termination checking, even when the result is unused.
+capture p what action rest vs (Writer i out) =
+  stepOn (Do action:Stop p what out:rest) vs (Writer i [])
+
+finishCheck p what outer v rest vs (Writer i body) plan measure = case runtime p v of
+  Left e -> Left e
+  Right x ->
+    let next = proof x (reverse body) p what (Writer i outer)
+        rank = case what of
+          Measure True -> Just (Block (reverse body) x)
+          _ -> measure
+    in stepOn rest vs next plan rank
+
+checkValue p Unicode x w = case prim LtNat x (Constant 1114112) w of
+  (range,a) -> case prim LtNat x (Constant 55296) a of
+    (lo,b) -> case prim LtNat (Constant 57343) x b of
+      (hi,c) -> case prim Add lo hi c of
+        (valid,d) -> case both range valid d of
+          (ok,next) -> oblige p Unicode ok next
+checkValue p claim x w = oblige p claim x w

@@ -331,7 +331,7 @@ main = do
   forM_ invalid $ \(src,_,p,k,payload) -> check src (request src) 2 (listV [record p k payload])
   check "invalid request" zeroV 1 zeroV
   check "unbound" (request "step x = y") 2 (listV [record (Pos "" 1 10) 14 (text "y")])
-  check "unsupported" (request "step \"a\" = x") 3 (listV [record (Pos "" 1 6) 0 (listV [N 3,N 97])])
+  check "string pattern" (request "step \"a\" = x") 2 (listV [record (Pos "" 1 12) 14 (text "x")])
   forM_ unsupported $ \(src,p,k,payload) -> check src (request src) 3 (listV [record p k payload])
   let expanded = "dup x = (x,x); step x = " ++ concat (replicate 12 "dup (") ++ "x" ++ replicate 12 ')'
   check "specialized tree bound" (request expanded) 4 zeroV

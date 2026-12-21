@@ -1,0 +1,80 @@
+-- Try a single layer of an already verified callee on known inputs.
+-- The local environment contains only values from the caller. No
+-- callee register can escape, even if two calls share the same body.
+export (summarize, Summary, Exact, AtMost)
+import IR
+import Linear
+import Ranks
+import Symbolic
+
+data Summary = Exact Nat | AtMost Nat Nat
+data Known = Existing Atom | Built Atom Atom
+data Task = Run (Fix Statement) | Return Nat Atom
+
+get _ (Constant n) = Just (Existing (Constant n))
+get env (Register i) = lookup i env
+atom (Existing a) = Just a
+atom _ = Nothing
+select second a b = if second then b else a
+field facts second (Built a b) = Just (Existing (select second a b))
+field facts second (Existing a) = case value facts a of
+  Value _ _ (Pair x y) -> Just (Existing (select second x y))
+  Value n _ _ -> if equalLinear n zeroSize then Just (Existing zero) else Nothing
+
+test True = Just (Existing truth)
+test False = Just (Existing zero)
+known facts env (Copy x) = get env x
+known facts env (Project side x) = bindMaybe (get env x) (field facts side)
+known facts env (PairOf x y) = case (get env x,get env y) of
+  (Just (Existing a),Just (Existing b)) -> Just (Built a b)
+  _ -> Nothing
+known facts env (Primitive op x y) = case (get env x,get env y) of
+  (Just (Existing a),Just (Existing b)) ->
+    let left = measure facts a
+        right = measure facts b
+        lt = proven facts (strictly right left)
+        ge = proven facts (minus left right)
+    in case op of
+      EqNat -> if equivalent (constraints facts) left right then test True
+               else if lt || proven facts (strictly left right) then test False else Nothing
+      LtNat -> if lt then test True else if ge then test False else Nothing
+      _ -> Nothing
+  _ -> Nothing
+known _ _ _ = Nothing
+
+decide facts (Existing a) =
+  if holds facts a then Just True else if fails facts a then Just False else Nothing
+decide _ (Built _ _) = Just True
+
+run _ _ [] env result = get env result
+run 0 _ _ _ _ = Nothing
+run n facts (Return i a:rest) env result =
+  let next = maybe env (\v -> (i,v):env) (get env a)
+  in run (n-1) facts rest next result
+run n facts (Run (PackFix s):rest) env result = case s of
+  Assign i op ->
+    let next = maybe env (\v -> (i,v):env) (known facts env op)
+    in run (n-1) facts rest next result
+  Choose i x yes a no b ->
+    let arm xs y = append (map Run xs) (Return i y:rest)
+    in case bindMaybe (get env x) (decide facts) of
+      Just True -> run (n-1) facts (arm yes a) env result
+      Just False -> run (n-1) facts (arm no b) env result
+      _ -> Nothing
+  Impossible _ -> Nothing
+  _ -> run (n-1) facts rest env result
+
+unfold facts args (Instance _ _ _ params (Block body result) _) =
+  run 96 facts (map Run body) (zip params (map Existing args)) result
+
+summarize facts i (known,sizes) j args =
+  let result = bindMaybe (find (\d -> instanceId d == j) known) (unfold facts args)
+      source k = headMaybe (drop k args)
+      fresh = plain facts i (variable i)
+  in case result of
+    Just (Existing a) -> assign facts i (Copy a)
+    Just (Built a b) -> assign facts i (PairOf a b)
+    Nothing -> case lookup j sizes of
+      Just (Exact k) -> maybe fresh (\x -> plain facts i (measure facts x)) (source k)
+      Just (AtMost k n) -> maybe fresh (\x -> bounded facts i n (measure facts x)) (source k)
+      _ -> fresh

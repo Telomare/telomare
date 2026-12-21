@@ -1,0 +1,32 @@
+-- The output of specialization is first order. An instance takes
+-- runtime values only. Each argument of a call is already evaluated.
+-- Registers are unique within a program, including branch-local ones.
+import Tokens
+
+data Atom = Register Nat | Constant Nat
+data Primitive = Add | Sub | Mul | LtNat | EqNat | DivMod | Same | Numeral
+data Operation = Copy Atom | PairOf Atom Atom | Project Bool Atom
+               | Primitive Primitive Atom Atom | Abstract (List Nat) (List Atom) | Invoke Pos Nat (List Atom)
+data Claim = Matches | Positive | Nonempty | Unicode | AssertionHolds
+           | Precondition | Postcondition | TheoremHolds
+
+-- A condition binds the result of exactly one arm. Proof statements
+-- retain their own code so proof-only calls stay visible to termination
+-- but disappear together at erasure.
+data Statement r = Assign Nat Operation
+                 | Choose Nat Atom (List r) Atom (List r) Atom
+                 | Require Pos Claim (List r) Atom
+                 | Assume (List r) Atom
+                 | SetRank Bool (List r) Atom
+                 | Impossible Pos
+
+data Block = Block (List (Fix Statement)) Atom
+data Instance = Instance Nat (List Nat) Pos (List Nat) Block (Maybe Block)
+data Program = Program (List Instance) Block
+
+truth = Constant 1
+zero = Constant 0
+sameAtom (Constant a) (Constant b) = a == b
+sameAtom (Register i) (Register j) = i == j
+sameAtom _ _ = False
+instanceId (Instance i _ _ _ _ _) = i

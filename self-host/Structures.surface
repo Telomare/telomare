@@ -1,0 +1,96 @@
+-- Keep the same sum of products for constructor schemes, visible
+-- structures, pattern coverage, and the derived one-layer domain.
+import Bindings
+import Bundle
+import DomainCheck
+import Environment
+import InferTypes
+import Map
+import Source
+import Syntax
+import Tokens
+
+data Description = Description Pos (List Nat) (List Nat) (List Bool) (List (List Nat,List Ty))
+
+sameTy (Known a) (Known b) = sameText a b
+sameTy (Slot i) (Slot j) = i == j
+sameTy (ChildType i) (ChildType j) = i == j
+sameTy (Rigid i) (Rigid j) = i == j
+sameTy (Meta i) (Meta j) = i == j
+sameTy (Applied f a) (Applied g b) = sameTy f g && sameTy a b
+sameTy _ _ = False
+
+mentions key (Known n) = sameText key n
+mentions key (Applied f a) = mentions key f || mentions key a
+mentions _ _ = False
+
+indices bs = map (compose Slot fst) (numbered 0 bs)
+carrier (Description _ _ key ks _) = domainType key (indices ks)
+recursiveField d = sameTy (carrier d)
+allFields (Description _ _ _ _ cs) = concatMap snd cs
+recursive d = any (recursiveField d) (allFields d)
+
+sumType a b = Applied (Applied (Known "+") a) b
+combineTypes op ts = case reverse ts of
+  [] -> unitType
+  x:xs -> foldl (flip op) x xs
+layerType (Description p name key ks cs) args child =
+  let d = Description p name key ks cs
+      field t = if recursiveField d t then child else replaceSlots (numbered 0 args) t
+      branch (_,ts) = combineTypes productType (map field ts)
+  in combineTypes sumType (map branch cs)
+
+-- A recursive occurrence must be the whole field at its original
+-- parameters. No negative, nested or changing recursive arguments.
+stored (Known n) = not (static n)
+stored (Applied a b) = stored a && stored b
+stored _ = True
+
+describe fuel env p name params cs = case domain env name of
+  Nothing -> Left (Invalid p 64 name)
+  Just (DomainKey key ks) ->
+    let slots = domainSlots params ks
+        branch (c,ts) = mapRight (\(args,_) -> (c,args)) (readDomains fuel env True slots ts)
+        field t = stored t && (not (mentions key t) || sameTy (domainType key (indices ks)) t)
+    in case traverseEither branch cs of
+      Left e -> Left e
+      Right branches ->
+        let d = Description p name key ks branches
+        in if all field (allFields d) then Right d else Left (Invalid p 66 name)
+
+layerDescription (Description p name key ks cs) =
+  let self = domainType key (indices ks)
+      field t = if sameTy self t then Slot (length ks) else t
+      branch (c,ts) = (qualify (append name ".Layer") c,map field ts)
+  in Description p (append name ".Layer") (append key ":Layer") (append ks [False]) (map branch cs)
+
+description fuel env (Algebraic p n vs cs) = case describe fuel env p n vs cs of
+  Left e -> Left e
+  Right d -> if isJust (domain env (append n ".Layer")) then
+      if recursive d then Right [d,layerDescription d] else Left (Invalid p 66 n)
+    else Right [d]
+description _ _ _ = Right []
+
+shapeName name = append "structure " name
+entries (Description p name key ks cs) =
+  let counts = map (compose length snd) cs
+      result = domainType key (indices ks)
+      branch (i,(c,ts)) =
+        let sig = Scheme (map not ks) (arrows ts result)
+        in (p,c,Entry (localSymbol key c) (Constructor i counts) sig)
+      shape = Entry (append "@shape:" key) Shape (mono (Applied (Known "@shape") (Known key)))
+  in (p,shapeName name,shape):map branch (numbered 0 cs)
+
+addEntries env [] = Right env
+addEntries env ((p,n,e):es) =
+  if isJust (entry env n) then Left (Invalid p 63 n) else addEntries (define env n e) es
+
+descriptions fuel env items = mapRight concat (traverseEither (description fuel env) items)
+
+-- Both specialization and typing use the same input order.
+fieldInputs (Description p name key ks cs) =
+  let d = Description p name key ks cs
+      fields = filter (\t -> not (recursiveField d t)) (allFields d)
+      simple = filter (\t -> any (sameTy t) fields) (indices ks)
+      add ts x = if any (sameTy x) ts then ts else append ts [x]
+  in foldl add simple fields

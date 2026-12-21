@@ -1,0 +1,82 @@
+import Bundle
+import Closures
+import IR
+import Recursion
+import Tokens
+
+-- Blocks accumulate statements backwards. A suspended parent shares the
+-- register supply with its children, but never their statement lists.
+data Writer = Writer Nat (List (Fix Statement))
+counter (Writer i _) = i
+statements (Writer _ body) = reverse body
+suspend (Writer i xs) = (xs,Writer i [])
+reserve n (Writer i xs) = Writer (i+n) xs
+emit stmt (Writer i xs) = Writer i (embed stmt:xs)
+assign op (Writer i xs) = (Register i,Writer (i+1) (embed (Assign i op):xs))
+
+projectField second (Constant n) w = (Constant (if second then n-1 else 0),w)
+projectField second x w = assign (Project second x) w
+pair x y w = assign (PairOf x y) w
+tuple [] w = (zero,w)
+tuple [x] w = (x,w)
+tuple (x:xs) w = case tuple xs w of
+  (rest,next) -> pair x rest next
+
+boolean True = truth
+boolean False = zero
+prim EqNat (Constant a) (Constant b) w = (boolean (a == b),w)
+prim LtNat (Constant a) (Constant b) w = (boolean (a < b),w)
+prim Add (Constant a) (Constant b) w = (Constant (a+b),w)
+prim Sub (Constant a) (Constant b) w = (Constant (a-b),w)
+prim op a b w = assign (Primitive op a b) w
+
+both (Constant 0) _ w = (zero,w)
+both (Constant _) b w = (b,w)
+both a (Constant 0) w = (zero,w)
+both a (Constant _) w = (a,w)
+both a b w = prim Mul a b w
+
+negateTest a w = prim EqNat a zero w
+oblige p reason x w = emit (Require p reason [] x) w
+
+-- A sum is a right-associated series of choices. A one-constructor
+-- declaration has the representation of its fields alone.
+inject [] _ x w = (x,w)
+inject [_] _ x w = (x,w)
+inject (_:_) 0 x w = pair zero x w
+inject (_:more) i x w = case inject more (i-1) x w of
+  (payload,next) -> pair truth payload next
+
+construct p i counts values w = case traverseEither (runtime p) values of
+  Left e -> Left e
+  Right args -> case tuple args w of
+    (payload,next) -> Right (inject counts i payload next)
+
+choose test (Block yes a) (Block no b) (Writer i xs) =
+  (Register i,Writer (i+1) (embed (Choose i test yes a no b):xs))
+
+-- Join static return values by passing their captures through the arm
+-- result. A later use cannot mention a branch-local register directly.
+unpackSlots [] _ w = w
+unpackSlots [i] payload w = emit (Assign i (Copy payload)) w
+unpackSlots (i:is) payload w = case projectField True payload w of
+  (rest,next) -> unpackSlots is rest (emit (Assign i (Project False payload)) next)
+
+packArm fuel value body i = case flatten fuel i value of
+  Left e -> Left e
+  Right (_,args,slots,template,n) -> case tuple args (Writer n body) of
+    (payload,next) -> Right (Block (statements next) payload,slots,template,counter next)
+
+joinStatic fuel test yes a no b parent = case packArm fuel a yes (counter parent) of
+  Left e -> Left e
+  Right (left,ls,x,i) -> case packArm fuel b no i of
+    Left e -> Left e
+    Right (right,rs,y,j) -> case choose test left right (reserve (j - counter parent) parent) of
+      (payload,next) ->
+        let out = unpackSlots rs payload (unpackSlots ls payload next)
+        in Right (embed (Choice test x y),out)
+
+joinValues fuel p test yes a no b parent = case (runtime p a,runtime p b) of
+  (Right x,Right y) -> case choose test (Block (reverse yes) x) (Block (reverse no) y) parent of
+    (result,next) -> Right (dynamic result,next)
+  _ -> joinStatic fuel test yes a no b parent
