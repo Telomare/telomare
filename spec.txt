@@ -806,13 +806,26 @@ explicit promises independently of current callers.
 11.6 There is no unchecked recursion or general lexicographic rank.
      An explicit fuel parameter permits structural recursion on that fuel.
 
+     The self-hosted compiler can also infer bounded nested recursion.
+     Choose one outer argument per member. It must never increase on
+     a recursive edge, using either subtree or spine order. Remove the
+     edges proved strictly decreasing. In each remaining cyclic component
+     choose an inner spine per member that decreases on every internal
+     edge. All inner spines must have a common entry bound M preserved
+     on every call, including calls that decrease the outer argument.
+
+     With outer entry bound N, P remaining components of which C are
+     cyclic, a call path has at most (N+1)*(P+C*M) invocations. Use
+     this path bound directly for at most one child per invocation,
+     or as the exponent in 11.3b otherwise.
+
 11.7 For non-spine recursion the compiler threads upper bounds on logical
      node counts from the exact boundary sizes, updating them as values
      are built. This supplies enough fuel. The resource calculation then
      prices the resulting code, including its size arithmetic.
 
 11.8 The argument for fuel sufficiency applies once to the rules in
-     11.2–11.3. Each program must satisfy the premises of the rule used.
+     11.2–11.3 and 11.6. Each program must satisfy the premises of the rule used.
      Proving that a computation ends does not establish that it fits a
      particular budget.
 

@@ -252,7 +252,9 @@ the two input sizes followed by state and input.
 Order 0 means no selected rank, 1 a strict subtree, 2 a shorter spine
 and 3 a stated measure. For order 3 the order parameter is 1 when
 the verifier proved the [child-rank sum bound](../docs/self-hosting.md#split-recursion)
-for the whole group and 0 otherwise. [FrontReply.hs](FrontReply.hs) checks register
+for the whole group and 0 otherwise. Order 4 names the outer parameter of
+a [bounded nested recursion](../docs/self-hosting.md#bounded-nested-recursion).
+[FrontReply.hs](FrontReply.hs) checks register
 scope and call arities. Its interpreter needs only the executable
 instructions. The stream does not carry a replayable proof or the
 measure code needed to generate bounded Core loops.

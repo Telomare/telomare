@@ -109,6 +109,11 @@ rankValue fuel inst rank =
     Split -> mapRight (plain params) (rankBlock fuel inst)
     SpineOf i -> Right (load i)
     ChildOf i -> Right (load i)
+    Nested i tree live parts loops ->
+      let outer = if tree then cap (load i) else raw (load i)
+          longer x y = Seq (Fan x y) (Test (Use 3) Second First)
+          limit = foldl longer nil (map (compose raw load) live)
+      in Right (nestedDepth outer limit parts loops)
 
 -- Each direct call can visit each continuation site at most once.
 -- Including all labels is conservative for members of a mutual group.

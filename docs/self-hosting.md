@@ -720,6 +720,46 @@ without disjoint paths or a sum proof, use b^(m+1). Multiply each
 bound by one plus the number of continuation sites, since one invocation
 can resume each site at most once. A loop can always stop early.
 
+### Bounded nested recursion
+
+Both the depth and the repeat count in this example are runtime inputs.
+The result is `m^n`.
+
+```haskell
+repeatN 0 f x = x
+repeatN j f x = repeatN (j-1) f (f x)
+
+walk 0 m x = x+1
+walk k m x = repeatN m (walk (k-1) m) x
+step ((n,m),_) = (walk n m 0,0)
+```
+
+Specialization gives `repeatN` a parameter for the captured `k-1`.
+The call from `walk` consumes an outer level. Both the call back into
+`walk` and the loop in `repeatN` preserve that level. Removing the
+first edge leaves just one cycle, the countdown in `repeatN`.
+
+[Nested](../self-host/Nested.surface) uses the ordinary verifier's path
+facts to record strict and non-strict comparisons on each call. It
+tries outer spine lengths and subtree sizes. For the remaining cycles
+it searches for strictly decreasing spines. If an outer assignment
+leaves an unsolved cycle, the search can try another assignment.
+An explicit `decreasing` clause still has to succeed on its own.
+
+There is a second obligation. Every reset of the countdown must fit a
+common entry bound. Here the count comes from the unchanged `m`. The
+same rule accepts a fold over the current tail of a list. Replacing
+`m` with the evolving accumulator `x` breaks the invariant and can
+[exceed primitive recursion](../experiments/recursive-callbacks/README.md#why-the-general-case-exceeds-core).
+
+At a fixed outer level a call path visits `repeatN` at most `m+1` times
+and `walk` at most once. There are at most `n+1` levels. The resulting
+[path bound](../proofs/termination-and-fuel.md#bounded-nested-recursion)
+of `(n+1)*(m+2)` feeds the existing loop generator. Branching still
+uses geometric fuel, which can be expensive even when the loop stops
+early. For short known inputs the compiler continues to prefer
+specialization.
+
 ### Split recursion
 
 In [spread](../test/cases/ok_split.surface) the children have ranks

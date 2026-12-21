@@ -77,7 +77,7 @@ decodeProgram v
           validOrder = case rank of
             0 -> slot == 0
             3 -> slot <= 1
-            _ -> rank <= 2 && slot `elem` params
+            _ -> (rank <= 2 || rank == 4) && slot `elem` params
       unless (IM.notMember k defs && length params == fromIntegral n &&
               validOrder && all (<= 0x10ffff) name) (Left "invalid instance header")
       (body,ys) <- block [] rest

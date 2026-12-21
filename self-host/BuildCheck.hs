@@ -133,7 +133,44 @@ recursiveCallbacks run = do
   reject run 96 (via (call ++ "[assert (\\_ -> False) 0]"))
   reject run 96 (via (call ++ "(if n == 0 then [0] else [assert (\\_ -> False) 0])"))
   reject run 90 (via "each (\\r _ -> walk (y:ys) r) n [0]")
-  reject run 90 (via (call ++ "ys"))
+  -- The callback consumes one outer cell. At a fixed level, each
+  -- consumes the dynamic tail while the callback's capture stays put.
+  outputs "each (\\r _ -> walk ys (r+1)) n ys" [1,0,1,4,15,64]
+  let repeatN = "repeatN 0 f x = x; repeatN k f x = repeatN (k-1) f (f x)"
+      nested = unlines
+        [ repeatN, "walk 0 m x = x+1"
+        , "walk k m x = repeatN m (walk (k-1) m) x"
+        , "step ((n,m),_) = (walk n m 0,0)" ]
+  -- Both inputs are runtime values. Include a count above the
+  -- specializer's unfolding limit and a reset to the full count.
+  powers <- compile nested
+  check powers [(boundary (N n) (N m),pairV (N (m^n)) zeroV)
+               | (n,m) <- [(0,0),(2,0),(3,2),(2,9),(9,1)]]
+  -- A left child can have an arbitrarily long spine. With a chain
+  -- down the left, all nonempty inputs here have spine length one.
+  trees <- compile (unlines
+    [ repeatN, "walk (PackFix []) m x = x+1"
+    , "walk (PackFix (child:_)) m x = repeatN m (walk child m) x"
+    , "step ((m,_),(_,t)) = (walk t m 0,0)" ])
+  let chain = iterate (\x -> pairV x zeroV) zeroV
+  check trees [(boundary (N 2) t,pairV (N answer) zeroV)
+              | (t,answer) <- zip chain [1,2,4,8,16]]
+  -- One tail call per tick makes an undercount visible at the final
+  -- reset. Either the initial count or the reset value can be larger.
+  grid <- compile (unlines
+    [ "grid 0 0 m x = x"
+    , "grid n 0 m x = grid (n-1) m m (x+1)"
+    , "grid n j m x = grid n (j-1) m (x+1)"
+    , "step ((n,m),_) = (grid n n m 0,0)" ])
+  check grid [(boundary (N n) (N m),pairV (N (n*(m+2))) zeroV)
+             | (n,m) <- [(0,0),(0,7),(8,0),(3,5),(5,11)]]
+  -- A result can grow across levels. It cannot set the inner budget.
+  reject run 90 (unlines
+    [ repeatN, "walk 0 x = x+1", "walk k x = repeatN x (walk (k-1)) x"
+    , "step ((n,m),_) = (walk n m,0)" ])
+  reject run 90 ("walk k m x decreasing m\n" ++ nested)
+  reject run 96 (via "each (\\r _ -> walk ys (assert (\\_ -> False) r)) n ys")
+  reject run 90 (via "each (\\r _ -> walk (y:ys) r) n ys")
   reject run 90 (via (call ++ "(if n == 0 then [0] else [0,0])"))
   -- A successful use at [] cannot discharge the independent signature.
   reject run 90 (signature ++ "each f z [] = z; each f z (x:xs) = each f (f z x) (x:xs)\n" ++

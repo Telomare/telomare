@@ -1,7 +1,8 @@
 -- Each recursive edge contributes a relation between the caller and
 -- callee's possible ranks. Solve these relations for the whole component,
 -- never selecting a different argument for each arm.
-export (Rank, ChildOf, SpineOf, Stated, Split, Edge, EdgeOf, proofGroups,
+export (Rank, ChildOf, SpineOf, Stated, Split, Nested, Edge, EdgeOf, proofGroups,
+        permitted, solveRanks,
         choices, compatibleRanks, selectRanks, calls, parameters, bodyOf, measureOf)
 import Bundle
 import Graph
@@ -11,6 +12,7 @@ import Symbolic
 import Tokens
 
 data Rank = ChildOf Nat | SpineOf Nat | Stated | Split
+          | Nested Nat Bool (List Nat) Nat Nat
 data Edge = EdgeOf Nat Nat (List (Rank,Rank))
 
 parameters (Instance _ _ _ args _ _) = args
@@ -73,13 +75,19 @@ permitted picked (EdgeOf caller target pairs) =
   let agrees i rank = maybe True (sameRank rank) (lookup i picked)
   in any (\(a,b) -> agrees caller a && agrees target b) pairs
 
-search _ _ [] = Nothing
-search _ _ (([],chosen):_) = Just chosen
-search [] _ _ = Nothing
-search (_:fuel) edges ((inst:rest,chosen):todo) =
+-- A complete outer order may still leave an unsolvable inner cycle.
+-- Let the consumer decline it and resume the same bounded search.
+search _ _ _ _ [] = Nothing
+search [] _ _ _ _ = Nothing
+search (_:fuel) options finish edges (([],chosen):todo) = case finish chosen of
+  Just result -> Just result
+  Nothing -> search fuel options finish edges todo
+search (_:fuel) options finish edges ((inst:rest,chosen):todo) =
   let extend rank = (rest,(instanceId inst,rank):chosen)
       ok pair = all (permitted (snd pair)) edges
-  in search fuel edges (append (filter ok (map extend (choices inst))) todo)
+  in search fuel options finish edges (append (filter ok (map extend (options inst))) todo)
+
+solveRanks fuel options finish group edges = search fuel options finish edges [(group,[])]
 
 selectRanks fuel [] _ = Right []
 selectRanks _ _ [] = Right []
@@ -89,7 +97,7 @@ selectRanks fuel (inst:more) edges =
   let group = inst:more
       split = map (\d -> (instanceId d,Split)) group
   in if all (compose isJust measureOf) group && all (permitted split) edges then Right split
-     else case search fuel edges [(group,[])] of
+     else case solveRanks fuel choices Just group edges of
        Just chosen -> Right chosen
        Nothing -> case inst of
          Instance _ n p _ _ _ -> Left (Invalid p 90 n)

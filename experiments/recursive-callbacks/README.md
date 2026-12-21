@@ -134,9 +134,10 @@ Two experiments shaped the retry.
 The retry shares 32 calls, including base cases, and 1,024 fresh
 registers across expansions. The outermost expansion accounts for
 nested calls once. The seed budgets statements instead, so the cutoffs
-can differ. If rebuilding or verification fails, the compiler returns
-the original error. A list of runtime length still needs a separate
-argument for bounding the nested computation.
+can differ. A list of runtime length needs a separate
+[nested recursion proof](../../docs/self-hosting.md#bounded-nested-recursion).
+Self-host now tries that proof on the rebuilt program and can fall
+back to the original program if the retry fails.
 
 Run `cabal test build-test` for the [self-hosted regressions](../../self-host/BuildCheck.hs).
 The tests compare both artifact identities with direct recursion, check
@@ -191,8 +192,10 @@ visits a nested loop body repeatedly until joining the next set of facts
 stops changing the current one. [Nested](Nested.surface) isolates the
 shape of that recursion. `walk` goes down a tree while `repeatN` counts
 down the number of callback invocations. The seed rejects this program
-too. The inner bound depends on runtime data. Even a proof that these
-two arguments decrease lexicographically would leave a fuel problem.
+too. The inner count comes from the evolving accumulator. Even a proof
+that these two arguments decrease lexicographically would leave a fuel
+problem. Passing a separate runtime count unchanged through every
+callback gives the self-hosted compiler the missing invariant.
 
 ### Why the general case exceeds Core
 

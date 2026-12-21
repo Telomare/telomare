@@ -7,6 +7,7 @@ import IR
 import FoldCall
 import Linear
 import Map
+import Nested
 import Ranks
 import Symbolic
 import SpineFold
@@ -57,7 +58,7 @@ free (_:fuel) group (PackFix stmt:rest) = case stmt of
   Choose _ _ a _ b _ -> free fuel group (append a (append b rest))
   _ -> False
 
-advance ((trial,listsChecked),group,summary) source facts own incoming task rest paths edges =
+advance record ((trial,listsChecked),group,summary) source facts own incoming task rest paths edges =
   let go next todo = Right (Path next own incoming todo:paths,edges)
       branchOn yes test todo todoPaths =
         foldr (\f ps -> Path f own incoming todo:ps) todoPaths (branch facts yes test)
@@ -96,17 +97,17 @@ advance ((trial,listsChecked),group,summary) source facts own incoming task rest
             resume budget more = Right (Path next budget Nothing rest:paths,more)
         in case find (\inst -> instanceId inst == j) group of
           Nothing -> resume own edges
-          Just dest -> case edge facts source dest args own incoming of
+          Just dest -> case record facts source dest args own incoming of
             (budget,proof) -> resume budget (proof:edges)
       Assign i op -> go (assign facts i op) rest
 
-walk _ _ _ [] edges = Right edges
-walk [] _ _ _ _ = Left Limit
-walk (_:fuel) group source (Path _ _ _ []:paths) edges = walk fuel group source paths edges
-walk (_:fuel) group source (Path facts own incoming (task:rest):paths) edges =
-  case advance group source facts own incoming task rest paths edges of
+walk _ _ _ _ [] edges = Right edges
+walk _ [] _ _ _ _ = Left Limit
+walk record (_:fuel) group source (Path _ _ _ []:paths) edges = walk record fuel group source paths edges
+walk record (_:fuel) group source (Path facts own incoming (task:rest):paths) edges =
+  case advance record group source facts own incoming task rest paths edges of
     Left e -> Left e
-    Right (more,updated) -> walk fuel group source more updated
+    Right (more,updated) -> walk record fuel group source more updated
 
 -- Prove a return-size summary by induction on completed evaluations.
 -- The trial assumes just that summary on self calls. A failed trial
@@ -118,7 +119,7 @@ candidate fuel inst (offset,ps) =
   in case (bodyOf inst,prediction facts (map Register args) offset ps) of
     (Block xs result,Just n) ->
       let path = Path facts Nothing Nothing (schedule xs [Size n result])
-      in case walk fuel ((False,False),[],([],[guess],[])) inst [path] [] of
+      in case walk edge fuel ((False,False),[],([],[guess],[])) inst [path] [] of
         Right _ -> Just guess
         Left _ -> Nothing
     _ -> Nothing
@@ -153,7 +154,7 @@ boundedOrder fuel [inst] (known,sizes) failure = case (parameters inst,bodyOf in
         summary = (known,guess:sizes,[])
         todo = schedule xs [Bound param 2 result]
         path = Path (initial [param]) Nothing Nothing todo
-    in case walk fuel ((False,False),[inst],summary) inst [path] [] of
+    in case walk edge fuel ((False,False),[inst],summary) inst [path] [] of
       Right edges -> selectRanks fuel [inst] edges
       Left _ -> Left failure
   _ -> Left failure
@@ -164,9 +165,9 @@ shapeSummary inst = fmapMaybe (\rows -> (instanceId inst,rows)) (transfer inst)
 -- Recheck the whole block, including proof-only calls, with independent
 -- length and depth facts for its already verified callees. Never assume
 -- an unproved summary of a member of the current recursive group.
-checkBlock fuel ((trial,listsChecked),group,(known,sizes)) source facts (Block xs result) =
+checkBlock record fuel ((trial,listsChecked),group,(known,sizes)) source facts (Block xs result) =
   let path = Path facts Nothing Nothing (schedule xs [])
-      run quick lengths shapes = walk fuel ((quick,listsChecked),group,(known,lengths,shapes)) source [path] []
+      run quick lengths shapes = walk record fuel ((quick,listsChecked),group,(known,lengths,shapes)) source [path] []
       ordinary = run trial sizes []
       -- A return length such as 1 + length xs also proves nonemptiness.
       retry k = k == reason Nonempty || k == reason AssertionHolds || k == reason TheoremHolds
@@ -187,14 +188,22 @@ checkBlock fuel ((trial,listsChecked),group,(known,sizes)) source facts (Block x
                 else run False lengths (mapMaybe shapeSummary used)
     _ -> ordinary
 
-ordersFor fuel listsChecked group summary =
-  let check trial inst = checkBlock fuel ((trial,listsChecked),group,summary) inst (initial (parameters inst)) (bodyOf inst)
+ordersFor nested fuel listsChecked group summary =
+  let check record trial inst = checkBlock record fuel ((trial,listsChecked),group,summary) inst (initial (parameters inst)) (bodyOf inst)
       choose edges = selectRanks fuel group (concat edges)
-      run trial = bindRight (traverseEither (check trial) group) choose
+      run trial = bindRight (traverseEither (check edge trial) group) choose
+      retry failure =
+        if nested && all (compose isNothing measureOf) group then
+          case traverseEither (check flow False) group of
+            Right paths -> maybe (Left failure) Right (nestedOrders fuel group (concat paths))
+            Left e -> Left e
+        else Left failure
       full = \_ -> case run True of
         Right ranks -> Right ranks
         Left _ -> case run False of
-          Left (Invalid p 90 n) -> boundedOrder fuel group summary (Invalid p 90 n)
+          Left (Invalid p 90 n) -> case boundedOrder fuel group summary (Invalid p 90 n) of
+            Left e -> retry e
+            result -> result
           outcome -> outcome
   in case traverseMaybe (structural fuel group) group of
     Just edges -> case choose edges of
@@ -202,34 +211,35 @@ ordersFor fuel listsChecked group summary =
       Left _ -> full ()
     Nothing -> full ()
 
-groupsOf _ _ [] state = Right state
-groupsOf fuel listsChecked (group:groups) ((known,sizes),orders) =
-  case ordersFor fuel listsChecked group (known,sizes) of
+groupsOf _ _ _ [] state = Right state
+groupsOf nested fuel listsChecked (group:groups) ((known,sizes),orders) =
+  case ordersFor nested fuel listsChecked group (known,sizes) of
     Left e -> Left e
     Right ranks ->
       let more = mapMaybe (inferSize fuel) group
           summary = (append group known,append more sizes)
-      in groupsOf fuel listsChecked groups (summary,append ranks orders)
+      in groupsOf nested fuel listsChecked groups (summary,append ranks orders)
 
-attempt fuel listsChecked facts (Program instances main) =
+attempt nested fuel listsChecked facts (Program instances main) =
   let root = Instance (length instances) "step" atStart [] main Nothing
   in case proofGroups fuel instances of
     Left e -> Left e
-    Right groups -> case groupsOf fuel listsChecked groups (([],[]),[]) of
+    Right groups -> case groupsOf nested fuel listsChecked groups (([],[]),[]) of
       Left e -> Left e
       Right (summary,orders) -> case structural fuel [] root of
         Just _ -> Right orders
-        Nothing -> mapRight (\_ -> orders) (checkBlock fuel ((False,listsChecked),[],summary) root facts main)
+        Nothing -> mapRight (\_ -> orders) (checkBlock edge fuel ((False,listsChecked),[],summary) root facts main)
 
 -- A failed local list proof may need the caller's input lengths.
 -- Discharge just these obligations over reachable calls, then replay
 -- the ordinary verifier for descent, contracts and every other claim.
-verifyWith fuel facts program = case attempt fuel False facts program of
+verifyMode nested fuel facts program = case attempt nested fuel False facts program of
   Left (Invalid p k n) ->
-    if (k == 92 || k == 94) && covered program then attempt fuel True facts program
+    if (k == 92 || k == 94) && covered program then attempt nested fuel True facts program
     else Left (Invalid p k n)
   other -> other
 
+verifyWith = verifyMode True
 verify fuel program = verifyWith fuel (initial [0,1,2,3]) program
 
 -- Only a cycle through another instance can hide descent through
@@ -244,15 +254,17 @@ targets fuel (Program instances _) index =
       let ids = map instanceId (concat (filter mutual groups))
       in map fst (filter (\(_,i) -> elem i ids) (mapEntries index))
 
-verified fuel (program,index) rebuild = case verify fuel program of
-  Right ranks -> Right (program,ranks)
-  Left (Invalid p 90 n) ->
-    let failed = Left (Invalid p 90 n)
-    in case targets fuel program index of
-      [] -> failed
+-- Prefer the established single-rank code, including the short-spine
+-- specialization. A rebuilt program can need both kinds of proof.
+verified fuel (program,index) rebuild =
+  let finish next = mapRight (\ranks -> (next,ranks)) (verify fuel next)
+  in case verifyMode False fuel (initial [0,1,2,3]) program of
+    Right ranks -> Right (program,ranks)
+    Left (Invalid _ 90 _) -> case targets fuel program index of
+      [] -> finish program
       keys -> case rebuild keys of
-        Left _ -> failed
-        Right (next,_) -> case verify fuel next of
-          Right ranks -> Right (next,ranks)
-          Left _ -> failed
-  Left e -> Left e
+        Left _ -> finish program
+        Right (next,_) -> case finish next of
+          Right result -> Right result
+          Left _ -> finish program
+    Left e -> Left e

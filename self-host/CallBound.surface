@@ -1,7 +1,7 @@
 -- A path consists of right/left projections from the chosen argument.
 -- Alternative paths can share a subtree. Calls that can both run must
 -- select incomparable paths to justify a linear tree walk.
-export (Bounds, analyse, fuelFor, mergeBounds, emptyBounds)
+export (Bounds, analyse, nestedDepth, fuelFor, mergeBounds, emptyBounds)
 import IR
 import MachineCode
 import Ranks
@@ -67,6 +67,14 @@ analyse ranks group inst body =
 -- Without disjoint paths or a rank sum proof, use the geometric bound.
 power b m = Seq (Fan (inc m) unit) (Repeat (go (times Pass (literal b))))
 scale k m = if k == 1 then m else times m (literal k)
+-- At most outer+1 levels. At each level the first visit to each
+-- component costs one call, with at most limit more per cyclic one.
+-- The ordinary fuel formula expects the number of edges, excluding
+-- the initial call. Multiplication yields a numeral, even on lists.
+nestedDepth outer limit parts loops =
+  let width = if loops == 0 then literal parts else plus (literal parts) (scale loops limit)
+  in number (sn (times (inc outer) width))
+
 fuelFor (Bounds b paths) factor rank arg =
   let tree = case rank of
         ChildOf _ -> True

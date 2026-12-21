@@ -229,6 +229,18 @@ main = do
       expect factorial (pair 6 0)
       let split k = "f n decreasing n; f n = if n < " ++ k ++
                     " then n else f (n/2) + f (n-n/2); step ((n,_),_) = (f n,0)"
+      -- Dynamic iteration survives specialization as a recursive group.
+      -- The inspection format names the selected outer register.
+      let nested = unlines
+            [ "times 0 f x = x", "times j f x = times (j-1) f (f x)"
+            , "walk 0 m x = x+1", "walk n m x = times m (walk (n-1) m) x"
+            , "step ((n,m),_) = (walk n m 0,0)" ]
+      nestedReply <- run (input nested)
+      nestedProgram <- checked nestedReply
+      let outer = [slot | (100,payload) <- map row (fromListV (sndV nestedReply)),
+                          (_:N 4:slot:_) <- [fromListV payload]]
+      unless (length outer == 2) (fail ("unexpected nested orders " ++ show outer))
+      execute nestedProgram (pair 125 0)
       measured (split "2") [1] (pair 3 0)
       -- At one, the two children still sum to the parent but the
       -- second call does not decrease.

@@ -1,6 +1,6 @@
 # Termination and sufficient fuel
 
-For a finite specialized program satisfying the premises of §§11.2–11.3,
+For a finite specialized program satisfying the premises of §§11.2–11.3 or §11.6,
 every entered recursive machine reaches its stop flag within its generated
 fuel. In particular, exhaustion cannot return a partially evaluated stack.
 This is stronger than totality of core repeat, which would terminate even
@@ -313,6 +313,38 @@ The end-of-path sum check can use facts learned after justified calls.
 [Prove](../src/Surface/Prove.hs) only grants the linear optimization on a
 successful uniform check. A failed check followed by verification at
 individual callers cannot supply the uniform sum certificate.
+
+### Bounded nested recursion
+
+The [self-hosted verifier](../self-host/Nested.surface) can bound a
+path through a recursive group in two stages. Choose one outer rank
+per member, nonincreasing on every call. Compare spine lengths with
+spine lengths and logical node counts with logical node counts.
+On a path starting with outer rank at most N, at most N edges can be
+strict decreases. Delete the edges proved strict from the graph.
+The original path splits into at most N+1 segments in this graph.
+
+Compute a set of parameters starting with every formal in the group.
+Keep a parameter only if, on every incoming edge, its actual spine
+length is bounded by some retained caller parameter's spine length.
+The descending iteration stabilizes after at most one removal per
+parameter. For each cyclic component of the remaining graph, choose
+one retained parameter per member that strictly shortens on every
+internal call.
+
+Start with those choices and close backwards under one witness per
+incoming edge, **including the deleted edges**. Each addition is from
+the retained set. At entry let M be the maximum spine length of the
+resulting parameters of that member, or zero for an empty set. By
+induction on the path every selected or supporting spine stays at
+most M, even across an outer decrease.
+
+A segment visits each strongly connected component at most once.
+An acyclic component contributes at most one invocation and a cyclic
+one at most M+1 by inner descent. With P components, C of them cyclic,
+there are at most D = (N+1)(P+C·M) invocations on a path. This bounds
+all finite prefixes and rules out an infinite path. The ordinary chain
+and geometric bounds below apply with m = D−1.
 
 ## 2. Count invocations, including zero arguments
 
