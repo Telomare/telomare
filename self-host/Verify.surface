@@ -12,6 +12,7 @@ import Symbolic
 import SpineFold
 import SpineCases
 import Tokens
+import Work
 
 data Task = Size Linear Atom | Bound Nat Nat Atom | Run (Fix Statement) | Check Pos Claim Atom | Refine Atom
           | Save Bool Atom | Alias Nat Atom
@@ -87,7 +88,7 @@ advance ((trial,listsChecked),group,summary) source facts own incoming task rest
       Choose i test yes a no b ->
         let arm xs x = schedule xs (Alias i x:rest)
             other = branchOn False test (arm no b) paths
-        in if trial && free (replicate 1024 ()) group (append yes no)
+        in if trial && free (workList 1024) group (append yes no)
            then go (plain facts i (variable i)) rest
            else Right (branchOn True test (arm yes a) other,edges)
       Assign i (Invoke p j args) ->

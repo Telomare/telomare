@@ -3,12 +3,13 @@
 -- parent. Neither arm exports facts to the continuation.
 export (structural)
 import IR
+import Map
 import Ranks
 
 data Witness = Root Nat | Below Nat | Shorter Nat | Test (List Nat) (List Nat)
-data Path = Path (List (Nat,Witness)) (List Nat) (List (Fix Statement))
+data Path = Path (Map Nat Witness) (List Nat) (List (Fix Statement))
 
-get env (Register i) = lookup i env
+get env (Register i) = lookupMap compare i env
 get _ _ = Nothing
 evidence env a = case get env a of
   Just (Root i) -> ([i],[])
@@ -66,7 +67,7 @@ visit (_:fuel) group src (Path env known (PackFix s:rest):paths) edges =
         in if null pairs then Nothing else run next (EdgeOf (instanceId src) j pairs:edges)
     Assign i op -> case deriveFact env op of
       Nothing -> run next edges
-      Just w -> run (Path ((i,w):env) known rest:paths) edges
+      Just w -> run (Path (insertMap compare i w env) known rest:paths) edges
     Choose _ test yes _ no _ -> case evidence env test of
       (a,b) -> run (arm yes a:arm no b:next) edges
     Assume [] test -> run (arm rest (fst (evidence env test)):paths) edges
@@ -77,5 +78,5 @@ visit (_:fuel) group src (Path env known (PackFix s:rest):paths) edges =
 
 structural fuel group inst = case bodyOf inst of
   Block xs _ ->
-    let env = map (\i -> (i,Root i)) (parameters inst)
+    let env = foldl (\m i -> insertMap compare i (Root i) m) emptyMap (parameters inst)
     in visit fuel group inst [Path env [] xs] []

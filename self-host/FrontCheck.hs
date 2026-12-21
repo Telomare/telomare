@@ -13,12 +13,32 @@ import Surface.Interp (interp)
 import Surface.IR (ppProgram,progInsts)
 import System.FilePath ((</>), (<.>))
 
+-- x and y each cost 22 * 23 including the implicit lower bound.
+-- Projecting x first exposes a contradiction. Choosing y by register
+-- number instead leaves 21 * 23 copies of z >= 1 plus the 45 other
+-- rows, exhausting the 512-row limit before we get to x.
+checkProjectionOrder :: IO ()
+checkProjectionOrder = do
+  client <- loadClient "self-host/Linear.surface"
+    [ "import Linear"
+    , "step _ ="
+    , "  let x = variable 3"
+    , "      y = variable 1"
+    , "      z = variable 2"
+    , "      zero = constant 0"
+    , "      bounds lo hi = append (replicate 21 lo) (replicate 23 hi)"
+    , "      xs = bounds (strictly x zero) (atLeast zero x)"
+    , "      ys = bounds (strictly y z) (atLeast (times 2 z) y)"
+    , "  in (0,if refuted (concat [xs,ys,[strictly z zero]]) then 1 else 0)" ]
+  result <- runBoth client "projection order" zeroV
+  unless (result == N 1) (fail "lost the first minimum-cost projection")
+
 -- Observe the requested proofs before any of them can fail. In particular,
 -- a safe use of a signed function can't tell us if its own proof ran.
 checkRequests :: IO ()
 checkRequests = do
   client <- loadClient "self-host/FrontMain.surface"
-    [ "import Bindings", "import CheckModules", "import Link", "import ProofRoots"
+    [ "import Bindings", "import CheckModules", "import Link", "import ProofRoots", "import Work"
     , "import SourceRequest", "import Tokens"
     , "label (CheckLaw BooleanTest) = \"boolean\""
     , "label (CheckLaw ClientEquation) = \"equation\""
@@ -32,7 +52,7 @@ checkRequests = do
     , "  Pos line col -> (line,col,line,label why)"
     , "inspect name files = case inferBundle name files of"
     , "  Left issue -> reportIssue issue"
-    , "  Right modules -> case link (replicate 20000 ()) modules of"
+    , "  Right modules -> case link (workList 20000) modules of"
     , "    Left e -> reportIssue (name,e)"
     , "    Right world -> case traverseEither (requests world) modules of"
     , "      Left e -> reportIssue (name,e)"
@@ -113,6 +133,7 @@ main = do
       looping = "loop x = loop x; step (_, (s,i)) = (s,loop i)"
   case options of
     [] -> do
+      checkProjectionOrder
       checkRequests
       let swap = "step (_, (s,i)) = (i,s)"
       result <- runBoth compiler swap (input swap)

@@ -5,6 +5,7 @@ export (accounting)
 import Core
 import ReportBlocks
 import ReportBuild
+import Work
 
 primitiveCode p = 20+p
 boundaryVisitCode = 26
@@ -19,7 +20,7 @@ lengthOf a = plus z a
 minus a b = applyTo monusCode (Both a b)
 mul a b = applyTo (primitiveCode 2) (Both a b)
 bits v = fs (sn (applyTo widthCode v))
-constant n = foldl (\a _ -> inc a) z (replicate n ())
+constant n = foldl (\a _ -> inc a) z (workList n)
 
 -- Build the shape and inherited reserve together. A pending item is
 -- (value,known ordinary prefix), or zero to join two completed shapes.
@@ -173,6 +174,6 @@ accounting prims table =
       blocks = concat [spineBlocks,boundary,clocks,zip (map (\i -> i+40) (indices (length rest))) rest]
       record (ids,t) (_,chain) = case seal chain t of
         (i,next) -> (i:ids,next)
-  in case compileBlocks (replicate 4096 ()) blocks refs table of
+  in case compileBlocks (workList 4096) blocks refs table of
     Left _ -> Nothing
     Right (lib,last) -> Just (foldl record ([],last) (take (length rest + 6) lib))

@@ -18,8 +18,9 @@ import Structures
 import Syntax
 import Theories
 import Tokens
+import Work
 
-data Context = Context (List Unit) (List Theory) (List Description) (List (List Nat,Scheme))
+data Context = Context (List (Fix List)) (List Theory) (List Description) (List (List Nat,Scheme))
 data ContinueWith = ModuleEnd | LetBody Pos Bool (Fix Indexed) Ty
 data Group = Group (List Nat) Bool Bool
 data Pending = Pending (Binding (Fix Indexed)) Ty (List Ty) Ty (Maybe Scheme)
@@ -414,7 +415,7 @@ run (_:remaining) ctx (Next (task:rest) state) = case advance ctx task rest stat
 
 inferBindings fuel owner main env theories shapes overrides bindings =
   let ctx = Context fuel theories shapes overrides
-      limit = length fuel
+      limit = workLimit fuel
       kinds (DomainKey key ks) = (key,ks)
       initial = State (beginStore limit (map kinds (mapValues (domains env)))) [] []
   in case bindingComponents fuel bindings of

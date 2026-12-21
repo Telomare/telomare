@@ -18,6 +18,7 @@ import Structures
 import Syntax
 import Theories
 import Tokens
+import Work
 
 -- A law's interpretation is fixed where its source is still available.
 -- Generated equations check the actual methods of the provider.
@@ -106,7 +107,7 @@ checkBodies fuel owner main shipped initial env items shapes theories localShape
       proofs = concatMap (providerLaws theories) providers
       -- Inherited equations are additional source for this module.
       -- A short implementation can instantiate a large ancestor theory.
-      budget = append (replicate (256 * length proofs) ()) fuel
+      budget = workList (workLimit fuel + 256 * length proofs)
       source = append (concatMap (declarations providers) items) proofs
       reserved = find (\(_,n) -> special n || sameText n "step") names
   in case bindRight (maybe (Right ()) (\(p,n) -> Left (Invalid p 76 n)) reserved) (\_ -> groupDeclarations source) of
@@ -159,7 +160,7 @@ inferModule entryName earlier (ParsedModule shipped owner tokens items) =
         Nothing -> builtins
         Just m -> overlay (api m) builtins
       base = layerProvider shipped owner primitive
-      fuel = replicate (128 + 12 * foldr space 0 tokens) ()
+      fuel = workList (128 + 12 * foldr space 0 tokens)
   in case imported earlier noScope (importsOf items) of
     Left e -> Left e
     Right scope -> checkDeclarations fuel owner (sameText entryName owner) shipped (overlay scope base) items

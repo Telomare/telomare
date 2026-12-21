@@ -79,6 +79,67 @@ This establishes a fixed point for this source bundle. Acceptance,
 diagnostics, plan quality and resource bounds can still differ from
 the Haskell compiler.
 
+### Where the compiler spends its time
+
+Even checking `step = snd` checks the shipped Prelude. A profile of the
+first-order compiler at `55f6674` showed that choosing variables for
+linear elimination repeatedly scanned the same constraints. Each
+occurrence of a variable triggered two scans, and each comparison
+rescored the current winner. [Linear](../self-host/Linear.surface)
+now counts positive and negative coefficients in one pass over the
+sparse rows. The projected size is `(positive + 1) * negative` because
+every variable also has the lower bound zero. Scoring in the original
+row order preserves the first minimum. The order matters when one
+choice reaches the 512-row limit and another exposes a contradiction.
+
+Two other costs grew with the size of the compiler being checked.
+[Descent](../self-host/Descent.surface) searched a list of earlier
+registers for each structural fact. A persistent map indexes those
+facts by register and lets both arms share the incoming facts.
+[Work](../self-host/Work.surface) uses a numeral's existing spine for
+passes that consume one token per step. The passes keep the same
+limits and no longer construct a list by counting down to zero.
+
+We also tried comparing names by length before comparing characters.
+This reduced the number of character comparisons, but saved only a few
+seconds on a minute-long first-order check and changed the order of
+names in exported interfaces. We kept lexicographic order.
+
+We ran the saved compiler from `55f6674` and its optimized successor
+on identical bundles, including the compiler source from that commit.
+The temporary register runner above counted instructions executed
+while **building** each program, including its digits predictor.
+
+| Input | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Factorial with an empty Prelude | 43,264,512 | 36,839,701 | 14.9% |
+| Change | 1,592,325,833 | 856,628,659 | 46.2% |
+| Gcd | 1,405,209,469 | 777,082,871 | 44.7% |
+| BuildMain | 47,709,863,791 | 31,552,255,699 | 33.9% |
+
+The complete replies matched byte for byte on these inputs and on
+the 479 typed cases, 91 source fixtures and 41 examples. Rebuilding
+the optimized compiler with itself reproduced all 1,065,674 records.
+
+For a CLI comparison, put `step = snd` in the only source file in a
+fresh directory. Run the same executable with each saved compiler
+and repeat in reverse order.
+
+```sh
+dir=$(mktemp -d)
+echo 'step = snd' > "$dir/Test.surface"
+for compiler in "$after" "$before" "$before" "$after"
+do
+  time newlang check "$dir/Test.surface" --compiler "$compiler" +RTS -A64m -s
+done
+```
+
+With all four runs pinned to the same CPU while tests ran, elapsed
+time fell from 52.8–53.3 seconds to 37.0–40.1 seconds. The Haskell
+runner allocated 74.3 GB per check, down from 109.2 GB. Maximum
+residency rose from 493 MB to 529 MB. The timings include loading
+the saved compiler and depend on machine load.
+
 ## The module front end
 
 [FrontMain.surface](../self-host/FrontMain.surface) implements the path

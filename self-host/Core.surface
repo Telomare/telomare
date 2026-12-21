@@ -1,5 +1,6 @@
 export (Node, Id, Zero, Fst, Snd, Comp, Pair, Iter,
         Table, emptyTable, intern, streaming, Program, constructor Program, tableRows, row)
+import Work
 
 -- References are zero-based row numbers. A node refers only to earlier
 -- rows, so equality needs just a tag and at most two numbers.
@@ -61,7 +62,7 @@ intern node (Table n rows atoms index) =
       Nothing -> (n,Table (n + 1) add ((node,n):atoms) index)
     Just h -> case index of
       Streaming -> (n,Table (n + 1) add atoms Streaming)
-      _ -> case insert node n h (replicate 9 ()) index of
+      _ -> case insert node n h (workList 9) index of
         Found i -> (i,old)
         Added updated -> (n,Table (n + 1) add atoms updated)
 

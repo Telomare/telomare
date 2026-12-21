@@ -7,6 +7,7 @@ import Core
 import MachineCode
 import MachineCost
 import Map
+import Work
 
 data Helpers = Helpers Nat Nat Nat Nat Nat Nat Nat Nat
 data Store = Store (Map Nat (Nat,Nat)) Table (Map Nat (Nat,Nat))
@@ -91,7 +92,7 @@ extend h env t = case t of
       bindMaybe (reference env 19 t) (\(b,u) ->
         fmapMaybe remember (combine h Sequence [a,b] u)))
 skip h env n (Store cache table offsets) =
-  let more = replicate (n+1-mapSize offsets) ()
+  let more = workList (n+1-mapSize offsets)
       advance acc _ = bindMaybe acc (extend h env)
   in case foldl advance (Just (Store cache table offsets)) more of
     Just (Store c t paths) -> reference paths n (Store c t paths)

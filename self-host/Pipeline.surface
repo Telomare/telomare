@@ -7,12 +7,13 @@ import Promises
 import SourceRequest
 import Specialize
 import Verify
+import Work
 
 compileBundle emit checking entry files = case inferBundle entry files of
   Left issue -> reportIssue issue
   Right checked ->
     let size (FileText _ _ xs) n = length xs + n
-        fuel = replicate (2048 + 8 * foldr size 0 files) ()
+        fuel = workList (2048 + 8 * foldr size 0 files)
         failure e = reportIssue (entry,e)
     in case link fuel checked of
       Left e -> failure e

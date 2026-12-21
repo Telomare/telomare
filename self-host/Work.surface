@@ -1,0 +1,5 @@
+-- A numeral is a spine of empty trees. Use its children as one token
+-- per unit of fuel without constructing a list one cell at a time.
+-- Consumers only inspect the spine, never the token.
+workList n = forest (natTree n)
+workLimit tokens = spine (PackFix tokens)

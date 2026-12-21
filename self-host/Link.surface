@@ -21,7 +21,7 @@ import Tokens
 data Target = Target (List Nat) Bool (Binding (Fix Indexed))
 data ModuleInfo = ModuleInfo Scope (Map Nat (List Requirement))
 data World = World (Map (List Nat) ModuleInfo) (Map (List Nat) Target)
-                   (Map (List Nat) (Fix Value)) (List Unit)
+                   (Map (List Nat) (Fix Value)) (List (Fix List))
 
 targetName (Target _ _ d) = bindingName d
 scope (World modules _ _ _) owner = case lookupMap nameOrder owner modules of

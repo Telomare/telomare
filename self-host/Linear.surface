@@ -46,18 +46,16 @@ tighten (Linear c xs) =
   let n = foldMapEntries (\_ v d -> gcd d (magnitude v)) 0 xs
   in if n <= 1 then Linear c xs else Linear (divide n c) (mapWithKey (\_ -> divide n) xs)
 
-coeff i (Linear _ xs) = fromMaybe nil (lookupMap compare i xs)
 bad (Linear c xs) = negative c && all (compose not positive) (mapValues xs)
 trivial (Linear c xs) = not (negative c) && all (compose not negative) (mapValues xs)
 
 -- Include x >= 0 on elimination. Keep only rows with a negative
 -- coefficient in the lower-bound set's cross product with upper bounds.
-partitionRows i (Linear c xs) (lo,hi,rest) =
-  let v = fromMaybe nil (lookupMap compare i xs)
-      row = (magnitude v,Linear c (deleteMap compare i xs))
-  in if positive v then (row:lo,hi,rest)
-     else if negative v then (lo,row:hi,rest)
-     else (lo,hi,Linear c xs:rest)
+partitionRows i (Linear c xs) (lo,hi,rest) = case lookupMap compare i xs of
+  Nothing -> (lo,hi,Linear c xs:rest)
+  Just v ->
+    let row = (magnitude v,Linear c (deleteMap compare i xs))
+    in if positive v then (row:lo,hi,rest) else (lo,row:hi,rest)
 project i rows = projectRows (foldr (partitionRows i) ([(1,constant 0)],[],[]) rows)
 projectRows (positiveRows,negativeRows,others) =
   let combine (a,p) (b,n) = tighten (plus (times b p) (times a n))
@@ -65,18 +63,31 @@ projectRows (positiveRows,negativeRows,others) =
   in if length positiveRows * length negativeRows > 512 then Nothing
      else Just (append others (concatMap expand positiveRows))
 
+variables (Linear _ xs) = mapKeys xs
+
+-- Each stored coefficient contributes to exactly one side of a
+-- projection. Count the sparse columns once, including the implicit
+-- lower bound x >= 0 when scoring. Keep the first minimum in row
+-- order because the projection limit makes tie breaking observable.
+chooseVariable rows =
+  let combine (a,b) (c,d) = (a+c,b+d)
+      count i v = insertMapWith compare combine i (if positive v then (1,0) else (0,1))
+      tally (Linear _ xs) totals = foldMapEntries count totals xs
+      counts = foldr tally emptyMap rows
+      score i = case lookupMap compare i counts of
+        Just (lo,hi) -> (i,(lo+1)*hi)
+        Nothing -> (i,0)
+      cheaper a b = if snd a <= snd b then a else b
+  in fmapMaybe fst (foldlMaybe cheaper (map score (concatMap variables rows)))
+
 -- Elimination can be incomplete. Pruning a tautology or abandoning a
 -- costly projection cannot turn a feasible system into a proof.
-variables (Linear _ xs) = mapKeys xs
-cost rows i = length (filter (compose negative (coeff i)) rows) *
-              (1 + length (filter (compose positive (coeff i)) rows))
-pick rows a b = if cost rows a <= cost rows b then a else b
 eliminate _ [] = False
 eliminate [] rows = any bad rows
 eliminate (_:fuel) rows =
   if any bad rows then True
   else if length rows > 512 then False
-  else case foldlMaybe (pick rows) (concatMap variables rows) of
+  else case chooseVariable rows of
     Nothing -> False
     Just i -> case project i rows of
       Nothing -> False
