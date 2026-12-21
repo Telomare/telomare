@@ -151,18 +151,20 @@ check world evidence models theories shapes owner env (Request why ty (Binding p
       valid = case splitInputs ar ty [] of
         Just (_,Known name) -> sameText name "Bool"
         _ -> False
-      ground (_,t) (PackFix (Runtime (Register i))) = [([0,i],t)]
+      ground (_,t) (PackFix (Runtime (Register i) _)) = [([0,i],t)]
       ground _ _ = []
       retry e = if law then case arguments theories (False,Nothing) args (Writer 0 []) of
-          (vs,w) -> case promise evidence owner d vs True w of
-            Right program -> if byEquations theories args (concat (zipWith ground args vs)) program then Right () else Left e
+          (vs,w) -> case promise evidence owner d vs True w [] of
+            Right (program,_) -> if byEquations theories args (concat (zipWith ground args vs)) program then Right () else Left e
             _ -> Left e
         else Left e
-      test (vs,w) = case promise context owner d vs law w of
-        Left e -> Left e
-        Right program -> case verify (work world) program of
-          Right _ -> Right ()
-          Left e -> retry e
+      test (vs,w) =
+        let build = promise context owner d vs law w
+        in case build [] of
+          Left e -> Left e
+          Right initial -> case verified (work world) initial build of
+            Left e -> retry e
+            Right _ -> Right ()
       inputs = if law then numbered 0 (argumentTypes (proofType env shapes ty)) else args
       arbitraryInputs = arguments theories (law,rank) inputs (Writer 0 [])
   in if law && not valid then Left (Invalid p 99 n)

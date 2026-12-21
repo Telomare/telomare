@@ -22,6 +22,7 @@ data Job = Do Action | Continue Pos (List (Fix Value))
          | CaseArms Pos LexicalScope (List (Fix Pattern,Fix Indexed)) (List (Fix Value)) Bool
          | SecondArm Atom Action (List (Fix Statement))
          | Join Atom (List (Fix Statement)) (List (Fix Statement)) (Fix Value)
+         | EndExpansion Nat
          | CompareResults Pos
          | LiftMap Pos (List Nat) Atom Atom (List (Fix Value))
          | CallInstance Pos Nat (List Atom) | CheckValue Pos Claim
@@ -34,8 +35,15 @@ data Job = Do Action | Continue Pos (List (Fix Value))
 -- its own ancestors' peak callback depths and growth counts.
 data Growth = Growth (Map (List Nat) (Nat,Nat))
 data Pending = Pending Nat Pos (List Nat) (Fix Value) Growth
-data Plan = Plan (Map (List Nat) Nat) (List Pending) Growth
-emptyPlan = Plan emptyMap [] (Growth emptyMap)
+-- Retry only while draining instances. All expansions share one budget.
+-- The outermost call accounts for registers allocated by nested calls.
+data Expansion = Ordinary | Trial (List (List Nat)) Nat Nat Bool
+data Plan = Plan (Map (List Nat) Nat) (List Pending) Growth Expansion
+emptyPlan = Plan emptyMap [] (Growth emptyMap) Ordinary
+retry [] plan = plan
+retry keys (Plan index todo path _) = Plan index todo path (Trial keys 32 1024 False)
+retrying (Plan _ _ _ (Trial _ _ _ _)) = True
+retrying _ = False
 data Machine = Machine (List Job) (List (Fix Value)) Writer Plan (Maybe Block)
 
 stepOn jobs values w plan measure = Right (Machine jobs values w plan measure)
@@ -51,6 +59,14 @@ fork test yes no rest values (Writer i outer) =
 result p x later rest values w plan measure = case x of
   Left e -> Left e
   Right (v,next) -> resume p (dynamic v) later rest values next plan measure
+
+-- Tuple syntax and Cons share the same pair representation.
+makePair p a b later rest vs w plan rank = case (runtime p a,runtime p b) of
+  (Right x,Right y) -> case pair x y w of
+    (z,next) ->
+      let value = if retrying plan then knownPair z a b else dynamic z
+      in resume p value later rest vs next plan rank
+  _ -> Left (Invalid p 19 [])
 
 proof test body p what w = case what of
   Prove claim -> emit (Require p claim body test) w

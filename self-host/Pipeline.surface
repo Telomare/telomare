@@ -21,8 +21,8 @@ compileBundle emit checking entry files = case inferBundle entry files of
         -- Libraries still have to discharge every module obligation.
         -- A program must also verify its fully specialized entry point.
         Right _ -> if checking && isNothing (target world "step") then (0,[])
-          else case specialize world entry of
+          else case specialize world entry [] of
             Left e -> failure e
-            Right program -> case verify fuel program of
+            Right initial -> case verified fuel initial (specialize world entry) of
               Left e -> failure e
-              Right orders -> if checking then (0,[]) else emit fuel program orders
+              Right (program,orders) -> if checking then (0,[]) else emit fuel program orders

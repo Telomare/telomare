@@ -1,6 +1,6 @@
 -- Reduce saturated calls. A recursive call reserves its instance before
 -- visiting the body so direct and mutual back edges need no expansion.
-export (use, invokeBody, localBindings, assumeInputs)
+export (use, invokeBody, localBindings, homeOf, assumeInputs)
 import Bindings
 import Bundle
 import Closures
@@ -27,7 +27,7 @@ nonzero (Applied (Known name) _) = sameText name "NonEmpty"
 nonzero _ = False
 refined (Applied (Applied (Known op) t) rest) (x:xs) w =
   let next = case x of
-        PackFix (Runtime a) -> if nonzero t then emit (Assume [] a) w else w
+        PackFix (Runtime a _) -> if nonzero t then emit (Assume [] a) w else w
         _ -> w
   in if sameText op "->" then refined rest xs next else w
 refined _ _ w = w
@@ -96,32 +96,59 @@ enter p name site depth (Growth path) =
     Just (peak,count) ->
       if depth > peak then update depth (count+1) else Right (Growth path)
 
-queue world p name site value (Plan index pending path) w =
-  case flatten (work world) (counter w) value of
-    Left e -> Left e
-    Right (Flat key depth args params template next) -> case lookupMap nameOrder key index of
-      Just i -> Right (i,args,Plan index pending path,w)
-      Nothing -> case enter p name site depth path of
-        Left e -> Left e
-        Right child ->
-          let i = 2 + mapSize index
-              more = Pending i p params template child:pending
-              plan = Plan (insertMap nameOrder key i index) more path
-          in Right (i,args,plan,reserve (next - counter w) w)
+queue p name site (Flat key depth args params template next) (Plan index pending path budget) w =
+  case lookupMap nameOrder key index of
+    Just i -> Right (i,args,Plan index pending path budget,w)
+    Nothing -> case enter p name site depth path of
+      Left e -> Left e
+      Right child ->
+        let i = 2 + mapSize index
+            more = Pending i p params template child:pending
+            plan = Plan (insertMap nameOrder key i index) more path budget
+        in Right (i,args,plan,reserve (next - counter w) w)
 
-recursiveCall world p (Code owner ref ar) env (Binding _ n _ _ _ hdr) args later rest vs w plan rank =
+callback (PackFix (Closure _ _ _)) = True
+callback _ = False
+
+-- Use the same lexical environment as a queued instance, including
+-- the recursive group of a local helper.
+homeOf owner (Local _ _ ds) env = Here owner (localBindings owner env ds env)
+homeOf owner _ env = Here owner env
+
+-- Look up the same key the queue would use. A second use of the same
+-- fold with a different callback need not be part of this cycle.
+-- Signatures have independent proof roots. A header additionally
+-- carries call-site obligations, which must stay on the ordinary path.
+expand (Plan index todo path (Trial keys left slots active)) (Flat key _ _ _ _ _)
+       (Binding _ _ ar ((pat,_):_) _ Nothing) args w rest =
+  if elemBy sameText key keys && any callback args && shortInput (unpackParameters ar pat) args
+  then let jobs = if active then rest else EndExpansion (counter w):rest
+           next = Plan index todo path (Trial keys (left-1) slots True)
+       in if left == 0 then Left Limit else Right (Just (jobs,next))
+  else Right Nothing
+expand _ _ _ _ _ _ = Right Nothing
+
+recursiveCall world p (Code owner ref ar) env (Binding q n count rows sig hdr) args later rest vs w plan rank =
   if nonempty later then Left (Invalid p 19 n)
   else case conditions world p False False (Here owner env) args hdr w of
     Left e -> Left e
     Right (pre,post,next) ->
       let value = embed (Closure (Code owner ref ar) env args)
           site = append (spelling owner) (refKey ref)
-      in case queue world p n site value plan next of
+          d = Binding q n count rows sig hdr
+      in case flatten (work world) (counter next) value of
         Left e -> Left e
-        Right (i,actuals,more,final) ->
-          -- Emit the call only after the precondition has been checked.
-          let jobs = append pre (CallInstance p i actuals:append post rest)
-          in stepOn jobs vs final more rank
+        Right flat -> case expand plan flat d args w rest of
+          Left e -> Left e
+          -- Arguments have run. Preserve captures by matching before
+          -- flattening them into fresh parameters at the call boundary.
+          Right (Just (jobs,trial)) ->
+            invokeBody world False (homeOf owner ref env) d args [] jobs vs w trial rank
+          Right Nothing -> case queue p n site flat plan next of
+            Left e -> Left e
+            Right (i,actuals,more,final) ->
+              let jobs = append pre (CallInstance p i actuals:append post rest)
+              in stepOn jobs vs final more rank
 
 bundle world p owner n fields args later rest vs w plan rank =
   let member name = case global world p (localSymbol owner (methodName n name)) of
@@ -182,7 +209,7 @@ saturated world p (Code owner ref ar) env args later rest vs w plan rank =
     MakeBundle n fields -> bundle world p owner n fields args later rest vs w plan rank
     Operations _ -> Left (Invalid p 19 [])
     Universal (0:2:key) _ -> case args of
-      [fn,PackFix (Runtime x)] -> case assign (Abstract [0,3] []) w of
+      [fn,PackFix (Runtime x _)] -> case assign (Abstract [0,3] []) w of
         (probe,next) -> stepOn (Do (Use p fn [dynamic probe]):LiftMap p key probe x later:rest) vs next plan rank
       _ -> Left (Invalid p 99 key)
     Universal n _ ->
@@ -199,6 +226,6 @@ use world p (PackFix (Closure (Code owner ref ar) env supplied)) more rest vs w 
      else saturated world p code env (take ar args) (drop ar args) rest vs w plan rank
 use _ p (PackFix (Choice test a b)) args rest vs w plan rank =
   fork test (Use p a args) (Use p b args) rest vs w plan rank
-use _ p (PackFix (Runtime x)) args rest vs w plan rank =
-  if null args then deliver (dynamic x) rest vs w plan rank else Left (Invalid p 22 [])
+use _ p (PackFix (Runtime x fields)) args rest vs w plan rank =
+  if null args then deliver (embed (Runtime x fields)) rest vs w plan rank else Left (Invalid p 22 [])
 use _ _ (PackFix Unreachable) _ rest vs w plan rank = deliver (embed Unreachable) rest vs w plan rank

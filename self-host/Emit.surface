@@ -77,9 +77,23 @@ joinStatic fuel test yes a no b parent = case packArm fuel a yes (counter parent
         let out = unpackSlots rs payload (unpackSlots ls payload next)
         in Right (embed (Choice test x y),out)
 
-joinValues fuel p test yes a no b parent = case (runtime p a,runtime p b) of
+-- A child may refer to a register private to one arm. Share a
+-- common atom, otherwise project from the result of the choice.
+common k z (PackFix (Runtime x a)) (PackFix (Runtime y b)) w =
+  if sameAtom x y then (embed (Runtime x a),w)
+  else case (k,a,b) of
+    (0,_,_) -> (dynamic z,w)
+    (_,Just (l,r),Just (u,v)) -> case projectField False z w of
+      (first,t) -> case common (k-1) first l u t of
+        (left,s) -> case projectField True z s of
+          (second,m) -> case common (k-1) second r v m of
+            (right,next) -> (knownPair z left right,next)
+    _ -> (dynamic z,w)
+common _ z _ _ w = (dynamic z,w)
+
+joinValues retry fuel p test yes a no b parent = case (runtime p a,runtime p b) of
   (Right x,Right y) -> case choose test (Block (reverse yes) x) (Block (reverse no) y) parent of
-    (result,next) -> Right (dynamic result,next)
+    (result,next) -> Right (if retry then common spineLimit result a b next else (dynamic result,next))
   _ -> joinStatic fuel test yes a no b parent
 
 -- Model each runtime field independently. A product of naturals

@@ -97,6 +97,48 @@ smoke run tag = do
   check artifacts [(boundary (N n) zeroV,pairV (N (product [1..n])) zeroV) | n <- [0..5]]
   reject run tag loop
 
+-- A known singleton exposes the same recursive call as the direct
+-- definition. Both the machine and its predictor should agree.
+recursiveCallbacks :: Runner -> IO ()
+recursiveCallbacks run = do
+  let helper = "each f z [] = z; each f z (x:xs) = each f (f z x) xs"
+      walk body = unlines ["walk [] n = n+1", "walk (y:ys) n = " ++ body,
+                           "step (_, (s,PackFix xs)) = (s,walk xs 0)"]
+      via body = helper ++ "\n" ++ walk body
+      call = "each (\\r _ -> walk ys r) n "
+      signature = "each :: (Nat -> Nat -> Nat) -> Nat -> List Nat -> Nat\n"
+      compile = build run . tiny
+      ids (code,clock) = (termId code,termId clock)
+      outputs body answers = do
+        result <- compile (via body)
+        check result [(boundary (N 3) (N n),pairV (N 3) (N a)) | (n,a) <- zip [0..] answers]
+  direct <- compile (walk "walk ys n")
+  forM_ [ via (call ++ "[y]")
+        , walk ("let " ++ helper ++ " in " ++ call ++ "[0]")
+        , signature ++ via (call ++ "[0]")
+        , via (call ++ "(if n == 0 then [0] else [0])")
+        , via (call ++ "(snd (n,[0]))")
+        , via ("case (n,[0]) of (_,as) -> " ++ call ++ "as")
+        ] $ \src -> do
+    actual <- compile src
+    unless (ids direct == ids actual) (fail ("unexpected callback artifacts for " ++ src))
+  outputs (call ++ "[0,0]") [1,2,4,8,16]
+  -- A captured pair is available inside either arm. A joined pair
+  -- must read the selected head, even when both arms have length one.
+  outputs ("let xs = [0] in if n == 0 then each (\\r _ -> walk ys (r+1)) n xs " ++
+           "else each (\\r _ -> walk ys (r+2)) n xs") [1,2,4,6,8]
+  outputs "each (\\r a -> walk ys (r+a)) n (if n == 0 then [n+2] else [n+5])" [1,3,10,24,52]
+  -- The empty case skips the callback, but arguments are strict.
+  outputs "each (\\r _ -> walk (y:ys) r) n []" [1,0,0,0,0]
+  reject run 96 (via (call ++ "[assert (\\_ -> False) 0]"))
+  reject run 96 (via (call ++ "(if n == 0 then [0] else [assert (\\_ -> False) 0])"))
+  reject run 90 (via "each (\\r _ -> walk (y:ys) r) n [0]")
+  reject run 90 (via (call ++ "ys"))
+  reject run 90 (via (call ++ "(if n == 0 then [0] else [0,0])"))
+  -- A successful use at [] cannot discharge the independent signature.
+  reject run 90 (signature ++ "each f z [] = z; each f z (x:xs) = each f (f z x) (x:xs)\n" ++
+                 walk (call ++ "[]"))
+
 -- Tracing all live cells after each allocation is prohibitively slow
 -- for the compiler itself. The reference machine records both totals
 -- even when that traversal is disabled.
@@ -176,6 +218,7 @@ small = do
   check products [(boundary (N n) (N m),pairV (N (n*m+n)) (N (n `div` (m+1))))
                  | n <- [7,8,9,large-1,large,large+1], m <- [0,3,large]]
   smoke run 90
+  recursiveCallbacks run
   -- Charge the split loop and both returns on odd and even inputs.
   spread <- build run (tiny (unlines
     [ "spread n decreasing n"

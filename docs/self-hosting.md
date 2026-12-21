@@ -163,8 +163,11 @@ those positions to parameters after expanding callback captures.
 Each retry must keep its own mapping. One [seed test](../test/Main.hs)
 combines GCD with a recursive callback passed to `foldl` on `[()]`.
 The seed needs to unfold the fold and infer GCD's measure in the same
-program. Self-host still rejects that callback even on its own, as it
-did before the change to proof requests.
+program. Self-host now accepts the combination too. If descent fails,
+it can [expand a short, known traversal](../experiments/recursive-callbacks/README.md#self-hosted-compiler)
+while the callback still refers to the caller's tail. It verifies the
+resulting program from scratch. A singleton fold produces the same step
+and predictor as direct recursion.
 
 ### Keeping inferred requirements at their uses
 
@@ -184,6 +187,25 @@ Removing the seed's inferred headers also removed the need to order
 independent proofs by dependency and rewrite a definition after checking
 it. [Verification](../src/Surface/Typed/Verify.hs) now returns success
 or an error. The same definitions go to each proof and to the executable.
+
+### Retrying a recursive callback
+
+The first retry recovered a singleton from the register's defining
+instruction. That worked until a branch separated construction from
+use. The specializer now [keeps known fields on values](../experiments/recursive-callbacks/README.md#keeping-known-fields-across-branches)
+during the retry. The singleton `foldl`, `foldr`, a local fold and a
+signed user-defined fold produce the same step and predictor as direct
+recursion. Two calls per tail produce powers of two.
+
+Self-host can also prove descent when the branches construct singletons
+with different runtime heads. The seed rejects two such examples, one
+with numbers and one with pairs. We checked the results against their
+recurrences and the predictors against measured time and space.
+
+The compiler reproduced all 1,065,767 records of its own build,
+including the predictor. All 479 typed requests, 91 source fixtures
+and 41 example builds returned byte-identical replies to the compiler
+before the retry was introduced.
 
 ### What the experiments changed
 
@@ -846,8 +868,8 @@ and derive costs from the term actually emitted.
 The [newlang digits translator](../self-host/README.md#generating-a-digits-report)
 now handles swap, the counters, uncons and the recursive list sum. It
 emits the standard report before simplification. Loop analysis uses
-an explicit work list to bound all visits to nested loops. The seed can
-[unfold short, known folds](../experiments/recursive-callbacks/README.md),
+an explicit work list to bound all visits to nested loops. Both compilers
+can [unfold short, known folds](../experiments/recursive-callbacks/README.md),
 but the number of visits here depends on runtime data. Projections
 after a loop, addition or subtraction now contribute their own reports. The seed
 [eliminates bindings](../experiments/let-optimization/README.md) without

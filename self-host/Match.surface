@@ -1,6 +1,6 @@
 -- Match a complete row, including all arguments and nested fields.
 -- A test and its projections are total even on a failing path.
-export (matchRow)
+export (matchRow, shortInput)
 import Bundle
 import Closures
 import Emit
@@ -53,16 +53,36 @@ check p env pat x test todo w = case shapeOf env pat of
         (more,done) -> Right (ok,more,done)
   Right Wild -> Right (test,todo,w)
 
+-- The head can be dynamic. The tail determines the expansion cost.
+short k (PackFix (Runtime (Constant n) _)) = n <= k
+short 0 _ = False
+short k (PackFix (Runtime _ (Just (_,xs)))) = short (k-1) xs
+short _ _ = False
+
+shortInput (PackFix (PVar _ _):ps) (_:xs) = shortInput ps xs
+shortInput (PackFix PWild:ps) (_:xs) = shortInput ps xs
+shortInput (_:_) (x:_) = short spineLimit x
+shortInput _ _ = False
+
+-- Arguments have run already. Reusing their fields preserves both
+-- the identity of captured children and checks on ignored values.
+inspect p env (PackFix (PNil _)) (PackFix (Runtime _ (Just _))) test todo w = Right (zero,todo,w)
+inspect p env (PackFix (PCons _ a b)) (PackFix (Runtime _ (Just (x,y)))) test todo w =
+  Right (test,(a,x):(b,y):todo,w)
+inspect p env (PackFix (PPair _ a b)) (PackFix (Runtime _ (Just (x,y)))) test todo w =
+  Right (test,(a,x):(b,y):todo,w)
+inspect p env pat value test todo w = case runtime p value of
+  Left e -> Left e
+  Right x -> check p env pat x test todo w
+
 walk _ _ _ [] local test w = Right (test,local,w)
 walk [] _ _ _ _ _ _ = Left Limit
 walk (_:fuel) p env ((PackFix (PVar _ n),value):todo) local test w =
   walk fuel p env todo ((n,value):local) test w
 walk (_:fuel) p env ((PackFix PWild,_):todo) local test w = walk fuel p env todo local test w
-walk (_:fuel) p env ((pat,value):todo) local test w = case runtime p value of
+walk (_:fuel) p env ((pat,value):todo) local test w = case inspect p env pat value test todo w of
   Left e -> Left e
-  Right x -> case check p env pat x test todo w of
-    Left e -> Left e
-    Right (ok,more,next) -> walk fuel p env more local ok next
+  Right (ok,more,next) -> walk fuel p env more local ok next
 
 -- A typed sum starts with a pair even when its first tag is zero.
 -- A failing outer pattern may project an arbitrary value, so these
@@ -74,7 +94,7 @@ paired env (PackFix (PCon _ name _)) =
     _ -> False
 paired _ (PackFix (PPair _ _ _)) = True
 paired _ _ = False
-shapeFact env (pat,PackFix (Runtime x)) w = if paired env pat then emit (Assume [] x) w else w
+shapeFact env (pat,PackFix (Runtime x _)) w = if paired env pat then emit (Assume [] x) w else w
 shapeFact _ _ w = w
 
 matchRow fuel site env patterns args local w =

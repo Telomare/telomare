@@ -119,9 +119,7 @@ move world (Do action) rest vs w plan rank = act world action rest vs w plan ran
 move world (ApplyArg local f args) rest (x:vs) w plan rank =
   stepOn (Do (Eval local f (x:args)):rest) vs w plan rank
 move world (Continue p args) rest (v:vs) w plan rank = resume p v args rest vs w plan rank
-move world (Tuple p) rest (b:a:vs) w plan rank = case (runtime p a,runtime p b) of
-  (Right x,Right y) -> result p (Right (pair x y w)) [] rest vs w plan rank
-  _ -> Left (Invalid p 19 [])
+move world (Tuple p) rest (b:a:vs) w plan rank = makePair p a b [] rest vs w plan rank
 move world (Decide p yes no) rest (v:vs) w plan rank = case runtime p v of
   Left e -> Left e
   Right x -> fork x yes no rest vs w plan rank
@@ -130,7 +128,7 @@ move world (CaseArms p local arms args total) rest (v:vs) w plan rank =
 move world (SecondArm test no outer) rest (v:vs) (Writer i yes) plan rank =
   stepOn (Do no:Join test outer yes v:rest) vs (Writer i []) plan rank
 move world (Join test outer yes a) rest (b:vs) (Writer i no) plan rank =
-  case joinValues (work world) atStart test yes a no b (Writer i outer) of
+  case joinValues (retrying plan) (work world) atStart test yes a no b (Writer i outer) of
     Left e -> Left e
     Right (v,next) -> deliver v rest vs next plan rank
 move world (CompareResults p) rest (b:a:vs) w plan rank =
@@ -154,6 +152,10 @@ move world (LocalGroups p local groups body args) rest vs w plan rank =
 move world (SaveLocal n p (Here owner env) groups body args) rest (v:vs) w plan rank =
   let local = Here owner ((n,v):env)
   in stepOn (LocalGroups p local groups body args:rest) vs w plan rank
+move _ (EndExpansion start) rest vs w (Plan index todo path (Trial keys left slots True)) rank =
+  let used = counter w - start
+  in if used > slots then Left Limit
+     else stepOn rest vs w (Plan index todo path (Trial keys left (slots-used) False)) rank
 move _ _ _ _ _ _ _ = Left Limit
 
 execute _ _ (Machine [] [v] w plan rank) = Right (v,w,plan,rank)
@@ -166,10 +168,10 @@ execute _ _ _ = Left Limit
 
 instantiate world p owner ref env = case ref of
   Named key -> case target world key of
-    Just (Target _ _ d) -> Right (key,Here owner env,d)
+    Just (Target _ _ d) -> Right (key,homeOf owner ref env,d)
     Nothing -> Left (Invalid p 14 key)
   Local q n ds -> case find (compose (sameText n) bindingName) ds of
-    Just d -> Right (n,Here owner (localBindings owner env ds env),d)
+    Just d -> Right (n,homeOf owner ref env,d)
     Nothing -> Left (Invalid q 14 n)
   _ -> Left Limit
 
@@ -188,30 +190,30 @@ instanceBody world p (PackFix (Closure (Code owner ref _) env args)) w plan =
           Right a -> Right (key,Block (statements next) a,counter next,discovered,rank)
 instanceBody _ _ _ _ _ = Left Limit
 
-drain _ _ _ (Plan _ [] _) done = Right (reverse done)
+drain _ _ _ (Plan index [] _ _) done = Right (reverse done,index)
 drain _ [] _ _ _ = Left Limit
-drain world (_:fuel) n (Plan index (Pending i p params v path:todo) _) done =
-  case instanceBody world p v (Writer n []) (Plan index todo path) of
+drain world (_:fuel) n (Plan index (Pending i p params v path:todo) _ budget) done =
+  case instanceBody world p v (Writer n []) (Plan index todo path budget) of
     Left e -> Left e
     Right (key,body,next,plan,rank) ->
       drain world fuel next plan (Instance i key p params body rank:done)
 
-runWith world p fn args writer =
+runWith world p fn args writer targets =
   let root = Do (Use p fn args)
       machine = Machine [root] [] writer emptyPlan Nothing
   in case execute world (work world) machine of
     Left e -> Left e
     Right (v,w,plan,_) -> case runtime p v of
       Left e -> Left e
-      Right result -> mapRight (\instances -> Program (append kernel instances) (Block (statements w) result))
-                               (drain world (work world) (counter w) plan [])
+      Right result -> mapRight (\(instances,index) -> (Program (append kernel instances) (Block (statements w) result),index))
+                               (drain world (work world) (counter w) (retry targets plan) [])
 
-runCall world p fn args start = runWith world p fn args (Writer start [])
+runCall world p fn args start = mapRight fst (runWith world p fn args (Writer start []) [])
 
 -- A promise starts inside the declaration, under its precondition.
 -- Apply the remaining arguments of a curried result before discarding
 -- static values. The enclosing proof is never serialized.
-promise world owner (Binding p n ar rows sig hdr) args theorem w =
+promise world owner (Binding p n ar rows sig hdr) args theorem w targets =
   let d = Binding p n ar rows sig hdr
       start = invokeBody world True (Here owner []) d (take ar args) (drop ar args)
                          [] [] w emptyPlan Nothing
@@ -222,12 +224,12 @@ promise world owner (Binding p n ar rows sig hdr) args theorem w =
                   else Right next
       in case check of
         Left e -> Left e
-        Right final -> mapRight (\instances -> Program instances (Block (statements final) zero))
-                                (drain world (work world) (counter final) plan [])
+        Right final -> mapRight (\(instances,index) -> (Program instances (Block (statements final) zero),index))
+                                (drain world (work world) (counter final) (retry targets plan) [])
 
-specialize world owner = case global world atStart "step" of
+specialize world owner targets = case global world atStart "step" of
   Left e -> Left e
   Right fn -> case pair (Register 0) (Register 1) (Writer 4 []) of
     (sizes,w) -> case pair (Register 2) (Register 3) w of
       (trees,next) -> case pair sizes trees next of
-        (input,out) -> runWith world atStart fn [dynamic input] out
+        (input,out) -> runWith world atStart fn [dynamic input] out targets

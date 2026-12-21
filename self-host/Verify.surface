@@ -1,11 +1,12 @@
 -- Check proof-only code in the same control flow as executable code.
 -- Every incoming path must justify the same order on a recursive group.
-export (verify, verifyWith)
+export (verify, verifyWith, verified)
 import Bundle
 import Descent
 import IR
 import FoldCall
 import Linear
+import Map
 import Ranks
 import Symbolic
 import SpineFold
@@ -229,3 +230,28 @@ verifyWith fuel facts program = case attempt fuel False facts program of
   other -> other
 
 verify fuel program = verifyWith fuel (initial [0,1,2,3]) program
+
+-- Only a cycle through another instance can hide descent through
+-- a callback. IDs may change on a retry, so retain specialization
+-- keys. Never transfer a rank or proof to the resulting program.
+targets fuel (Program instances _) index =
+  let mutual (_:_:_) = True
+      mutual _ = False
+  in case proofGroups fuel instances of
+    Left _ -> []
+    Right groups ->
+      let ids = map instanceId (concat (filter mutual groups))
+      in map fst (filter (\(_,i) -> elem i ids) (mapEntries index))
+
+verified fuel (program,index) rebuild = case verify fuel program of
+  Right ranks -> Right (program,ranks)
+  Left (Invalid p 90 n) ->
+    let failed = Left (Invalid p 90 n)
+    in case targets fuel program index of
+      [] -> failed
+      keys -> case rebuild keys of
+        Left _ -> failed
+        Right (next,_) -> case verify fuel next of
+          Right ranks -> Right (next,ranks)
+          Left _ -> failed
+  Left e -> Left e

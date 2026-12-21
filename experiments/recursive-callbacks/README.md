@@ -93,6 +93,97 @@ experiment uses uncached compilation. Integration bumped the specialization
 and prelude cache versions. Checking Fold twice with the same store reuses
 both the specialization and the proof of `walk` on the second run.
 
+## Self-hosted compiler
+
+At the call to `foldl`, the compiler has already allocated `[()]` once.
+Queueing the fold replaces the list and the captured `ys` with fresh
+parameters. That loses both the length of the list and the fact that
+`ys` is a strict tail of the argument to `walk`.
+
+On a descent failure, [Verify](../../self-host/Verify.surface) selects
+the specialization keys in recursive groups with at least two instances.
+[Calls](../../self-host/Calls.surface) retries calls to those instances
+while compiling instance bodies. The helper must take a closure, have
+no contract or measure header and inspect a short known input at the
+first discriminating pattern of its first clause.
+
+During the retry, [runtime values](../../self-host/Closures.surface)
+can carry two known fields alongside the atom that holds the pair.
+Tuple syntax and `Cons` build this representation. A variable binding,
+a capture, a projection or a pattern match can reuse those fields.
+Flattening still sends the atom alone across a recursive call boundary.
+Learning a pair's shape never changes a specialization key.
+
+[Match](../../self-host/Match.surface) follows the right fields for up
+to eight cells. A numeral counts as that many cells. Heads may be
+dynamic. The arguments have already run, so selecting a clause neither
+repeats their evaluation nor drops checks on ignored values. The
+callback passes the original tail to `walk`. The verifier checks the
+whole rebuilt program, including proof-only calls, before the backend
+uses its new ranks.
+
+Two experiments shaped the retry.
+
+* Selecting by helper name let seventeen unrelated singleton folds in
+  another function exhaust the budget. Using the queue's key distinguishes
+  the callbacks, even if the retry renumbers the instances.
+* Expanding a local fold with its captures alone lost the recursive name
+  on the second call. Queuing and expanding now share the same rule for
+  restoring the local group.
+
+The retry shares 32 calls, including base cases, and 1,024 fresh
+registers across expansions. The outermost expansion accounts for
+nested calls once. The seed budgets statements instead, so the cutoffs
+can differ. If rebuilding or verification fails, the compiler returns
+the original error. A list of runtime length still needs a separate
+argument for bounding the nested computation.
+
+Run `cabal test build-test` for the [self-hosted regressions](../../self-host/BuildCheck.hs).
+The tests compare both artifact identities with direct recursion, check
+the result and measured costs of two calls per tail, and exercise strict
+arguments, an unused callback and failures of descent.
+
+### Keeping known fields across branches
+
+An earlier retry searched the current block for the instruction that
+defined a register. It failed on both of these variations of
+[Fold](Fold.surface).
+
+* Bind `xs = [()]` before an `if` and fold over `xs` in both arms. The
+  definition is in the parent block.
+* Pass `if null ys then [()] else [()]` directly to the fold. The
+  defining instruction is a `Choose`.
+
+Storing the fields on values handles the first case directly. In the
+second, [joining the arms](../../self-host/Emit.surface) retains a
+common atom or, when both arms are pairs, joins their fields to a depth
+of eight. Registers are unique throughout the program. A field that
+differs between arms is projected from the result of the choice, so a
+branch-local register cannot escape. A singleton and a two-cell list
+have no common known length and still fail the retry.
+
+The same rule works when the heads differ. Self-host accepts this
+variation, which the seed still rejects for lack of a descent proof.
+
+```haskell
+walk [] n = n + 1
+walk (_:ys) n = foldl (\r a -> walk ys (r+a)) n
+                     (if null ys then [n+2] else [n+5])
+step (_, (s,i)) = (s,walk (forest i) 0)
+```
+
+For inputs of length zero through four, the outputs are 1, 3, 13, 33
+and 73. Each nonfinal step doubles the accumulator and adds five.
+The final step doubles it and adds two, then the base case adds one.
+
+A separate experiment gave a copy of `foldl` the signature
+`(Nat -> Nat -> Nat) -> Nat -> List Nat -> Nat` and folded over `[0]`.
+The seed's [type checker](../../src/Surface/Typed/Check.hs) erases the
+signature. Self-host retains it for an [independent proof](../../self-host/ProofRoots.surface)
+and allows the concrete call to expand. Changing the helper to recurse
+on its original argument still fails that proof, even for a client
+that only calls it on `[]`.
+
 ## Where it arose
 
 The bootstrap [origin analysis](../../self-host/ReportOrigins.surface)

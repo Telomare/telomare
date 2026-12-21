@@ -28,17 +28,22 @@ data FunctionRef = Named (List Nat)
                 | Universal (List Nat) Nat
 
 data Code = Code (List Nat) FunctionRef Nat
-data Value r = Runtime Atom | Closure Code (List (List Nat,r)) (List r)
+-- Known fields describe an already emitted pair. They belong to this
+-- binding only. Flattening passes the shared atom as one runtime leaf.
+data Value r = Runtime Atom (Maybe (r,r))
+             | Closure Code (List (List Nat,r)) (List r)
              | Choice Atom r r | Unreachable
 
-dynamic a = embed (Runtime a)
+dynamic a = embed (Runtime a Nothing)
+knownPair x a b = embed (Runtime x (Just (a,b)))
+spineLimit = 8
 closure owner ref ar env = embed (Closure (Code owner ref ar) env [])
 literal n = dynamic (Constant n)
 
 -- A layer reader includes the Functor for its projected layer.
 mappingFunction key = closure [] (Universal (0:2:key) 2) 2 []
 layerFunctor key = closure [] (Operations ["fmap"]) 1 [("fmap",mappingFunction key)]
-runtime p (PackFix (Runtime a)) = Right a
+runtime p (PackFix (Runtime a _)) = Right a
 runtime _ (PackFix Unreachable) = Right zero
 runtime p _ = Left (Invalid p 19 [])
 
@@ -69,7 +74,7 @@ push xs rev = foldl (flip Cons) rev xs
 leaf a (Layout next args shape) =
   ((dynamic (Register next),0),Layout (next+1) (a:args) (0:shape))
 
-view (PackFix (Runtime a)) layout = Right (Leaf (leaf a layout))
+view (PackFix (Runtime a _)) layout = Right (Leaf (leaf a layout))
 view (PackFix Unreachable) (Layout next args shape) =
   Right (Leaf ((embed Unreachable,0),Layout next args (1:shape)))
 view (PackFix (Choice test yes no)) _ = Right (Children (Alternatives test) yes [no])
