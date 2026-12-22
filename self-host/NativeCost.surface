@@ -24,7 +24,7 @@ inherited = Use 25
 -- The wide tag implies a positive numeral. Dividing by 2^64 strictly
 -- decreases it. Do not count an immediate suffix as a separate cell.
 digitCount =
-  let quotient = fs (Seq (Fan First (literal (2*wide))) (Use 5))
+  let quotient = DivPart False First (literal (2*wide))
       next = Restart (Fan quotient (inc Second))
   in Recursive (Fan Pass nil) (Branch First next (Finish Second))
 
@@ -97,6 +97,9 @@ price d code = case code of
     pay (Seq First (pick i)) (literal (skipDebit (i-d))) nil
   LetSlot x y -> thenCost (extend (price d x)) (price (d+1) y)
   Fan x y -> both (price d x) (price d y) pairReport
+  DivPart side x y ->
+    let result = Seq (DivPart side First Second) (pay Pass nil limbs)
+    in both (price d x) (price d y) result
   Seq (Fan x y) (Use i) ->
     let op = if i < 6 then primitive i else thenCost pairReport (Use i)
     in both (price d x) (price d y) op

@@ -1,0 +1,8 @@
+-- Keep both outputs live and vary the divisor on every iteration.
+split 0 x = x
+split n x =
+  let t = 48271*x+n
+      d = 65521+n
+  in split (n-1) (t / d + t % d)
+
+step (_, (s,i)) = (s,split (readNat 0 i) (readNat 0 s))

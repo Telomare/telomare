@@ -1,0 +1,200 @@
+# How far is native execution from hand-written C?
+
+Run from the repository root on x86-64 Linux with Cabal, GCC and GNU ld.
+The script builds the CLI, compiles each step to an object with the
+default bundled compiler and links all variants to the same arena runtime.
+
+```sh
+bench/native/run.sh
+```
+
+Set `CPU` to an available logical CPU to pin the timed processes with
+`taskset`. Set `SAMPLES=1` to include individual dispatch samples in
+the order case, round, native, helpers, direct. Set `NEWLANG` to an
+existing CLI or `COMPILER` to a trusted BuildMain to compare revisions.
+
+## What the columns measure
+
+All three dispatch functions receive the same arena session and staged
+boundary, including sizes. They return the next state and output as an
+arena pair. The [harness](bench.c) checks both values on every timed call.
+The state starts at 7 for each independent dispatch. Inputs stay hot in
+cache. The native compiler emits the same objects used by a C host.
+
+* **Native** runs the generated code with its meter, tags and root maps.
+* **Helpers** runs [hand-written C](kernels.c) using the runtime's binary
+  arithmetic helper, including a quotient/remainder pair for `%`.
+* **Direct** runs the same C source with machine arithmetic. Both C
+  versions use the same tagged input layout, use the runtime to construct
+  the final pair, and omit the meter. They assume valid inputs and
+  sufficient space. All intermediates fit in immediate numerals.
+  Both count length in a loop and use C recursion for the tree and Fibonacci.
+
+Times are nanoseconds per dispatch including an indirect call, meter reset,
+status and result checks. We run a warmup and 15 measured rounds, rotating
+the three implementations. Each sample measures batches totalling at
+least 8 ms. The batch size is common to all three implementations for a
+given fixture. The harness checks the allocation count and restores the
+free list between batches outside the timed interval. No dispatch needs
+collection. `cells` and `C_cells` count fresh arena cells for native and
+helper C respectively. Direct C allocates one result cell in every case.
+Debits count native meter units. They do not measure CPU instructions.
+
+The full-record comparison calls `nl_session_step_str` in a persistent
+session, including parsing, sizing, result formatting, commit and collection.
+It alternates native and direct C for 15 measured rounds after warmup.
+These three steps preserve state. Process startup and external I/O are
+excluded. The final call counts use a [separate instrumented link](calls.c)
+to count calls from generated code into the runtime.
+
+## Reference run
+
+These results predate [inline arithmetic](#inline-arithmetic). The
+benchmark-only wrapper now affects only calls that reach the helper.
+
+Backend revision `b46725a`, Ryzen 9 9950X, logical CPU 4, GCC 16.2.0
+with `-O3` for the harness and references and the usual `-O2` for the C
+runtime. Each entry is the median in nanoseconds. The interquartile
+range was below 1% of the median for every baseline native dispatch.
+Ratios use the unrounded medians. These comparisons describe specific
+inputs and algorithms. They establish no theoretical lower bound.
+
+| Step and input | Native | Helpers | Direct | Native / direct | Native fresh cells |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CheckedCounter, 35 | 23.1 | 21.8 | 13.7 | 1.69× | 1 |
+| Gcd, (10946, 6765) | 544 | 500 | 23.8 | 22.8× | 22 |
+| SumList, 1,000 ones | 7,459 | 6,685 | 1,095 | 6.81× | 2 |
+| Length, 1,000 ones | 34,832 | 6,668 | 908 | 38.4× | 2 |
+| TailLength, 1,000 ones | 7,274 | 6,675 | 911 | 7.99× | 2 |
+| Mix, 1,000 modular updates | 41,017 | 39,424 | 2,673 | 15.3× | 1,002 |
+| Tree, 1,023 pairs in a perfect binary tree | 82,163 | 9,090 | 413 | 199× | 4,094 |
+| Fib, 15 with both recursive calls | 77,250 | 12,715 | 353 | 219× | 3,946 |
+
+A separate run of the [native forecasts](../../docs/execution.md#forecasting-a-native-step)
+matched all eight native debit and fresh allocation counts. The forecast
+allows overestimates of allocation. SumList and Mix both cost 1,003
+debits, yet Mix takes 5.5× as long to dispatch.
+
+| Full record | Native (ns) | Direct C (ns) | Native / direct |
+| --- | ---: | ---: | ---: |
+| Gcd | 666 | 154 | 4.32× |
+| SumList | 30,679 | 24,316 | 1.26× |
+| Length | 58,040 | 24,283 | 2.39× |
+
+Both list programs spend about 23 µs per record outside dispatch in
+this host. Changing only the emitted loop has limited effect on throughput
+for text streams. Embedded applications can have a different balance.
+
+## What explains the gaps?
+
+1. **Arithmetic helpers.** Native SumList, Gcd and Mix took only 4–12%
+   longer than C using the same arithmetic helpers. A [benchmark-only
+   wrapper](words.c) handles immediate addition, monus, multiplication
+   and comparisons, falling back to the runtime on overflow or other
+   operands. It keeps the generated calls, debits and allocation counts.
+   Native SumList dropped from 7.46 to 2.06 µs and TailLength from
+   7.27 to 1.71 µs. Gcd stayed near 544 ns because it uses division.
+2. **Result representation.** Gcd issued 19 divMod calls, Mix issued
+   1,000. Both use only the remainder. The C control using the existing
+   remainder helper dropped from 500 to 142 ns for Gcd and from 39.4 to
+   21.1 µs for Mix. Helper C fresh cells fell from 20 and 1,000 to one
+   each. This measures the opportunity in C. A compiler change would
+   also need to update the native plan and forecast.
+3. **Continuation work.** Length and [TailLength](TailLength.surface)
+   deliver the same answer in two fresh cells. The accumulator version
+   runs 4.8× faster. It avoids 2,001 equality calls, 1,000 calls to the
+   tail projection helper and 999 calls to the pair constructor.
+   Tree and Fib still issue 4,094 and 3,946 constructor calls respectively.
+   Both make only one cross-function call into their recursive group.
+4. **Optimizations in C.** GCC can inline recursive calls and turn some
+   recursion into loops. The control build disables inlining of the two
+   recursive C functions and uses `-fno-optimize-sibling-calls`. The
+   native/direct ratios fall to 24.7× for Tree and 47.2× for Fib.
+   The large baseline ratios depend on GCC and these regular, repeated
+   inputs. The controls still show substantial headroom for lowering
+   branching recursion. C uses its own stack and has no corresponding
+   resource forecast or refusal checks.
+
+The columns change several costs together. Their differences cannot
+be added to infer an exact breakdown. These fixtures also exclude wide
+arithmetic, memory pressure and large working sets.
+
+## Inline arithmetic
+
+We compared the compiler at `b46725a` and the
+[inline emitter](../../docs/self-hosting.md#inline-arithmetic) on the
+same machine, using the baseline link for each. The table shows median
+nanoseconds per dispatch from consecutive runs. Other tests ran
+concurrently. Cell counts and meter debits matched across both runs.
+
+| Step | Previous | Inline | Speedup | Inline / direct C |
+| --- | ---: | ---: | ---: | ---: |
+| CheckedCounter | 23.6 | 16.8 | 1.41× | 1.20× |
+| Gcd | 552 | 562 | 0.98× | 22.83× |
+| SumList | 7,614 | 1,679 | 4.54× | 1.49× |
+| Length | 35,814 | 25,247 | 1.42× | 27.05× |
+| TailLength | 7,407 | 1,374 | 5.39× | 1.47× |
+| Mix | 41,511 | 27,366 | 1.52× | 9.94× |
+| Tree | 83,453 | 66,778 | 1.25× | 155.62× |
+| Fib | 78,831 | 58,422 | 1.35× | 160.92× |
+
+The instrumented link counted zero arithmetic helper calls for the
+five inline operations across these inputs. The 19 divMod calls in Gcd
+and 1,000 in Mix remained. For full records, SumList went from 31.38
+to 25.33 µs, Length from 59.76 to 48.90 µs and Gcd stayed near 0.68 µs.
+
+Compiling identical BuildMain sources with the two emitters increased
+instruction bytes from 22,608,838 to 23,711,777 (4.9%). Each eligible
+operation retains a fallback call alongside its inline instructions.
+
+## Single-result division
+
+We compared three versions of the generated code on the same machine.
+All include the five inline operations above. The first produces the
+division pair. The second calls the runtime's remainder helper. The
+third also emits unsigned `DIV` for immediate operands with a nonzero
+divisor. Each version ran the baseline link three times on CPU 4 with
+the order rotated between runs. Times are median nanoseconds per
+dispatch across all 45 samples. Other tests ran concurrently.
+
+| Step | Pair | Remainder helper | Inline | Pair / inline | Inline / direct C |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gcd | 574.1 | 189.4 | 63.7 | 9.01× | 2.56× |
+| Mix | 28,294 | 7,903 | 2,989 | 9.47× | 1.07× |
+
+Eliminating the pair saved most of the time. Inlining then gave a
+further 2.97× on Gcd and 2.64× on Mix. The instrumented link confirmed
+that the helper version issued 19 and 1,000 remainder calls respectively,
+and the inline version issued zero arithmetic calls. Including record
+processing, Gcd went from 692 to 168 ns (median of three run medians).
+
+With initial state 7, both single-result versions allocated three fresh
+cells per dispatch. The inline forecast and measured allocation agreed.
+Gcd's forecast changed from `(22, 26, 22)` to `(22, 7, 3)` and Mix's
+from `(1003, 1005, 1002)` to `(1003, 6, 3)`. The fields are instruction
+debits, cell reserve and fresh cells. Both steps ran at the new limits
+and refused one debit below them. These timings cover small remainders.
+Wide operands still take the single-result helper path.
+
+## Sharing quotient and remainder
+
+[Split](Split.surface) runs 1,000 updates. Each adds the quotient and
+remainder of the same dividend and a changing positive divisor. Direct
+C uses `/` and `%`. Helper C requests one division pair per update.
+The generated code keeps both results in separate locals in both builds.
+Disassembly shows two `DIV` instructions per iteration before sharing
+and one after. Mix uses only a remainder and serves as a control.
+
+Median nanoseconds per dispatch across two 15-sample baseline runs per
+version on CPU 4, reversing the order for the second run. Other tests
+ran concurrently.
+
+| Step | Separate | Shared | Speedup | Direct C in shared run | Shared / direct C |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Split | 4,501 | 3,194 | 1.41× | 2,926 | 1.09× |
+| Mix | 3,029 | 3,007 | 1.01× | 2,774 | 1.08× |
+
+Split used 1,003 debits and three fresh cells in both builds. The
+improvement requires adjacent bindings with matching resident operands.
+Wide values still use the two single-result helpers so the fallback
+keeps its original allocation and refusal behavior.

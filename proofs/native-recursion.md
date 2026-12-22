@@ -197,8 +197,48 @@ The fresh-cell rules follow the [arena representation](../runtime/c/newlang_aren
 * Binary arithmetic receives operands directly. Charge a numeric
   result's limbs, allowing overcounts for reused suffixes. Addition onto
   an ordinary tree allocates one pair per element of the right operand's
-  spine. Division can allocate the quotient, remainder and outer pair.
+  spine. Full division can allocate the quotient, remainder and outer
+  pair. A single-result division pays only the selected result's limbs.
   A call with an actual argument tuple also pays to construct that tuple.
+
+After verification, the [native translator](../self-host/Machine.surface)
+can replace a division and the adjacent projection of its result with
+`DivPart`. The projection must read that very register and its live set
+must exclude the register. Thus no later use observes the pair, including
+through a saved continuation. Both operands still refer to the original
+environment. The quotient is a numeral. A remainder that is an ordinary
+tree shares a suffix of the dividend and costs no fresh cells. A wide
+remainder may also share storage, so charging its limbs is conservative.
+
+For two immediate operands the emitter can discharge this rule without
+a call. Each operand is in `[0, 2^63)`. Their sum fits in 64 unsigned
+bits, so bit 63 distinguishes exactly the sums that require a limb.
+The signed product is nonnegative, so the overflow flag of two-operand
+`IMUL` is clear exactly when the product fits in 63 bits. Testing only
+the truncated product would miss `2^32 * 2^32`. Subtraction with an
+unsigned borrow returns zero. Both comparisons return zero or one.
+For a positive immediate divisor, unsigned `DIV` with a zero high word
+cannot trap. The quotient is at most the dividend and the remainder is
+less than the divisor. A raw zero divisor takes the helper path, returning
+zero for the quotient and the original dividend for the remainder.
+Every successful inline result therefore costs zero fresh cells.
+
+A tagged input or overflow branches to the original helper with both
+operands intact. The call uses the same root map and refusal path as
+before. Both paths evaluate the inputs once and add no meter debit.
+The recurrence needs no branch for the representation test.
+
+Two consecutive fixed-frame bindings can share `DIV` when they select
+opposite results and both operands resolve to the same slots or immediate
+constants. Resolve the second binding with the first result in scope.
+Equal source indices alone would be unsound because introducing a local
+shifts the indices. These operand reads have zero allocation and debit.
+The fast path stores one result from RAX or RDX and leaves the other in
+RAX for the next store. No call intervenes. On the fallback path, the
+second call reloads the operands, making them live at the first call.
+The first result occupies a local distinct from the second call's output
+slot and stays rooted across that call if the suffix needs it. Thus the
+sum of the two original single-result charges covers both paths.
 
 For the live-cell bound add fresh allocation to an upper bound on the
 initial roots. Count the boundary pair, its size and payload pairs, the

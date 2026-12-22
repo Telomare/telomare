@@ -1,0 +1,5 @@
+-- Fold over both children of each pair in the input.
+count (PackFix []) = 0
+count (PackFix (x:xs)) = 1 + count x + count (PackFix xs)
+
+step (_, (s,i)) = (s, count i)

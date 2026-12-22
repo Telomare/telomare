@@ -76,15 +76,28 @@ capture Plain env i live =
   let names = mapKeys live
   in (append (reverse names) [i],map (\v -> get Plain env (Register v)) names)
 
+-- Both / and % emit a checked division followed by a projection.
+-- Eliminate the pair only at its last use, before assigning slots.
+projected Plain env i (Primitive DivMod a b) (Project side (Register v)) after =
+  if i == v && not (memberMap compare i after)
+  then Just (DivPart side (get Plain env a) (get Plain env b))
+  else Nothing
+projected _ _ _ _ _ _ = Nothing
+
 translate layout _ env (Yield a) labels = (Value (get layout env a),labels)
 translate layout group env (Bind (SiteOf i live) op rest) labels =
-  let tailCall = final i rest
+  let ordinary _ = case translate layout group (i:env) rest labels of
+        (suffix,more) -> (bindCode (final i rest) (effect layout env op) suffix,more)
   in case jump group op of
-    Nothing -> case translate layout group (i:env) rest labels of
-      (suffix,more) -> (bindCode tailCall (effect layout env op) suffix,more)
+    Nothing -> case rest of
+      Bind (SiteOf j after) next body -> case projected layout env i op next after of
+        Just value -> case translate layout group (j:env) body labels of
+          (suffix,more) -> (bindCode (final j body) value suffix,more)
+        Nothing -> ordinary ()
+      _ -> ordinary ()
     Just (label,args) -> case capture layout env i live of
       (names,captured) -> case translate layout group names rest labels of
-        (suffix,more) -> save tailCall captured suffix (Call label (map (get layout env) args)) more
+        (suffix,more) -> save (final i rest) captured suffix (Call label (map (get layout env) args)) more
 translate layout group env (Decide (SiteOf i live) test yes no rest) labels =
   let p = valueOf layout (get layout env test)
       tailCall = final i rest

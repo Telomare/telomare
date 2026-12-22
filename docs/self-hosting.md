@@ -385,6 +385,9 @@ and all three medians were within 2% of slots alone. We dropped that
 version. Length saves a continuation on every call and saw little change.
 The [dispatch measurements](../proofs/native-recursion.md#where-termination-comes-from)
 show why the instruction meter alone is a poor predictor of elapsed time.
+The [native benchmark suite](../bench/native/README.md) compares the
+current backend with hand-written C using the same staged inputs. It
+measures dispatch and full text records separately.
 
 To isolate the remaining cost, we compared `5e8517c`, saving only live
 registers in its existing environment representation, and giving every
@@ -439,6 +442,18 @@ The analysis costs compiler time. Single local builds of these sources
 took 30.8 s with the previous emitter and 46.9 s with the new one,
 including the CLI and linker. Concurrent work varied between runs.
 
+### Inline arithmetic
+
+The [emitter](../self-host/X86.surface) keeps both operands in the helper's
+argument registers. For addition, monus, multiplication, less than and
+numeric equality it tests whether both values fit in 63 bits. A tagged
+operand goes directly to the existing helper. When both inputs fit,
+the generated instructions compute the result in RAX. A sum with bit
+63 set or a signed multiply overflow takes the same fallback with the
+original operands. A subtraction that borrows returns zero. The
+[allocation rules](../proofs/native-recursion.md#the-native-recurrence)
+and instruction meter stay unchanged for these operations.
+
 For `x == 0`, `0 == x` and `0 < x` with a literal zero, the native
 emitter tests the entire value with `TEST`, then produces a Boolean
 with `SETcc` and `MOVZX`. Only zero has an empty right spine. An
@@ -446,6 +461,33 @@ ordinary pair and a wide numeral always have nonzero representations.
 This keeps a list match constant time even when the program tests each
 successive tail. Comparing the lengths of every suffix would take
 quadratic time. The optimization leaves Core and predictor rules unchanged.
+
+For `/` and `%`, the verifier still checks the positive divisor and
+sees the full division followed by a projection. When the projection
+is the pair's last use, the [native plan](../self-host/Machine.surface)
+requests just the quotient or remainder. The emitter uses unsigned
+`DIV` on two immediate operands with a nonzero divisor. Tagged operands
+and raw zero divisors use the runtime's single-result helpers. The
+[forecast](../self-host/NativeCost.surface) charges only the selected
+result's limbs. A live pair keeps the full operation.
+
+The emitter shares one hardware division when adjacent bindings request
+opposite results from the same frame slots or small literals. This works
+in either order, including before a tail transfer. For example,
+`let d = n+1 in (x / d,x % d)` uses one `DIV` on immediate inputs.
+Writing `n+1` twice introduces a second addition between the divisions.
+The emitter leaves such expressions alone. It also keeps the original
+two helper calls for tagged inputs and raw zero divisors. See the
+[benchmark](../bench/native/README.md#sharing-quotient-and-remainder)
+and [allocation argument](../proofs/native-recursion.md#the-native-recurrence).
+
+The plan uses a separate `DivPart` constructor because the runtime's
+quotient and remainder opcodes 6 and 7 already name portable library
+functions in `Use`. Keeping the projection check in its own function
+also matters for self-hosting. Matching the layout, operation and whole
+suffix in one nested pattern inside the recursive translator failed to
+finish a self-build in four minutes. With the smaller match the same
+compiler built the next stage in about 40 seconds.
 
 ### Reproducing the native self-build
 
@@ -484,7 +526,12 @@ functions and 27,042,215 instruction bytes. With compact continuations
 the compiler reproduced its executable with 796 functions and
 22,621,264 instruction bytes. With live root maps and slot reuse it
 reproduced its executable with 803 functions and 22,512,376 instruction
-bytes.
+bytes. With inline arithmetic, the bundled and self-built compilers
+produced identical executables with 803 functions and 23,711,777
+instruction bytes. With single-result division, the self-build reproduced
+803 functions and 24,120,156 instruction bytes. Sharing adjacent quotient
+and remainder bindings brought the total to 24,355,169 instruction bytes
+with the same function count.
 
 ## Regression policy
 

@@ -87,15 +87,47 @@ pair d a b = invoke d 1 (block [rdx a,rcx b,output [77,141,132,36] d])
 consFrom d i = pair d (InFrame i) Accumulator
 apply d symbol i = invoke d symbol (join (immediate [186] i) (output [72,137,193,77,141,132,36] d))
 
--- Pass x and y directly in RCX and R8. R9 points to the result slot.
-binary d i args = invoke d 4 (block [immediate [186] i,args,output [77,141,140,36] d])
+-- Keep the original operands in RCX and R8 until the result is known
+-- to fit. A tagged operand or overflow enters the same collecting call.
+binary d i = invoke d 4 (join (immediate [186] i) (output [77,141,140,36] d))
+
+-- A literal operand fits in 32 bits. Otherwise test the sign of x | y.
+tags (Immediate _) _ = bytes [77,133,192]
+tags _ (Immediate _) = bytes [72,133,201]
+tags _ _ = bytes [72,137,200,76,9,192]
+
+-- ADD can reach 2^64-2. JNS accepts exactly the low 63 bits.
+-- Signed IMUL sets OF precisely when the nonnegative product exceeds
+-- 2^63-1, including products whose low word looks like an immediate.
+small 0 done = join (bytes [72,137,200,76,1,192]) (bytes [121,done])
+small 2 done = join (bytes [72,137,200,73,15,175,192]) (bytes [113,done])
+-- XOR EDX,EDX / MOV RAX,RCX / SUB RAX,R8 / CMOVB RAX,RDX
+small 1 done = block [bytes [49,210,72,137,200],bytes [76,41,192,72,15,66,194],bytes [235,done]]
+-- XOR EAX,EAX / CMP RCX,R8 / SETB or SETE AL
+small i done = join (bytes [49,192,76,57,193]) (bytes [15,if i == 3 then 146 else 148,192,235,done])
+
+-- DIV R8 takes RDX:RAX and leaves quotient in RAX, remainder in RDX.
+-- A zero high word precludes quotient overflow. Preserve the helper's
+-- total semantics for zero divisors, including in raw machine plans.
+remainder = bytes [72,137,208]
+divide result done =
+  let run = block [bytes [49,210,72,137,200],bytes [73,247,240],result,bytes [235,done]]
+  in join (bytes [77,133,192,116,size run]) run
+
+guarded slow fast a b =
+  let direct = fast (size slow)
+  in block [rcx a,r8 b,tags a b,bytes [120,size direct],arms direct slow]
+divOp side = if side then 7 else 6
+single d side = guarded (binary d (divOp side)) (divide (if side then remainder else bytes []))
+
 -- A spine has length zero precisely when the whole value is zero.
 -- TEST RCX,RCX / SETcc AL / MOVZX EAX,AL
 testZero op arg = join (rcx arg) (block [bytes [72,133,201,15,op,192],bytes [15,182,192]])
 primitive _ 4 a (Immediate 0) = testZero 148 a
 primitive _ 4 (Immediate 0) b = testZero 148 b
 primitive _ 3 (Immediate 0) b = testZero 149 b
-primitive d i a b = binary d i (join (rcx a) (r8 b))
+primitive d 5 a b = block [rcx a,r8 b,binary d 5]
+primitive d i a b = guarded (binary d i) (small i) a b
 withNumber d i n = primitive d i Accumulator (Immediate n)
 
 -- Monus drops a prefix even on non-numerals. Charge the same number
@@ -160,6 +192,36 @@ resident _ (NatCode n) = if n < wordLimit then Just (Immediate n) else Nothing
 resident locals (ReadSlot i) = lookupSlot locals i
 resident _ _ = Nothing
 
+-- Compare the two sources in their own environments. The second
+-- binding sees one extra slot. Only resident operands can be reloaded
+-- across a collecting call without repeating work or meter debits.
+matches (InFrame i) (Just (InFrame j)) = i == j
+matches (Immediate i) (Just (Immediate j)) = i == j
+matches _ _ = False
+
+-- Store the first result in d and leave the second in RAX. On the
+-- slow arm the first helper already writes d. Reload both arguments
+-- after the call so liveness keeps them rooted across it.
+shared d side a b =
+  let result = if side then writeMove 2 d else join (save d) remainder
+      slow = block [binary d (divOp side),rcx a,r8 b,binary (d+1) (divOp (not side))]
+  in guarded slow (divide result) a b
+
+adjacent (Fixed n slots) d (DivPart side a b) (DivPart other x y) =
+  let before = Fixed n slots
+      after = Fixed n (d:slots)
+      opposite = if side then not other else other
+  in case (resident before a,resident before b) of
+    (Just l,Just r) ->
+      if opposite && matches l (resident after x) && matches r (resident after y)
+      then Just (Fixed n ((d+1):d:slots),shared d side l r)
+      else Nothing
+    _ -> Nothing
+adjacent _ _ _ _ = Nothing
+
+twoSlots next d arg rest =
+  scope next d (join arg (scope next (d+1) (join (save (d+1)) rest)))
+
 -- Spill the first result only if both operands need the accumulator.
 inputs locals d a b = case (resident locals a,resident locals b) of
   (Just x,Just y) -> (d,x,y)
@@ -184,12 +246,20 @@ compile env locals d code = case code of
   Skip n -> skip d n
   NatCode n -> constant d n
   ReadSlot i -> readSlot d locals i
-  LetSlot x y -> case binding locals d (\j -> compile env locals j x) of
-    (next,arg,store) -> join arg (scope next d (join store (compile env next (d+1) y)))
+  LetSlot x y ->
+    let one _ = case binding locals d (\j -> compile env locals j x) of
+          (next,arg,store) -> join arg (scope next d (join store (compile env next (d+1) y)))
+    in case y of
+      LetSlot z body -> case adjacent locals d x z of
+        Just (next,arg) -> twoSlots next d arg (compile env next (d+2) body)
+        Nothing -> one ()
+      _ -> one ()
   Use 17 -> bytes [49,192]
   Use i -> join (state d locals) (applyName env d i)
   Fan a b -> case inputs locals d a b of
     (j,x,y) -> operands d (j,x,y) (compile env locals j a) (compile env locals j b) (pair d)
+  DivPart side a b -> case inputs locals d a b of
+    (j,x,y) -> operands d (j,x,y) (compile env locals j a) (compile env locals j b) (single d side)
   Seq (Fan a b) (Use i) -> case inputs locals d a b of
     (j,x,y) ->
       let finish l r = if i < 6 then primitive d i l r else join (pair d l r) (applyName env d i)
@@ -311,10 +381,18 @@ transfer env locals d offset (Recur args) =
 transfer env locals d offset (Change x y) =
   let arg = compile env locals d x
   in join arg (transfer env noLocals 0 (offset+size arg) y)
-transfer env locals d offset (Local x y) = case binding locals d (\j -> compile env locals j x) of
-  (next,arg,store) ->
-    let rest = transfer env next (d+1) (offset+size arg+size store) y
-    in join arg (scope next d (join store rest))
+transfer env locals d offset (Local x y) =
+  let one _ = case binding locals d (\j -> compile env locals j x) of
+        (next,arg,store) ->
+          let rest = transfer env next (d+1) (offset+size arg+size store) y
+          in join arg (scope next d (join store rest))
+  in case y of
+    Local z body -> case adjacent locals d x z of
+      Just (next,arg) ->
+        let start = offset+size arg+size (save (d+1))
+        in twoSlots next d arg (transfer env next (d+2) start body)
+      Nothing -> one ()
+    _ -> one ()
 transfer env (Open _) _ _ (Store _ _ _) = Invalid
 transfer env (Fixed n slots) d offset (Store i x y) = case atMay i slots of
   Nothing -> Invalid
@@ -377,6 +455,7 @@ emitAll env (c:cs) rows = case function env c rows of
 uses (Use i) m = if i < 6 || i == 17 then m else insertMap compare i () m
 uses (LetSlot a b) m = uses a (uses b m)
 uses (Fan a b) m = uses a (uses b m)
+uses (DivPart _ a b) m = uses a (uses b m)
 uses (Seq a b) m = uses a (uses b m)
 uses (Test p a b) m = uses p (uses a (uses b m))
 uses (Repeat x) m = uses x m

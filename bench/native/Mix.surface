@@ -1,0 +1,5 @@
+-- A data-dependent recurrence, with a constant modulus.
+mix 0 x = x
+mix n x = mix (n-1) ((x * 48271 + n) % 2147483647)
+
+step (_, (s,i)) = (s, mix (readNat 0 i) (readNat 0 s))

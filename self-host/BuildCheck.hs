@@ -4,7 +4,7 @@ module Main (main) where
 import Control.Exception (bracket)
 import Control.Monad (forM, forM_, unless, when)
 import Backend.X86 (findCCompiler, linkObject)
-import Backend.X86.ELF (ElfInput, buildElfModule, elfRelocs, elfBitmap, elfSlots)
+import Backend.X86.ELF (ElfInput, buildElfModule, elfRelocs, elfBitmap, elfSlots, elfText)
 import Backend.X86.Encode (relSymbol)
 import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty(..))
@@ -22,7 +22,7 @@ import System.Process (callProcess, readProcessWithExitCode)
 import Core.Content (termId)
 import Core.Cost (Cost(..), Model(..), measureFresh, measureAllocation, measureTotals)
 import Core.Eval (evalWith, inheritedSpace)
-import Core.Library (allPrims, primVal)
+import Core.Library (Prim(PDivmod), allPrims, primVal)
 import Core.Report
 import Core.Term (Term)
 import Core.Text (printTerm, parseTerm)
@@ -402,6 +402,33 @@ nativeChecks run = do
     result <- execute [] (unlines (map showVal inputs))
     unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
       (fail ("native zero comparisons: " ++ show result))
+  -- Both arguments are computed. A tagged operand on either side must
+  -- preserve the general tree semantics, including monus returning a tail.
+  trees :| treeBodies <- emit "native tree arithmetic"
+    [ "  let op i = Seq (Fan First Second) (Use i)"
+    , "      root = Seq (sn Second) (Fan nil (fields (map op (indices 5))))"
+    , "  in (0,native (Object [] root))" ]
+  linked trees treeBodies $ \execute -> do
+    let values = [zeroV,N 1,N 3,listV [N 7,N 8,N 9],pairV zeroV (numbers 1 8)]
+        inputs = [pairV x y | x <- values, y <- values]
+        answer v = listV [primVal p v | p <- take 5 allPrims]
+    result <- execute [] (unlines (map showVal inputs))
+    unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
+      (fail ("native tree arithmetic: " ++ show result))
+  -- Raw division is total even though source divisors must be positive.
+  -- A remainder can retain the actual subtree, including its left fields.
+  parts :| partBodies <- emit "native division"
+    [ "  let part side = DivPart side First Second"
+    , "      both = Seq (Fan First Second) (Use 5)"
+    , "      results = fields [part False,part True,both]"
+    , "  in (0,native (Object [] (Seq (sn Second) (Fan nil results))))" ]
+  linked parts partBodies $ \execute -> do
+    let values = [zeroV,N 1,N 2,N 7,listV [N 7,N 8,N 9],N (2^(63::Int)),N (2^(129::Int)+1)]
+        inputs = [pairV x y | x <- values, y <- values]
+        answer v = let p = primVal PDivmod v in listV [fstV p,sndV p,p]
+    result <- execute [] (unlines (map showVal inputs))
+    unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
+      (fail ("native division: " ++ show result))
   -- Seventy shared levels need a wide count. Both reads must count
   -- each occurrence, including after collection and reuse of cells.
   counted :| defs <- emit "native node count"
@@ -461,7 +488,7 @@ checkDispatch (entry :| bodies) initial inputs reports =
     cc <- findCCompiler >>= either fail pure
     BS.writeFile obj (buildElfModule entry bodies)
     callProcess cc ["-std=c99","-O2","-Iruntime/c",obj,"runtime/c/newlang_arena.c",
-                    "self-host/MeasureNative.c","-o",exe]
+                    "self-host/MeasureNative.c","-Wl,--wrap=nl_x86_prim2","-o",exe]
     (status,actual,err) <- readProcessWithExitCode exe (initial:inputs) ""
     unless (status == ExitSuccess && null err && length (lines actual) == length inputs
             && length (lines reports) == length inputs) (fail (show (status,actual,err,reports)))
@@ -555,6 +582,61 @@ forecastChecks run = do
     [ "f 0 x = x", "f n x = let p = x + n in f (n-1) p + p"
     , "step ((s,n),_) = (s,f n 18446744073709551617)" ]
     "52" [("12","239807672958224171749")] Nothing
+  -- Consecutive inputs are the two operands. Include a product that
+  -- crosses only bit 63 and one whose low 64 bits are zero.
+  let half = 2^(32::Int) :: Natural
+      limit = 2^(63::Int)
+      operands = [0,1,limit-1,1,limit-1,limit-1,half,half,half,half `div` 2,
+                  limit,1,limit+1,limit+1,2^(128::Int)+1,0,3,2]
+      sample x y =
+        let result = [x+y,x*y,x-min x y,y-min x y,if x < y then 1 else 2,if x == y then 3 else 4]
+        in (show y,showVal (foldr1 pairV (map N result)))
+  suspended "immediate arithmetic and overflow"
+    ["step ((s,n),_) = (n,(s+n,s*n,s-n,n-s,if s < n then 1 else 2,if s == n then 3 else 4))"]
+    "128" (zipWith sample (2:operands) operands) Nothing
+  -- Count DIV R8 in these small fixtures. Checking only the outputs
+  -- would also pass if both projections still ran separate divisions.
+  let countDivides bytes = case BS.breakSubstring (BS.pack [0x49,0xf7,0xf0]) bytes of
+        (_,rest) | BS.null rest -> 0 :: Int
+                 | otherwise -> 1 + countDivides (BS.drop 3 rest)
+      checkDivides expected source = do
+        code :| defs <- compile nativeBundle source >>= decode
+        let actual = sum (map (countDivides . elfText) (code:defs))
+        unless (actual == expected) (fail ("DIV count " ++ show actual ++ " for " ++ source))
+      divisor = 2^(80::Int)
+      terms = operands ++ [divisor*divisor + divisor - 1,divisor-1]
+      division = "step ((s,n),_) = let d = n+1 in (n,(s / d,s % d))"
+      reversed = "step ((s,n),_) = let d = n+1 in (n,(s % d,s / d))"
+      divide pair x y = let (q,r) = divMod x (y+1) in (show y,showVal (pair (N q) (N r)))
+  checkDivides 1 division
+  checkDivides 1 reversed
+  suspended "shared division" [division] "128" (zipWith (divide pairV) (2:terms) terms) Nothing
+  suspended "remainder first" [reversed] "128" (zipWith (divide (flip pairV)) (2:terms) terms) Nothing
+  -- The new local at index zero must not alias an older operand.
+  checkDivides 2 "step ((s,n),_) = let q = n / 3 in (s,(q,q % 3))"
+  checkDivides 2 "step ((s,n),_) = (s,(n / 3,s % 3))"
+  checkDivides 2 "step ((s,n),_) = (s,(n / 3,n % 5))"
+  checkDivides 2 "step ((s,n),_) = (s,(n / 3,n / 3))"
+  let loopParts = [ "go 0 x = x", "go n x = go (n-1) (x % 7 + x / 7)"
+                  , "step ((s,n),_) = (s,go n (s+100))" ]
+  checkDivides 1 (unlines loopParts)
+  suspended "shared division in a transfer" loopParts "16" [("1","18"),("2","6")] Nothing
+  -- Only the output and state pairs can allocate. The second output
+  -- compresses to a numeral because its quotient is zero.
+  suspended "division without intermediate pairs"
+    ["step ((s,n),_) = (s,(n / (s+1),n % (s+1)))"]
+    "5" [("11","(3, 2)"),("2","3")] (Just ["(1, 5, 2)","(1, 4, 1)"])
+  -- Collect while saving a second two-limb product. At three cells
+  -- both products cannot survive, and refusal must roll back the state.
+  products :| productBodies <- compile nativeBundle "step ((s,n),_) = (s+1,(s*n,n*n))" >>= decode
+  linked products productBodies $ \execute -> do
+    let attempt cells = execute ["--cells",cells,"--state",show half] (show half ++ "\n1\n")
+    ok <- attempt "6"
+    unless (ok == (ExitSuccess,"(18446744073709551616, 18446744073709551616)\n(4294967297, 1)\n",""))
+      (fail ("overflow under collection: " ++ show ok))
+    (status,out,err) <- attempt "3"
+    unless (status /= ExitSuccess && "Exhausted" `isInfixOf` err && out == "(4294967296, 1)\n")
+      (fail ("overflow rollback: " ++ show (status,out,err)))
   -- Four simultaneous assignments use the volatile registers. Five
   -- require scratch slots. Both must preserve a cycle and duplicates.
   let rotate = unlines

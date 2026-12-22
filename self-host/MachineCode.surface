@@ -4,8 +4,11 @@
 -- On (environment,stack), LetSlot x y runs y with the result of x
 -- prepended to the environment. ReadSlot counts from zero at the head.
 -- NatCode keeps a constant intact until the backend chooses its encoding.
+-- Native DivPart selects one division result. As in Project, True
+-- selects the second field (remainder), False the first (quotient).
 data Code = Pass | First | Second | Use Nat | Skip Nat | CountNodes | IsNumeral | IsWide
           | LetSlot Code Code | ReadSlot Nat | NatCode Nat
+          | DivPart Bool Code Code
           | Fan Code Code | Seq Code Code | Test Code Code Code | Repeat Code | BadCode
 data Object = Object (List (Nat,Code)) Code
 

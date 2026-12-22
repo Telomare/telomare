@@ -8,6 +8,25 @@
 
 extern const nl_native_program nl_main_native_prog[];
 
+/* Check that the generated step only calls the arithmetic helper when
+   an operand is tagged, a result is wide, or division needs the full
+   pair or has a zero divisor.
+   Use a division bound to check multiplication independently of IMUL. */
+nl_status __real_nl_x86_prim2(nl_session *, uint64_t, uint32_t, nl_val, nl_val, nl_val *);
+nl_status __wrap_nl_x86_prim2(nl_session *s, uint64_t site, uint32_t op,
+                             nl_val a, nl_val b, nl_val *out) {
+  if (op != NL_X86_PRIM_DIVMOD && a < NL_PAIR_TAG && b < NL_PAIR_TAG) {
+    bool zero_divisor = (op == NL_X86_PRIM_QUOT || op == NL_X86_PRIM_REM) && !b;
+    bool wide_sum = op == NL_X86_PRIM_ADD && a + b >= NL_PAIR_TAG;
+    bool wide_product = op == NL_X86_PRIM_MUL && b && a > (NL_PAIR_TAG - 1) / b;
+    if (!wide_sum && !wide_product && !zero_divisor) {
+      fprintf(stderr, "unexpected arithmetic helper %u(%" PRIu64 ", %" PRIu64 ")\n", op, a, b);
+      return NL_ERR_INVALID_ARG;
+    }
+  }
+  return __real_nl_x86_prim2(s, site, op, a, b, out);
+}
+
 static nl_status measure(nl_session *s, nl_val boundary, nl_val *out) {
   const nl_vm_state *vm = (const nl_vm_state *)s;
   int64_t start = vm->instructions;

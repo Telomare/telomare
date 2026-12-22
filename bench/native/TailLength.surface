@@ -1,0 +1,5 @@
+-- Control for the non-tail-recursive length in Prelude.
+go [] n = n
+go (_:xs) n = go xs (n+1)
+
+step (_, (s,i)) = (s, go (forest i) 0)

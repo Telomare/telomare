@@ -163,8 +163,14 @@ The default build checks exercise small programs, rejection, file round
 trips and measured costs. They include the `--native` checks, which
 verify sharing and run the linked output on x86-64 Linux. For small
 forecast fixtures [MeasureNative](MeasureNative.c) reads the instruction
-meter and occupied cells around the generated entry. The tests also run
-at the predicted instruction limit and one debit below it.
+meter and occupied cells around the generated entry. A linker wrapper
+rejects calls to the binary arithmetic helper when the operands and
+result fit inline for addition, monus, multiplication, comparisons and
+single-result division with a positive divisor. The tests compare raw
+division with Core on trees, wide numbers and zero divisors. They count
+hardware divisions for adjacent quotient and remainder bindings, including
+both result orders and cases where a source changes. They also run at
+the predicted instruction limit and one debit below it.
 `--native-examples` runs a trusted standalone BuildMain, links each
 native reply and compares seven successive outputs with the seed,
 starting with state 2. Omit the example names to run every program.
