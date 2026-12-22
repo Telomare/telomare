@@ -227,7 +227,7 @@ numeral 1,023 both cost 4,095 debits and expose 1,023 pairs of calls.
 Their ideal spans are 23 and 2,049 respectively. A high fork count alone
 is a poor admission rule.
 
-The scheduler samples both operand vectors, following at most seven
+For ordinary pairs the scheduler samples both operand vectors, following at most seven
 pair links per operand. It requires remaining credits, two free regions
 and a task slot. An early run compiling Tree with BuildMain exposed
 67,927 offers in 8,603,522 debits. Backing off for 2,048 local debits
@@ -247,17 +247,58 @@ and 13.546 ms with reclamation between forks. The latter ran through
 one-worker median was 22.975 ms. Other tests ran concurrently during
 the table measurements. Timing varies with load and worker wakeups.
 
-The compiler benefits mainly from avoiding restarts. The original
-four-worker self-build exhausted 240 million cells after 114,823,222
+The original four-worker self-build exhausted 240 million cells after 114,823,222
 debits and took 46 seconds including its retry. Collecting only between
 forks postponed exhaustion to 449,251,221 debits, making the retry more
 expensive. Finishing in place lets the caller keep the completed prefix.
 
 At the first collection opportunity the compiler transferred about
-2.15 million debits across 46,211 offers. The scheduler now finishes
+2.15 million debits across 46,211 offers. That scheduler finished
 serially if at least 64 offers averaged fewer than 256 joined worker
 debits each. Using the same runtime to compile BuildMain to an object
 took 41.0 seconds with four workers and 39.1 seconds with one. Both
-produced byte-identical objects with no retry. The threshold is a
-scheduling heuristic. Programs with
-cheap initial calls can miss more profitable work later in the record.
+produced byte-identical objects with no retry. Cheap initial calls
+could prevent more profitable work later in the record.
+
+### Ordered maps and the compiler self-build
+
+The current scheduler backs off per target. [MapCalls](MapCalls.surface)
+isolates the effect with eight independent loops of 100,000 increments.
+The output distinguishes all eight lanes. Run it alongside the other
+small benchmarks using `parallel.py`.
+
+To compare the self-build, use a native compiler built from this tree.
+The [wrapper](self-build.sh) records the CLI's input once, runs the
+compiler with identical limits at one and four workers and checks the
+entire replies with `cmp`. It returns the checked reply to the CLI.
+
+```sh
+work=$(mktemp -d)
+newlang compile self-host/BuildMain.surface -o "$work/compiler" +RTS -A64m -M14G -K1G
+COMPILER="$work/compiler" newlang compile self-host/BuildMain.surface \
+  --compiler bench/native/self-build.sh --compiler-cells 240000000 \
+  --emit obj --name nl_main -o "$work/BuildMain.o" +RTS -A128m -M4G -K1G
+```
+
+Numbering functions before scheduling let us compare different grouping
+policies on an identical request. Consecutive functions rarely had
+similar costs. Grouping by expression leaf count improved overlap, but
+the largest four together exhausted even a fresh arena. Raising the
+collection threshold globally also failed on large groups. The first
+offer now probes the heads, so a group can run locally or start after an
+early collection. A trial estimate of 64 cells per ordinary input pair
+also suppressed a group that allocated 154 million cells for 3.84 million
+input pairs. At 48 the group ran in parallel with room to spare. This
+ratio is workload dependent and the recovery path is still necessary.
+
+On this x86-64 host, the median of three runs per worker count on the
+same four logical CPUs fell from **33.186 s to 30.430 s** (8.3% less
+wall time). These are standalone compiler times, including input and
+output and excluding CLI decoding and linking. Other checks were running
+on the host. The six replies matched byte for byte. All runs used
+630,390,161 logical debits. The four-worker runs reclaimed space eight
+times and transferred about 128 million debits through map joins without
+a serial finish or retry. Some of that work ran while the caller waited.
+The largest group still ran locally, and four workers used more total CPU
+time. The balanced MapCalls stream had warmed medians of 0.688, 0.515 and
+0.203 ms at one, two and four workers respectively.

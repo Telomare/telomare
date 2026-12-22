@@ -1,0 +1,6 @@
+-- Two full batches of independent serial loops. The output distinguishes
+-- every lane and the iteration count is an invariant capture.
+spin 0 x = x
+spin n x = spin (n-1) (x+1)
+
+step (_, (s,i)) = (s, map (spin (readNat 0 i)) [1,2,3,4,5,6,7,8])

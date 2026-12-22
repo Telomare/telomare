@@ -230,9 +230,11 @@ int main(int argc, char **argv) {
       fprintf(stderr, "parallel line=%llu offers=%" PRIu64 " stolen=%" PRIu64
               " peak=%d retries=%" PRIu64 " debits=%" PRId64
               " attempt_debits=%" PRId64 " attempt_cells=%" PRIu64 " collections=%" PRIu64
-              " serial_finishes=%" PRIu64 "\n",
+              " serial_finishes=%" PRIu64 " batch_offers=%" PRIu64
+              " batch_stolen=%" PRIu64 " batch_debits=%" PRIu64 "\n",
               (unsigned long long)line_no, p.offers, p.stolen, p.peak_workers,
-              p.retries, p.debits, p.attempt_debits, p.fresh, p.collections, p.serial_finishes);
+              p.retries, p.debits, p.attempt_debits, p.fresh, p.collections, p.serial_finishes,
+              p.batch_offers, p.batch_stolen, p.batch_debits);
     }
     if (st == NL_OK) {
       if (out_len > 0) fwrite(out_data, 1U, out_len, stdout);

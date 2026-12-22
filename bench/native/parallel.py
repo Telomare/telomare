@@ -59,7 +59,7 @@ def main():
     for _ in range(14):
         balanced = f"({balanced},{balanced})"
     with TemporaryDirectory() as tmp:
-        for name in ("Tree", "Fib", "FibBatches"):
+        for name in ("Tree", "Fib", "FibBatches", "MapCalls"):
             exe = Path(tmp) / name
             subprocess.run([cli, "compile", f"bench/native/{name}.surface",
                             *compiler, "-o", exe], check=True)
@@ -68,8 +68,10 @@ def main():
                 compare(exe, "16383", 16383)
             elif name == "Fib":
                 compare(exe, "25", 75025)
-            else:
+            elif name == "FibBatches":
                 compare(exe, "48", 48 * 2 * 2584, cells=110000)
+            else:
+                compare(exe, "100000", list(range(100001, 100009)))
 
 
 if __name__ == "__main__":

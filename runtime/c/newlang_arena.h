@@ -140,6 +140,7 @@ typedef struct {
   uint64_t offers, stolen, retries;
   int64_t debits, attempt_debits;
   uint64_t fresh, collections, serial_finishes;
+  uint64_t batch_offers, batch_stolen, batch_debits;
   int32_t peak_workers;
 } nl_parallel_stats;
 nl_status nl_session_set_jobs(nl_session *s, unsigned jobs);

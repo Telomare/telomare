@@ -282,6 +282,33 @@ the same enclosing continuations in either case. A joining thread waits
 only for a running descendant. This strict order precludes a wait cycle,
 including on an error path that drains outstanding children.
 
+### Ordered maps
+
+[Bulk](../self-host/Bulk.surface) takes only a singleton component with
+an empty base case and one recursive edge. That edge passes the tail in
+place of the input list and every other parameter unchanged. Its live
+set permits only the head and invariant parameters as captures. The
+matcher checks both arms of every conditional for further recursive
+edges or reads of the recursive result. That result must appear exactly
+as the tail of the final cons. Removing the call and cons therefore
+leaves an element function independent of both the rest of the spine
+and every other invocation. An ordinary call inside that function cannot
+lead back to this component by the component order.
+
+Induct on the original list. The value is the list of element results
+in input order. The gather loop consumes one head per visit, prepending
+it to its accumulator. At the phase change the remaining work is the
+reversed input. After processing any prefix of this reversed list, the
+output accumulator contains the mapped suffix of the original input in
+source order. A full group saves four heads and their remaining tail.
+Three nested offers surround one local call. Joins are in reverse offer
+order, so the four results enter the frame in traversal order. Prepending
+them successively preserves the invariant. With fewer than four heads
+the loop consumes one per visit. Both phases terminate and the final
+accumulator is the required value. This also covers zero heads and
+compressed spines because the traversal uses the ordinary projections
+and pair constructor.
+
 ### Work and span
 
 Staging reads resident operands. The owner still pays for forming
@@ -315,12 +342,16 @@ unlimited workers and zero scheduling cost. It assigns each resume to
 its own stretch. In practice the owner can execute both resumes. The
 pending trace is finite and each node is expanded or consumed once.
 Only the selected branch contributes.
+For four lanes the three nested switches compute the maximum of the
+four child spans. The gather pass, loop headers, scalar remainder and
+result assembly stay on the serial path. The forecast prices the actual
+lowered loop, including its additional spine and argument construction.
 
 ### Shared arena
 
-Before the first admitted fork the ordinary allocator runs. A collection
-in this prefix disables further offers since the original boundary might
-have been released. Between collections each worker owns a disjoint
+The ordinary allocator runs until the first admitted fork or collection.
+Either transition starts shared allocation with the original retry
+boundary still live. Between collections each worker owns a disjoint
 range of free cells. A claim removes up to 128 consecutive addresses
 from the free list, stopping at the first gap. Above the high-water mark
 all remaining cells are consecutive. Published values are immutable.
@@ -339,10 +370,22 @@ retry. A joined result has already entered the ordinary value flow.
 Dead worker frames are never traced. The sweep rebuilds the free list
 and invalidates every private allocation range before the next offer.
 
+The first offer of a map group can also collect in this quiescent state.
+All arguments and peer heads are staged in scratch slots. The helper
+passes those values explicitly to the collector along with the boundary.
+The usual frame maps cover the remaining serial path. A size probe
+uses the idle collector stack and pushes at most one pending child per
+visited pair. Its limit is below the arena capacity, even for a shared
+input whose unfolding is much larger. Neither the probe nor the
+per-target admission history changes a continuation or charges credits.
+
 In a detached group, replacing the outer continuation stack with zero
 can compress additional zero fields. This can only decrease allocation.
-The runtime counts immediate compressions on workers conservatively,
-including unrelated ones. If adding these possible serial cells to
+The runtime counts immediate compressions in the detached routine
+conservatively. An ordinary callee, including an extracted map element,
+starts with the same empty continuation stack on either path. It cannot
+refer to the detached stack and does not need this allowance. If adding
+the possible serial cells to
 actual usage would exceed capacity, it retries serially. Check this
 before each collection, serial finish or acceptance. At a collection
 the caller has the serial continuation and its live roots, plus the

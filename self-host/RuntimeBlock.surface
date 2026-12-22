@@ -1,7 +1,7 @@
 -- Only statements needed by the result survive. Going backwards makes
 -- a discarded call as cheap to remove as a discarded projection.
 export (Body, Yield, Bind, Decide, Site, SiteOf, Phase, Serial, Spawn, Sync,
-        runtimeBlock, nativeBlock, rankBlock)
+        reads, runtimeBlock, nativeBlock, rankBlock)
 import Bundle
 import IR
 import Map

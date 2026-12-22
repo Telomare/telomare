@@ -291,6 +291,14 @@ The host processes records in order, so this also works for stateful
 steps. The separate `newlang stream --jobs` option distributes whole
 records and has its own independence requirements.
 
+The compiler also recognizes ordered list maps whose element function
+calls another routine. A full group of four elements can use up to
+three additional workers. For example, compile
+[`MapCalls.surface`](../bench/native/MapCalls.surface) and run it on
+`100000` with `--jobs 4 --parallel-stats`. The eight results stay in
+source order regardless of which worker finishes first. Short groups
+run locally. The compiler needs no special name for the map function.
+
 ```sh
 work=$(mktemp -d)
 newlang compile bench/native/Fib.surface -o "$work/fib"
@@ -307,7 +315,10 @@ An offer lends half the remaining instruction credits to the child.
 The caller can collect between groups of tasks and reuse the freed
 cells. If space runs short during a fork, it can discard pending work,
 refund its credits and finish from the current frame with one worker.
-It also switches to one worker when many small offers yield little work.
+Repeated cheap or unclaimed offers slow down further offers to the same
+function. Other functions can still use the workers. A large map batch
+can trigger collection before it starts or run locally if it appears
+too large for the arena.
 If recovery in place is unsafe, for example after the caller exhausts
 its own instruction slice, the host retries the whole record once
 serially. Only the host commits. **Allow up to two instruction budgets
@@ -322,12 +333,18 @@ a switch to one worker within a record. `retries` counts whole-record
 restarts. `attempt_debits` counts discarded work in either recovery path.
 `attempt_cells` counts cumulative allocations through the end of parallel
 allocation, including the prefix before the first offer. It can exceed
-`--cells` when storage is reused. Scheduling varies between runs.
+`--cells` when storage is reused. `batch_offers` and `batch_stolen`
+count the subset of offers and steals for map elements. `batch_debits`
+counts the work returned directly to the caller by successful map
+steals, including work their descendants performed. These counters
+describe scheduling activity and can include work before a retry.
+Scheduling varies between runs.
 See the [measurements](../bench/native/README.md#parallel-records).
 
 C hosts can call `nl_session_set_jobs` once after opening a native session
 and read `nl_session_parallel_stats` after a step. Rebuild the runtime
-when linking new objects. Older objects still run serially.
+when linking new objects. Recompile C hosts against the updated
+`nl_parallel_stats` definition. Objects without offers run serially.
 
 ### Forecasting a native step
 

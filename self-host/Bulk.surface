@@ -1,0 +1,105 @@
+-- An ordered map over one changing list parameter. The kernel receives
+-- just the current element and invariant captures. It cannot observe the
+-- spine, the recursive result, or a previous iteration's locals.
+export (Bulk, Each, recognize, batched)
+import IR
+import MachineCode
+import Map
+import RuntimeBlock
+
+-- Capture slots name the invariant parameters in the original frame.
+data Bulk = Each Nat Nat (List (Nat,Nat)) Body
+
+-- Reject a second recursive edge. Once the enclosing call to the tail
+-- is removed, a kernel must be a straight (possibly branching) routine.
+otherCall self (Invoke _ j _) = j /= self
+otherCall _ _ = True
+safeOp self output op = otherCall self op && all (independent output) (reads op)
+independent i a = not (sameAtom (Register i) a)
+
+safe self output (Yield x) = independent output x
+safe self output (Bind _ op more) = safeOp self output op && safe self output more
+safe self output (Decide _ x a b more) =
+  independent output x && safe self output a && safe self output b && safe self output more
+
+-- Strip the single cons that reassembles the result. A Sync on the
+-- outer spine can belong to the removed recursive call.
+kernel _ output (Bind (SiteOf i _ _) (PairOf x (Register y)) (Yield (Register z))) =
+  if i == z && output == y && independent output x then Just (Yield x) else Nothing
+kernel self output (Bind (SiteOf i live _) op more) =
+  if safeOp self output op
+  then fmapMaybe (Bind (SiteOf i live Serial) op) (kernel self output more)
+  else Nothing
+kernel self output (Decide site x a b more) =
+  if independent output x && safe self output a && safe self output b
+  then fmapMaybe (Decide site x a b) (kernel self output more)
+  else Nothing
+kernel _ _ _ = Nothing
+
+-- Leave cheap element expressions inline.
+work (Yield _) = False
+work (Bind _ (Invoke _ j _) more) = j > 1 || work more
+work (Bind _ _ more) = work more
+work (Decide _ _ a b more) = work a || work b || work more
+
+loop self params xs item rest (Bind (SiteOf output live _) (Invoke _ j args) more) =
+  let next i = Register (if i == xs then rest else i)
+      valid i = i == item || (i /= xs && elem i params)
+      captures = mapKeys live
+      slots = filter (\p -> memberMap compare (snd p) live) (zip (indices (length params)) params)
+      index = length (takeWhile (\i -> i /= xs) params)
+  in if self == j && elem xs params && length args == length params &&
+        all id (zipWith sameAtom args (map next params)) && all valid captures &&
+        length slots < 16 && work more
+     then fmapMaybe (Each index item slots) (kernel self output more)
+     else Nothing
+loop _ _ _ _ _ _ = Nothing
+
+fieldsOf self params xs (Bind (SiteOf x _ _) (Project False (Register i))
+                         (Bind (SiteOf t _ _) (Project True (Register j)) more)) =
+  if i == xs && j == xs then loop self params xs x t more else Nothing
+fieldsOf _ _ _ _ = Nothing
+
+choice self params xs test (Decide (SiteOf i _ _) (Register j) (Yield (Constant 0)) more (Yield (Register v))) =
+  if i == v && test == j then fieldsOf self params xs more else Nothing
+choice _ _ _ _ _ = Nothing
+
+recognize self params (Bind (SiteOf test _ _) (Primitive EqNat (Register xs) (Constant 0)) more) =
+  choice self params xs test more
+recognize _ _ _ = Nothing
+
+-- First reverse the spine. Prepending each completed batch then puts
+-- results in source order without keeping any kernel temporaries live.
+-- The header holds the original parameters, accumulator and phase.
+batched key n index slots =
+  let xs = ReadSlot index
+      acc = ReadSlot n
+      advance d tailList out phase =
+        let arg i = if i == index then tailList else ReadSlot (d+i)
+        in Recur (append (map arg (indices n)) [out,phase])
+      gather = Branch xs (advance 0 (sn xs) (Fan (fs xs) acc) nil)
+                         (advance 0 acc nil unit)
+      args d x = x:map (\i -> ReadSlot (d+i)) slots
+      run d x = Seq (fields (args d x)) (Use key)
+      one = advance 0 (sn xs) (Fan (run 0 (fs xs)) acc) unit
+      -- Save a head and a tail per lane, then one result per lane.
+      -- Publish in reverse order so joins follow the serial evaluation.
+      width = 4
+      saved = 2*width
+      headAt i = saved-(2*i+1)
+      workers = range 1 width
+      offer i cont =
+        let peers = if i+1 == width then map (compose ReadSlot headAt) (indices i) else []
+        in Notify (Batch key (args saved (ReadSlot (headAt i))) peers) cont
+      call i cont =
+        let input = fields (args (saved+i) (ReadSlot ((headAt i)+i)))
+        in Local (Seq input (Test Ready Taken (Use key))) (Notify Joined cont)
+      out = foldr Fan (ReadSlot (n+saved+width)) (map ReadSlot (indices width))
+      finish = advance (saved+width) (ReadSlot width) out unit
+      calls = Local (run saved (ReadSlot (headAt 0))) (foldr call finish workers)
+      lanes = foldr offer calls (reverse workers)
+      pop i cont = Local (fs (ReadSlot i)) (Local (sn (ReadSlot (i+1))) cont)
+      four = pop index (foldr pop lanes (replicate (width-1) 0))
+      full = foldr (\_ x -> sn x) xs workers
+      dispatch = Branch xs (Branch full four one) (Finish acc)
+  in Framed (Arguments n [0,0]) (Branch (ReadSlot (n+1)) dispatch gather)

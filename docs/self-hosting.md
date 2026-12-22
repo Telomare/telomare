@@ -513,20 +513,55 @@ with target zero still balances the join. The session ABI adds an enable
 flag at byte 56, the job count at 60 and the joined value at 64. With
 one worker the generated code skips both runtime calls.
 
+[Bulk](../self-host/Bulk.surface) recognizes a second form of independence
+after specialization and verification. In a single-function recursive
+group it looks for the empty-list case and a single recursive call on
+the tail with unchanged parameters. The remaining computation must build
+one result from the head and invariant parameters and prepend it to the
+recursive result. A second recursive call, a use of the tail in the
+element computation or a changing accumulator rules this out. Simple
+expressions without a non-builtin call keep the ordinary lowering.
+
+The native plan gives the element computation its own framed routine.
+The map reverses the input spine and works through four heads at a time.
+It offers three calls, evaluates one locally, then joins in reverse offer
+order and prepends all four results. Leftovers run individually. The
+group width bounds temporary storage independently of list length. Both
+cost forecasts see this same loop, including the reverse pass, argument
+tuples, local calls and output spine.
+
+The compiler uses this optimization for its own function emission.
+During the reachability walk X86 counts expression leaves per body.
+It fixes function numbers in dependency order, groups bodies by that
+size estimate, and maps one assembler over them with a shared immutable
+numbering table. Each invocation produces its own code, relocations and
+root maps. Restoring number order before serialization makes emitted bytes
+independent of grouping and scheduling.
+
 The caller's outstanding offers also identify when collection is safe.
 Each worker joins its descendants before publishing a result. When the
 caller has no pending offers, its existing frame maps and the original
 boundary suffice to trace the record. The sweep returns holes and unused
 region tails to the free list. Workers can then claim new ranges of up
-to 128 adjacent cells. This needs no new compiler safepoints.
+to 128 adjacent cells. A collection before the first offer also pins
+the original boundary so a long serial prefix can precede parallel work.
 
 The runtime stops offering work when one eighth of the free space at
 the start of the interval remains. At the next request for a range
-with no pending offers, it collects or retires the workers for this
-record if the offers have yielded little work. With tasks outstanding,
+with no pending offers, it collects. With tasks outstanding,
 it keeps half that margin in reserve for the serial allocation check.
 On pressure the owner can drain pending work and take the serial edges
 already emitted for the corresponding calls.
+
+Each worker keeps a bounded table indexed by target. Short steals and
+withdrawals cause exponentially longer gaps between samples of the same
+target. The caller also checks the space claimed by the last outer pair.
+For a map, the first offer carries the other heads. When the caller has
+no outstanding work it can probe their combined size and collect before
+the batch, or decline all three offers for an oversized group. The probe
+assumes 48 allocation cells per ordinary input pair and inspects at most
+one pair per four cells claimed since collection. These estimates only
+affect scheduling. Recovery still handles underestimates.
 
 [NativeSpan](../self-host/NativeSpan.surface) interprets the same
 markers on the serial path. This measures available parallelism before

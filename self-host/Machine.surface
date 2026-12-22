@@ -2,6 +2,7 @@
 -- block, then jumps to another member, resumes a caller or finishes.
 export (machine, nativePlan)
 import Bundle
+import Bulk
 import CallBound
 import IR
 import MachineCode
@@ -233,7 +234,17 @@ select frame ((i,body):rest) = case frame of
         test = Seq (Fan (ReadSlot width) (tag count i)) (Use 4)
     in if null rest then run else Branch test run (select frame rest)
 
-nativeGroup key numbered _ (Labels count blocks) =
+nativeGroup key numbered members labels = case members of
+  [Member d body] -> case recognize (instanceId d) (parameters d) body of
+    Just (Each index item slots kernel) ->
+      let captures = item:map snd slots
+          callback = Framed (Arguments (length captures) []) (Finish (straight Plain captures kernel))
+          caller = batched key (length (parameters d)) index (map fst slots)
+      in Right [(key,callback),(entryKey (instanceId d),caller)]
+    Nothing -> regular key numbered labels
+  _ -> regular key numbered labels
+
+regular key numbered (Labels count blocks) =
   let arity d = length (parameters d)
       stacked = count > length numbered
       width = foldl max (if stacked then 1 else 0) (map (compose arity snd) numbered)

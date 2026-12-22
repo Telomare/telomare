@@ -194,14 +194,14 @@ resident _ _ = Nothing
 
 -- Only a fixed frame offers work. Stage already resident operands in
 -- consecutive scratch slots. The helper copies them before returning
--- and never collects. Unsupported targets still balance the join.
+-- and roots them at batch checkpoints. Every offer balances a join.
 enabled = bytes [131,123,56,0]
-offer env locals d target internal args local =
+offer env locals d target kind args local =
   let n = length args
       m = length local
       post i xs =
         let stage k x = join (rax x) (save (d+k))
-            flags = if i == 0 then 0 else 256*m + 2*n + (if internal then 1 else 0)
+            flags = if i == 0 then 0 else 256*m + 2*n + kind
             send = block [immediate [186] i,immediate [185] flags,
                           output [77,141,132,36] d,output [77,141,140,36] (d+length xs)]
         in block (append (zipWith stage (indices (length xs)) xs) [invoke (d+length xs) 6 send])
@@ -209,7 +209,9 @@ offer env locals d target internal args local =
         (Just i,Just xs) -> if n <= 16 && m <= 16 then post i xs else post 0 []
         _ -> post 0 []
   in block [enabled,immediate [15,132] (size work),arms work (bytes [])]
-notice env locals d (Offer target internal args local) = offer env locals d target internal args local
+notice env locals d (Offer target internal args local) =
+  offer env locals d target (if internal then 1 else 0) args local
+notice env locals d (Batch target args peers) = offer env locals d target 64 args peers
 notice _ _ _ Joined = bytes []
 
 -- Compare the two sources in their own environments. The second
@@ -465,25 +467,19 @@ routine env (Framed input body) = case prepare env input of
           _ -> charge
     in block [start,header,transfer env (Fixed n slots) n (size header) body]
 
-function env code rows = case block [enter,charge,routine env code] of
+function env code = case block [enter,charge,routine env code] of
   Invalid -> Nothing
   Fragment n parts -> case analyse parts emptyMap of
     (live,plan) -> case flatten plan (Layout 0 0 emptyMap) (Assembly n 1 [] [] (Sites emptyMap [])) of
       Assembly end slots text rels (Sites _ masks) ->
         if end == 0 && mapSize live == 0
-        then Just ((0,0,11,slots:text):(0,0,12,rels):(0,0,13,reverse masks):rows)
+        then Just [(0,0,11,slots:text),(0,0,12,rels),(0,0,13,reverse masks)]
         else Nothing
-
--- Finish one function before starting the next. A suspended traversal
--- would keep the assembly temporaries in its saved environment.
-emitAll _ [] rows = Just rows
-emitAll env (c:cs) rows = case function env c rows of
-  Nothing -> Nothing
-  Just more -> emitAll env cs more
 
 -- Definitions only refer to earlier definitions. Visit them backwards
 -- starting at the entry, skipping components outside its dependency set.
-uses (Use i) m = if i < 6 || i == 17 then m else insertMap compare i () m
+-- Count expression leaves on the same walk to estimate emission work.
+uses (Use i) (n,m) = (n+1,if i < 6 || i == 17 then m else insertMap compare i () m)
 uses (Before _ x) m = uses x m
 uses (LetSlot a b) m = uses a (uses b m)
 uses (Fan a b) m = uses a (uses b m)
@@ -491,7 +487,7 @@ uses (DivPart _ a b) m = uses a (uses b m)
 uses (Seq a b) m = uses a (uses b m)
 uses (Test p a b) m = uses p (uses a (uses b m))
 uses (Repeat x) m = uses x m
-uses _ m = m
+uses _ (n,m) = (n+1,m)
 flowUses (Finish x) m = uses x m
 flowUses (Notify _ x) m = flowUses x m
 flowUses (Restart x) m = uses x m
@@ -504,16 +500,26 @@ routineUses (Straight x) m = uses x m
 routineUses (Recursive x body) m = uses x (flowUses body m)
 routineUses (Framed _ body) m = flowUses body m
 reachable [] _ = []
-reachable ((i,c):xs) m = if memberMap compare i m then (i,c):reachable xs (routineUses c m)
-                          else reachable xs m
+reachable ((i,c):xs) m =
+  if memberMap compare i m then case routineUses c (0,m) of
+    (weight,next) -> (i,(weight,c)):reachable xs next
+  else reachable xs m
 
 native (Object defs root) = emitPlan (NativePlan (map (\(i,c) -> (i,Straight c)) defs) (Straight root))
 
+-- Number bodies before scheduling. Group similar amounts of work so
+-- that a single long job rarely holds up a batch of short ones. Put
+-- the rows back in number order before serializing the object.
+assembleOne env (i,c) = fmapMaybe (\rows -> (i,rows)) (function env c)
 emitPlan (NativePlan defs root) =
-  let called = reachable (reverse defs) (routineUses root emptyMap)
+  let first = routineUses root (0,emptyMap)
+      called = reachable (reverse defs) (snd first)
       numbers = map (\i -> i+1) (indices (length called))
       env = mapFromList compare (zip (map fst called) numbers)
-      functions = root:map snd called
-  in case emitAll env (reverse functions) [] of
+      tasks = (fst first,root):map snd called
+      bucket i (k,c) = (k,[(i,c)])
+      bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
+      ordered = concat (mapValues bySize)
+  in case sequenceMaybe (map (assembleOne env) ordered) of
     Nothing -> (4,[])
-    Just rows -> (0,(0,0,10,[2,length functions]):rows)
+    Just rows -> (0,(0,0,10,[2,length tasks]):concat (mapValues (mapFromList compare rows)))

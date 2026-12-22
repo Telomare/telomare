@@ -504,6 +504,53 @@ parallelChecks run = do
         "step ((s,n),_) = (s+1,g n (18446744073709551616+s))"]
       dependent = unlines ["f 0 = 1","f n = f (n-1)",
         "step ((s,n),_) = (s+1,f (f n + 1))"]
+      mapping next = unlines
+        [ "f 0 a = a", "f n a = f (n-1) (a+1)"
+        , "work k [] = []"
+        , "work k (x:xs) = (if x < 2 then x else f x k) : work " ++ next ++ " xs"
+        , "build 0 = []", "build n = n:build (n-1)"
+        , "step ((s,n),_) = (s+1,work s (build n))" ]
+  profile (mapping "k") "0\n3\n4\n8\n9\n" (unlines
+    ["(6, 6, 0, 0, 2, 5, 2)", "(30, 30, 0, 0, 29, 32, 29)",
+     "(38, 26, 3, 3, 546, 41, 38)", "(89, 50, 6, 3, 582, 77, 74)",
+     "(105, 66, 6, 3, 591, 86, 83)"])
+  ordered :| kernels <- compile nativeBundle (mapping "k")
+  linked ordered kernels $ \execute -> do
+    let inputs = "0\n3\n4\n8\n9\n"
+        answers = unlines ["0","[11, 10, 1]","[13, 12, 11, 1]",
+          "[18, 17, 16, 15, 14, 13, 12, 1]","[20, 19, 18, 17, 16, 15, 14, 13, 1]"]
+    forM_ ["1","2","4"] $ \jobs -> do
+      let attempt limit = execute ["--state","7","--jobs",jobs,"--instructions",limit]
+      result <- attempt "105" inputs
+      unless (result == (ExitSuccess,answers,"")) (fail ("ordered map: " ++ show result))
+      (status,out,err) <- attempt "104" "9\n3\n"
+      unless (status /= ExitSuccess && out == "[10, 9, 1]\n" && "InstructionLimit" `isInfixOf` err)
+        (fail ("map rollback: " ++ show (status,out,err)))
+    (status,out,err) <- execute ["--state","7","--jobs","4","--parallel-stats"] "4\n"
+    unless (status == ExitSuccess && out == "[11, 10, 9, 1]\n" && "batch_offers=3" `elem` words err)
+      (fail ("missing map offers: " ++ show (status,out,err)))
+  -- An evolving argument disqualifies the loop even if the calls
+  -- within an iteration can still be scheduled as an independent pair.
+  carry :| more <- compile nativeBundle (mapping "(k+1)")
+  linked carry more $ \execute -> do
+    (status,out,err) <- execute ["--state","7","--jobs","4","--parallel-stats"] "4\n"
+    unless (status == ExitSuccess && out == "[11, 11, 11, 1]\n" && "batch_offers=0" `elem` words err)
+      (fail ("loop-carried argument: " ++ show (status,out,err)))
+  -- Short pairs and several collections must leave the later map eligible.
+  -- Check offers, since an actual steal depends on worker wakeup time.
+  prefix :| rest <- compile nativeBundle (unlines
+    [ "f 0 x = x", "f n x = f (n-1) (x+1)"
+    , "g 0 x = x", "g k x = g (k-1) (f 80 x + f 81 x)"
+    , "work k [] = []", "work k (x:xs) = f k x : work k xs"
+    , "step ((s,n),_) ="
+    , "  let a = g 100 (18446744073709551616+s)"
+    , "  in (s+1,if a < 1 then [] else work n [1,2,3,4])" ])
+  linked prefix rest $ \execute -> do
+    (status,out,err) <- execute ["--state","7","--jobs","4","--cells","13000",
+                                "--parallel-stats"] "50000\n"
+    unless (status == ExitSuccess && out == "[50001, 50002, 50003, 50004]\n" &&
+            "batch_offers=3" `elem` words err && "collections=0" `notElem` words err)
+      (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
   profile dependent "8\n" "(15, 15, 0, 0, 3, 6, 3)\n"
   profile independent "0\n8\n" "(6, 4, 1, 1, 260, 9, 6)\n(22, 12, 1, 1, 260, 9, 6)\n"
   profile fib "0\n1\n8\n"

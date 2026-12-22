@@ -11,6 +11,7 @@ pay x t a = Fan x (Fan t a)
 totals a b = Fan (Seq (Fan (fs a) (fs b)) (Use 27)) (plus (sn a) (sn b))
 mark n x = pay x (Seq (literal n) (Use 28)) nil
 notice (Offer _ _ _ _) = mark 1 Pass
+notice (Batch _ _ _) = mark 1 Pass
 notice Joined = mark 3 Pass
 
 -- Helpers precede user definitions (which start at 32). These calls and
