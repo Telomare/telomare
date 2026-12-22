@@ -468,3 +468,40 @@ across repetitions and worker counts.
 | ---: | ---: | ---: | ---: |
 | 1 | 26.499 s | 25.859 s | 2.4% |
 | 4 | 24.914 s | 24.037 s | 3.5% |
+
+## Instruction prediction
+
+How much work does it take to predict a step's instruction count?
+Run each executable on a single record and read `debits=` on stderr.
+Compare the step's debits with the first field printed by `native-cost`
+and the number printed by `native-time`. All three agreed in these runs.
+
+| Step | Input | Step debits | Debits spent by native-cost | Debits spent by native-time |
+| --- | ---: | ---: | ---: | ---: |
+| Mix | 1,000 | 1,003 | 52,121 | 1 |
+| Fib | 24 | 300,099 | 20,931,803 | 26 |
+| Fib | 28 | 2,056,915 | 143,469,719 | 30 |
+
+```sh
+work=$(mktemp -d)
+for step in Mix Fib; do
+  for mode in exe native-cost native-time; do
+    telomare compile "bench/native/$step.tel" --emit "$mode" -o "$work/$step-$mode"
+  done
+done
+measure_step() {
+  for mode in exe native-cost native-time; do
+    printf '%s %s %s\n' "$1" "$2" "$mode"
+    echo "$2" | "$work/$1-$mode" --state 42 --parallel-stats \
+      --instructions 1000000000 --cells 2000000
+  done
+}
+measure_step Mix 1000
+measure_step Fib 24
+measure_step Fib 28
+```
+
+These counts measure the native meter. The full forecast also estimates
+cells and follows the recursive call tree. The [instruction predictor](../../docs/execution.md#predicting-instruction-debits)
+uses a closed formula for Mix and a rolling pair of visit counts for Fib.
+As the counts grow, arithmetic can take longer per debit.

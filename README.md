@@ -106,6 +106,10 @@ The interpreter measures 266 units of work and 22 of storage. These are
 on cells, instructions and I/O. Neither provides a wall-clock or process
 memory guarantee.
 
+For a native program, [`telomare compile App.tel --emit native-time`](docs/execution.md#predicting-instruction-debits)
+builds a predictor for the exact instruction meter debit of a successful
+step. For recursive Fibonacci at 24, it spends 26 debits to predict 300,099.
+
 ## Let a proof change the program
 
 In [Fusion.tel](examples/surface/Fusion.tel), `nested` maps a

@@ -1,5 +1,5 @@
 -- Host adapter for the source-bundle protocol used by BuildMain.
-module CompilerHost (Compiler, Selection(..), maxCells, load, fromCore, fromStep, sources, check, build, native, forecast, profile, digitsFile) where
+module CompilerHost (Compiler, Selection(..), maxCells, load, fromCore, fromStep, sources, check, build, native, forecast, profile, time, digitsFile) where
 
 import Control.Concurrent (forkFinally, killThread, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, finally, throwIO)
@@ -19,7 +19,7 @@ import Backend.X86.ELF (ElfInput)
 import Data.List.NonEmpty (NonEmpty)
 import NativeReply (decodeNative)
 import CoreReply (decodeBuild)
-import SourceBundle (diagnostic, readSources, bundle, checkBundle, nativeBundle, forecastBundle, spanBundle, libraryFiles)
+import SourceBundle (diagnostic, readSources, bundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles)
 
 data Selection = Selection FilePath (Maybe Int)
 type Compiler = Val -> IO Val
@@ -94,6 +94,8 @@ runCompiler compiler input = do
   reply <- compiler input
   case fstV reply of
     N 0 -> pure reply
+    N 1 | fstV input == N 7 ->
+      die "compiler rejected native time request 7. Rebuild BuildMain.core or its executable."
     N 1 | fstV input == N 6 ->
       die "compiler rejected native span request 6. Rebuild BuildMain.core or its executable."
     N 1 | fstV input == N 5 ->
@@ -112,10 +114,11 @@ build compiler file = do
   reply <- sources bundle file >>= runCompiler compiler
   either die pure (decodeBuild reply)
 
-native, forecast, profile :: Compiler -> FilePath -> String -> IO (NonEmpty ElfInput)
+native, forecast, profile, time :: Compiler -> FilePath -> String -> IO (NonEmpty ElfInput)
 native = object nativeBundle
 forecast = object forecastBundle
 profile = object spanBundle
+time = object timeBundle
 
 object :: (String -> [(String,String)] -> [(String,String)] -> Val) -> Compiler -> FilePath -> String -> IO (NonEmpty ElfInput)
 object request compiler file prefix = do

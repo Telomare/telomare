@@ -34,7 +34,7 @@ data Checked = Checked C.Scratch Natural C.Budget Bool
 data BindLang = BindHaskell | BindC deriving (Eq, Show)
 
 data NativeBackend = SeedNative | SelfHosted deriving (Eq, Show)
-data EmitKind = EmitExe NativeBackend | EmitObj NativeBackend | EmitAsm | EmitCore | EmitNativeCost | EmitNativeSpan
+data EmitKind = EmitExe NativeBackend | EmitObj NativeBackend | EmitAsm | EmitCore | EmitNativeTime | EmitNativeCost | EmitNativeSpan
   deriving (Eq, Show)
 
 type Options = [(String,String)]
@@ -186,6 +186,10 @@ compileOptions args = do
   let seed = lookup "--seed" opts /= Nothing
       surface = takeExtension (programFile file) == ".tel"
       backend = if surface && not seed then SelfHosted else SeedNative
+      forecast name kind
+        | not surface = Left ("--emit " ++ name ++ " requires a .tel input")
+        | seed = Left ("--emit " ++ name ++ " requires the self-hosted backend")
+        | otherwise = Right kind
   case compiler file of
     Just _ | seed -> Left "--seed and --compiler cannot be combined"
     _ -> pure ()
@@ -195,15 +199,10 @@ compileOptions args = do
     Just "obj" -> Right (EmitObj backend)
     Just "asm" -> Right EmitAsm
     Just "core" -> Right EmitCore
-    Just "native-span"
-      | not surface -> Left "--emit native-span requires a .tel input"
-      | seed -> Left "--emit native-span requires the self-hosted backend"
-      | otherwise -> Right EmitNativeSpan
-    Just "native-cost"
-      | not surface -> Left "--emit native-cost requires a .tel input"
-      | seed -> Left "--emit native-cost requires the self-hosted backend"
-      | otherwise -> Right EmitNativeCost
-    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, asm, core, native-cost, or native-span)")
+    Just "native-time" -> forecast "native-time" EmitNativeTime
+    Just "native-span" -> forecast "native-span" EmitNativeSpan
+    Just "native-cost" -> forecast "native-cost" EmitNativeCost
+    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, asm, core, native-time, native-cost, or native-span)")
   let name = lookup "--name" opts
   if name /= Nothing && emit `notElem` [EmitObj backend,EmitAsm]
     then Left "--name is only supported with --emit obj or --emit asm"

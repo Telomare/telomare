@@ -10,6 +10,7 @@ exposes the verified first-order program for inspection. The older
 ## Using the CLI
 
 `telomare compile App.tel` uses the bundled BuildMain for `exe`, `obj`,
+[`native-time`](../docs/execution.md#predicting-instruction-debits),
 `native-cost` and [`native-span`](../docs/execution.md#reading-the-parallel-forecast).
 No separate compiler installation is needed. Use
 `--seed` for the previous executable and object backend. Saved Core
@@ -275,9 +276,10 @@ termination, match coverage, refinements, contracts and laws.
 Tag 91 identifies a callback that keeps growing during recursive
 specialization. Its payload names the called function.
 
-Request 4 compiles the native step. Request 5 compiles the cost forecast
-and request 6 compiles the work and span forecast. Rebuild older copies
-of BuildMain and use the same compiler and source bundle for all three.
+Request 4 compiles the native step. Request 5 forecasts cost and cells,
+request 6 forecasts work and span, and request 7 forecasts just the
+instruction debit. Rebuild older copies of BuildMain and use the same
+compiler and source bundle for the step and its forecasts.
 The success header is
 `(0,0,10,[2,functionCount])`. Version 2 targets System V x86-64.
 Each function has three rows, `(0,0,11,slots:chunks)`,

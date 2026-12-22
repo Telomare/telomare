@@ -1,7 +1,7 @@
 -- Only statements needed by the result survive. Going backwards makes
 -- a discarded call as cheap to remove as a discarded projection.
 export (Body, Yield, Bind, Decide, Site, SiteOf, Phase, Serial, Spawn, Sync,
-        reads, runtimeBlock, nativeBlock, rankBlock)
+        final, reads, runtimeBlock, nativeBlock, rankBlock)
 import Bundle
 import IR
 import Map
@@ -13,6 +13,10 @@ data Phase = Serial | Spawn Nat (List Atom) (List Atom) | Sync
 data Site = SiteOf Nat (Map Nat ()) Phase
 data Body = Yield Atom | Bind Site Operation Body | Decide Site Atom Body Body Body
 data Frame = Save Nat Operation | Merge Nat Atom
+
+-- A call whose result is returned directly needs no resume label.
+final i (Yield (Register j)) = i == j
+final _ _ = False
 
 use (Register i) live = insertMap compare i () live
 use _ live = live

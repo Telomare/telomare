@@ -299,6 +299,60 @@ can traverse a shared subtree many times. The bounds apply to successful
 native dispatch, excluding host processing and scratch storage. They do
 not bound elapsed time, physical memory or the predictor's own work.
 
+### Countdown equations
+
+For [instruction-only predictions](../docs/execution.md#predicting-instruction-debits),
+[NativeTime](../self-host/NativeTime.tel) counts visits to the recursive
+component header. The live register body still distinguishes a recursive
+call from its continuation. The lowered jumps alone would require
+reconstructing that distinction from the stack.
+
+Consider a regular single-member component with a final decision on a
+parameter of spine length `n`. The test is `n < k` (including equality
+to zero for `k = 1`). Both arms are straight-line sequences. The base
+arm makes no calls. The other arm has a nonempty list of self-calls,
+each passing `n - d` in the tested position for a literal `0 < d <= k`.
+The proof follows the register defining that operand back to subtraction
+from the tested parameter. Since this arm runs only at `n >= k`,
+subtraction cannot saturate early. No other argument, returned value
+or intermediate arithmetic can change the call schedule.
+
+Let `r` be the number of these calls that save a continuation.
+The test for a direct return is shared with [Machine](../self-host/Machine.tel).
+Each invocation enters the header once. Each saved continuation resumes
+exactly once, and the final decision needs no continuation of its own.
+Induction on `n` gives the exact visit count, including repeated children.
+
+```text
+V(n) = 1                                  if n < k
+V(n) = 1 + r + sum over calls V(n - d)    otherwise
+```
+
+With one call, there are `floor(max(0, n - (k - d)) / d)` non-base
+invocations. Multiply by `1 + r` and add one final base visit. With
+several calls, put `w = max d`. At the start of iteration `i >= k`,
+slot `j` holds `V(i - j)` for `1 <= j <= w`. Initialize every slot
+to one since `w <= k`. The parallel transfer reads all the requested
+slots before shifting and inserting the new sum. After
+`max(0, n - (k - 1))` iterations slot one holds the answer, including
+when the input is below the cutoff. Limit the width to 16 to keep a
+large literal from expanding into a large generated frame.
+
+The step entry and the call into the component cost two more debits.
+The rewrite requires a final output call, a call-free prefix and arguments,
+and a next state taken from a different slot or a literal. It retains the
+prefix and state expression. Check the shared plan for added calls before
+using the equation, since an outlined helper would cost another entry.
+The [parallel schedule](#independent-calls) preserves logical debits.
+If any check fails, the ordinary native recurrence supplies the successor
+state and debit count. Neither path changes the cell or span forecasts.
+
+The closed formula itself spends one meter debit. The rolling table
+spends three plus the iteration count. Neither statement bounds the
+physical cost of arithmetic on growing integers. The [CLI tests](../test/cli/Main.hs)
+compare predictions with runtime debits on streams and run the fast
+predictors under tight instruction limits.
+
 ## Independent calls
 
 Consider two successive live invocations in a straight-line region.

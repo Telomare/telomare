@@ -1,0 +1,119 @@
+-- Exact instruction debits for a regular countdown. Work in component
+-- visits: a direct child jumps to the header, a suspended one also
+-- jumps back to its continuation. Neither pays another function entry.
+export (Equation, summarize, predictTime)
+import IR
+import MachineCode
+import Map
+import NativeCost
+import RuntimeBlock
+
+-- V(n) = 1 below cutoff, otherwise fixed + sum V(n - lag).
+-- Keep multiplicities. No program values other than the rank survive.
+data Equation = Equation Nat Nat Nat (List Nat)
+
+guardRank (Primitive EqNat (Register v) (Constant 0)) = Just (v,1)
+guardRank (Primitive EqNat (Constant 0) (Register v)) = Just (v,1)
+guardRank (Primitive LtNat (Register v) (Constant k)) = Just (v,k)
+guardRank _ = Nothing
+
+leaf (Yield _) = True
+leaf (Bind _ (Invoke _ _ _) _) = False
+leaf (Bind _ _ more) = leaf more
+leaf _ = False
+
+-- Registers are single assignment. Only literal decreases of the tested
+-- parameter count as evidence. Other bindings may affect the answer,
+-- but cannot affect the schedule on this straight-line path.
+children _ _ _ _ _ (Yield _) _ [] = Nothing
+children _ _ _ cutoff _ (Yield _) fixed (d:ds) = Just (Equation cutoff fixed d ds)
+children self rank index cutoff shifts (Bind (SiteOf i _ _) op more) fixed lags =
+  let next = children self rank index cutoff
+  in case op of
+    Primitive Sub (Register v) (Constant d) ->
+      let valid = v == rank && 0 < d && d <= cutoff
+      in next (if valid then (i,d):shifts else shifts) more fixed lags
+    Invoke _ j args -> if j /= self then Nothing else case atMay index args of
+      Just (Register v) -> case lookup v shifts of
+        Just d -> next shifts more (if final i more then fixed else fixed+1) (d:lags)
+        Nothing -> Nothing
+      _ -> Nothing
+    _ -> next shifts more fixed lags
+children _ _ _ _ _ _ _ _ = Nothing
+
+equation self params (Bind (SiteOf i _ _) op
+    (Decide (SiteOf j _ _) (Register v) base body rest)) =
+  if i /= v || not (final j rest) || not (leaf base) then Nothing else
+  case guardRank op of
+    Nothing -> Nothing
+    Just (rank,k) ->
+      let index = length (takeWhile (\p -> p /= rank) params)
+      in if index >= length params then Nothing else
+         fmapMaybe (\eq -> (index,eq)) (children self rank index k [] body 1 [])
+equation _ _ _ = Nothing
+
+-- Keep only the equations while the native backend lowers and shares
+-- the program. The full register bodies can be discarded immediately.
+summarize enabled self params body =
+  if enabled then equation self params body else Nothing
+
+-- The closed form counts how many times n can drop by d before n < k.
+-- Multiplication by one normalizes a possibly non-numeric spine.
+minus x 0 = x
+minus x n = Seq (Fan x (literal n)) (Use 1)
+solve _ n (Equation k fixed d []) =
+  let top = minus (times unit n) (k-d)
+      count = if d == 1 then top else DivPart False top (literal d)
+  in Just (plus (literal 3) (times (literal fixed) count),[])
+solve key n (Equation k fixed d ds) =
+  -- Bound generated frame width before expanding any source literal.
+  let width = foldl max d ds
+  in if width > 16 then Nothing else window key n k fixed (d:ds) width
+
+-- At the first iteration, slots 1..width hold V(k-1)..V(k-width).
+-- Recur reads every old slot before replacing any of them.
+window key n k fixed lags width =
+  let steps = minus (times unit n) (k-1)
+      next = foldl plus (literal fixed) (map ReadSlot lags)
+      shift = map ReadSlot (range 1 width)
+      repeatStep = Recur (sn (ReadSlot 0):next:shift)
+      body = Branch (ReadSlot 0) repeatStep (Finish (ReadSlot 1))
+      loop = Framed (Arguments 1 (replicate width 1)) body
+      visits = Seq (fields [steps]) (Use key)
+  in Just (plus (literal 2) visits,[(key,loop)])
+
+argument 0 (Fan x _) = Just x
+argument n (Fan _ xs) = argument (n-1) xs
+argument _ _ = Nothing
+
+-- Fixed-frame expressions have no charged skips. After sharing, an
+-- outlined helper would add a function entry, invalidating the equation.
+localOnly x = mapSize (snd (codeUses x (0,emptyMap))) == 0
+independent (ReadSlot i) = i > 0
+independent (NatCode _) = True
+independent _ = False
+
+-- Retain the input decoder and next state verbatim. Replace only a
+-- final binding whose value is used exclusively as the step output.
+rewrite equations defs (LetSlot (Seq args (Use key)) (Fan state (ReadSlot 0))) =
+  if not (independent state && localOnly args) then Nothing else
+  case (lookup key equations,lookup key defs) of
+    (Just (index,eq),Just routine) ->
+      if mapSize (snd (routineUses routine (0,emptyMap))) /= 0 then Nothing else
+      case argument index args of
+        Just n -> fmapMaybe (\(cost,helpers) ->
+          (LetSlot cost (Fan state (ReadSlot 0)),helpers)) (solve key n eq)
+        _ -> Nothing
+    _ -> Nothing
+rewrite equations defs (LetSlot x body) =
+  if localOnly x then fmapMaybe (\(y,helpers) -> (LetSlot x y,helpers)) (rewrite equations defs body)
+  else Nothing
+rewrite _ _ _ = Nothing
+
+predictTime equations (NativePlan defs entry) =
+  let fallback _ = meter (NativePlan defs entry)
+  in case entry of
+    Framed Boundary (Finish x) -> case rewrite equations defs x of
+      Just (new,helpers) -> NativePlan helpers (Framed Boundary (Finish new))
+      Nothing -> fallback ()
+    _ -> fallback ()

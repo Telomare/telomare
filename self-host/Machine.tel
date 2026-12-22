@@ -53,8 +53,6 @@ asValue (Value x) = x
 asValue _ = BadCode
 tick (Transfer x) = x
 tick (Value x) = Return x
-final i (Yield (Register j)) = i == j
-final _ _ = False
 
 -- A pure suffix stays in the same tick. A suspended suffix gets a
 -- label once, even when either arm can jump out of the current tick.
@@ -234,15 +232,20 @@ select frame ((i,body):rest) = case frame of
         test = Seq (Fan (ReadSlot width) (tag count i)) (Use 4)
     in if null rest then run else Branch test run (select frame rest)
 
-nativeGroup key numbered members labels = case members of
+-- Time equations see direct calls before they become jumps. Only a
+-- regular single-member component has that one-to-one correspondence.
+nativeGroup summarize key numbered members labels = case members of
   [Member d body] -> case recognize (instanceId d) (parameters d) body of
     Just (Each index item slots kernel) ->
       let captures = item:map snd slots
           callback = Framed (Arguments (length captures) []) (Finish (straight Plain captures kernel))
           caller = batched key (length (parameters d)) index (map fst slots)
-      in Right [(key,callback),(entryKey (instanceId d),caller)]
-    Nothing -> regular key numbered labels
-  _ -> regular key numbered labels
+      in Right ([(key,callback),(entryKey (instanceId d),caller)],[])
+    Nothing ->
+      let i = instanceId d
+          facts = maybe [] (\eq -> [(entryKey i,eq)]) (summarize i (parameters d) body)
+      in mapRight (\defs -> (defs,facts)) (regular key numbered labels)
+  _ -> mapRight (\defs -> (defs,[])) (regular key numbered labels)
 
 regular key numbered (Labels count blocks) =
   let arity d = length (parameters d)
@@ -296,9 +299,9 @@ lower layout emit pack fuel certified = case inspectCertified certified of
           Left e -> Left e
           Right body ->
             let root = valueOf layout (straight layout [0,1,2,3] body)
-            in Right (pack (concat defs) root)
+            in Right (pack defs root)
 
 machine = lower Sized portableGroup
-  (\defs root -> Object (append (library Sized) defs) (Seq (initial Sized) root))
-nativePlan = lower Plain (\_ _ -> nativeGroup)
-  (\defs root -> NativePlan defs (Framed Boundary (Finish root)))
+  (\defs root -> Object (append (library Sized) (concat defs)) (Seq (initial Sized) root))
+nativePlan summarize = lower Plain (\_ _ -> nativeGroup summarize)
+  (\groups root -> (NativePlan (concatMap fst groups) (Framed Boundary (Finish root)),concatMap snd groups))

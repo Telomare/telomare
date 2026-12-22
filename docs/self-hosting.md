@@ -377,6 +377,12 @@ rebuild the CLI and recompile the application. Recalculate native
 budgets for the new executable. Source programs, saved Core artifacts
 and the digits predictor format require no migration.
 
+[NativeTime](../self-host/NativeTime.tel) extracts countdown equations
+from the live register body while recursive calls and their continuations
+are still explicit. After sharing, it checks that no extracted helper
+added an unaccounted call. See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
+and [instruction forecast example](execution.md#predicting-instruction-debits).
+
 The following measurements compare the self-hosted compiler sources
 at `6f9d830` and the direct lowering, both built with the new compiler.
 The executables ran on a Ryzen 9 9950X with the same runtime and 65,536

@@ -60,9 +60,10 @@ usage = unlines
   , "      --max-time N       model time ceiling (build requires a certification scope)"
   , "      --max-space N      model space ceiling (build requires a certification scope)"
   , "      --max-allocation N allocation ceiling, implies --schema allocation"
-  , "  telomare compile FILE [-o PATH] [--emit exe|obj|asm|core|native-cost|native-span] [--name N] [--seed]"
-  , "                         .tel exe, obj, native-cost and native-span use bundled BuildMain"
+  , "  telomare compile FILE [-o PATH] [--emit exe|obj|asm|core|native-time|native-cost|native-span] [--name N] [--seed]"
+  , "                         .tel exe, obj and native forecasts use bundled BuildMain"
   , "                         --seed selects the original native backend for exe and obj"
+  , "                         native-time predicts exact instruction meter debits"
   , "                         native-span reports work, span, forks, depth and cells"
   , "                         native-cost links a forecast for the self-hosted step"
   , "                         asm lists the Core backend. Other commands default to the seed"
@@ -158,6 +159,7 @@ main = do
               reportNative outPath art
             SelfHosted -> do
               let generate = case emit of
+                    EmitNativeTime -> Host.time
                     EmitNativeCost -> Host.forecast
                     EmitNativeSpan -> Host.profile
                     _ -> Host.native
@@ -174,6 +176,7 @@ main = do
       case emit of
         EmitCore -> loadStep input >>= emitText . printTerm "step"
         EmitNativeSpan -> native SelfHosted "nl_main" (maybe (base <.> "native-span") id outOpt) True
+        EmitNativeTime -> native SelfHosted "nl_main" (maybe (base <.> "native-time") id outOpt) True
         EmitNativeCost -> native SelfHosted "nl_main" (maybe (base <.> "native-cost") id outOpt) True
         EmitExe backend -> native backend "nl_main" (maybe base id outOpt) True
         EmitObj backend -> native backend prefix (maybe (base <.> "o") id outOpt) False

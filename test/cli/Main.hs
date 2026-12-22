@@ -1020,6 +1020,10 @@ compilerTests dir = do
   bad (profile ++ ["--seed"]) "requires the self-hosted backend"
   bad ["compile",saved,"--emit","native-span"] "requires a .tel input"
   bad (profile ++ flag) "native span request 6"
+  let ticks = ["compile",source,"--emit","native-time"]
+  bad (ticks ++ ["--seed"]) "requires the self-hosted backend"
+  bad ["compile",saved,"--emit","native-time"] "requires a .tel input"
+  bad (ticks ++ flag) "native time request 7"
   -- The default compiler is part of the CLI, independent of the
   -- checkout and of executables or saved compilers in a project.
   let project = dir </> "isolated"
@@ -1040,6 +1044,7 @@ compilerTests dir = do
       spanResult <- readProcessWithExitCode "./Identity.native-span" ["--jobs","2"] "0\n3\n"
       unless (spanResult == (ExitSuccess,"[1, 1, 0, 0, 0, 1]\n[1, 1, 0, 0, 0, 1]\n",""))
         (fail (show spanResult))
+      nativeTimeTests success
   -- The function count is one only for request 4.
   let nativeHeader = list [zero,zero,nat 10,nat 1,version ++ " ; snd ; snd ; snd"]
   writeStep (list [zero,nativeHeader,list [zero,zero,nat 11,nat 1,nat (256+195)],row 12])
@@ -1059,6 +1064,53 @@ compilerTests dir = do
     check (["check",source] ++ native) "" (ExitFailure 1) "" ["status 7","failed"]
   writeFile saved "step = <id,zero>\n"
   bad (["stream",source] ++ flag) "invalid compiler state"
+
+-- Compare with the executable's meter, independently of native-cost.
+-- Tight limits on the predictor also catch accidental use of the fallback.
+nativeTimeTests :: ([String] -> IO ()) -> IO ()
+nativeTimeTests compile = do
+  let sample = unlines (map show [0..15 :: Int] ++ ["[3,4]","20"])
+      compareTime name source limit = do
+        let file = name ++ ".tel"
+            predict = "./" ++ name ++ ".native-time"
+            state = ["--state","2"]
+        writeFile file (unlines source)
+        compile ["compile",file]
+        compile ["compile",file,"--emit","native-time"]
+        (status,_,stats) <- readProcessWithExitCode ("./" ++ name)
+          (state ++ ["--parallel-stats","--jobs","4"]) sample
+        let measured = [drop 7 x | x <- words stats, "debits=" `isPrefixOf` x]
+        unless (status == ExitSuccess && length measured == length (lines sample)) (fail stats)
+        result <- readProcessWithExitCode predict (state ++ ["--instructions",limit]) sample
+        unless (result == (ExitSuccess,unlines measured,"")) (fail (show (name,result,measured)))
+      cheap name limit input expected = do
+        result <- readProcessWithExitCode ("./" ++ name ++ ".native-time")
+          ["--instructions",limit] (input ++ "\n")
+        unless (result == (ExitSuccess,expected ++ "\n","")) (fail (show (name,result)))
+  compareTime "Count"
+    [ "burn x 0 = x"
+    , "burn x n = burn ((x * 48271 + n) % 2147483647) (n-1)"
+    , "step (_, (s,i)) = (s,burn (readNat 0 s) (readNat 0 i))" ] "1"
+  cheap "Count" "1" "1000000000000" "1000000000003"
+  -- A non-tail call needs a resume. The cutoff differs from the stride.
+  compareTime "Stride"
+    [ "f n decreasing n", "f n = if n < 5 then n else 1 + f (n-3)"
+    , "step (_, (s,i)) = (s,f (readNat 0 i))" ] "1"
+  compareTime "Two"
+    [ "f n decreasing n", "f n = if n < 2 then n else f (n-1) + f (n-2)"
+    , "step (_, (s,i)) = (s,f (readNat 0 i))" ] "22"
+  cheap "Two" "26" "24" "300099"
+  cheap "Two" "102" "100" "2292591376055268336403"
+  compareTime "Repeated"
+    [ "f n decreasing n", "f n = if n < 4 then 1 else f (n-2) + f (n-3) + f (n-2)"
+    , "step (_, (s,i)) = (s,f (readNat 0 i))" ] "20"
+  -- Dropping the answer here would corrupt the next record's cost.
+  compareTime "Saved"
+    [ "f 0 a = a", "f n a = f (n-1) (a+1)"
+    , "step (_, (s,i)) = let r = f (readNat 0 s) (readNat 0 i) in (r,r)" ] "50000"
+  compareTime "Halves"
+    [ "f n decreasing n", "f n = if n < 2 then n else f (n/2) + f (n-n/2)"
+    , "step (_, (s,i)) = (s,f (readNat 0 i))" ] "50000"
 
 main :: IO ()
 main = withScratch $ \dir -> do

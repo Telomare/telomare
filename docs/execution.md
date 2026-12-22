@@ -14,6 +14,7 @@ The host keeps the state and supplies exact node counts on each step
 | Process independent records in parallel | [`stream --jobs N`](#multicore-record-processing) |
 | Compare a bound against measured work and space | [`stream --backend interpreter`](#interpreter) |
 | Produce a standalone x86-64 executable | [`compile`](#native-compilation) |
+| Predict the native instruction count | [`compile --emit native-time`](#predicting-instruction-debits) |
 | Run independent calls within one record | [Native `--jobs N`](#automatic-parallelism-within-a-record) |
 | Measure work and ideal parallelism | [`compile --emit native-span`](#reading-the-parallel-forecast) |
 | Embed a step in another program | [Haskell API](#haskell-api) or [generated bindings](#host-bindings-haskell-and-c) |
@@ -240,7 +241,7 @@ printf '2\n3\n5\n' | "$work/counter"
 
 For `.tel` input the default compiler is the bundled BuildMain.
 It emits an executable by default, an object with `--emit obj` or a
-forecast with `--emit native-cost` or `--emit native-span`. Use
+forecast with `--emit native-time`, `--emit native-cost` or `--emit native-span`. Use
 [`--compiler PATH`](../self-host/README.md#using-the-cli) to pin a
 particular BuildMain executable or saved compiler step. Use `--seed`
 to reproduce the previous executable or object build. Diagnostics can
@@ -345,6 +346,42 @@ C hosts can call `nl_session_set_jobs` once after opening a native session
 and read `nl_session_parallel_stats` after a step. Rebuild the runtime
 when linking new objects. Recompile C hosts against the updated
 `nl_parallel_stats` definition. Objects without offers run serially.
+
+### Predicting instruction debits
+
+`--emit native-time` produces a program that prints one number per record,
+the exact instruction meter debit for a successful native dispatch.
+Build the step and its predictor from identical sources with the same
+compiler. Start both at the same state and supply the same inputs.
+
+```sh
+work=$(mktemp -d)
+telomare compile bench/native/Fib.tel -o "$work/fib"
+telomare compile bench/native/Fib.tel --emit native-time -o "$work/time"
+echo 24 | "$work/time" --instructions 26
+echo 24 | "$work/fib" --instructions 300099
+```
+
+`time` prints `300099` and `fib` prints `46368`. The predictor spends
+26 debits computing the cost of a step that spends 300,099. It solves
+a [recurrence](../proofs/native-recursion.md#countdown-equations) over
+the argument instead of visiting every recursive call. See the
+[benchmark instructions](../bench/native/README.md#instruction-prediction)
+to measure both costs.
+
+The shortcut covers a final output call with a single countdown parameter,
+a fixed stopping threshold and positive constant decrements no larger
+than the threshold. The other arguments may change. A single recursive
+call gives a closed formula. Multiple calls
+use a rolling table when every decrement is at most 16. The compiler
+must also establish that it can compute the next state independently.
+Otherwise it follows the ordinary native recurrence and can cost more
+than execution. Both paths advance the predictor's state.
+
+The meter counts function entries and loop visits, including resumes.
+Arithmetic on large numbers can still be expensive. A successful prediction
+does not ensure that the step has enough cells, scratch space or time.
+For cell bounds, use the full forecast below.
 
 ### Forecasting a native step
 
