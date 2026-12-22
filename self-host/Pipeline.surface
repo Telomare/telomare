@@ -26,4 +26,4 @@ compileBundle emit checking entry files = case inferBundle entry files of
             Left e -> failure e
             Right initial -> case verified fuel initial (specialize world entry) of
               Left e -> failure e
-              Right (program,orders) -> if checking then (0,[]) else emit fuel program orders
+              Right checkedProgram -> if checking then (0,[]) else emit fuel checkedProgram

@@ -1,25 +1,30 @@
 # A bootstrap compiler written in newlang
 
 The [module compiler](BuildMain.surface) checks a bundle of modules and
-emits either a Core step and its standard digits predictor or native
-x86-64 code. [FrontMain.surface](FrontMain.surface)
+emits a Core step and its standard digits predictor, a native x86-64
+step or a [native forecast](../docs/execution.md#forecasting-a-native-step).
+[FrontMain.surface](FrontMain.surface)
 exposes the verified first-order program for inspection. The older
 [single-file bootstrap](#single-file-bootstrap) compiles a smaller language.
 
 ## Using the CLI
 
+`newlang compile App.surface` uses the bundled BuildMain for `exe`, `obj`
+and `native-cost`. No separate compiler installation is needed. Use
+`--seed` for the previous executable and object backend. Saved Core
+input, Core and assembly listings, `check`, `build` and `stream` still
+use the seed by default.
+
 Use `--compiler PATH` to select a trusted BuildMain executable or saved
-Core step for a single command. The Haskell seed remains the default.
-On x86-64 Linux you can build a native compiler directly from a fresh
-checkout. Run these commands from the repository root.
+Core step for a single command. To build an independent first stage
+on x86-64 Linux, run these commands from the repository root.
 
 ```sh
 work=$(mktemp -d)
 compiler="$work/BuildMain-stage1"
-newlang compile self-host/BuildMain.surface -o "$compiler" +RTS -A128m -M18G -K1G
+newlang compile self-host/BuildMain.surface --seed -o "$compiler" +RTS -A384m -M23G -K1G
 ```
 
-That one-time build took about seven minutes and peaked at 19 GiB here.
 If you already have a [native BuildMain](../docs/self-hosting.md#reproducing-the-native-self-build),
 set `compiler` to its path and use a fresh output directory for `work`.
 The following commands work with either executable.
@@ -33,10 +38,13 @@ printf '3\n' | newlang stream "$source" --compiler "$compiler" --state 2
 newlang compile "$source" --compiler "$compiler" --emit obj -o "$work/counter.o"
 newlang compile "$source" --compiler "$compiler" -o "$work/counter"
 printf '2\n3\n5\n' | "$work/counter"
+newlang compile "$source" --compiler "$compiler" --emit native-cost -o "$work/cost"
+printf '2\n3\n5\n' | "$work/cost"
 ```
 
 The saved step and the executable both print `2`, `5` and `10`. Streaming
-directly from source with initial state 2 prints `5`. A library without a
+directly from source with initial state 2 prints `5`. The last command
+prints one native resource forecast per step. A library without a
 `step` can still be checked.
 
 For a portable bootstrap, the seed can also save the compiler as Core.
@@ -47,18 +55,19 @@ newlang compile self-host/BuildMain.surface --emit core -o "$work/BuildMain.core
 newlang check examples/surface/CheckedCounter.surface --compiler "$work/BuildMain.core"
 ```
 
-The CLI reads the exact path supplied. A `.core` file always runs in the
+With `--compiler` the CLI reads the exact path supplied. A `.core` file always runs in the
 reference Core evaluator, as does a file without execute permission.
 This can take minutes per command. Other executable files run directly,
 with no shell or search of `PATH`. Each command sends the source file,
 its siblings and the bundled library once. Compiler failures end the
 command without retrying with the seed.
 
-A native compiler starts with state zero and receives one line on its
+An external native compiler starts with state zero and receives one line on its
 own stdin. The CLI expects one reply and a successful exit. The child
 discards its final state. The default compiler arena holds 3,000,000
 cells. Set `--compiler-cells N` for larger builds, up to 268,435,455.
-The compiler gets a trillion instructions and up to 256 MiB of output.
+The child gets a trillion instructions and up to 256 MiB of output.
+The bundled compiler uses the CLI heap and has no child arena.
 Options such as `stream --cells` and `--state` apply to the application.
 
 * For executable and object output, [X86.surface](X86.surface) writes
@@ -152,7 +161,10 @@ cabal test build-test --test-options="--native-examples $work/build-main Checked
 
 The default build checks exercise small programs, rejection, file round
 trips and measured costs. They include the `--native` checks, which
-verify sharing and run the linked output on x86-64 Linux.
+verify sharing and run the linked output on x86-64 Linux. For small
+forecast fixtures [MeasureNative](MeasureNative.c) reads the instruction
+meter and occupied cells around the generated entry. The tests also run
+at the predicted instruction limit and one debit below it.
 `--native-examples` runs a trusted standalone BuildMain, links each
 native reply and compares seven successive outputs with the seed,
 starting with state 2. Omit the example names to run every program.
@@ -264,7 +276,9 @@ termination, match coverage, refinements, contracts and laws.
 Tag 91 identifies a callback that keeps growing during recursive
 specialization. Its payload names the called function.
 
-For native code, use request 4. The success header is
+Request 4 compiles the native step. Request 5 compiles its experimental
+forecast. Rebuild BuildMain to enable request 5 and use the same compiler
+and source bundle for both. The success header in either case is
 `(0,0,10,[1,functionCount])`. Version 1 targets System V x86-64.
 Each function has two rows, `(0,0,11,slots:chunks)` and
 `(0,0,12,[offset,helper,...])`. A chunk packs up to seven bytes in
@@ -273,9 +287,8 @@ Offsets count bytes from the start of
 the function to the four-byte displacement following a call opcode.
 Helpers 0 through 5 denote `nl_x86_tail`, `nl_x86_cons`,
 `nl_x86_prim1`, `nl_x86_call`, `nl_x86_prim2` and `nl_x86_nodes`.
-Rebuild the host CLI and C runtime for emitters that use helper 5
-to count nodes for structural recursion. The current host still
-accepts earlier replies. Function zero is the step. Each
+The host still accepts helper 5 from older compilers. The direct
+backend erases structural ranks. Function zero is the step. Each
 shared function has a higher number than every caller.
 
 A successful `--build` reply begins with `(1,1,9,[stepRoot,costRoot])`.

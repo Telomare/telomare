@@ -18,8 +18,9 @@ import Backend.X86.ELF (ElfInput(..), buildElfModule)
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (defaultModuleName, generateHaskell)
 import Bindgen.Schema (Schema(..), extractSchema)
+import BundledCompiler (bundled)
 import qualified CompilerHost as Host
-import Options (Program(..), BindLang(..), BuildScope(..), EmitKind(..), Policy(..), Stream(..), bindgenOptions, buildOptions, checkOptions, compileOptions, streamOptions)
+import Options (Program(..), BindLang(..), BuildScope(..), EmitKind(..), NativeBackend(..), Policy(..), Stream(..), bindgenOptions, buildOptions, checkOptions, compileOptions, streamOptions)
 import ProofHost (buildStep, interpreterHost)
 import StoreHost (storeCommand, showCommand, testCommand)
 import TerminalHost (terminalHost)
@@ -42,8 +43,7 @@ usage = unlines
   , "  newlang run FILE.surface         start an interactive terminal application"
   , "    Compiler selection for check, build, compile and stream"
   , "      --compiler PATH        use a trusted executable or saved Core for .surface input"
-  , "                             (default: built-in seed compiler)"
-  , "      --compiler-cells N     native compiler arena capacity (default 3000000)"
+  , "      --compiler-cells N     external compiler arena capacity (default 3000000)"
   , "  newlang types FILE.surface       print the public interface"
   , "  newlang build FILE [-o DIR] [--schema S] [--model M] [--proof-opt]   compile to FILE.core and FILE.cost.core"
   , "      --domain FILE      certify one plan for all declared states and inputs"
@@ -60,10 +60,11 @@ usage = unlines
   , "      --max-time N       model time ceiling (build requires a certification scope)"
   , "      --max-space N      model space ceiling (build requires a certification scope)"
   , "      --max-allocation N allocation ceiling, implies --schema allocation"
-  , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm|core] [--name N]"
-  , "                         compile to x86-64 or emit just the Core step"
-  , "                         --compiler emits native code for exe and obj"
-  , "                         asm shows the built-in Core backend's listing"
+  , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm|core|native-cost] [--name N] [--seed]"
+  , "                         .surface exe, obj and native-cost use bundled BuildMain"
+  , "                         --seed selects the original native backend for exe and obj"
+  , "                         native-cost links a forecast for the self-hosted step"
+  , "                         asm lists the Core backend. Other commands default to the seed"
   , "  newlang bindgen FILE.surface --lang haskell|c [-o DIR] [--name N]  generate host bindings"
   , "  newlang check FILE [--store DIR]  check source and optionally reuse proofs"
   , "  newlang hash FILE [--store DIR]  store canonical Core and print its SHA-256 ID"
@@ -147,15 +148,17 @@ main = do
                       ++ show (X86.stRegSlots st) ++ "/" ++ show (X86.stSlots st)
                       ++ " slots in registers, " ++ show (X86.stSites st) ++ " safepoints" ++ suffix ++ ")")
           prefix = maybe (X86.defaultSymbolPrefix (takeBaseName file)) id nameOpt
-          native pfx outPath link = case compiler input of
-            Nothing -> do
+          native backend pfx outPath link = case backend of
+            SeedNative -> do
               step <- loadStep input
               art <- either (die . show) pure (X86.compileTerm pfx step)
               if link then X86.linkExecutable outPath art >>= orDie
                       else X86.writeObject outPath art
               reportNative outPath art
-            Just choice -> do
-              fs@(entry :| bodies) <- Host.load choice >>= \c -> Host.native c file pfx
+            SelfHosted -> do
+              let generate = if emit == EmitNativeCost then Host.forecast else Host.native
+              selected <- maybe (pure bundled) Host.load (compiler input)
+              fs@(entry :| bodies) <- generate selected file pfx
               let object = buildElfModule entry bodies
                   bytes = sum (fmap (BS.length . elfText) fs)
               if link then X86.linkObject outPath object >>= orDie
@@ -166,8 +169,9 @@ main = do
                         ++ show (length fs) ++ " self-hosted functions)")
       case emit of
         EmitCore -> loadStep input >>= emitText . printTerm "step"
-        EmitExe -> native "nl_main" (maybe base id outOpt) True
-        EmitObj -> native prefix (maybe (base <.> "o") id outOpt) False
+        EmitNativeCost -> native SelfHosted "nl_main" (maybe (base <.> "native-cost") id outOpt) True
+        EmitExe backend -> native backend "nl_main" (maybe base id outOpt) True
+        EmitObj backend -> native backend prefix (maybe (base <.> "o") id outOpt) False
         EmitAsm -> do
           step <- loadStep input
           art <- either (die . show) pure (X86.compileTerm prefix step)

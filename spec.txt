@@ -733,7 +733,7 @@ explicit promises independently of current callers.
      retain their checks. An imported function with an inferred type
      can therefore pass a library check and fail when a client calls it.
 
-     The compiler turns each recursive group into a bounded machine.
+     Core lowering turns each recursive group into a bounded machine.
      A transition can enter a call or resume a saved continuation.
      Non-tail calls save pending work as data. For a single return
      continuation with no joins and at most one call per path, the
@@ -796,8 +796,8 @@ explicit promises independently of current callers.
      The compiler tries the sum proof automatically. These are call
      bounds. A machine can need more than one transition per call.
 
-11.4 Early exit skips unused iterations. Creating, storing and advancing
-     the fuel still incur the costs of the selected plan.
+11.4 Early exit skips unused iterations. When a plan materializes fuel,
+     charge for creating, storing and advancing it.
 
 11.5 The compiler tries structural descent and natural argument projections.
      One choice must justify every recursive edge of the instance.
@@ -819,13 +819,17 @@ explicit promises independently of current callers.
      this path bound directly for at most one child per invocation,
      or as the exponent in 11.3b otherwise.
 
-11.7 For structural descent beyond the spine the compiler needs an upper
-     bound on the logical node count of the selected argument. Core
+11.7 For structural descent beyond the spine a fuel calculation needs
+     an upper bound on the logical node count of the selected argument. Core
      threads bounds from the exact boundary sizes, updating them as
      values are built. The resource calculation prices the resulting
-     code, including its size arithmetic. A native implementation can
-     instead compute the exact count at loop entry, counting each
-     occurrence of a shared subtree. Both choices supply enough fuel.
+     code, including its size arithmetic.
+
+     The self-hosted native compiler uses the same descent checks and
+     erases the ranks. Each recursive call transfers directly to the
+     target member. A return finishes or resumes a saved continuation.
+     A resume continues a previously checked invocation and need not
+     decrease the rank. See proofs/native-recursion.md.
 
 11.8 The argument for fuel sufficiency applies once to the rules in
      11.2–11.3 and 11.6. Each program must satisfy the premises of the rule used.
@@ -1271,6 +1275,10 @@ Compiler and host status
     Native compilation and host binding generation are additional
     outputs. Neither turns an interpreter cost report into a physical
     guarantee for that executable.
+
+    The self-hosted backend also emits an experimental executable
+    forecast of native dispatch meter debits, live value cells and
+    fresh cells. It has its own units and excludes host staging and I/O.
 
 
 IV. CORE AND COST SEMANTICS

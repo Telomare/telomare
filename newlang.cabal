@@ -7,6 +7,7 @@ extra-source-files: lib/*.surface
                     self-host/*.surface
                     self-host/GenerateClasses.hs
                     self-host/Bootstrap.hs
+                    self-host/MeasureNative.c
                     self-host/README.md
                     runtime/c/*.h
                     runtime/c/*.c
@@ -162,13 +163,13 @@ library
 executable newlang
     import:           shared
     hs-source-dirs:   app, self-host
-    other-modules:    CompilerHost, SourceBundle, CoreReply, NativeReply,
+    other-modules:    BundledCompiler, CompilerImage, CompilerHost, SourceBundle, CoreReply, NativeReply,
                       Options, TerminalHost, ArenaHost, ParallelHost, ProofHost, StoreHost
     -- Allow a larger nursery for compiling BuildMain without changing
     -- the memory defaults for small programs and interactive sessions.
     ghc-options:      -threaded -rtsopts
     main-is:          Main.hs
-    build-depends:    newlang:internal, bytestring, directory, filepath, process, text, stm
+    build-depends:    newlang:internal, binary, bytestring, directory, filepath, process, text, stm
 
 test-suite newlang-test
     import:           shared

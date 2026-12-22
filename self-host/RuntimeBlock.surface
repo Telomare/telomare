@@ -1,6 +1,6 @@
 -- Only statements needed by the result survive. Going backwards makes
 -- a discarded call as cheap to remove as a discarded projection.
-export (Body, Yield, Bind, Decide, runtimeBlock, rankBlock)
+export (Body, Yield, Bind, Decide, runtimeBlock, nativeBlock, rankBlock)
 import Bundle
 import IR
 import Map
@@ -18,12 +18,47 @@ reads (Primitive _ a b) = [a,b]
 reads (Invoke _ _ args) = args
 reads (Abstract _ args) = args
 
-visit (Block [] a) = Right (Leaf (Yield a,use a emptyMap))
-visit (Block (PackFix s:xs) r) =
-  let next = Block xs r
+-- After verification the native path can forward a projection directly
+-- from a known pair. Record canonical operands on the way down. On the
+-- way up the ordinary liveness rule drops pairs whose last use vanished,
+-- including the input tuple that specialization builds for step.
+data Context = Keep | Forward (Map Nat Operation)
+known (Forward facts) (Register i) = lookupMap compare i facts
+known _ _ = Nothing
+source ctx a = case known ctx a of
+  Just (Copy b) -> b
+  _ -> a
+rewrite ctx op =
+  let get = source ctx
+  in case op of
+    Copy a -> Copy (get a)
+    PairOf a b -> PairOf (get a) (get b)
+    Project side a -> case known ctx (get a) of
+      Just (PairOf x y) -> Copy (if side then y else x)
+      _ -> Project side (get a)
+    Primitive p a b -> Primitive p (get a) (get b)
+    Invoke p j args -> Invoke p j (map get args)
+    Abstract _ _ -> op
+
+assign Keep i op rest = Children (Save i op) (Keep,rest) []
+assign (Forward facts) i op rest =
+  let ctx = Forward facts
+      remember opValue = (Forward (insertMap compare i opValue facts),rest)
+      x = rewrite ctx op
+  in case x of
+    Copy _ -> Continue (remember x)
+    PairOf _ _ -> Children (Save i x) (remember x) []
+    _ -> Children (Save i x) (ctx,rest) []
+
+visit (ctx,Block [] a) =
+  let x = source ctx a in Right (Leaf (Yield x,use x emptyMap))
+visit (ctx,Block (PackFix s:xs) r) =
+  let rest = Block xs r
+      next = (ctx,rest)
   in case s of
-    Assign i op -> Right (Children (Save i op) next [])
-    Choose i test a x b y -> Right (Children (Merge i test) next [Block a x,Block b y])
+    Assign i op -> Right (assign ctx i op rest)
+    Choose i test a x b y ->
+      Right (Children (Merge i (source ctx test)) next [(ctx,Block a x),(ctx,Block b y)])
     _ -> Right (Continue next)
 
 join (Save i op) [(rest,live)] =
@@ -38,7 +73,8 @@ join (Merge i test) [(rest,live),(yes,a),(no,b)] =
   else Right (rest,live)
 join _ _ = Left Limit
 
-runtimeBlock fuel b = mapRight fst (foldTree visit join Limit fuel b)
+runtimeBlock fuel b = mapRight fst (foldTree visit join Limit fuel (Keep,b))
+nativeBlock fuel b = mapRight fst (foldTree visit join Limit fuel (Forward emptyMap,b))
 
 -- Header pattern projections can bind variables used in a measure.
 -- Keep those definitions, then slice the prefix from the measure result.

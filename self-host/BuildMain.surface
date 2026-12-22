@@ -1,18 +1,24 @@
--- Both backends consume the same verified machine. Tag 9 gives the
+-- Both backends consume the same certified program. Tag 9 gives the
 -- step and standard digits report roots of one postorder Core table.
 import Assemble
 import Core
 import Machine
-import MachineCode
+import NativeCost
 import Pipeline
 import SourceRequest
 import X86
 
-generate useNative fuel program orders = case machine (if useNative then Plain else Sized) fuel program orders of
+generateNative predict fuel program = case nativePlan fuel program of
   Left _ -> (4,[])
-  Right object -> if useNative then native object else case assemble object of
+  Right plan -> emitPlan (if predict then forecast plan else plan)
+
+generate 4 fuel program = generateNative False fuel program
+generate 5 fuel program = generateNative True fuel program
+generate _ fuel program = case machine fuel program of
+  Left _ -> (4,[])
+  Right object -> case assemble object of
     Nothing -> (4,[])
     Just ((code,clock),table) ->
       (0,(1,1,9,[code,clock]):map row (tableRows table))
 
-step (_,(_,input)) = (0,requestBuild (\useNative -> compileBundle (generate useNative)) input)
+step (_,(_,input)) = (0,requestBuild (\target -> compileBundle (generate target)) input)

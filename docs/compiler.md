@@ -636,7 +636,10 @@ helpers all use this path.
 
 ### Native loop bodies
 
-The built-in x86-64 backend uses `lowerModule` in the same module. Each loop
+Native compilation of `.surface` files defaults to the
+[self-hosted emitter](self-hosting.md#native-loop-sharing).
+Saved Core, `--seed` and assembly listings use the Haskell x86-64
+backend, which calls `lowerModule` in the same module. Each loop
 owns its fuel, initial state and continuation. Its body is a closed
 function of one state, returning the flag and next state. Lower each
 distinct body once with calls at all nested loops, prune dead code,

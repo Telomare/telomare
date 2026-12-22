@@ -921,7 +921,7 @@ terminalTests dir = do
   check ["run","example.core"] "" failure "" ["newlang run FILE.surface","newlang stream"]
   check (hello ++ ["--backend","arena"]) "" failure "" ["newlang stream"]
 
--- Tiny Core compilers exercise the protocol without rebuilding BuildMain.
+-- Tiny Core compilers exercise the explicit compiler protocol.
 -- The source is deliberately invalid so a seed fallback cannot pass.
 compilerTests :: FilePath -> IO ()
 compilerTests dir = do
@@ -1009,6 +1009,29 @@ compilerTests dir = do
     "no single checked plan meets all ceilings"
   writeStep (pair (nat 1) zero)
   bad obj "Rebuild BuildMain.core"
+  let forecast = ["compile",source,"--emit","native-cost","-o",dir </> "forecast"]
+  bad (forecast ++ ["--seed"]) "requires the self-hosted backend"
+  bad ["compile",saved,"--emit","native-cost"] "requires a .surface input"
+  bad (["compile",source,"--seed"] ++ flag) "cannot be combined"
+  bad ["compile",source,"--seed","--seed"] "duplicate option"
+  bad ["compile",source,"--compiler-cells","1"] "requires --compiler"
+  bad (forecast ++ flag) "native forecast request 5"
+  -- The default compiler is part of the CLI, independent of the
+  -- checkout and of executables or saved compilers in a project.
+  let project = dir </> "isolated"
+  createDirectory project
+  withCurrentDirectory project $ do
+    writeFile "BuildMain.core" "step = zero\n"
+    writeFile "BuildMain" "#!/bin/sh\nexit 77\n"
+    perms <- getPermissions "BuildMain"
+    setPermissions "BuildMain" (perms {executable = True})
+    writeFile "Invalid.surface" "law broken = False\n"
+    bad ["compile","Invalid.surface","--emit","obj"] "Invalid:1:5 (99) unproved law"
+    writeFile "Identity.surface" "step (_, (s,i)) = (s,i)\n"
+    when (arch == "x86_64" && os == "linux") $ do
+      success ["compile","Identity.surface","--emit","native-cost"]
+      result <- readProcessWithExitCode "./Identity.native-cost" [] "0\n3\n"
+      unless (result == (ExitSuccess,"[1, 1]\n[1, 1]\n","")) (fail (show result))
   -- The function count is one only for request 4.
   let nativeHeader = list [zero,zero,nat 10,nat 1,version ++ " ; snd ; snd ; snd"]
   writeStep (list [zero,nativeHeader,list [zero,zero,nat 11,nat 1,nat (256+195)],row 12])

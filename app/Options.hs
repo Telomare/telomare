@@ -1,4 +1,4 @@
-module Options (Program(..), Stream(..), Policy(..), BuildScope(..), Checked(..), BindLang(..), EmitKind(..), streamOptions, buildOptions, bindgenOptions, compileOptions, storeOptions, checkOptions) where
+module Options (Program(..), Stream(..), Policy(..), BuildScope(..), Checked(..), BindLang(..), EmitKind(..), NativeBackend(..), streamOptions, buildOptions, bindgenOptions, compileOptions, storeOptions, checkOptions) where
 
 import qualified Backend.Arena as A
 import qualified Backend.Arena.Checked as C
@@ -33,7 +33,9 @@ data Checked = Checked C.Scratch Natural C.Budget Bool
 
 data BindLang = BindHaskell | BindC deriving (Eq, Show)
 
-data EmitKind = EmitExe | EmitObj | EmitAsm | EmitCore deriving (Eq, Show)
+data NativeBackend = SeedNative | SelfHosted deriving (Eq, Show)
+data EmitKind = EmitExe NativeBackend | EmitObj NativeBackend | EmitAsm | EmitCore | EmitNativeCost
+  deriving (Eq, Show)
 
 type Options = [(String,String)]
 
@@ -180,16 +182,26 @@ bindgenOptions args = do
 
 compileOptions :: [String] -> Either String (Program, EmitKind, Maybe FilePath, Maybe String)
 compileOptions args = do
-  (file, opts) <- programOptions [] ["--emit", "-o", "--name"] args
+  (file, opts) <- programOptions ["--seed"] ["--emit", "-o", "--name"] args
+  let seed = lookup "--seed" opts /= Nothing
+      surface = takeExtension (programFile file) == ".surface"
+      backend = if surface && not seed then SelfHosted else SeedNative
+  case compiler file of
+    Just _ | seed -> Left "--seed and --compiler cannot be combined"
+    _ -> pure ()
   emit <- case lookup "--emit" opts of
-    Nothing    -> Right EmitExe
-    Just "exe" -> Right EmitExe
-    Just "obj" -> Right EmitObj
+    Nothing    -> Right (EmitExe backend)
+    Just "exe" -> Right (EmitExe backend)
+    Just "obj" -> Right (EmitObj backend)
     Just "asm" -> Right EmitAsm
     Just "core" -> Right EmitCore
-    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, asm, or core)")
+    Just "native-cost"
+      | not surface -> Left "--emit native-cost requires a .surface input"
+      | seed -> Left "--emit native-cost requires the self-hosted backend"
+      | otherwise -> Right EmitNativeCost
+    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, asm, core, or native-cost)")
   let name = lookup "--name" opts
-  if name /= Nothing && emit `notElem` [EmitObj,EmitAsm]
+  if name /= Nothing && emit `notElem` [EmitObj backend,EmitAsm]
     then Left "--name is only supported with --emit obj or --emit asm"
     else pure (file, emit, lookup "-o" opts, name)
 

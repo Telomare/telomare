@@ -236,27 +236,33 @@ newlang compile examples/counter.surface -o "$work/counter"
 printf '2\n3\n5\n' | "$work/counter"
 ```
 
-The default is `--emit exe`. Use `--emit obj` for an object file or
-`--emit asm` for an assembly listing from the built-in Core backend.
-In that backend, repeated loop bodies and large
-private bodies compile to [separate functions](compiler.md#native-loop-bodies)
-in the same object. The compiler reports their count when present.
-The runtime limits nesting to 512 active body calls, returning
-`Exhausted` beyond that depth. Iterations of the same loop reuse its
-frame. The per-step instruction limit covers all functions.
+For `.surface` input the default compiler is the bundled BuildMain.
+It emits an executable by default, an object with `--emit obj` or a
+forecast with `--emit native-cost`. Use
+[`--compiler PATH`](../self-host/README.md#using-the-cli) to pin a
+particular BuildMain executable or saved compiler step. Use `--seed`
+to reproduce the previous executable or object build. Diagnostics can
+differ between compilers. Recalculate instruction and cell budgets
+when switching backends.
 
-With [`--compiler ./BuildMain` or `--compiler BuildMain.core`](../self-host/README.md#using-the-cli)
-on a source file, the CLI runs the specified executable or evaluates
-the saved Core step. Both produce executable and object code with the self-hosted
-[x86-64 emitter](../self-host/X86.surface). It shares named machine
-definitions, including recursive groups. When a recursive loop needs
-a tree size for fuel, the runtime counts logical nodes on demand and
-reuses the counts until collection. The instruction budget charges
-function entries and loop iterations. A projection that skips two or
-more links debits the whole count before traversing the list. Reading
-a local directly from the frame has no such charge. Choose limits
-for the backend you run. To inspect those exact
-instructions, run `objdump -dr` on the emitted object.
+The self-hosted [x86-64 emitter](../self-host/X86.surface) shares named machine
+definitions, including recursive groups. After verification, recursive
+calls jump directly to the group header. The host still supplies the
+boundary sizes. There is no rank calculation or fuel countdown in the
+loop. The instruction budget charges function entries and each visit
+to a recursive group header, including resumes. A projection that skips two or
+more links debits the whole count before traversing the list. Fixed
+parameters and locals are direct frame reads without a skip charge.
+To inspect the generated instructions, run `objdump -dr` on the emitted object.
+
+Saved Core input, `--seed` and `--emit asm` use the Core backend.
+Its assembly listing describes that backend's code. Repeated loop
+bodies and large private bodies compile to
+[separate functions](compiler.md#native-loop-bodies) in the same object.
+The compiler reports their count when present. The runtime limits
+nesting to 512 active body calls, returning `Exhausted` beyond that depth.
+Iterations of the same loop reuse its frame. The per-step instruction
+limit covers all functions.
 
 When linking an object into a C host, use the matching
 [arena runtime](../runtime/c/newlang_arena.c) and pass the address of
@@ -267,6 +273,41 @@ other functions. The new `body_count` field uses four previously zero
 padding bytes. Existing single-function objects still work. Handwritten
 C initializers should use designated fields and set `body_count` to zero
 for a single function.
+
+### Forecasting a native step
+
+Use the same compiler and sources for both compilations. On x86-64
+Linux, try this from the repository root.
+
+```sh
+work=$(mktemp -d)
+source=examples/surface/SumList.surface
+newlang compile "$source" -o "$work/sum"
+newlang compile "$source" --emit native-cost -o "$work/cost"
+printf '[1,2,3]\n' | "$work/cost"
+printf '[1,2,3]\n' | "$work/sum" --instructions 6 --cells 6
+```
+
+The forecast prints `(6, 6, 1)` and the step prints `6`. The three
+fields describe a successful dispatch of the **step**.
+
+* The first is the exact debit to the arena instruction meter. It counts
+  neither individual CPU instructions nor time spent inside helpers.
+* The second bounds live arena value cells during dispatch, including
+  inherited values. The third bounds cumulative fresh cells in dispatch.
+  The forecast can overcount sharing and reused arithmetic results.
+  When the third field is zero the value printer can show the first
+  two fields as a list, for example `[1, 1]` for `(1, 1, 0)`.
+
+This experimental [calculation](../proofs/native-recursion.md) runs a
+separate program with its own resource limits. It can cost more than the
+step. It excludes input staging, result splitting, output, arithmetic
+scratch storage and host memory. A cell forecast alone cannot guarantee
+that a whole record will fit `--cells`. It is independent of Core reports.
+
+Use identical initial states and inputs. Each successful forecast advances
+its own state as if the step succeeded. If execution refuses a record,
+resume forecasting from the actual committed state before continuing.
 
 ## Haskell API
 

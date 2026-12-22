@@ -12,10 +12,12 @@ The compiler can also use laws you prove to find equivalent ways to run
 a step. Each version has its own cost program, so you can choose one that
 fits a particular budget.
 
-The [self-hosted compiler](docs/self-hosting.md#core-self-build)
-can rebuild its own step and cost program. The Haskell seed remains the
-default. To try the self-hosted compiler with `check`, `build`, `compile`
-or `stream`, [pass a native executable or saved Core step with `--compiler`](self-host/README.md#using-the-cli).
+By default, `newlang compile App.surface` uses the bundled
+[self-hosted compiler](docs/self-hosting.md) for executables, objects
+and [native resource forecasts](docs/execution.md#forecasting-a-native-step).
+Use `--seed` for the previous native backend. The Haskell seed still handles
+`check`, `build` and `stream` by default. All four commands can
+[use a specific compiler with `--compiler PATH`](self-host/README.md#using-the-cli).
 Expect breaking changes as work continues on the language, standard library and tools.
 
 [Language guide](surface-language.md) · [Examples](examples/surface) ·
@@ -189,7 +191,8 @@ proof and plan selection, then defines the seven forms of Core and their costs.
 
 ## Development
 
-The compiler is written in Haskell. Run `nix develop` for a shell with GHC,
+The Haskell seed checks and embeds the compiler written in newlang when
+you build the CLI. Run `nix develop` for a shell with GHC,
 Cabal and Haskell Language Server, or use an existing Haskell toolchain.
 
 ```sh

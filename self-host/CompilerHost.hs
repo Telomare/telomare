@@ -1,5 +1,5 @@
 -- Host adapter for the source-bundle protocol used by BuildMain.
-module CompilerHost (Compiler, Selection(..), maxCells, load, fromCore, sources, check, build, native, digitsFile) where
+module CompilerHost (Compiler, Selection(..), maxCells, load, fromCore, fromStep, sources, check, build, native, forecast, digitsFile) where
 
 import Control.Concurrent (forkFinally, killThread, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, finally, throwIO)
@@ -19,7 +19,7 @@ import Backend.X86.ELF (ElfInput)
 import Data.List.NonEmpty (NonEmpty)
 import NativeReply (decodeNative)
 import CoreReply (decodeBuild)
-import SourceBundle (diagnostic, readSources, bundle, checkBundle, nativeBundle, libraryFiles)
+import SourceBundle (diagnostic, readSources, bundle, checkBundle, nativeBundle, forecastBundle, libraryFiles)
 
 data Selection = Selection FilePath (Maybe Int)
 type Compiler = Val -> IO Val
@@ -51,13 +51,13 @@ sources requestFiles file = do
   pure (requestFiles (takeBaseName file) files libraryFiles)
 
 fromCore :: Term -> Compiler
-fromCore program = run
-  where
-    evaluate = evalWith True program
-    run input = do
-      let result = evaluate (boundary zeroV input)
-      if isZero result || not (isZero (fstV result)) then die "invalid compiler state"
-        else pure (sndV result)
+fromCore = fromStep . evalWith True
+
+fromStep :: (Val -> Val) -> Compiler
+fromStep evaluate input = do
+  let result = evaluate (boundary zeroV input)
+  if isZero result || not (isZero (fstV result)) then die "invalid compiler state"
+    else pure (sndV result)
 
 fromExecutable :: FilePath -> Int -> Compiler
 fromExecutable path cells input = do
@@ -94,6 +94,8 @@ runCompiler compiler input = do
   reply <- compiler input
   case fstV reply of
     N 0 -> pure reply
+    N 1 | fstV input == N 5 ->
+      die "compiler rejected native forecast request 5. Rebuild BuildMain.core or its executable."
     N 1 | fstV input == N 4 ->
       die "compiler rejected native request 4. Rebuild BuildMain.core or its executable, or use --emit core and compile the saved Core."
     _ -> die (diagnostic reply)
@@ -108,9 +110,13 @@ build compiler file = do
   reply <- sources bundle file >>= runCompiler compiler
   either die pure (decodeBuild reply)
 
-native :: Compiler -> FilePath -> String -> IO (NonEmpty ElfInput)
-native compiler file prefix = do
-  reply <- sources nativeBundle file >>= runCompiler compiler
+native, forecast :: Compiler -> FilePath -> String -> IO (NonEmpty ElfInput)
+native = object nativeBundle
+forecast = object forecastBundle
+
+object :: (String -> [(String,String)] -> [(String,String)] -> Val) -> Compiler -> FilePath -> String -> IO (NonEmpty ElfInput)
+object request compiler file prefix = do
+  reply <- sources request file >>= runCompiler compiler
   either die pure (decodeNative prefix reply)
 
 -- Tag 9 carries a standard digits report. Do not treat this externally

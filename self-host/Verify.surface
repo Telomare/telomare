@@ -1,6 +1,6 @@
 -- Check proof-only code in the same control flow as executable code.
 -- Every incoming path must justify the same order on a recursive group.
-export (verify, verifyWith, verified)
+export (verify, verifyWith, verified, Certified, inspectCertified)
 import Bundle
 import Descent
 import IR
@@ -254,12 +254,17 @@ targets fuel (Program instances _) index =
       let ids = map instanceId (concat (filter mutual groups))
       in map fst (filter (\(_,i) -> elem i ids) (mapEntries index))
 
+-- A rank assignment belongs to exactly one specialization, including its
+-- proof-only calls. Only successful verification can construct this pair.
+data Certified = Checked Program (List (Nat,Rank))
+inspectCertified (Checked program ranks) = (program,ranks)
+
 -- Prefer the established single-rank code, including the short-spine
 -- specialization. A rebuilt program can need both kinds of proof.
 verified fuel (program,index) rebuild =
-  let finish next = mapRight (\ranks -> (next,ranks)) (verify fuel next)
+  let finish next = mapRight (Checked next) (verify fuel next)
   in case verifyMode False fuel (initial [0,1,2,3]) program of
-    Right ranks -> Right (program,ranks)
+    Right ranks -> Right (Checked program ranks)
     Left (Invalid _ 90 _) -> case targets fuel program index of
       [] -> finish program
       keys -> case rebuild keys of

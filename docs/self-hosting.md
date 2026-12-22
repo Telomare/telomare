@@ -2,9 +2,46 @@
 
 The compiler in [self-host](../self-host/README.md) is written in ordinary
 `.surface` modules. It can rebuild its [Core step and predictor](#core-self-build)
-from source. The CLI [accepts a native executable or Core step](../self-host/README.md#using-the-cli)
-for source checking, building, native compilation and streams. The Haskell
-compiler remains the default, bootstrap seed and independent reference.
+from source and [emit its own native object](#reproducing-the-native-self-build).
+The CLI uses it by default for native compilation of `.surface` files.
+The Haskell compiler remains the bootstrap seed and independent reference.
+
+For everyday use, see [CLI examples, request formats and test commands](../self-host/README.md).
+For changes to the compiler, start with the [module front end](#the-module-front-end)
+and follow the verified program into [Core](#from-verified-calls-to-core)
+or [native code](#native-loop-sharing).
+
+## How the CLI gets its compiler
+
+When Cabal builds the CLI, [BundledCompiler](../app/BundledCompiler.hs)
+asks the seed to check `self-host/BuildMain.surface` and embeds its
+erased program. GHC tracks the compiler and library sources as build
+dependencies. The installed CLI needs no compiler files in the working
+directory. A broken BuildMain can now prevent the CLI from building.
+
+[CompilerImage](../app/CompilerImage.hs) resolves local names to slots
+at build time and evaluates this private image in the CLI process.
+In a local trial, running BuildMain in the seed's test interpreter to
+compile `step (_, (s,i)) = (i,s)` took about 43 seconds. A prototype
+with resolved slots took about 3 seconds on the same request. Both
+times exclude loading the compiler. Embedding the erased program also avoids
+building a native first stage on every clean build. BuildMain itself
+handles the source bundle, verification, machine plan, forecast and
+x86-64 emission. The host packages the reply as ELF and links the runtime.
+
+The main cost for users is compilation time and memory. In one local
+run on x86-64 Linux, compiling `step (_, (s,i)) = (s,i)` to an object
+took 3.27 seconds with the bundled compiler and 0.12 seconds with
+`--seed`. GHC reported 482 MiB and 11 MiB of total memory in use,
+respectively. These figures describe the compiler process. The generated
+program runs independently of GHC.
+
+Use `compile --seed` for the previous native backend or
+[`--compiler PATH`](../self-host/README.md#using-the-cli) to choose
+a trusted executable or saved Core compiler. A compiler failure ends
+the command. The CLI never retries with another compiler. Saved Core
+input, Core and assembly listings, `check`, `build` and `stream` keep
+their previous defaults.
 
 ## What counts as success?
 
@@ -90,19 +127,38 @@ the Haskell compiler.
 
 ### Generating machine code in newlang
 
-For `compile App.surface --compiler ./BuildMain`, the compiler step
-can go straight from [MachineCode](../self-host/MachineCode.surface)
-to [x86-64](../self-host/X86.surface). The verified machine already has
-one named definition per recursive group and explicit calls. Walking its
+For `compile App.surface`, [Machine](../self-host/Machine.surface)
+lowers the verified program directly to a [native plan](../self-host/MachineCode.surface).
+The same transfer that feeds a bounded iteration in Core becomes a jump
+or a return in [x86-64](../self-host/X86.surface). This removes the rank
+computation, fuel counter, size metadata and continue flag. The termination
+checks, including the common bound on nested resets, still apply.
+
+The native path follows projections through known pairs before the
+backward liveness pass. This lets it drop the boundary tuple when
+`step` immediately destructures it. A pair that escapes still gets built.
+
+The step and single-label routines keep their parameters in fixed frame
+slots. A call from another function still passes an argument list, which
+the callee unpacks once. A tail call to itself updates the slots in
+parallel. The emitter skips unchanged slots and assigns up to four
+remaining moves to RAX, RCX, RDX and R8. All reads precede all writes,
+so argument permutations require no special handling. Larger transfers
+and operands that can call helpers use temporary frame slots visible to
+the collector. No value held only in a temporary register crosses a call.
+
+Mutual entry points share one body. A non-tail call saves its pending
+work in the arena. On return the body either resumes that work or
+returns to the caller. Walking the plan's
 definitions backwards from the entry discards unreachable code and
 gives every caller a smaller index than its callees. Two references to
 one recursive group therefore share its loop without rediscovering
 sharing in a Core tree.
 
-The emitter keeps the current value in RAX. A pending computation saves
+The emitter uses RAX for expression results. A pending computation saves
 its values in consecutive frame slots. At a runtime call, the depth is
-both the first free slot and the index of the live bitmap. Loop fuel
-uses an ordinary slot, so collection handles it like every other value.
+both the first free slot and the index of the live bitmap. A transfer
+replaces the current state and releases all old local slots.
 Each fragment records its byte length and maximum frame requirement.
 This lets the compiler resolve both directions of a branch before
 flattening the fragments into bytes and external call relocations.
@@ -111,9 +167,52 @@ The [host adapter](../self-host/NativeReply.hs) decodes the
 [reply](../self-host/README.md#bundle-protocol), constructs the prefix
 bitmaps and uses the same ELF writer and C runtime as the built-in
 backend. The emitter places simple operands directly in argument
-registers. It has no SSA optimization or general register allocation
-pass. Compiling a saved Core file still uses the optimizing backend
-described below.
+registers. Allocation is local to an operation or a transfer. There is
+no global register allocator.
+
+[NativeCost](../self-host/NativeCost.surface) translates that same plan
+into an executable recurrence for the [native meter and cell bounds](execution.md#forecasting-a-native-step).
+See the [termination and accounting argument](../proofs/native-recursion.md)
+for its invariants and limitations. To pick up changes to BuildMain,
+rebuild the CLI and recompile the application. Recalculate native
+budgets for the new executable. Source programs, saved Core artifacts
+and the digits predictor format require no migration.
+
+The following measurements compare the self-hosted compiler sources
+at `6f9d830` and the direct lowering, both built with the new compiler.
+The executables ran on a Ryzen 9 9950X with the same runtime and 65,536
+arena cells. Each run started a fresh process at state zero and passed
+the repeated input through pipes, checking every output. Times include
+startup, parsing and formatting. After one warmup per executable, the
+order alternated for seven paired runs. The table gives median elapsed
+times for those streams. Other tests ran concurrently.
+
+| Example | Record | Records | Previous | Direct |
+| --- | --- | ---: | ---: | ---: |
+| SumList | List of 1,000 ones | 2,000 | 223 ms | 163 ms |
+| Length | List of 1,000 ones | 1,500 | 380 ms | 296 ms |
+| Gcd | `(10946,6765)` | 80,000 | 223 ms | 151 ms |
+
+A second experiment used the same streams and machine. It compared the
+initial direct backend, fixed slots alone and the combination of fixed
+slots, parallel register moves and projection forwarding. These are
+medians of nine runs after one warmup, rotating the order of the three
+executables. Compare columns within this run since other tests were
+running during both experiments.
+
+| Example | Initial direct | Fixed slots alone | Fixed slots, register moves and forwarding |
+| --- | ---: | ---: | ---: |
+| SumList | 174.8 ms | 75.4 ms | 74.6 ms |
+| Length | 299.0 ms | 295.5 ms | 298.4 ms |
+| Gcd | 165.9 ms | 78.2 ms | 72.3 ms |
+
+Most of the improvement came from eliminating the argument list at
+each tail call. An earlier experiment cached two slots in R14 and R15
+across calls. It still had to maintain frame copies for collection,
+and all three medians were within 2% of slots alone. We dropped that
+version. Length saves a continuation on every call and saw little change.
+The [dispatch measurements](../proofs/native-recursion.md#where-termination-comes-from)
+show why the instruction meter alone is a poor predictor of elapsed time.
 
 For `x == 0`, `0 == x` and `0 < x` with a literal zero, the native
 emitter tests the entire value with `TEST`, then produces a Boolean
@@ -224,6 +323,8 @@ median of 2.25 s. Both builds returned identical native replies.
 
 #### Native values and recursion fuel
 
+The following measurements describe the earlier fuel-based emitter.
+
 Nine helpers accounted for 124 million of the 128 million calls.
 They handled pairs, projections and arithmetic on registers containing
 a value and its size information. Almost all those operations could
@@ -313,7 +414,7 @@ The second lets that compiler emit its own machine code.
 ```sh
 work=$(mktemp -d)
 src=self-host/BuildMain.surface
-newlang compile "$src" -o "$work/start" +RTS -A128m -M18G -K1G
+newlang compile "$src" --seed -o "$work/start" +RTS -A384m -M23G -K1G
 newlang compile "$src" --compiler "$work/start" --compiler-cells 240000000 \
   -o "$work/BuildMain" +RTS -A128m -M4G -K1G
 for compiler in start BuildMain
@@ -322,7 +423,20 @@ do
     --emit obj --name nl_main -o "$work/$compiler.o" +RTS -A128m -M4G -K1G
 done
 cmp "$work/start.o" "$work/BuildMain.o"
+newlang compile "$src" -o "$work/default" +RTS -A64m -M14G -K1G
+cmp "$work/default" "$work/BuildMain"
+cabal test build-test --test-options="--native-examples $work/BuildMain"
 ```
+
+The seed build can require over 20 GiB. The compiler arena size in these
+commands applies to compiling BuildMain itself. Small applications usually
+fit the CLI default. Compare objects with the same exported name to keep
+linker metadata out of the comparison.
+
+With fixed frames and projection forwarding, the bundled, seed-built
+and self-built compilers produced identical executables with 787
+functions and 27,042,215 instruction bytes. These counts can change as
+compiler sources and generated code evolve.
 
 With the new emitter and `+RTS -A384m -M23G -K1G`, a seed build took
 318 s and peaked at 21 GiB. The resulting 249 MiB executable rebuilt
@@ -525,7 +639,8 @@ from a [source bundle](../self-host/README.md#bundle-protocol) to
 verified first-order code. It shares the lexer and expression parser
 with the single-file bootstrap. It has its own module, inference,
 specialization and verification passes. [BuildMain](../self-host/BuildMain.surface)
-takes the same verified program through [Core emission](#from-verified-calls-to-core).
+takes the same verified program through [Core emission](#from-verified-calls-to-core)
+or [native lowering](#native-loop-sharing).
 
 | Boundary | What the next pass can rely on |
 | --- | --- |
@@ -535,7 +650,7 @@ takes the same verified program through [Core emission](#from-verified-calls-to-
 | [Link](../self-host/Link.surface) and [ProofRoots](../self-host/ProofRoots.surface) | Resolved targets and an ordered list of independent proof requests per module. Each request identifies a binding, its inferred type and the reason for the check. |
 | [Specialize](../self-host/Specialize.surface) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. A work list visits each new instance. |
 | [IR](../self-host/IR.surface) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
-| [Promises](../self-host/Promises.surface) and [Verify](../self-host/Verify.surface) | Independent declaration checks and a consistent order for each recursive group. This includes calls inside proof-only expressions. |
+| [Promises](../self-host/Promises.surface) and [Verify](../self-host/Verify.surface) | Independent declaration checks and a consistent order for each recursive group. The opaque `Certified` value binds the accepted specialization to its orders, including calls inside proof-only expressions. |
 | [Output](../self-host/Output.surface) | A prefix stream with distinct registers and literals, a return for each block and the chosen rank information for each instance. |
 
 ### Independent proofs

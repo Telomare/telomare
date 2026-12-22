@@ -370,11 +370,17 @@ cliAndCLinkTests dir = do
   -- Test `newlang compile --emit exe` end-to-end (using embedded C runtime via TH!).
   let gcdBin = dir </> "gcd_cli"
   (c1, o1, e1) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.surface", "-o", gcdBin] ""
-  unless (c1 == ExitSuccess && null e1 && "bytes x86-64" `isInfixOf` o1) $
+  unless (c1 == ExitSuccess && null e1 && "self-hosted functions" `isInfixOf` o1) $
     fail ("newlang compile exe failed: " ++ show (c1, o1, e1))
   (c2, o2, e2) <- readProcessWithExitCode gcdBin [] "(48, 18)\n(1071, 462)\n"
   unless (c2 == ExitSuccess && o2 == "6\n21\n" && null e2) $
     fail ("compiled gcd binary failed: " ++ show (c2, o2, e2))
+  let seedBin = dir </> "gcd_seed"
+  (cs, os, es) <- readProcessWithExitCode "newlang" ["compile","--seed","examples/gcd.surface","-o",seedBin] ""
+  unless (cs == ExitSuccess && null es && "slots in registers" `isInfixOf` os) $
+    fail ("selecting the seed failed: " ++ show (cs,os,es))
+  seedRun <- readProcessWithExitCode seedBin [] "(48, 18)\n(1071, 462)\n"
+  unless (seedRun == (c2,o2,e2)) (fail ("seed and default disagree: " ++ show seedRun))
 
   -- Test `newlang compile` on a `.core` file!
   let coreFile = dir </> "counter.core"
@@ -395,8 +401,9 @@ cliAndCLinkTests dir = do
   let objPath = dir </> "my_sum.o"
       drvC    = dir </> "c_driver.c"
       drvBin  = dir </> "c_driver"
-  (c6, _, e6) <- readProcessWithExitCode "newlang" ["compile", "examples/sumlist.surface", "--emit", "obj", "--name", "my_sum", "-o", objPath] ""
-  unless (c6 == ExitSuccess && null e6) (fail ("compile --emit obj failed: " ++ e6))
+  (c6, o6, e6) <- readProcessWithExitCode "newlang" ["compile", "examples/sumlist.surface", "--emit", "obj", "--name", "my_sum", "-o", objPath] ""
+  unless (c6 == ExitSuccess && null e6 && "self-hosted functions" `isInfixOf` o6)
+    (fail ("compile --emit obj failed: " ++ show (c6,o6,e6)))
   writeFile drvC $ unlines
     [ "#include \"newlang_arena.h\""
     , "#include <assert.h>"

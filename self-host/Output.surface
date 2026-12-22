@@ -5,6 +5,7 @@ import Bundle
 import IR
 import Ranks
 import Tokens
+import Verify
 
 data Task = StatementOf (Fix Statement) | Return Atom | Header Instance | Entry
 
@@ -55,5 +56,5 @@ stream (_:fuel) ranks (StatementOf (PackFix x):todo) acc = case x of
     in stream fuel ranks more ((0,0,107,i:atom test):acc)
   _ -> stream fuel ranks todo acc
 
-encode fuel (Program instances main) orders =
-  stream fuel orders (foldr instructions (Entry:block main []) instances) []
+encode fuel certified = case inspectCertified certified of
+  (Program instances main,orders) -> stream fuel orders (foldr instructions (Entry:block main []) instances) []
