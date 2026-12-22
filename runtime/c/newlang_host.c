@@ -2,6 +2,7 @@
 #include "newlang_arena.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -27,6 +28,8 @@ static void usage(const char *prog) {
   fprintf(stderr,
           "usage: %s [options]\n"
           "  --state VALUE      initial state (default 0)\n"
+          "  --jobs N           native workers including the caller (1..64, default 1)\n"
+          "  --parallel-stats   print scheduling counters per record to stderr\n"
           "  --cells N          value arena capacity (65536)\n"
           "  --bank-words N     64-bit words per scratch bank (256)\n"
           "  --input-bytes N    UTF-8 bytes per record (1048576)\n"
@@ -42,12 +45,18 @@ int main(int argc, char **argv) {
   int32_t parse_slots = 65536;
   int32_t output_bytes = 1048576;
   const char *seed = NULL;
+  unsigned jobs = 1;
+  bool stats = false;
 
   for (int i = 1; i < argc; i++) {
     const char *arg = argv[i];
     if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
       usage(argv[0]);
       return 0;
+    }
+    if (strcmp(arg, "--parallel-stats") == 0) {
+      stats = true;
+      continue;
     }
     if (i + 1 >= argc) {
       fprintf(stderr, "missing value for %s\n", arg);
@@ -57,6 +66,12 @@ int main(int argc, char **argv) {
     int64_t n = 0;
     if (strcmp(arg, "--state") == 0) {
       seed = val;
+    } else if (strcmp(arg, "--jobs") == 0) {
+      if (!parse_i64_range(val, 1, 64, &n)) {
+        fprintf(stderr, "invalid --jobs value: %s\n", val);
+        return 1;
+      }
+      jobs = (unsigned)n;
     } else if (strcmp(arg, "--cells") == 0) {
       if (!parse_i64_range(val, 0, INT32_MAX / 8, &n)) {
         fprintf(stderr, "invalid --cells value: %s\n", val);
@@ -106,6 +121,12 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  st = nl_session_set_jobs(s, jobs);
+  if (st != NL_OK) {
+    fprintf(stderr, "worker initialization failed (%s)\n", nl_status_name(st));
+    nl_session_close(s);
+    return 1;
+  }
   if (seed != NULL) {
     size_t seed_len = strlen(seed);
     if (seed_len > (size_t)input_bytes) {
@@ -204,6 +225,15 @@ int main(int argc, char **argv) {
     const char *out_data = NULL;
     size_t out_len = 0;
     st = nl_session_step_str(s, buf, len, parse_slots, output_bytes, &out_data, &out_len);
+    if (stats) {
+      nl_parallel_stats p = nl_session_parallel_stats(s);
+      fprintf(stderr, "parallel line=%llu offers=%" PRIu64 " stolen=%" PRIu64
+              " peak=%d retries=%" PRIu64 " debits=%" PRId64
+              " attempt_debits=%" PRId64 " attempt_cells=%" PRIu64 " collections=%" PRIu64
+              " serial_finishes=%" PRIu64 "\n",
+              (unsigned long long)line_no, p.offers, p.stolen, p.peak_workers,
+              p.retries, p.debits, p.attempt_debits, p.fresh, p.collections, p.serial_finishes);
+    }
     if (st == NL_OK) {
       if (out_len > 0) fwrite(out_data, 1U, out_len, stdout);
       putchar('\n');

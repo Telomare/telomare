@@ -367,6 +367,7 @@ nativeChecks run = do
     result <- execute [] "2\n"
     unless (result == (ExitSuccess,"196608\n","")) (fail ("slot reuse: " ++ show result))
   forecastChecks run
+  parallelChecks run
   -- Two references must share one definition. Dead definitions need no
   -- code. Exercise zero fuel, exhaustion, wide fuel and an early return.
   client <- loadClient "self-host/X86.surface"
@@ -481,13 +482,91 @@ nativeChecks run = do
     unless (result == (ExitSuccess,unlines (map showVal [expected,env]),""))
       (fail ("native environment: " ++ show result))
 
+-- The forecast visits the serial path. Check the trace independently
+-- against a linked step with different schedules and refusal thresholds.
+parallelChecks :: Runner -> IO ()
+parallelChecks run = do
+  let compile make source = run (make "Root" [("Root",source)] [("Prelude","")])
+        >>= either fail pure . decodeNative "nl_main"
+      profile program inputs expected = do
+        root :| defs <- compile spanBundle program
+        linked root defs $ \execute -> do
+          result <- execute ["--state","7","--jobs","4","--cells","2000000",
+                             "--instructions","100000000"] inputs
+          unless (result == (ExitSuccess,expected,"")) (fail ("span: " ++ show result))
+      fib = unlines ["fib n decreasing n",
+        "fib n = if n < 2 then n else fib (n-1) + fib (n-2)",
+        "step ((s,n),_) = (s+1,(s,fib n))"]
+      independent = unlines ["f 0 x = x","f n x = f (n-1) (x+1)",
+        "step ((s,n),_) = (s+1,(f n s + 3,f (n+1) (s*2)))"]
+      batches = unlines ["f 0 x = x","f n x = f (n-1) (x+1)",
+        "g 0 x = x","g k x = g (k-1) (f 1000 x + f 1001 x)",
+        "step ((s,n),_) = (s+1,g n (18446744073709551616+s))"]
+      dependent = unlines ["f 0 = 1","f n = f (n-1)",
+        "step ((s,n),_) = (s+1,f (f n + 1))"]
+  profile dependent "8\n" "(15, 15, 0, 0, 3, 6, 3)\n"
+  profile independent "0\n8\n" "(6, 4, 1, 1, 260, 9, 6)\n(22, 12, 1, 1, 260, 9, 6)\n"
+  profile fib "0\n1\n8\n"
+    "(3, 3, 0, 0, 2, 5, 2)\n(3, 3, 0, 0, 3, 6, 3)\n(135, 17, 33, 7, 643, 138, 135)\n"
+  noFork :| noDefs <- compile nativeBundle dependent
+  when ("nl_x86_offer" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
+    (fail "fork across a transitive data dependency")
+  pair :| helpers <- compile nativeBundle independent
+  linked pair helpers $ \execute -> do
+    (status,out,err) <- execute ["--state","7","--jobs","2","--parallel-stats"] "100000\n100001\n"
+    unless (status == ExitSuccess && out == "(100010, 100015)\n(100012, 100018)\n" &&
+            map (elem "offers=1" . words) (lines err) == [True,True] &&
+            "debits=200006 " `isInfixOf` err && "debits=200008 " `isInfixOf` err)
+      (fail ("independent calls: " ++ show (status,out,err)))
+    -- Both children allocate wide results. The second record reads
+    -- committed state after either a direct join or a serial finish.
+    forM_ ["1024","50000"] $ \cells -> do
+      actual <- execute ["--state","18446744073709551616","--jobs","4",
+                         "--cells",cells] "1000\n1001\n"
+      let answers = unlines ["(18446744073709552619, 36893488147419104233)",
+                             "(18446744073709552621, 36893488147419104236)"]
+      unless (actual == (ExitSuccess,answers,"")) (fail ("wide join: " ++ show actual))
+  root :| defs <- compile nativeBundle fib
+  linked root defs $ \execute -> do
+    let attempt jobs cells budget = execute ["--state","7","--jobs",jobs,
+          "--cells",cells,"--instructions",budget] "20\n5\n"
+        expected = (ExitSuccess,"(7, 6765)\n(8, 5)\n","")
+    forM_ ["1","2","4"] $ \jobs -> do
+      forM_ ["1024","50000"] $ \cells -> do
+        result <- attempt jobs cells "43783"
+        unless (result == expected) (fail ("parallel recovery: " ++ show result))
+      (status,out,err) <- attempt jobs "50000" "43782"
+      unless (status /= ExitSuccess && out == "(7, 5)\n" && "InstructionLimit" `isInfixOf` err)
+        (fail ("parallel rollback: " ++ show (status,out,err)))
+    (status,out,err) <- execute ["--state","7","--jobs","4","--cells","1024","--parallel-stats"] "20\n"
+    unless (status == ExitSuccess && out == "(7, 6765)\n" &&
+            "retries=0 debits=43783 " `isInfixOf` err && "serial_finishes=1" `elem` words err)
+      (fail ("parallel allocation fallback: " ++ show (status,out,err)))
+  -- Each batch fits individually. The stream allocates almost ten
+  -- arenas per record, retaining a wide accumulator across collections.
+  batch :| calls <- compile nativeBundle batches
+  linked batch calls $ \execute -> do
+    let attempt limit = execute ["--jobs","4","--cells","13000",
+                                 "--instructions",limit,"--parallel-stats"]
+        answers = unlines ["79228162514264346187773507631","79228162514264346192068474927"]
+        reclaimed line = "retries=0 debits=64195 " `isInfixOf` line &&
+          "serial_finishes=0" `elem` words line && "collections=0" `notElem` words line
+    (status,out,err) <- attempt "64195" "32\n32\n"
+    unless (status == ExitSuccess && out == answers && map reclaimed (lines err) == [True,True])
+      (fail ("parallel collection: " ++ show (status,out,err)))
+    -- A late refusal needs the original boundary even after collection.
+    (failure,next,report) <- attempt "64194" "32\n2\n"
+    unless (failure /= ExitSuccess && next == "73786976294838212467\n" &&
+            "InstructionLimit" `isInfixOf` report && "retries=1" `elem` words report)
+      (fail ("rollback after collection: " ++ show (failure,next,report)))
+
 -- Read the runtime counters independently of the generated forecast.
 checkDispatch :: NonEmpty ElfInput -> String -> [String] -> String -> IO ()
 checkDispatch (entry :| bodies) initial inputs reports =
   temporaryFile $ \obj -> temporaryFile $ \exe -> do
     cc <- findCCompiler >>= either fail pure
     BS.writeFile obj (buildElfModule entry bodies)
-    callProcess cc ["-std=c99","-O2","-Iruntime/c",obj,"runtime/c/newlang_arena.c",
+    callProcess cc ["-std=c99", "-pthread","-O2","-Iruntime/c",obj,"runtime/c/newlang_arena.c",
                     "self-host/MeasureNative.c","-Wl,--wrap=nl_x86_prim2","-o",exe]
     (status,actual,err) <- readProcessWithExitCode exe (initial:inputs) ""
     unless (status == ExitSuccess && null err && length (lines actual) == length inputs

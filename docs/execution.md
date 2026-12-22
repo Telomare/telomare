@@ -14,6 +14,8 @@ The host keeps the state and supplies exact node counts on each step
 | Process independent records in parallel | [`stream --jobs N`](#multicore-record-processing) |
 | Compare a bound against measured work and space | [`stream --backend interpreter`](#interpreter) |
 | Produce a standalone x86-64 executable | [`compile`](#native-compilation) |
+| Run independent calls within one record | [Native `--jobs N`](#automatic-parallelism-within-a-record) |
+| Measure work and ideal parallelism | [`compile --emit native-span`](#reading-the-parallel-forecast) |
 | Embed a step in another program | [Haskell API](#haskell-api) or [generated bindings](#host-bindings-haskell-and-c) |
 
 ## Terminal applications
@@ -238,7 +240,7 @@ printf '2\n3\n5\n' | "$work/counter"
 
 For `.surface` input the default compiler is the bundled BuildMain.
 It emits an executable by default, an object with `--emit obj` or a
-forecast with `--emit native-cost`. Use
+forecast with `--emit native-cost` or `--emit native-span`. Use
 [`--compiler PATH`](../self-host/README.md#using-the-cli) to pin a
 particular BuildMain executable or saved compiler step. Use `--seed`
 to reproduce the previous executable or object build. Diagnostics can
@@ -270,7 +272,7 @@ Iterations of the same loop reuse its frame. The per-step instruction
 limit covers all functions.
 
 When linking an object into a C host, use the matching
-[arena runtime](../runtime/c/newlang_arena.c) and pass the address of
+[arena runtime](../runtime/c/newlang_arena.c), link with `-pthread` and pass the address of
 the exported `<name>_native_prog` directly to `nl_session_open_native`.
 The entry starts a contiguous table of descriptors. Keep that table
 alive for the session. Copying just the first descriptor loses the
@@ -278,6 +280,54 @@ other functions. The new `body_count` field uses four previously zero
 padding bytes. Existing single-function objects still work. Handwritten
 C initializers should use designated fields and set `body_count` to zero
 for a single function.
+
+### Automatic parallelism within a record
+
+The self-hosted native compiler identifies independent calls. Run the
+generated executable with `--jobs P` to let idle workers take the second
+call while the current worker evaluates the first. The default is one.
+The limit is 64 including the caller. No source annotations are needed.
+The host processes records in order, so this also works for stateful
+steps. The separate `newlang stream --jobs` option distributes whole
+records and has its own independence requirements.
+
+```sh
+work=$(mktemp -d)
+newlang compile bench/native/Fib.surface -o "$work/fib"
+printf '25\n' | "$work/fib" --jobs 4 --cells 1000000 --parallel-stats
+newlang compile bench/native/Fib.surface --emit native-span -o "$work/span"
+printf '8\n' | "$work/span" --jobs 4 --cells 2000000 --instructions 100000000
+```
+
+The step prints `75025`. The forecast for input 8 prints
+`(135, 17, 33, 7, 641, 134, 133)`.
+All participants share the configured cell arena. Each has its own
+thread stack, native frames and arithmetic banks outside that limit.
+An offer lends half the remaining instruction credits to the child.
+The caller can collect between groups of tasks and reuse the freed
+cells. If space runs short during a fork, it can discard pending work,
+refund its credits and finish from the current frame with one worker.
+It also switches to one worker when many small offers yield little work.
+If recovery in place is unsafe, for example after the caller exhausts
+its own instruction slice, the host retries the whole record once
+serially. Only the host commits. **Allow up to two instruction budgets
+per record** when planning physical work with multiple workers. The logical meter excludes
+scheduling, worker entry overhead, collection and I/O. Use one worker
+when a single attempt is required.
+
+`--parallel-stats` prints offers, steals, peak participants including
+the caller and the final meter debits on stderr. `collections` counts
+collections that reopen parallel allocation. `serial_finishes` records
+a switch to one worker within a record. `retries` counts whole-record
+restarts. `attempt_debits` counts discarded work in either recovery path.
+`attempt_cells` counts cumulative allocations through the end of parallel
+allocation, including the prefix before the first offer. It can exceed
+`--cells` when storage is reused. Scheduling varies between runs.
+See the [measurements](../bench/native/README.md#parallel-records).
+
+C hosts can call `nl_session_set_jobs` once after opening a native session
+and read `nl_session_parallel_stats` after a step. Rebuild the runtime
+when linking new objects. Older objects still run serially.
 
 ### Forecasting a native step
 
@@ -299,7 +349,10 @@ fields describe a successful dispatch of the **step**.
 * The first is the exact debit to the arena instruction meter. It counts
   neither individual CPU instructions nor time spent inside helpers.
 * The second bounds live arena value cells during dispatch, including
-  inherited values. The third bounds cumulative fresh cells in dispatch.
+  inherited values. The third bounds cumulative fresh cells for the
+  logical step. Discarded speculative work can increase physical
+  allocations. The runtime reclaims those cells before allocating
+  replacements.
   The forecast can overcount sharing and reused arithmetic results.
   When the third field is zero the value printer can show the first
   two fields as a list, for example `[1, 1]` for `(1, 1, 0)`.
@@ -313,6 +366,29 @@ that a whole record will fit `--cells`. It is independent of Core reports.
 Use identical initial states and inputs. Each successful forecast advances
 its own state as if the step succeeded. If execution refuses a record,
 resume forecasting from the actual committed state before continuing.
+
+### Reading the parallel forecast
+
+`--emit native-span` follows the same serial execution and prints
+`(work, span, forks, depth, tail, reserve, fresh)`.
+
+* **Work** is the exact logical instruction debit. **Span** adds serial
+  stretches and takes the longer child of each independent pair. The
+  ratio work/span measures ideal parallelism in these units. It ignores
+  finite workers, grain thresholds, memory traffic and retries.
+* **Forks** counts independent pairs on the executed path, including
+  pairs the runtime may leave serial. **Depth** is the maximum number
+  of nested pairs.
+* **Tail** bounds fresh address space above the staged arena high-water
+  mark. With `k = min(P, forks + 1)`, it adds `127 * k` cells to **fresh**
+  when `k > 1`, for partially used allocation regions. Supply `--jobs P`
+  to the forecast executable to select this allowance. The last two
+  fields match the reserve and fresh bounds from `native-cost`. Tail
+  and reserve describe different quantities and overlap in fresh cells.
+
+The forecast builds a trace and can require much more space than the
+step. Give it its own limits. A zero final field can cause list printing.
+See the [resource argument](../proofs/native-recursion.md#independent-calls).
 
 ## Haskell API
 
@@ -385,7 +461,7 @@ with the [C runtime](../runtime/c/newlang_arena.c) and a C99 compiler on your pa
 
 ```sh
 cp examples/tictactoe-c/main.c "$work/"
-cc -std=c99 -O2 -Iruntime/c "$work/main.c" "$work/tictactoe.c" \
+cc -std=c99 -pthread -O2 -Iruntime/c "$work/main.c" "$work/tictactoe.c" \
   runtime/c/newlang_arena.c -o "$work/tictactoe"
 "$work/tictactoe"
 ```

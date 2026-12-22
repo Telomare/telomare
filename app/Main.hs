@@ -60,9 +60,10 @@ usage = unlines
   , "      --max-time N       model time ceiling (build requires a certification scope)"
   , "      --max-space N      model space ceiling (build requires a certification scope)"
   , "      --max-allocation N allocation ceiling, implies --schema allocation"
-  , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm|core|native-cost] [--name N] [--seed]"
-  , "                         .surface exe, obj and native-cost use bundled BuildMain"
+  , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm|core|native-cost|native-span] [--name N] [--seed]"
+  , "                         .surface exe, obj, native-cost and native-span use bundled BuildMain"
   , "                         --seed selects the original native backend for exe and obj"
+  , "                         native-span reports work, span, forks, depth and cells"
   , "                         native-cost links a forecast for the self-hosted step"
   , "                         asm lists the Core backend. Other commands default to the seed"
   , "  newlang bindgen FILE.surface --lang haskell|c [-o DIR] [--name N]  generate host bindings"
@@ -156,7 +157,10 @@ main = do
                       else X86.writeObject outPath art
               reportNative outPath art
             SelfHosted -> do
-              let generate = if emit == EmitNativeCost then Host.forecast else Host.native
+              let generate = case emit of
+                    EmitNativeCost -> Host.forecast
+                    EmitNativeSpan -> Host.profile
+                    _ -> Host.native
               selected <- maybe (pure bundled) Host.load (compiler input)
               fs@(entry :| bodies) <- generate selected file pfx
               let object = buildElfModule entry bodies
@@ -169,6 +173,7 @@ main = do
                         ++ show (length fs) ++ " self-hosted functions)")
       case emit of
         EmitCore -> loadStep input >>= emitText . printTerm "step"
+        EmitNativeSpan -> native SelfHosted "nl_main" (maybe (base <.> "native-span") id outOpt) True
         EmitNativeCost -> native SelfHosted "nl_main" (maybe (base <.> "native-cost") id outOpt) True
         EmitExe backend -> native backend "nl_main" (maybe base id outOpt) True
         EmitObj backend -> native backend prefix (maybe (base <.> "o") id outOpt) False

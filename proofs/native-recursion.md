@@ -255,3 +255,113 @@ can itself exhaust its limits. It follows the actual computation and
 can traverse a shared subtree many times. The bounds apply to successful
 native dispatch, excluding host processing and scratch storage. They do
 not bound elapsed time, physical memory or the predictor's own work.
+
+## Independent calls
+
+Consider two successive live invocations in a straight-line region.
+Start with the registers read by the second. Walk the intervening
+definitions backwards. On reaching a needed definition replace its
+register by its operands. By induction this gives the inputs to the
+selected slice at each cut. Registers have unique producers. If the
+first result is absent at the final cut, the selected definitions can
+run before the first invocation in their original relative order. The
+remaining definitions stay after the first invocation in their original
+order. They cannot define an operand of the moved slice. Purity and
+termination justify this permutation. Recompute live sets for the changed
+bindings from the unchanged suffix. No choice, previously paired call or
+discarded invocation moves across the cut.
+
+The [machine](../self-host/Machine.surface) evaluates the first call
+locally. By the slice property, the offered arguments equal the arguments
+the second call sees on the serial path. A worker starts with that vector
+in fixed slots and a private continuation stack. Induct on the finite
+call tree. A successful worker returns the value the local second call
+would deliver to its continuation. The owner consumes the result once
+or abandons the offer and takes the original edge. It executes
+the same enclosing continuations in either case. A joining thread waits
+only for a running descendant. This strict order precludes a wait cycle,
+including on an error path that drains outstanding children.
+
+### Work and span
+
+Staging reads resident operands. The owner still pays for forming
+ordinary call arguments and saving and resuming continuations. An
+external steal pays the usual function entry. A detached internal
+transfer pays the same group header as the local jump and receives
+one credit for the extra function entry. Thus total successful logical
+debits are invariant. An offer subtracts its credits from the parent's
+balance before publication. A successful join returns just the unused
+credits. An unused offer returns the entire reservation.
+
+When the root caller switches to serial execution it drains all pending
+offers. None of their results has reached a continuation. Their charges,
+including nested work, lie in disjoint reservations. The caller refunds
+these charges once and disables further offers and retries for this
+record. It still has the inputs to evaluate every discarded child. Thus
+the final debit is unchanged, and discarded work costs at most one extra
+meter budget. If the current frame has already unwound or the allocation
+check fails, the runtime instead discards the whole attempt and retries
+once. The two recovery paths are mutually exclusive. Scheduling and
+the extra worker entry are unmetered.
+
+The forecast takes the serial edge. Its trace nests an opening marker,
+the local stretch, a switch, the second stretch and a close. Both calls
+reach the common suffix once, including after group resumes. The
+[trace interpreter](../self-host/NativeSpan.surface) adds every debit
+to work. For span it saves the prefix and then the first stretch's span.
+Closing replaces both child spans with their maximum added to the saved
+prefix. This gives the critical path of the marked decomposition with
+unlimited workers and zero scheduling cost. It assigns each resume to
+its own stretch. In practice the owner can execute both resumes. The
+pending trace is finite and each node is expanded or consumed once.
+Only the selected branch contributes.
+
+### Shared arena
+
+Before the first admitted fork the ordinary allocator runs. A collection
+in this prefix disables further offers since the original boundary might
+have been released. Between collections each worker owns a disjoint
+range of free cells. A claim removes up to 128 consecutive addresses
+from the free list, stopping at the first gap. Above the high-water mark
+all remaining cells are consecutive. Published values are immutable.
+The pool mutex orders allocation claims, publication and completion.
+Each of the at most `P - 1` outstanding tasks has one owner. Its slot
+remains occupied until the owner joins. Private frames, scratch banks
+and task descriptors are outside the value arena.
+
+Every worker drains its descendants before publishing completion. An
+empty pending stack on the root caller therefore implies that no task
+can access the arena until the caller publishes another offer. At an
+allocation in this state, the caller can restore the shared high-water
+mark, combine allocation counts and collect with its ordinary frame
+maps and helper operands. It pins the original boundary for a possible
+retry. A joined result has already entered the ordinary value flow.
+Dead worker frames are never traced. The sweep rebuilds the free list
+and invalidates every private allocation range before the next offer.
+
+In a detached group, replacing the outer continuation stack with zero
+can compress additional zero fields. This can only decrease allocation.
+The runtime counts immediate compressions on workers conservatively,
+including unrelated ones. If adding these possible serial cells to
+actual usage would exceed capacity, it retries serially. Check this
+before each collection, serial finish or acceptance. At a collection
+the caller has the serial continuation and its live roots, plus the
+boundary. Thus each interval starts with at least the live storage
+needed by the corresponding serial execution.
+
+The forecast counts logical fresh allocations. Within an interval each
+participating worker reuses its current region across tasks, leaving at
+most 127 unused cells. There are at most `min(P, forks + 1)` participants.
+With a single job or no forks there is no padding. Sweeping returns
+unused tails and holes to the free list before extending the arena.
+After discarding charged children, the next allocation forces collection
+before their replacements allocate. A whole-record retry also collects
+first. Thus the address bound above the staged high-water mark needs
+only one padding allowance. Physical cumulative allocations can exceed
+the logical forecast when work is discarded.
+
+All tasks quiesce before collection or state publication. An unsuccessful
+parallel attempt releases its cells by collecting with the original
+boundary and committed state as roots. A single serial retry then has
+the ordinary collector and the full meter. The host alone checks the
+result, stages the successor state and commits or rolls back the record.

@@ -192,6 +192,26 @@ resident _ (NatCode n) = if n < wordLimit then Just (Immediate n) else Nothing
 resident locals (ReadSlot i) = lookupSlot locals i
 resident _ _ = Nothing
 
+-- Only a fixed frame offers work. Stage already resident operands in
+-- consecutive scratch slots. The helper copies them before returning
+-- and never collects. Unsupported targets still balance the join.
+enabled = bytes [131,123,56,0]
+offer env locals d target internal args local =
+  let n = length args
+      m = length local
+      post i xs =
+        let stage k x = join (rax x) (save (d+k))
+            flags = if i == 0 then 0 else 256*m + 2*n + (if internal then 1 else 0)
+            send = block [immediate [186] i,immediate [185] flags,
+                          output [77,141,132,36] d,output [77,141,140,36] (d+length xs)]
+        in block (append (zipWith stage (indices (length xs)) xs) [invoke (d+length xs) 6 send])
+      work = case (lookupMap compare target env,traverseMaybe (resident locals) (append args local)) of
+        (Just i,Just xs) -> if n <= 16 && m <= 16 then post i xs else post 0 []
+        _ -> post 0 []
+  in block [enabled,immediate [15,132] (size work),arms work (bytes [])]
+notice env locals d (Offer target internal args local) = offer env locals d target internal args local
+notice _ _ _ Joined = bytes []
+
 -- Compare the two sources in their own environments. The second
 -- binding sees one extra slot. Only resident operands can be reloaded
 -- across a collecting call without repeating work or meter debits.
@@ -236,6 +256,10 @@ operands d (j,x,y) a b finish =
     _ -> finish x y
 
 compile env locals d code = case code of
+  Before event body -> join (notice env locals d event) (compile env locals d body)
+  Ready -> choose enabled (invoke d 7 (output [73,141,148,36] d)) (bytes [49,192])
+  Taken -> bytes [72,139,67,64]
+  Workers -> bytes [139,67,60]
   Pass -> state d locals
   First -> environment d locals
   Second -> right d
@@ -372,6 +396,9 @@ parallel env (Fixed n slots) d args =
 -- Every arm ends in a return or a jump. Only the next state is live at
 -- the header, either in RAX or in the fixed parameter slots.
 transfer env locals d offset (Finish x) = join (compile env locals d x) success
+transfer env locals d offset (Notify event body) =
+  let arg = notice env locals d event
+  in join arg (transfer env locals d (offset+size arg) body)
 transfer env locals d offset (Restart x) =
   let arg = compile env locals d x
   in join arg (back [233] (offset+size arg+5))
@@ -416,7 +443,11 @@ unpack d n = block [save d,left,exchange d,right (d+1),unpack (d+1) (n-1)]
 prepare _ (Arguments n extra) =
   let initSlot i x = if x < wordLimit then join (rax (Immediate x)) (save (n+i)) else Invalid
       start = block (zipWith initSlot (indices (length extra)) extra)
-  in (indices (n+length extra),join (unpack 0 n) start)
+      loadArgs = unpack 0 n
+      -- The reserved word -1 enters with n arguments already in the
+      -- worker frame. No arena value has this address.
+      skipArgs = block [bytes [72,131,248,255],immediate [15,132] (size loadArgs)]
+  in (indices (n+length extra),block [skipArgs,loadArgs,start])
 prepare env Boundary =
   let n = length boundaryFields
       slots = append (map (\i -> i+1) (indices (n-1))) [0]
@@ -453,6 +484,7 @@ emitAll env (c:cs) rows = case function env c rows of
 -- Definitions only refer to earlier definitions. Visit them backwards
 -- starting at the entry, skipping components outside its dependency set.
 uses (Use i) m = if i < 6 || i == 17 then m else insertMap compare i () m
+uses (Before _ x) m = uses x m
 uses (LetSlot a b) m = uses a (uses b m)
 uses (Fan a b) m = uses a (uses b m)
 uses (DivPart _ a b) m = uses a (uses b m)
@@ -461,6 +493,7 @@ uses (Test p a b) m = uses p (uses a (uses b m))
 uses (Repeat x) m = uses x m
 uses _ m = m
 flowUses (Finish x) m = uses x m
+flowUses (Notify _ x) m = flowUses x m
 flowUses (Restart x) m = uses x m
 flowUses (Recur args) m = foldr uses m args
 flowUses (Local x y) m = uses x (flowUses y m)

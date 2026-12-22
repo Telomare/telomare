@@ -489,6 +489,50 @@ suffix in one nested pattern inside the recursive translator failed to
 finish a self-build in four minutes. With the smaller match the same
 compiler built the next stage in about 40 seconds.
 
+### Scheduling independent calls
+
+[RuntimeBlock](../self-host/RuntimeBlock.surface) pairs adjacent live
+calls inside a straight-line block. It slices backwards from the second
+call's arguments through any intervening assignments. A slice that needs
+the first result rules out the pair. Otherwise its producers move before
+the first call and the pass rebuilds liveness for the new order. It stops
+at branches and existing pairs. The portable path keeps its old order.
+
+[Machine](../self-host/Machine.surface) emits an offer before the first
+call, a choice between the stolen result and the ordinary second call,
+and a marker at the common continuation. The parent still builds the
+second argument tuple or saves the second continuation. In a worker,
+the reserved entry word `UINT64_MAX` selects arguments copied directly
+to fixed slots. A detached recursive call starts with an empty stack.
+This keeps both continuations and the observable state on the parent.
+
+The [emitter](../self-host/X86.surface) accepts up to 16 arguments on
+each side, all resident slots or immediate numerals. Internal transfers
+in multi-member groups and unsupported operands stay serial. An offer
+with target zero still balances the join. The session ABI adds an enable
+flag at byte 56, the job count at 60 and the joined value at 64. With
+one worker the generated code skips both runtime calls.
+
+The caller's outstanding offers also identify when collection is safe.
+Each worker joins its descendants before publishing a result. When the
+caller has no pending offers, its existing frame maps and the original
+boundary suffice to trace the record. The sweep returns holes and unused
+region tails to the free list. Workers can then claim new ranges of up
+to 128 adjacent cells. This needs no new compiler safepoints.
+
+The runtime stops offering work when one eighth of the free space at
+the start of the interval remains. At the next request for a range
+with no pending offers, it collects or retires the workers for this
+record if the offers have yielded little work. With tasks outstanding,
+it keeps half that margin in reserve for the serial allocation check.
+On pressure the owner can drain pending work and take the serial edges
+already emitted for the corresponding calls.
+
+[NativeSpan](../self-host/NativeSpan.surface) interprets the same
+markers on the serial path. This measures available parallelism before
+runtime admission. See the [invariants](../proofs/native-recursion.md#independent-calls)
+and [execution options](execution.md#automatic-parallelism-within-a-record).
+
 ### Reproducing the native self-build
 
 On x86-64 Linux you can reproduce the object comparison from source
@@ -531,7 +575,9 @@ produced identical executables with 803 functions and 23,711,777
 instruction bytes. With single-result division, the self-build reproduced
 803 functions and 24,120,156 instruction bytes. Sharing adjacent quotient
 and remainder bindings brought the total to 24,355,169 instruction bytes
-with the same function count.
+with the same function count. With parallel scheduling and the span
+forecast the compiler reproduced 807 functions and 25,922,666
+instruction bytes.
 
 ## Regression policy
 

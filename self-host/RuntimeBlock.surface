@@ -1,6 +1,7 @@
 -- Only statements needed by the result survive. Going backwards makes
 -- a discarded call as cheap to remove as a discarded projection.
-export (Body, Yield, Bind, Decide, Site, SiteOf, runtimeBlock, nativeBlock, rankBlock)
+export (Body, Yield, Bind, Decide, Site, SiteOf, Phase, Serial, Spawn, Sync,
+        runtimeBlock, nativeBlock, rankBlock)
 import Bundle
 import IR
 import Map
@@ -8,7 +9,8 @@ import TreeFold
 
 -- The suffix needs its result and these other registers. Operands
 -- used only to produce the result are absent from this set.
-data Site = SiteOf Nat (Map Nat ())
+data Phase = Serial | Spawn Nat (List Atom) (List Atom) | Sync
+data Site = SiteOf Nat (Map Nat ()) Phase
 data Body = Yield Atom | Bind Site Operation Body | Decide Site Atom Body Body Body
 data Frame = Save Nat Operation | Merge Nat Atom
 
@@ -64,21 +66,52 @@ visit (ctx,Block (PackFix s:xs) r) =
       Right (Children (Merge i (source ctx test)) next [(ctx,Block a x),(ctx,Block b y)])
     _ -> Right (Continue next)
 
-join (Save i op) [(rest,live)] =
+-- Pair calls within one straight-line region. Walk backwards through
+-- the intervening assignments to find just the second call's producers.
+-- If this slice reaches the first result there is a true dependence.
+-- A choice or an already scheduled pair is a hard boundary.
+candidate (Bind (SiteOf i live Serial) (Invoke p target args) body) gap =
+  Just (i,live,p,target,args,body,gap)
+candidate (Bind (SiteOf i _ Serial) op body) gap =
+  candidate body ((i,op):gap)
+candidate _ _ = Nothing
+
+split (needed,early,late) (i,op) =
+  if memberMap compare i needed
+  then (foldr use (deleteMap compare i needed) (reads op),(i,op):early,late)
+  else (needed,early,(i,op):late)
+
+place phase (i,op) (body,live) =
+  let saved = deleteMap compare i live
+  in (Bind (SiteOf i saved phase) op body,foldr use saved (reads op))
+
+schedule True i (Invoke pos j xs) rest = case candidate rest [] of
+  Nothing -> Nothing
+  Just (v,after,p,target,args,body,gap) ->
+    case foldl split (foldr use emptyMap args,[],[]) gap of
+      (needed,early,late) ->
+        if memberMap compare i needed then Nothing else
+        let right = place Sync (v,Invoke p target args) (body,after)
+            left = place (Spawn target args xs) (i,Invoke pos j xs) (foldr (place Serial) right late)
+        in Just (foldr (place Serial) left early)
+schedule _ _ _ _ = Nothing
+
+join parallel (Save i op) [(rest,live)] =
   if memberMap compare i live then
-    let saved = deleteMap compare i live
-    in Right (Bind (SiteOf i saved) op rest,foldr use saved (reads op))
+    case schedule parallel i op rest of
+      Just result -> Right result
+      Nothing -> Right (place Serial (i,op) (rest,live))
   else Right (rest,live)
-join (Merge i test) [(rest,live),(yes,a),(no,b)] =
+join _ (Merge i test) [(rest,live),(yes,a),(no,b)] =
   if memberMap compare i live then
     let saved = deleteMap compare i live
         before = unionMap compare (unionMap compare a b) saved
-    in Right (Decide (SiteOf i saved) test yes no rest,use test before)
+    in Right (Decide (SiteOf i saved Serial) test yes no rest,use test before)
   else Right (rest,live)
-join _ _ = Left Limit
+join _ _ _ = Left Limit
 
-runtimeBlock fuel b = mapRight fst (foldTree visit join Limit fuel (Keep,b))
-nativeBlock fuel b = mapRight fst (foldTree visit join Limit fuel (Forward emptyMap,b))
+runtimeBlock fuel b = mapRight fst (foldTree visit (join False) Limit fuel (Keep,b))
+nativeBlock fuel b = mapRight fst (foldTree visit (join True) Limit fuel (Forward emptyMap,b))
 
 -- Header pattern projections can bind variables used in a measure.
 -- Keep those definitions, then slice the prefix from the measure result.

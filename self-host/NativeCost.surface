@@ -2,12 +2,16 @@
 -- (value,(instruction debits,fresh arena cells)). Only the first field is
 -- visible to the program. Definitions keep their identities, so a call
 -- invokes the corresponding recurrence, even across a shared component.
-export (forecast)
+export (forecast, profile)
 import MachineCode
+import NativeSpan
 
 free x = pay x nil nil
 pay x t a = Fan x (Fan t a)
-totals a b = Fan (plus (fs a) (fs b)) (plus (sn a) (sn b))
+totals a b = Fan (Seq (Fan (fs a) (fs b)) (Use 27)) (plus (sn a) (sn b))
+mark n x = pay x (Seq (literal n) (Use 28)) nil
+notice (Offer _ _ _ _) = mark 1 Pass
+notice Joined = mark 3 Pass
 
 -- Helpers precede user definitions (which start at 32). These calls and
 -- all operations on reports are private to the predictor.
@@ -46,7 +50,7 @@ treeCells =
 helpers =
   let base i x = (i,Straight x)
       result = fs First
-      merged = Fan result (totals (sn First) Second)
+      merged = Fan result (totals Second (sn First))
       answer f cells = Seq (Fan f Pass) (pay First nil cells)
       add = answer (Use 0) (Test (Seq First IsNumeral) (Seq First limbs) (plus nil (sn Second)))
       divide = answer (Use 5) (plus (Seq First root)
@@ -86,6 +90,10 @@ primitive 5 = divisionReport
 primitive i = Seq (Use i) (pay Pass nil limbs)
 
 price d code = case code of
+  Before event x -> thenCost (notice event) (price d x)
+  Ready -> mark 2 nil
+  Taken -> free nil
+  Workers -> free Workers
   Use 17 -> free nil
   Use i -> if i >= 32 then Use i else BadCode
   NatCode n -> pay code nil (literal (literalCells n))
@@ -129,6 +137,7 @@ store i x =
       updated = foldr (\k xs -> Fan (Seq slots (pick k)) xs) suffix (indices i)
   in Seq (Fan x Pass) (Fan (Fan updated (sn Second)) (sn First))
 flow d (Finish x) = Finish (advance (price d x))
+flow d (Notify event y) = Change (advance (notice event)) (flow d y)
 flow d (Restart x) = Restart (advance (thenCost (price d x) tick))
 flow d (Recur args) = Restart (advance (thenCost (vector d args) (pay (Fan Pass nil) unit nil)))
 flow d (Local x y) = Change (advance (extend (price d x))) (flow (d+1) y)
@@ -149,7 +158,9 @@ routine (Framed input body) = case incoming input of
 
 -- Preserve the successor state for streams. Include both operands of
 -- compressed header and payload pairs, even when hidden by compression.
-forecast (NativePlan defs entry) =
+forecast = describe False
+profile = describe True
+describe tracing (NativePlan defs entry) =
   let translate (i,x) = (i,routine x)
       reserve = foldl plus unit [Seq First root,Seq Second root,
         Seq (fs First) limbs,Seq (sn First) limbs,
@@ -159,6 +170,6 @@ forecast (NativePlan defs entry) =
         _ -> BadCode
       cost = sn First
       fresh = sn cost
-      report = Fan (fs cost) (Fan (plus Second fresh) fresh)
+      report = spanReport tracing (fs cost) (Fan (plus Second fresh) fresh)
       finish = Fan (fs (fs First)) report
-  in NativePlan (append helpers (map translate defs)) (Straight (Seq run finish))
+  in NativePlan (append (traceHelpers tracing) (append helpers (map translate defs))) (Straight (Seq run finish))

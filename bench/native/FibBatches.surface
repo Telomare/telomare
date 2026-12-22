@@ -1,0 +1,9 @@
+-- Successive independent pairs fit individually in a small arena.
+-- Their combined allocation forces collections between batches.
+fib n decreasing n
+fib n = if n < 2 then n else fib (n-1) + fib (n-2)
+
+batches 0 x = x
+batches k x = batches (k-1) (x + fib 18 + fib 18)
+
+step (_, (s,i)) = (s, batches (readNat 0 i) 0)

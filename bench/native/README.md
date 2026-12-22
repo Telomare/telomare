@@ -198,3 +198,66 @@ Split used 1,003 debits and three fresh cells in both builds. The
 improvement requires adjacent bindings with matching resident operands.
 Wide values still use the two single-result helpers so the fallback
 keeps its original allocation and refusal behavior.
+
+## Parallel records
+
+Run `python3 bench/native/parallel.py` from the repository root. Set
+`NEWLANG` or `COMPILER` as above. The script starts one persistent
+process per worker count, rotates the order, checks every output and
+times a complete input/output exchange. Tree and Fib use one million
+cells. FibBatches uses 110,000 to force reclamation. The script prints
+scheduling counters from a separate run. Each median
+uses 15 records after three warm-ups.
+
+On a Ryzen 9 9950X pinned to CPUs 4–7, the median of three such runs
+gave these times in milliseconds per record.
+
+| Step and input | 1 worker | 2 workers | 4 workers |
+| --- | ---: | ---: | ---: |
+| Tree, balanced with 16,383 pairs | 1.572 | 1.562 | 1.463 |
+| Tree, numeral 16,383 | 1.490 | 1.544 | 1.544 |
+| Fib, 25 | 7.188 | 4.777 | 3.726 |
+| FibBatches, 48 | 23.407 | 16.602 | 16.242 |
+
+Fibonacci reached 1.93× speedup. The balanced tree gained little after
+including parsing, staging and collection. The chain offered no work.
+For smaller inputs the [span forecast](../../docs/execution.md#reading-the-parallel-forecast)
+makes the shape difference visible. A balanced 1,023-pair tree and the
+numeral 1,023 both cost 4,095 debits and expose 1,023 pairs of calls.
+Their ideal spans are 23 and 2,049 respectively. A high fork count alone
+is a poor admission rule.
+
+The scheduler samples both operand vectors, following at most seven
+pair links per operand. It requires remaining credits, two free regions
+and a task slot. An early run compiling Tree with BuildMain exposed
+67,927 offers in 8,603,522 debits. Backing off for 2,048 local debits
+after a withdrawn offer or a steal of fewer than 1,024 debits reduced
+that to 4,697 offers in one run. Compiling still took 425 ms with four
+workers versus 411 ms with one. Counts depend on when workers wake.
+
+### Reclaiming cells between forks
+
+[FibBatches](FibBatches.surface) runs 48 pairs of Fibonacci calls per
+record. It allocates 1,605,218 cells in an arena of 110,000. In a
+separate three-round comparison with the same generated object, the
+median times on four workers were 25.317 ms with a whole-record retry,
+23.916 ms when switching to serial execution at the first collection
+and 13.546 ms with reclamation between forks. The latter ran through
+15 collections without abandoning any work. The corresponding
+one-worker median was 22.975 ms. Other tests ran concurrently during
+the table measurements. Timing varies with load and worker wakeups.
+
+The compiler benefits mainly from avoiding restarts. The original
+four-worker self-build exhausted 240 million cells after 114,823,222
+debits and took 46 seconds including its retry. Collecting only between
+forks postponed exhaustion to 449,251,221 debits, making the retry more
+expensive. Finishing in place lets the caller keep the completed prefix.
+
+At the first collection opportunity the compiler transferred about
+2.15 million debits across 46,211 offers. The scheduler now finishes
+serially if at least 64 offers averaged fewer than 256 joined worker
+debits each. Using the same runtime to compile BuildMain to an object
+took 41.0 seconds with four workers and 39.1 seconds with one. Both
+produced byte-identical objects with no retry. The threshold is a
+scheduling heuristic. Programs with
+cheap initial calls can miss more profitable work later in the record.

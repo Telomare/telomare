@@ -85,6 +85,8 @@ calls text sites prev (N pos:N sym:rest)
         3 -> Right "nl_x86_call"
         4 -> Right "nl_x86_prim2"
         5 -> Right "nl_x86_nodes"
+        6 | Just _ <- sites -> Right "nl_x86_offer"
+        7 | Just _ <- sites -> Right "nl_x86_join"
         _ -> Left "invalid native helper"
       (Reloc (fromIntegral pos) name (-4) :) <$> calls text sites (offset+4) rest
 calls _ _ _ _ = Left "invalid native call relocation"

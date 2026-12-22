@@ -25,10 +25,10 @@ compile() {
 }
 set --
 compile "$dir/bench.c" -o "$tmp/bench.o"
-"$CC" -std=c99 -O2 -Iruntime/c -c runtime/c/newlang_arena.c -o "$tmp/runtime.o"
+"$CC" -std=c99 -pthread -O2 -Iruntime/c -c runtime/c/newlang_arena.c -o "$tmp/runtime.o"
 
 run() {
-    "$CC" "$@" "$tmp"/*.o -o "$tmp/bench"
+    "$CC" -pthread "$@" "$tmp"/*.o -o "$tmp/bench"
     if [ -n "${CPU:-}" ]; then
         taskset -c "$CPU" "$tmp/bench"
     else

@@ -6,7 +6,9 @@
 -- NatCode keeps a constant intact until the backend chooses its encoding.
 -- Native DivPart selects one division result. As in Project, True
 -- selects the second field (remainder), False the first (quotient).
+data Event = Offer Nat Bool (List Code) (List Code) | Joined
 data Code = Pass | First | Second | Use Nat | Skip Nat | CountNodes | IsNumeral | IsWide
+          | Before Event Code | Ready | Taken | Workers
           | LetSlot Code Code | ReadSlot Nat | NatCode Nat
           | DivPart Bool Code Code
           | Fan Code Code | Seq Code Code | Test Code Code Code | Repeat Code | BadCode
@@ -16,7 +18,7 @@ data Object = Object (List (Nat,Code)) Code
 -- same component. No back edge can occur in a value expression. A local
 -- binding keeps the current environment, a change replaces it entirely.
 data Flow = Finish Code | Restart Code | Recur (List Code) | Local Code Flow | Store Nat Code Flow
-          | Branch Code Flow Flow | Change Code Flow
+          | Branch Code Flow Flow | Change Code Flow | Notify Event Flow
 -- A framed body sees only indexed values. It cannot observe the incoming
 -- tuple or the locals as a tree. Recur assigns all parameters in parallel.
 -- Arguments unpacks the incoming spine and appends immediate initializers.

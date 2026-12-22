@@ -9,8 +9,9 @@ exposes the verified first-order program for inspection. The older
 
 ## Using the CLI
 
-`newlang compile App.surface` uses the bundled BuildMain for `exe`, `obj`
-and `native-cost`. No separate compiler installation is needed. Use
+`newlang compile App.surface` uses the bundled BuildMain for `exe`, `obj`,
+`native-cost` and [`native-span`](../docs/execution.md#reading-the-parallel-forecast).
+No separate compiler installation is needed. Use
 `--seed` for the previous executable and object backend. Saved Core
 input, Core and assembly listings, `check`, `build` and `stream` still
 use the seed by default.
@@ -275,9 +276,10 @@ termination, match coverage, refinements, contracts and laws.
 Tag 91 identifies a callback that keeps growing during recursive
 specialization. Its payload names the called function.
 
-Request 4 compiles the native step. Request 5 compiles its experimental
-forecast. Rebuild BuildMain to enable request 5 and use the same compiler
-and source bundle for both. The success header in either case is
+Request 4 compiles the native step. Request 5 compiles the cost forecast
+and request 6 compiles the work and span forecast. Rebuild older copies
+of BuildMain and use the same compiler and source bundle for all three.
+The success header is
 `(0,0,10,[2,functionCount])`. Version 2 targets System V x86-64.
 Each function has three rows, `(0,0,11,slots:chunks)`,
 `(0,0,12,[offset,helper,...])` and `(0,0,13,[mask,...])`.
@@ -287,7 +289,9 @@ Offsets count bytes from the start of
 the function to the four-byte displacement following a call opcode.
 Helpers 0 through 5 denote `nl_x86_tail`, `nl_x86_cons`,
 `nl_x86_prim1`, `nl_x86_call`, `nl_x86_prim2` and `nl_x86_nodes`.
-The host still accepts helper 5 from older compilers. The direct
+The host still accepts helper 5 from older compilers. Helpers 6 and 7
+require version 2 and name `nl_x86_offer` and `nl_x86_join`. Link new
+objects with the matching runtime and `-pthread`. The direct
 backend erases structural ranks. Function zero is the step. Each
 shared function has a higher number than every caller.
 

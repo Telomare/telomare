@@ -49,7 +49,7 @@ prepareLinkEnv dir = do
   cc <- X86.findCCompiler >>= either fail pure
   let arenaObj = dir </> "newlang_arena.o"
       hostObj  = dir </> "newlang_host.o"
-      flags    = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2", "-Iruntime/c"]
+      flags    = ["-std=c99", "-pthread", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2", "-Iruntime/c"]
   (c1, _, e1) <- readProcessWithExitCode cc (flags ++ ["-c", "runtime/c/newlang_arena.c", "-o", arenaObj]) ""
   unless (c1 == ExitSuccess) (fail ("compiling runtime failed:\n" ++ e1))
   (c2, _, e2) <- readProcessWithExitCode cc (flags ++ ["-c", "runtime/c/newlang_host.c", "-o", hostObj]) ""
@@ -61,7 +61,7 @@ linkFast env dir name art = do
   let objPath = dir </> (name ++ ".o")
       exePath = dir </> name
   X86.writeObject objPath art
-  (code, _, err) <- readProcessWithExitCode (leCC env) [objPath, leArena env, leHost env, "-o", exePath] ""
+  (code, _, err) <- readProcessWithExitCode (leCC env) ["-pthread", objPath, leArena env, leHost env, "-o", exePath] ""
   unless (code == ExitSuccess) (fail ("linking " ++ name ++ " failed:\n" ++ err))
   pure exePath
 
@@ -430,7 +430,7 @@ cliAndCLinkTests dir = do
     ]
   cc <- X86.findCCompiler >>= either fail pure
   (c7, _, e7) <- readProcessWithExitCode cc
-    ["-std=c99", "-Wall", "-Wextra", "-Werror", "-O2", "-Iruntime/c",
+    ["-std=c99", "-pthread", "-Wall", "-Wextra", "-Werror", "-O2", "-Iruntime/c",
      drvC, objPath, "runtime/c/newlang_arena.c", "-o", drvBin] ""
   unless (c7 == ExitSuccess) (fail ("C driver link failed:\n" ++ e7))
   (c8, o8, e8) <- readProcessWithExitCode drvBin [] ""

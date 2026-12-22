@@ -134,6 +134,20 @@ nl_status nl_session_open(const nl_program *prog, const nl_limits *limits, nl_se
 nl_status nl_session_open_native(const nl_native_program *prog, const nl_limits *limits, nl_session **out);
 void nl_session_close(nl_session *s);
 
+/* Configure once before running a native stream. The caller is one job.
+   Counters describe the latest dispatch, including abandoned attempts. */
+typedef struct {
+  uint64_t offers, stolen, retries;
+  int64_t debits, attempt_debits;
+  uint64_t fresh, collections, serial_finishes;
+  int32_t peak_workers;
+} nl_parallel_stats;
+nl_status nl_session_set_jobs(nl_session *s, unsigned jobs);
+nl_parallel_stats nl_session_parallel_stats(const nl_session *s);
+nl_status nl_x86_offer(nl_session *s, uint64_t site, uint32_t target,
+                       uint32_t flags, const nl_val *args, nl_val *out);
+nl_status nl_x86_join(nl_session *s, uint64_t site, nl_val *ready);
+
 /* Slow-path runtime helpers invoked directly by compiled x86-64 machine code. */
 nl_status nl_x86_call(nl_session *s, uint64_t site_depth, uint32_t target, nl_val state, nl_val *out);
 nl_status nl_x86_alloc_pair(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out);

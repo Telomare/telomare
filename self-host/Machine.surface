@@ -14,7 +14,7 @@ import Verify
 -- Only the portable interpretation constructs a flag or computes a rank.
 data Tail = Return Code | Call Nat (List Code) | BindTail Code Tail
           | ChooseTail Code Tail Tail
-          | Suspend Nat (List Code) Tail | Restore Nat Tail
+          | Suspend Nat (List Code) Tail | Restore Nat Tail | Signal Event Tail
 data Parts = Value Code | Transfer Tail
 data Labels = Labels Nat (List (Nat,Parts))
 data Member = Member Instance Body
@@ -84,21 +84,44 @@ projected Plain env i (Primitive DivMod a b) (Project side (Register v)) after =
   else Nothing
 projected _ _ _ _ _ _ = Nothing
 
+-- A fork brackets the same two calls as the sequential plan. Both
+-- continuations still run, even when a worker supplies the second value.
+signal event (Value x) = Value (Before event x)
+signal event (Transfer x) = Transfer (Signal event x)
+begin (Spawn j args local) group env (body,labels) =
+  let internal = case lookup j group of
+        Just _ -> True
+        Nothing -> False
+      target = if internal && length group > 1 then 0 else entryKey j
+      event = Offer target internal (map (get Plain env) args) (map (get Plain env) local)
+  in (signal event body,labels)
+begin _ _ _ result = result
+end Sync body = signal Joined body
+end _ body = body
+request Sync (Seq args callee) = Seq args (Test Ready Taken callee)
+request _ body = body
+receive Sync child = ChooseTail Ready (Return Taken) child
+receive _ child = child
+
 translate layout _ env (Yield a) labels = (Value (get layout env a),labels)
-translate layout group env (Bind (SiteOf i live) op rest) labels =
+translate layout group env (Bind (SiteOf i live phase) op rest) labels =
   let ordinary _ = case translate layout group (i:env) rest labels of
-        (suffix,more) -> (bindCode (final i rest) (effect layout env op) suffix,more)
+        (suffix,more) ->
+          let code = request phase (effect layout env op)
+          in begin phase group env (bindCode (final i rest) code (end phase suffix),more)
   in case jump group op of
     Nothing -> case rest of
-      Bind (SiteOf j after) next body -> case projected layout env i op next after of
+      Bind (SiteOf j after _) next body -> case projected layout env i op next after of
         Just value -> case translate layout group (j:env) body labels of
           (suffix,more) -> (bindCode (final j body) value suffix,more)
         Nothing -> ordinary ()
       _ -> ordinary ()
     Just (label,args) -> case capture layout env i live of
       (names,captured) -> case translate layout group names rest labels of
-        (suffix,more) -> save (final i rest) captured suffix (Call label (map (get layout env) args)) more
-translate layout group env (Decide (SiteOf i live) test yes no rest) labels =
+        (suffix,more) ->
+          let child = receive phase (Call label (map (get layout env) args))
+          in begin phase group env (save (final i rest) captured (end phase suffix) child more)
+translate layout group env (Decide (SiteOf i live _) test yes no rest) labels =
   let p = valueOf layout (get layout env test)
       tailCall = final i rest
   in case translate layout group env yes labels of
@@ -128,6 +151,7 @@ bounded (Call label args) = boundedCall label args Second
 bounded (BindTail x y) = LetSlot x (bounded y)
 bounded (ChooseTail p a b) = Test p (bounded a) (bounded b)
 bounded (Restore _ body) = bounded body
+bounded (Signal _ _) = BadCode
 bounded (Suspend n _ body) =
   let stack = Fan (Fan (literal n) First) Second
   in case body of
@@ -195,6 +219,7 @@ direct frame k body = case frame of
       in Local x (Branch stack (Recur resume) (Finish (ReadSlot 0)))
       else Finish x
     BindTail x y -> Local x (direct frame (k+1) y)
+    Signal event y -> Notify event (direct frame k y)
     Restore n y -> restore n k (direct frame (k+n) y)
     Suspend i captured y ->
       let stack = Fan (tag count i) (foldr Fan (ReadSlot k) captured)

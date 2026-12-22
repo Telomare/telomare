@@ -1,0 +1,59 @@
+-- The serial forecast visits a fork in depth-first order, even across
+-- continuation transfers. Keep ordinary stretches as a single numeral.
+-- Tags 1,2,3 delimit the two children. Tag 4 concatenates traces.
+export (traceHelpers, spanReport)
+import MachineCode
+
+concatTime =
+  let pair = Fan (literal 4) Pass
+      add = Test (Seq First IsNumeral)
+              (Test (Seq Second IsNumeral) (plus First Second) pair) pair
+  in Test First (Test Second add First) Second
+
+less x y = Seq (Fan x y) (Use 3)
+larger x y = Test (less x y) y x
+
+-- Each participating worker can leave one partial 128-cell region.
+-- This bounds the fresh address range above the staged high-water
+-- mark, separately from inherited live cells and native frame storage.
+tailSpace forks memory =
+  let workers = Test (less forks Workers) (inc forks) Workers
+      padding = Test (less unit workers) (times workers (literal 127)) nil
+  in plus (sn memory) padding
+
+-- State is (pending, work, span, saved, forks, depth, peak, memory).
+-- Save the prefix on entering a fork and the left span on switching.
+-- The join adds the longer child to the prefix. Only the chosen arm
+-- of a conditional can contribute any events.
+reduceTrace =
+  let todo = pick 0
+      x = fs todo
+      rest = sn todo
+      work = pick 1
+      path = pick 2
+      saved = pick 3
+      forks = pick 4
+      depth = pick 5
+      peak = pick 6
+      memory = pick 7
+      next w s stack n h m = Restart (fields [rest,w,s,stack,n,h,m,memory])
+      tick = next (plus work x) (plus path x) saved forks depth peak
+      enter = next work nil (Fan path saved) (inc forks) (inc depth) (larger (inc depth) peak)
+      right = next work nil (Fan path saved) forks depth peak
+      joined = plus (fs (sn saved)) (larger (fs saved) path)
+      leave = next work joined (sn (sn saved)) forks (sn depth) peak
+      children = Fan (fs (sn x)) (Fan (sn (sn x)) rest)
+      expand = Restart (Fan children Second)
+      tag = fs x
+      visit = Branch (Seq x IsNumeral) tick
+        (Branch (less tag (literal 2)) enter
+          (Branch (less tag (literal 3)) right (Branch (less tag (literal 4)) leave expand)))
+      initial = fields [Fan First nil,nil,nil,nil,nil,nil,nil,Second]
+      answer = Fan work (Fan path (Fan forks (Fan peak (Fan (tailSpace forks memory) memory))))
+  in Recursive initial (Branch todo visit (Finish answer))
+
+traceHelpers True = [(27,Straight concatTime),(28,Straight (Fan Pass nil)),(29,reduceTrace)]
+traceHelpers False = [(27,Straight (plus First Second)),(28,Straight nil)]
+
+spanReport True time memory = Seq (Fan time memory) (Use 29)
+spanReport False time memory = Fan time memory

@@ -188,7 +188,7 @@ directArenaAndHaskellTests = do
 cRuntimeAndBindingsTests :: IO ()
 cRuntimeAndBindingsTests = withScratch $ \dir -> do
   cc <- findCC
-  let ccFlags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2"]
+  let ccFlags = ["-std=c99", "-pthread", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2"]
 
   -- 1. Verify checked-in C bindings match generator output and compile/run identically to Haskell.
   loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure

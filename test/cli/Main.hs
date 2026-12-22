@@ -1016,6 +1016,10 @@ compilerTests dir = do
   bad ["compile",source,"--seed","--seed"] "duplicate option"
   bad ["compile",source,"--compiler-cells","1"] "requires --compiler"
   bad (forecast ++ flag) "native forecast request 5"
+  let profile = ["compile",source,"--emit","native-span"]
+  bad (profile ++ ["--seed"]) "requires the self-hosted backend"
+  bad ["compile",saved,"--emit","native-span"] "requires a .surface input"
+  bad (profile ++ flag) "native span request 6"
   -- The default compiler is part of the CLI, independent of the
   -- checkout and of executables or saved compilers in a project.
   let project = dir </> "isolated"
@@ -1032,6 +1036,10 @@ compilerTests dir = do
       success ["compile","Identity.surface","--emit","native-cost"]
       result <- readProcessWithExitCode "./Identity.native-cost" [] "0\n3\n"
       unless (result == (ExitSuccess,"[1, 1]\n[1, 1]\n","")) (fail (show result))
+      success ["compile","Identity.surface","--emit","native-span"]
+      spanResult <- readProcessWithExitCode "./Identity.native-span" ["--jobs","2"] "0\n3\n"
+      unless (spanResult == (ExitSuccess,"[1, 1, 0, 0, 0, 1]\n[1, 1, 0, 0, 0, 1]\n",""))
+        (fail (show spanResult))
   -- The function count is one only for request 4.
   let nativeHeader = list [zero,zero,nat 10,nat 1,version ++ " ; snd ; snd ; snd"]
   writeStep (list [zero,nativeHeader,list [zero,zero,nat 11,nat 1,nat (256+195)],row 12])

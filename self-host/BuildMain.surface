@@ -8,12 +8,13 @@ import Pipeline
 import SourceRequest
 import X86
 
-generateNative predict fuel program = case nativePlan fuel program of
+generateNative interpret fuel program = case nativePlan fuel program of
   Left _ -> (4,[])
-  Right plan -> emitPlan (if predict then forecast plan else plan)
+  Right plan -> emitPlan (interpret plan)
 
-generate 4 fuel program = generateNative False fuel program
-generate 5 fuel program = generateNative True fuel program
+generate 4 fuel program = generateNative (\plan -> plan) fuel program
+generate 5 fuel program = generateNative forecast fuel program
+generate 6 fuel program = generateNative profile fuel program
 generate _ fuel program = case machine fuel program of
   Left _ -> (4,[])
   Right object -> case assemble object of

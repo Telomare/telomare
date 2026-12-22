@@ -231,7 +231,7 @@ linkObject outPath object = do
       writeFile hostFile hostDriverSource
       createDirectoryIfMissing True (takeDirectory outPath)
       let args =
-            [ "-std=c99", "-O2", "-I" ++ dir
+            [ "-std=c99", "-O2", "-pthread", "-I" ++ dir
             , objFile, rtFile, hostFile
             , "-o", outPath
             ]
