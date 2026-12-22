@@ -1,7 +1,11 @@
--- Core with named, closed subterms and the two derived control forms.
+-- Core with named, closed subterms, control forms and local bindings.
 -- References can only name earlier definitions. No recursive reference
 -- is left at this boundary.
-data Code = Pass | First | Second | Use Nat | Skip Nat
+-- On (environment,stack), LetSlot x y runs y with the result of x
+-- prepended to the environment. ReadSlot counts from zero at the head.
+-- NatCode keeps a constant intact until the backend chooses its encoding.
+data Code = Pass | First | Second | Use Nat | Skip Nat | CountNodes | IsNumeral
+          | LetSlot Code Code | ReadSlot Nat | NatCode Nat
           | Fan Code Code | Seq Code Code | Test Code Code Code | Repeat Code | BadCode
 data Object = Object (List (Nat,Code)) Code
 
@@ -9,12 +13,8 @@ fs x = Seq x First
 sn x = Seq x Second
 nil = Use 17
 inc x = Fan nil x
-unit = inc nil
--- Binary expansion keeps very large literals logarithmic in size.
-literal 0 = nil
-literal n =
-  let twice = Seq (Fan (literal (n/2)) (inc unit)) (Use 2)
-  in if n == 1 then inc nil else if even n then twice else inc twice
+unit = NatCode 1
+literal = NatCode
 
 plus x y = Seq (Fan x y) (Use 0)
 times x y = Seq (Fan x y) (Use 2)
@@ -27,7 +27,29 @@ pick i = fs (Skip i)
 entryKey i = 32 + 2*i
 loopKey i = 33 + 2*i
 
--- A register holds (value,(node bound,optional child metadata)).
+-- Core carries size evidence in each register. Native registers hold
+-- just the value. The arena can count a shared tree on demand.
+data RegisterLayout = Sized | Plain
+
+valueOf Sized x = raw x
+valueOf Plain x = x
+sizeOf Sized x = cap x
+sizeOf Plain x = Seq x CountNodes
+regNumber Sized x = number x
+regNumber Plain x = x
+regBounded Sized x n = bounded x n
+regBounded Plain x _ = x
+
+regChild Sized side x = Seq x (Use (if side then 8 else 7))
+regChild Plain side x = Seq x (if side then Second else First)
+regPair Sized a b = Seq (Fan a b) (Use 6)
+regPair Plain a b = Fan a b
+regPrimitive Sized i = Use (10+i)
+regPrimitive Plain i = Use i
+regNumeral Sized x = Seq (fields [x]) (Use (entryKey 0))
+regNumeral Plain x = Seq x IsNumeral
+
+-- A sized register holds (value,(node bound,optional child metadata)).
 -- Without children the parent bound is valid for either projection.
 -- Saving children on constructed pairs prevents repeated destructuring
 -- and rebuilding from doubling the same bound at every iteration.
@@ -65,11 +87,13 @@ resumeCode =
       next = Fan (fs frame) (Fan (Fan First saved) (sn Second))
   in Test Second (go next) (stop First)
 
-library = append [(6,sizedPair),(7,child First),(8,child Second),(9,resumeCode)]
+library Plain = [(9,resumeCode)]
+library Sized = append [(6,sizedPair),(7,child First),(8,child Second),(9,resumeCode)]
                  (map (\i -> (10+i,arithmetic i)) (indices 6))
 
-initial =
+initial layout =
   let n = fs First
       m = sn First
-      args = fields [number n,number m,bounded (fs Second) n,bounded (sn Second) m]
+      args = fields [regNumber layout n,regNumber layout m,
+                     regBounded layout (fs Second) n,regBounded layout (sn Second) m]
   in Fan args nil

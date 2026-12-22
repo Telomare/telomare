@@ -27,6 +27,7 @@ helper term = do
     name :: Int -> Name
     name i = mkName ("slot" ++ show i)
     ref = varE . name
+    block :: G.Graph -> Q Exp
     block (G.Block ops result) = letE (map binding ops) (ref result)
     binding (i,op) = valD (varP (name i)) (normalB (emit op)) []
     emit (G.Choose c l r) = [| if isZero $(ref c) then $(block l) else $(block r) |]

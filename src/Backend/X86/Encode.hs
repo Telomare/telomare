@@ -2,7 +2,7 @@
 module Backend.X86.Encode
   ( Reg(..), Mem(..), CC(..), Label(..), Inst(..)
   , Reloc(..), Encoded(..)
-  , encode, formatInsts
+  , encode, formatInsts, formatScoped
   ) where
 
 import Data.Bits
@@ -336,11 +336,8 @@ showCC cc = case cc of
   CCS -> "s"; CCNS -> "ns"; CCL -> "l"; CCGE -> "ge"
   CCLE -> "le"; CCG -> "g"
 
-showLbl :: Label -> String
-showLbl (Label n) = ".L" ++ show n
-
-formatInst :: Inst -> String
-formatInst inst = case inst of
+formatInst :: (Label -> String) -> Inst -> String
+formatInst showLbl inst = case inst of
   LabelDef l       -> showLbl l ++ ":"
   Comment s        -> "  ; " ++ s
   Push r           -> "  push " ++ showReg64 r
@@ -386,4 +383,8 @@ formatInst inst = case inst of
   CallExt sym      -> "  call " ++ sym
 
 formatInsts :: [Inst] -> String
-formatInsts = intercalate "\n" . map formatInst
+formatInsts = formatScoped ""
+
+formatScoped :: String -> [Inst] -> String
+formatScoped scope = intercalate "\n" . map (formatInst label)
+  where label (Label n) = ".L" ++ scope ++ show n

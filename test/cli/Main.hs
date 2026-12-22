@@ -7,6 +7,7 @@ import System.Directory
 import System.Exit
 import System.FilePath ((</>))
 import System.IO
+import System.Info (arch, os)
 import System.Process (CreateProcess(..), StdStream(CreatePipe), proc,
                        readProcess, readProcessWithExitCode, waitForProcess, withCreateProcess)
 import System.Timeout (timeout)
@@ -927,6 +928,8 @@ compilerTests dir = do
   let source = dir </> "Client.surface"
       saved = dir </> "Compiler.core"
       flag = ["--compiler",saved]
+      exe = dir </> "native compiler"
+      native = ["--compiler",exe]
       bad args message = check args "" (ExitFailure 1) "" [message]
       pair a b = "<" ++ a ++ "," ++ b ++ ">"
       zero = "zero"
@@ -938,10 +941,25 @@ compilerTests dir = do
       success args = do
         result@(status,_,err) <- readProcessWithExitCode "newlang" args ""
         unless (status == ExitSuccess && null err) (fail (show (args,result)))
+      withNative test = when (arch == "x86_64" && os == "linux") $ do
+        success ["compile",saved,"-o",exe]
+        test
   writeFile source "law broken = False\n"
   -- Check version 3 leaves a singleton success reply after two tails.
   writeStep (version ++ " ; snd ; snd")
   check (["check",source] ++ flag) "" ExitSuccess "ok\n" []
+  bad ["check",source,"--compiler",dir </> "missing"] "cannot access compiler"
+  bad ["check",source,"--compiler-cells","10"] "requires --compiler"
+  bad (["check",source] ++ flag ++ ["--compiler-cells","10"]) "requires an executable"
+  bad (["check",source] ++ native ++ ["--compiler-cells","268435456"]) "requires an integer"
+  withNative $ do
+    withCurrentDirectory dir $
+      check ["check","Client.surface","--compiler","native compiler"] "" ExitSuccess "ok\n" []
+    bad (["check",source] ++ native ++ ["--compiler-cells","1"]) "arena refused"
+    -- An executable .core is still read as Core.
+    perms <- getPermissions saved
+    setPermissions saved (perms {executable = True})
+    check (["check",source] ++ flag) "" ExitSuccess "ok\n" []
   bad (["check",source] ++ flag ++ flag) "duplicate option"
   bad ["build",source,"--compiler"] "missing value"
   bad (["stream",saved] ++ flag) "requires a .surface input"
@@ -951,12 +969,18 @@ compilerTests dir = do
   bad (["build",source] ++ flag) "missing bundle header"
   writeStep (pair (nat 4) zero)
   bad (["check",source] ++ flag) "work limit"
+  withNative $ bad (["check",source] ++ native) "work limit"
   -- Build version 2 selects root 1 for the clock. The step at root 0
   -- is snd, which returns the state and input unchanged.
   let header = list [nat 1,nat 1,nat 9,zero,version ++ " ; snd"]
       row tag = list [zero,zero,nat tag]
   writeStep (list [zero,header,row 3,row 1])
   check (["compile",source,"--emit","core"] ++ flag) "" ExitSuccess "step = snd\n" []
+  withNative $ do
+    check (["compile",source,"--emit","core"] ++ native) "" ExitSuccess "step = snd\n" []
+    exchangeLines "2" (["stream",source,"--cells","100","--state","4"] ++ native)
+    success (["build",source,"--model","digits","-o",dir </> "native"] ++ native)
+    check ["stream",dir </> "native" </> "Client.core"] "7\n" ExitSuccess "7\n" []
   bad ["compile",source,"--emit","core","--name","named"] "--name is only supported"
   let seed = dir </> "Seed.surface"
       savedStep = dir </> "steps" </> "Seed.core"
@@ -967,6 +991,8 @@ compilerTests dir = do
     check (["stream"] ++ flag ++ [source,"--state","4"] ++ backend)
       "2\n3\n" ExitSuccess "2\n3\n" []
   success (["compile",source,"--emit","asm","-o",dir </> "client.s"] ++ flag)
+  let obj = ["compile",source,"--emit","obj","-o",dir </> "client.o"] ++ flag
+  bad obj "expected a native x86-64 reply"
   success (["build",source,"--model","digits"] ++ flag)
   check ["stream",dir </> "Client.core"] "7\n" ExitSuccess "7\n" []
   let cost = dir </> "Client.cost.core"
@@ -981,6 +1007,25 @@ compilerTests dir = do
   writeFile domain "state 0\ninput 1\n"
   bad (["build",source,"--model","digits","--domain",domain,"--max-time","0"] ++ flag)
     "no single checked plan meets all ceilings"
+  writeStep (pair (nat 1) zero)
+  bad obj "Rebuild BuildMain.core"
+  -- The function count is one only for request 4.
+  let nativeHeader = list [zero,zero,nat 10,nat 1,version ++ " ; snd ; snd ; snd"]
+  writeStep (list [zero,nativeHeader,list [zero,zero,nat 11,nat 1,nat (256+195)],row 12])
+  success obj
+  withNative $ do
+    success (["compile",source,"--emit","obj","-o",dir </> "native.o"] ++ native)
+    -- The child can fail independently of the request protocol. Even
+    -- plausible stdout must not hide an exit failure or a second reply.
+    let script commands = writeFile exe ("#!/bin/sh\nread -r request\n" ++ commands ++ "\n")
+    script "echo 1; echo 1"
+    bad (["check",source] ++ native) "expected one compiler reply"
+    script "echo 0"
+    bad (["check",source] ++ native) "invalid check reply"
+    script "echo invalid"
+    bad (["check",source] ++ native) "invalid compiler reply"
+    script "echo 1; echo failed >&2; exit 7"
+    check (["check",source] ++ native) "" (ExitFailure 1) "" ["status 7","failed"]
   writeFile saved "step = <id,zero>\n"
   bad (["stream",source] ++ flag) "invalid compiler state"
 

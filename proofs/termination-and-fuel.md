@@ -419,6 +419,15 @@ previously justified fuel plan remains in effect.
 
 ## 3. Threading a safe size
 
+The call bound requires only an upper bound at entry. The self-hosted
+native backend can use the exact count there. Its arena contains an
+acyclic graph of immutable values. A numeral contributes its magnitude,
+and each pair contributes one plus the counts of both children. Induction
+over the graph gives the expanded count even when both edges read the
+same cached count. Collection invalidates the cache before reusing a
+cell. If counting fails, the step refuses the input before entering the
+loop. The following argument covers explicit size companions in Core.
+
 For each demanded value v the spine length of its companion bounds its
 expanded node count.
 The boundary supplies exact counts, and a size numeral counts itself.

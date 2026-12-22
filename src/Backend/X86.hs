@@ -1,23 +1,23 @@
 -- | Optimizing AOT x86-64 machine code backend for newlang.
 --
 -- Pipeline:
---   Core.Term -> Backend.Arena.Graph.lowerTerm
---   -> Backend.X86.Opt.optimize -> Backend.X86.RegAlloc.preparePlan
+--   Core.Term -> Backend.Arena.Graph.lowerModule
+--   -> Backend.X86.Opt.optimizeBody -> Backend.X86.RegAlloc.preparePlan
 --   -> Backend.X86.Codegen.generateCode -> Backend.X86.Encode.encode
---   -> Backend.X86.ELF.buildElfObject
+--   -> Backend.X86.ELF.buildElfModule
 module Backend.X86
   ( Artifact(..), Stats(..), defaultSymbolPrefix
   , compileTerm, formatArtifact
-  , writeObject, linkExecutable, findCCompiler
+  , writeObject, linkExecutable, linkObject, findCCompiler
   ) where
 
 import qualified Backend.Arena.Graph as G
-import Backend.Arena.Workspace (Failure)
+import Backend.Arena.Workspace (Failure(..))
 import Backend.X86.Codegen (generateCode)
-import Backend.X86.ELF (ElfInput(..), buildElfObject)
-import Backend.X86.Encode (Encoded(..), Inst, encode, formatInsts)
+import Backend.X86.ELF (ElfInput(..), buildElfModule)
+import Backend.X86.Encode (Encoded(..), encode, formatScoped)
 import Backend.X86.IR (countXOps)
-import Backend.X86.Opt (optimize)
+import Backend.X86.Opt (optimizeBody)
 import Backend.X86.RegAlloc (CompiledPlan(..), FuelLoc(..), Loc(..), preparePlan)
 import Backend.X86.Runtime (arenaHeaderSource, arenaRuntimeSource, hostDriverSource)
 import Control.Exception (bracket)
@@ -25,7 +25,9 @@ import Core.Term (Term)
 import qualified Data.ByteString as BS
 import Data.Char (isAlphaNum, isDigit, toLower)
 import qualified Data.IntMap.Strict as IM
+import Data.Int (Int32)
 import Data.List (intercalate)
+import Data.List.NonEmpty (NonEmpty(..))
 import System.Directory
   ( createDirectory, createDirectoryIfMissing, findExecutable
   , getTemporaryDirectory, removeDirectoryRecursive, removeFile
@@ -52,9 +54,7 @@ data Stats = Stats
 
 data Artifact = Artifact
   { artPrefix   :: !String
-  , artPlan     :: !CompiledPlan
-  , artInsts    :: ![Inst]
-  , artEncoded  :: !Encoded
+  , artBodies   :: !(NonEmpty (CompiledPlan, Stats))
   , artElfBytes :: !BS.ByteString
   , artStats    :: !Stats
   } deriving (Show)
@@ -70,13 +70,41 @@ defaultSymbolPrefix s =
 -- | Compile a Core.Term to an optimized x86-64 ELF64 relocatable object artifact.
 compileTerm :: String -> Term -> Either Failure Artifact
 compileTerm prefix term = do
-  let rawGraph = G.lowerTerm term
-      optGraph = optimize rawGraph
+  (entry :| bodies) <- traverse (compileBody prefix) (G.lowerModule term)
+  let (first,plan,st) = entry
+      total = foldl' (\s (_,_,b) -> addStats s b) st bodies
+  if stCodeBytes total > fromIntegral (maxBound :: Int32)
+    then Left InvalidCapacity
+    else pure Artifact
+      { artPrefix = prefix
+      , artBodies = (plan,st) :| [(p,s) | (_,p,s) <- bodies]
+      , artElfBytes = buildElfModule first [f | (f,_,_) <- bodies]
+      , artStats = total
+      }
+
+addStats :: Stats -> Stats -> Stats
+addStats a b = Stats
+  { stCodeBytes = stCodeBytes a + stCodeBytes b
+  , stInsts = stInsts a + stInsts b
+  , stSlots = stSlots a + stSlots b
+  , stRegSlots = stRegSlots a + stRegSlots b
+  , stSites = stSites a + stSites b
+  , stFuelSlots = stFuelSlots a + stFuelSlots b
+  , stSimpleOps = stSimpleOps a + stSimpleOps b
+  , stConsOps = stConsOps a + stConsOps b
+  , stPrim2Ops = stPrim2Ops a + stPrim2Ops b
+  , stLoops = stLoops a + stLoops b
+  , stChoices = stChoices a + stChoices b
+  }
+
+compileBody :: String -> G.BlockF Int Int -> Either Failure (ElfInput,CompiledPlan,Stats)
+compileBody prefix graph = do
+  let optGraph = optimizeBody graph
       (nSimple, nCons, nPrim2, nLoops, nChoices) = countXOps optGraph
   plan <- preparePlan optGraph
   let insts = generateCode plan
       enc = encode insts
-      elf = buildElfObject ElfInput
+      !elf = ElfInput
         { elfPrefix    = prefix
         , elfText      = encBytes enc
         , elfRelocs    = encRelocs enc
@@ -87,7 +115,7 @@ compileTerm prefix term = do
         , elfIndices   = cpIndices plan
         }
       regSlots = length [() | InReg _ <- IM.elems (cpSlotLoc plan)]
-      stats = Stats
+      !stats = Stats
         { stCodeBytes = BS.length (encBytes enc)
         , stInsts     = length insts
         , stSlots     = cpSlots plan
@@ -100,21 +128,19 @@ compileTerm prefix term = do
         , stLoops     = nLoops
         , stChoices   = nChoices
         }
-  pure Artifact
-    { artPrefix   = prefix
-    , artPlan     = plan
-    , artInsts    = insts
-    , artEncoded  = enc
-    , artElfBytes = elf
-    , artStats    = stats
-    }
+  pure (elf,plan,stats)
 
--- | Render annotated Intel-syntax disassembly and optimization summary.
+-- | Render each function independently. Regenerating instructions here
+-- keeps the full instruction lists out of memory during object emission.
 formatArtifact :: Artifact -> String
-formatArtifact art =
-  let st = artStats art
-      plan = artPlan art
-      slotLine = intercalate ", "
+formatArtifact art = case artBodies art of
+  entry :| bodies -> formatBody (artPrefix art ++ "_dispatch") entry ++
+    concat [formatBody (artPrefix art ++ "_body_" ++ show i) b
+           | (i,b) <- zip [1 :: Int ..] bodies]
+
+formatBody :: String -> (CompiledPlan, Stats) -> String
+formatBody symbol (plan,st) =
+  let slotLine = intercalate ", "
         [ "s" ++ show k ++ "=" ++ showLoc l | (k, l) <- IM.toAscList (cpSlotLoc plan) ]
       fuelLine = intercalate ", "
         [ "f" ++ show k ++ "=" ++ showFuel l | (k, l) <- IM.toAscList (cpFuelLoc plan) ]
@@ -124,7 +150,7 @@ formatArtifact art =
       showFuel (FuelInMem n) = "fuels[" ++ show n ++ "]"
   in unlines $
        [ "; newlang x86-64 AOT compilation"
-       , "; symbol: " ++ artPrefix art ++ "_dispatch (" ++ show (stCodeBytes st) ++ " bytes, "
+       , "; symbol: " ++ symbol ++ " (" ++ show (stCodeBytes st) ++ " bytes, "
          ++ show (stInsts st) ++ " asm items)"
        , "; SSA IR: simple=" ++ show (stSimpleOps st) ++ " cons=" ++ show (stConsOps st)
          ++ " prim2=" ++ show (stPrim2Ops st) ++ " loops=" ++ show (stLoops st)
@@ -135,8 +161,8 @@ formatArtifact art =
        ]
        ++ ["; fuels:  " ++ fuelLine | not (IM.null (cpFuelLoc plan))]
        ++ [ ""
-          , artPrefix art ++ "_dispatch:"
-          , formatInsts (artInsts art)
+          , symbol ++ ":"
+          , formatScoped (symbol ++ "_") (generateCode plan)
           ]
 
 writeObject :: FilePath -> Artifact -> IO ()
@@ -187,7 +213,10 @@ findCCompiler = do
 -- | Link a compiled x86-64 Artifact (must have prefix "nl_main") with the
 -- embedded C99 arena runtime and standalone host driver into an executable.
 linkExecutable :: FilePath -> Artifact -> IO (Either String ())
-linkExecutable outPath art = do
+linkExecutable outPath art = linkObject outPath (artElfBytes art)
+
+linkObject :: FilePath -> BS.ByteString -> IO (Either String ())
+linkObject outPath object = do
   eCC <- findCCompiler
   case eCC of
     Left err -> pure (Left err)
@@ -196,7 +225,7 @@ linkExecutable outPath art = do
           hdrFile  = dir </> "newlang_arena.h"
           rtFile   = dir </> "newlang_arena.c"
           hostFile = dir </> "newlang_host.c"
-      BS.writeFile objFile (artElfBytes art)
+      BS.writeFile objFile object
       writeFile hdrFile arenaHeaderSource
       writeFile rtFile arenaRuntimeSource
       writeFile hostFile hostDriverSource

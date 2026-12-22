@@ -1,0 +1,25 @@
+--- a/src/Backend/X86/Codegen.hs
++++ b/src/Backend/X86/Codegen.hs
+@@ -830,8 +830,8 @@
+         [ MovRR RDX RAX
+         , OrRR RDX RCX
+         , Jcc CCS lblCold
+-        , SubRR RAX RCX
+         , XorRR32 RDX RDX
++        , SubRR RAX RCX
+         , Cmov CCB RAX RDX        -- unsigned borrow -> 0
+         , LabelDef lblDone
+         ]
+--- a/test/x86/Main.hs
++++ b/test/x86/Main.hs
+@@ -219,6 +219,10 @@
+         , ("lt", ltT), ("eq", eqT), ("divmod", divmodT) ] $ \(nm, op) ->
+     runTerm ("prim_" ++ nm) (keepOp op) [] arithInputs
+ 
++  -- Rebuild the operand pair to exercise fused binary monus on underflow.
++  runTerm "fused_monus" (keepOp (Comp (Pair Snd Fst) monusT)) []
++    [pairV (N 2) (N 1), pairV (N 2) (N 2), pairV (N 2) (N 3)]
++
+   -- Boundary succ (2^63 - 1 -> 2^63) and snd (2^63 -> 2^63 - 1) and wide snd (2^128 -> 2^128 - 1).
+   runTerm "succ_snd"
+     (Pair (Comp Snd Fst) (Pair (Comp valIn suc) (Comp valIn Snd)))

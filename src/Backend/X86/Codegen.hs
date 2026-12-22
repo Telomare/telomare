@@ -251,6 +251,7 @@ genFunction plan = do
     [ Comment "Epilogue: return NL_OK"
     , Load64 RDX (MBase RSP stackResultOut)
     , Store64 (MBase RDX 0) RAX
+    , Store64 (MBase RBP offInsns) R14
     , XorRR32 RAX RAX
     , AddRI RSP 40
     , Pop R15
@@ -689,6 +690,27 @@ genSimple dst op mSp = do
       emitColdStub sp dstLoc lblColdPair lblDone "nl_x86_alloc_pair"
         [Load64 RDX (frameMem x), Load64 RCX (frameMem y), Lea R8 (MBase RSP stackTempOut)]
 
+    -- A shared body has its own register allocation. Publish the caller's
+    -- live roots and remaining budget, then resume with the callee's budget.
+    XCall target arg -> do
+      plan <- gets cgPlan
+      errRet <- gets cgErrReturn
+      let sp = mustSP mSp "XCall"
+      emits $ flushForGC plan sp ++
+        [ Store64 (MBase RBP offInsns) R14
+        , MovRR RDI RBP
+        , MovImm64 RSI (packSiteDepth sp)
+        , MovImm64 RDX (fromIntegral target)
+        , Load64 RCX (frameMem arg)
+        , Lea R8 (MBase RSP stackTempOut)
+        , CallExt "nl_x86_call"
+        , TestRR32 RAX RAX
+        , Jcc CCNE errRet
+        , Load64 R14 (MBase RBP offInsns)
+        ] ++ reloadAfterGC plan sp
+      emit (Load64 RAX (MBase RSP stackTempOut))
+      emitStore dstLoc RAX
+
     -- Unfused unary-pair primitive: check ordinary pair of immediates or call nl_x86_prim1.
     XPrim1 p x -> do
       let sp = mustSP mSp "XPrim1"
@@ -830,8 +852,8 @@ genPrim2 dstLoc op a b sp = do
         [ MovRR RDX RAX
         , OrRR RDX RCX
         , Jcc CCS lblCold
-        , SubRR RAX RCX
         , XorRR32 RDX RDX
+        , SubRR RAX RCX
         , Cmov CCB RAX RDX        -- unsigned borrow -> 0
         , LabelDef lblDone
         ]

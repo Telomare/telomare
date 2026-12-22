@@ -8,7 +8,7 @@
 --   4. Multi-result Choose deforestation (eliminates pair allocs across branches)
 --   5. Loop state scalarization (unpacks loop-carried pairs into scalars)
 --   6. Dead code elimination
-module Backend.X86.Opt (optimize) where
+module Backend.X86.Opt (optimize, optimizeBody) where
 
 import qualified Backend.Arena.Graph as G
 import Backend.X86.IR
@@ -17,6 +17,7 @@ import Data.Bits (bit)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
+import Data.Void (absurd)
 import Data.Word (Word64)
 
 pairTag :: Word64
@@ -24,7 +25,10 @@ pairTag = bit 63
 
 -- | Lower an Arena SSA Graph to an optimized x86-64 SSA XGraph.
 optimize :: G.Graph -> XGraph
-optimize g =
+optimize = optimizeBody . fmap absurd
+
+optimizeBody :: G.BlockF Int Int -> XGraph
+optimizeBody g =
   let g0 = fromGraph g
       next0 = maxRef g0 + 1
       runPass gIn =
@@ -39,10 +43,11 @@ optimize g =
   in next0 `seq` gOpt
 
 -- | Direct translation from Backend.Arena.Graph to XGraph.
-fromGraph :: G.Graph -> XGraph
+fromGraph :: G.BlockF Int Int -> XGraph
 fromGraph = goBlock
   where
     goBlock (G.Block ops out) = XBlock (map goInstr ops) out
+    goInstr (r, G.Call t a) = ([r], XSimple (XCall t a))
     goInstr (r, G.Simple op) = ([r], XSimple (goOp op))
     goInstr (r, G.Choose c l r') =
       let XBlock lops lo = goBlock l
@@ -215,11 +220,13 @@ simpSimple env dst rawOp =
         XCons a b    -> XCons (s a) (s b)
         XConsNZ a b  -> XConsNZ (s a) (s b)
         XSucc a      -> XSucc (s a)
+        XCall t a    -> XCall t (s a)
         XPrim1 p a   -> XPrim1 p (s a)
         XPrim2 p a b -> XPrim2 p (s a) (s b)
   in case normOp of
     XImm k -> emitImm k
     XCopy a -> aliasTo a
+    XCall{} -> emitOp normOp Nothing
     XLeft a -> case shapeOf env a of
       Just (SImm _)    -> emitImm 0
       Just (SPair x _) -> aliasTo x

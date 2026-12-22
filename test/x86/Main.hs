@@ -219,6 +219,10 @@ edgeCaseTests env dir = do
         , ("lt", ltT), ("eq", eqT), ("divmod", divmodT) ] $ \(nm, op) ->
     runTerm ("prim_" ++ nm) (keepOp op) [] arithInputs
 
+  -- Rebuild the operand pair to exercise fused binary monus on underflow.
+  runTerm "fused_monus" (keepOp (Comp (Pair Snd Fst) monusT)) []
+    [pairV (N 2) (N 1), pairV (N 2) (N 2), pairV (N 2) (N 3)]
+
   -- Boundary succ (2^63 - 1 -> 2^63) and snd (2^63 -> 2^63 - 1) and wide snd (2^128 -> 2^128 - 1).
   runTerm "succ_snd"
     (Pair (Comp Snd Fst) (Pair (Comp valIn suc) (Comp valIn Snd)))
@@ -233,6 +237,39 @@ edgeCaseTests env dir = do
             lp = Comp (Pair valIn Zero) (Repeat body)
         in Pair (Comp Snd Fst) lp
   runTerm "wide_fuel" wideLoop [] [N 0, N 3, N 10, N (bit 70), pairV (N 9) (pairV (N 8) (N 7))]
+
+  -- Two outer sites share a body which itself calls an inner body twice.
+  -- Keep the first answer and both loops' fuels live across collections.
+  let bump = Pair (Comp Fst suc) (Comp Snd Snd)
+      inner = Comp (Pair (natTerm 2) Id) (Repeat (go bump))
+      outer = Repeat (cond Snd (Pair Zero Id) (go (Comp inner inner)))
+      twins = keepOp (Pair outer (Comp (Pair Fst (Comp Snd (Pair Snd Fst))) outer))
+      input fuel a b = pairV (N fuel) (pairV (N a) (N b))
+  unless (length (G.lowerModule twins) == 3 && length (G.lowerModule (keepOp inner)) == 1)
+    (fail "expected one function per repeated body and an inline private loop")
+  let sharedCore = dir </> "shared.core"
+  writeFile sharedCore (printTerm "step" twins)
+  (code,asm,err) <- readProcessWithExitCode "newlang"
+    ["compile",sharedCore,"--emit","asm","--name","shared"] ""
+  let symbols = filter ("shared_" `isPrefixOf`) (lines asm)
+  unless (code == ExitSuccess && null err && "call nl_x86_call" `isInfixOf` asm &&
+          symbols == ["shared_dispatch:", "shared_body_1:", "shared_body_2:"])
+    (fail ("shared assembly listing: " ++ show (code,symbols,err)))
+  runTerm "shared" twins ["--cells","32"]
+    [input 0 1 2, input 1 3 5, input 100 80 90, input (bit 70) 21 30,
+     input 2 0 7, pairV listA (pairV big1 (N 5))]
+
+  -- A tree of repeated bodies has linear code size. Evaluating at zero
+  -- fuel also checks the cold exit without executing the exponential work.
+  let nest t = Comp (Pair (natTerm 1) Id) (Repeat (go (Comp t t)))
+      deep = iterate nest inner !! 18
+      diamond = keepOp (Comp (Pair Id Id) (Repeat (go (Comp deep deep))))
+  art <- either (fail . show) pure (X86.compileTerm "nl_main" diamond)
+  unless (length (X86.artBodies art) == 20 && X86.stLoops (X86.artStats art) == 39)
+    (fail "repeated bodies expanded during native compilation")
+  exe <- linkFast env dir "diamond" art
+  result <- readProcessWithExitCode exe [] "0\n"
+  unless (result == (ExitSuccess,"0\n","")) (fail ("zero fuel: " ++ show result))
 
   -- Cold PackTree materialization on fuel==0 at Enter AND fuel exhaustion at Back!
   -- Loop with 4-element balanced state ((a, b), (c, d)) that runs `fuel` steps rotating elements.
@@ -302,6 +339,19 @@ gcAndRollbackTests env dir = do
   (ac, ao, ae) <- readProcessWithExitCode "newlang" ["stream", "examples/tictactoe.surface", "--backend", "arena"] tttInputs
   unless (ac == ExitSuccess && null ae && to == ao) $
     fail ("tictactoe x86 vs arena mismatch!")
+
+  -- Work in a shared function is charged against its caller's remaining
+  -- budget. A refusal must restore both the frame and the next step's budget.
+  let two = Pair Zero (Pair Zero Zero)
+      inc = Comp (Pair two Id) (Repeat (go (Pair (Comp Fst suc) Snd)))
+      repeated = Repeat (go (Comp inc inc))
+      apply n = Comp (Pair n (Pair Zero Zero)) repeated
+      budgetTerm = Pair (Comp Snd Fst) (Pair (apply (Comp Snd Snd)) (apply Zero))
+  budgetArt <- either (fail . show) pure (X86.compileTerm "nl_main" budgetTerm)
+  budgetExe <- linkFast env dir "shared_budget" budgetArt
+  (bc,bo,be) <- readProcessWithExitCode budgetExe ["--instructions","200"] "1\n10\n1\n"
+  unless (bc == ExitFailure 1 && bo == "((4, 0), 1)\n((4, 0), 1)\n" && "line 2 (InstructionLimit)" `isInfixOf` be)
+    (fail ("shared instruction accounting: " ++ show (bc,bo,be)))
 
   -- InstructionLimit refusal mid-loop preserves state.
   gcdTerm <- cStep <$> (compileFile "examples/gcd.surface" >>= either fail pure)

@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Control.Monad (forM_)
+import qualified Data.ByteString as BS
 import Data.List (isPrefixOf, isSuffixOf)
 import Data.List.NonEmpty (NonEmpty(..))
 import System.Directory (createDirectoryIfMissing)
@@ -13,6 +14,7 @@ import qualified Backend.Arena as A
 import qualified Backend.Arena.Graph as G
 import qualified Backend.Arena.Machine as M
 import qualified Backend.X86 as X86
+import Backend.X86.ELF (ElfInput(..), buildElfModule)
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (defaultModuleName, generateHaskell)
 import Bindgen.Schema (Schema(..), extractSchema)
@@ -39,8 +41,9 @@ usage = unlines
   , "  Source files use .surface"
   , "  newlang run FILE.surface         start an interactive terminal application"
   , "    Compiler selection for check, build, compile and stream"
-  , "      --compiler FILE.core   use a saved self-hosted compiler for .surface input"
+  , "      --compiler PATH        use a trusted executable or saved Core for .surface input"
   , "                             (default: built-in seed compiler)"
+  , "      --compiler-cells N     native compiler arena capacity (default 3000000)"
   , "  newlang types FILE.surface       print the public interface"
   , "  newlang build FILE [-o DIR] [--schema S] [--model M] [--proof-opt]   compile to FILE.core and FILE.cost.core"
   , "      --domain FILE      certify one plan for all declared states and inputs"
@@ -59,6 +62,8 @@ usage = unlines
   , "      --max-allocation N allocation ceiling, implies --schema allocation"
   , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm|core] [--name N]"
   , "                         compile to x86-64 or emit just the Core step"
+  , "                         --compiler emits native code for exe and obj"
+  , "                         asm shows the built-in Core backend's listing"
   , "  newlang bindgen FILE.surface --lang haskell|c [-o DIR] [--name N]  generate host bindings"
   , "  newlang check FILE [--store DIR]  check source and optionally reuse proofs"
   , "  newlang hash FILE [--store DIR]  store canonical Core and print its SHA-256 ID"
@@ -123,7 +128,6 @@ main = do
                 ++ show (renderedDistinct cost) ++ " distinct")
     "compile" : rest -> do
       (input, emit, outOpt, nameOpt) <- orDie (compileOptions rest)
-      step <- loadStep input
       let file = programFile input
           base = takeDirectory file </> takeBaseName file
           emitText text = case outOpt of
@@ -132,28 +136,41 @@ main = do
               createDirectoryIfMissing True (takeDirectory outPath)
               writeFile outPath text
               putStrLn outPath
+          reportNative outPath art = do
+            let st = X86.artStats art
+                bodies = length (X86.artBodies art) - 1
+                suffix = case bodies of
+                  0 -> ""
+                  1 -> ", 1 out-of-line loop body"
+                  n -> ", " ++ show n ++ " out-of-line loop bodies"
+            putStrLn (outPath ++ ": " ++ show (X86.stCodeBytes st) ++ " bytes x86-64 ("
+                      ++ show (X86.stRegSlots st) ++ "/" ++ show (X86.stSlots st)
+                      ++ " slots in registers, " ++ show (X86.stSites st) ++ " safepoints" ++ suffix ++ ")")
+          prefix = maybe (X86.defaultSymbolPrefix (takeBaseName file)) id nameOpt
+          native pfx outPath link = case compiler input of
+            Nothing -> do
+              step <- loadStep input
+              art <- either (die . show) pure (X86.compileTerm pfx step)
+              if link then X86.linkExecutable outPath art >>= orDie
+                      else X86.writeObject outPath art
+              reportNative outPath art
+            Just choice -> do
+              fs@(entry :| bodies) <- Host.load choice >>= \c -> Host.native c file pfx
+              let object = buildElfModule entry bodies
+                  bytes = sum (fmap (BS.length . elfText) fs)
+              if link then X86.linkObject outPath object >>= orDie
+                      else do
+                        createDirectoryIfMissing True (takeDirectory outPath)
+                        BS.writeFile outPath object
+              putStrLn (outPath ++ ": " ++ show bytes ++ " bytes x86-64 ("
+                        ++ show (length fs) ++ " self-hosted functions)")
       case emit of
-        EmitCore -> emitText (printTerm "step" step)
-        EmitExe -> do
-          art <- either (die . show) pure (X86.compileTerm "nl_main" step)
-          let outPath = maybe base id outOpt
-          X86.linkExecutable outPath art >>= orDie
-          let st = X86.artStats art
-          putStrLn (outPath ++ ": " ++ show (X86.stCodeBytes st) ++ " bytes x86-64 ("
-                    ++ show (X86.stRegSlots st) ++ "/" ++ show (X86.stSlots st)
-                    ++ " slots in registers, " ++ show (X86.stSites st) ++ " safepoints)")
-        EmitObj -> do
-          let pfx = maybe (X86.defaultSymbolPrefix (takeBaseName file)) id nameOpt
-              outPath = maybe (base <.> "o") id outOpt
-          art <- either (die . show) pure (X86.compileTerm pfx step)
-          X86.writeObject outPath art
-          let st = X86.artStats art
-          putStrLn (outPath ++ ": " ++ show (X86.stCodeBytes st) ++ " bytes x86-64 ("
-                    ++ show (X86.stRegSlots st) ++ "/" ++ show (X86.stSlots st)
-                    ++ " slots in registers, " ++ show (X86.stSites st) ++ " safepoints)")
+        EmitCore -> loadStep input >>= emitText . printTerm "step"
+        EmitExe -> native "nl_main" (maybe base id outOpt) True
+        EmitObj -> native prefix (maybe (base <.> "o") id outOpt) False
         EmitAsm -> do
-          let pfx = maybe (X86.defaultSymbolPrefix (takeBaseName file)) id nameOpt
-          art <- either (die . show) pure (X86.compileTerm pfx step)
+          step <- loadStep input
+          art <- either (die . show) pure (X86.compileTerm prefix step)
           emitText (X86.formatArtifact art)
     "bindgen" : rest -> do
       (file, lang, output, nameOpt) <- orDie (bindgenOptions rest)
@@ -217,7 +234,7 @@ main = do
     "check" : rest -> do
       (Program file selected,store) <- orDie (checkOptions rest)
       case selected of
-        Just path -> Host.load path >>= \c -> Host.check c file
+        Just choice -> Host.load choice >>= \c -> Host.check c file
         Nothing -> do
           (warnings,notes) <- checkFileWith store file >>= orDie
           mapM_ traceStore notes
@@ -284,10 +301,10 @@ loadProgramStep :: Maybe FilePath -> Program -> IO (Either Term Compiled)
 loadProgramStep store (Program file Nothing)
   | sourceFile file = Right <$> loadSurfaceWith store file
   | otherwise = Left <$> (readFile file >>= orDie . parseTermAt file)
-loadProgramStep _ (Program file (Just path)) = Left . fst <$> compileBundle path file
+loadProgramStep _ (Program file (Just choice)) = Left . fst <$> compileBundle choice file
 
-compileBundle :: FilePath -> FilePath -> IO (Term,Term)
-compileBundle path file = Host.load path >>= \c -> Host.build c file
+compileBundle :: Host.Selection -> FilePath -> IO (Term,Term)
+compileBundle choice file = Host.load choice >>= \c -> Host.build c file
 
 buildProgram :: Program -> Policy -> BuildScope -> IO (Term,Rendered)
 buildProgram (Program file selected) policy domain = case selected of
@@ -299,8 +316,8 @@ buildProgram (Program file selected) policy domain = case selected of
           _ -> BySize
     (original,plans) <- loadChoices policy extraction file
     price (Just original,plans)
-  Just path -> do
-    (step,clock) <- compileBundle path file
+  Just choice -> do
+    (step,clock) <- compileBundle choice file
     -- Certification and the trusted store must derive their reports
     -- from the exact step they receive, regardless of the supplied clock.
     case (domain,costModel policy,reportSchema policy,analysisStore policy) of

@@ -162,6 +162,7 @@ prepInstr _ (XSimple op) = (IS.fromList (xopUses op), \env _ _ -> XSimple (mapOp
       XCons a b    -> XCons (f a) (f b)
       XConsNZ a b  -> XConsNZ (f a) (f b)
       XSucc a      -> XSucc (f a)
+      XCall t a    -> XCall t (f a)
       XPrim1 p a   -> XPrim1 p (f a)
       XPrim2 p a b -> XPrim2 p (f a) (f b)
 prepInstr _ (XChoose c l r) = (IS.insert c (IS.union ll rl), lowerOp)

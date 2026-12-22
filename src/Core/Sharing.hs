@@ -6,20 +6,20 @@ import Control.Monad.ST
 import Control.Monad.ST.Unsafe (unsafeIOToST)
 import Control.Monad.State.Strict
 import qualified Data.IntMap.Strict as IM
-import Data.Bits ((.&.))
 import Data.STRef
 import System.Mem.StableName
 
--- Keep a bounded window even for large unshared inputs. Compare names
--- for equality so a collision or eviction only costs a visit. Neither
--- names nor the mutable table escape the import. The interner must be
--- idempotent. Subsequent passes memoize by structural ID without eviction.
+-- Use the full hash during this import. A bounded window can evict a
+-- shared compiler loop before the next caller and expand its entire
+-- call tree again. Check names for equality so a collision costs only
+-- a visit. Neither names nor the table escape. The interner must be
+-- idempotent. Subsequent passes memoize by structural ID.
 importShared :: Traversable f => (a -> f a) -> (f b -> State st b) -> a -> State st b
 importShared view insert root = state $ \initial -> runST $ do
   table <- newSTRef IM.empty
   let go !x = do
         name <- lift (unsafeIOToST (makeStableName x))
-        let slot = hashStableName name .&. 0x1ffff
+        let slot = hashStableName name
         cache <- lift (readSTRef table)
         case IM.lookup slot cache of
           Just (key,i) | key == name -> pure i

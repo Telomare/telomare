@@ -1,16 +1,23 @@
 -- End-to-end checks for the compiler on source bundles.
 module Main (main) where
 
+import Control.Exception (bracket)
 import Control.Monad (forM, forM_, unless, when)
+import Backend.X86 (linkObject)
+import Backend.X86.ELF (ElfInput, buildElfModule, elfRelocs)
+import Backend.X86.Encode (relSymbol)
+import Data.List.NonEmpty (NonEmpty(..))
 import Data.Char (isLower)
 import Data.Either (isLeft)
-import Data.List (isInfixOf, isPrefixOf, stripPrefix)
+import Data.List (isInfixOf, isPrefixOf, mapAccumL, stripPrefix)
 import Numeric.Natural (Natural)
-import System.Directory (createDirectory)
+import System.Directory (createDirectory, getTemporaryDirectory, removeFile)
 import System.Environment (getArgs, getExecutablePath)
+import System.Exit (ExitCode(..))
 import System.FilePath ((</>), (<.>))
-import System.IO (hSetBuffering, BufferMode(..), stdout)
-import System.Process (callProcess)
+import System.Info (arch, os)
+import System.IO (hClose, hSetBuffering, BufferMode(..), openTempFile, stdout)
+import System.Process (callProcess, readProcessWithExitCode)
 import Core.Content (termId)
 import Core.Cost (Cost(..), Model(..), measureFresh, measureAllocation, measureTotals)
 import Core.Eval (evalWith, inheritedSpace)
@@ -19,23 +26,16 @@ import Core.Report
 import Core.Term (Term)
 import Core.Text (printTerm, parseTerm)
 import Core.Value
+import qualified CompilerHost as Host
 import CoreReply
+import NativeReply (decodeNative)
 import SourceBundle
 import StepChecks
 import TypedParity (typedParity, compareStream)
 import Surface.Compile (cStep, compileFile)
 
-type Runner = Val -> IO Val
+type Runner = Host.Compiler
 type Artifacts = (Term,Term)
-
-runner :: Term -> Runner
-runner program = doRun
-  where
-    execute = evalWith True program
-    doRun input = do
-      let result = execute (boundary zeroV input)
-      unless (not (isZero result) && isZero (fstV result)) (fail "bad compiler state")
-      pure (sndV result)
 
 tiny :: String -> Val
 tiny src = bundle "Root" [("Root",src)] [("Prelude","")]
@@ -221,17 +221,176 @@ machineCosts = do
   paths <- runBoth slots "shared projections" zeroV >>= either fail pure . decodeBuild
   check paths [(boundary zeroV (listV (map N [1..65])),listV (map N [65,64,65,1]))]
 
+linked :: ElfInput -> [ElfInput] -> (([String] -> String -> IO (ExitCode,String,String)) -> IO ()) -> IO ()
+linked entry bodies test = when (arch == "x86_64" && os == "linux") $ do
+  tmp <- getTemporaryDirectory
+  let reserve = do
+        (path,h) <- openTempFile tmp "newlang-build-test"
+        hClose h
+        pure path
+  bracket reserve removeFile $ \path -> do
+    linkObject path (buildElfModule entry bodies) >>= either fail pure
+    test (readProcessWithExitCode path)
+
+nativeChecks :: Runner -> IO ()
+nativeChecks run = do
+  let source = unlines
+        [ "count n decreasing n"
+        , "count n = if n < 1 then 0 else 1 + count (n - 1)"
+        , "step ((_,n),_) = (0,(count n,count (n+1)))" ]
+      request src = nativeBundle "Root" [("Root",src)] [("Prelude","")]
+      decode = decodeNative "nl_main"
+      bad bytes links = listV [zeroV, listV (map N [0,0,10,1,1]),
+        listV (map N ([0,0,11,1] ++ bytes)), listV (map N ([0,0,12] ++ links))]
+      call = [256^ (5 :: Int) + 232]
+  unless (all (isLeft . decode)
+    [zeroV, bad [512] [], bad [256+195] [1,0], bad call [1,6],
+     bad call [1,0,1,0], bad (256:call) [1,0]])
+    (fail "accepted malformed native code")
+  rejected <- run (request loop)
+  unless (fstV rejected == N 2) (fail "native build bypassed verification")
+  reply <- run (request source)
+  entry :| bodies <- either fail pure (decode reply)
+  when (null bodies) (fail "missing shared native functions")
+  linked entry bodies $ \execute -> do
+    result <- execute ["--cells","128"] "0\n5\n9\n"
+    unless (result == (ExitSuccess,"2\n(5, 6)\n(9, 10)\n",""))
+      (fail ("native calls under collection: " ++ show result))
+    (status,out,err) <- execute ["--instructions","45"] "50\n0\n"
+    unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && out == "2\n")
+      (fail ("native refusal and recovery: " ++ show (status,out,err)))
+  -- Only structural descent needs a node count. Its argument may have
+  -- left children and survive the step as the next committed state.
+  unless ("nl_x86_nodes" `notElem` concatMap (map relSymbol . elfRelocs) (entry:bodies))
+    (fail "counted nodes for a numerical rank")
+  equality <- run (request "step (_, (s,i)) = (i,same i s)")
+  eq :| helpers <- either fail pure (decode equality)
+  unless ("nl_x86_nodes" `elem` concatMap (map relSymbol . elfRelocs) (eq:helpers))
+    (fail "missing structural rank")
+  linked eq helpers $ \execute -> do
+    let tree = "(((1,2),1),0)\n"
+    result <- execute ["--cells","128"] (tree ++ tree ++ "0\n0\n")
+    unless (result == (ExitSuccess,"0\n1\n0\n1\n",""))
+      (fail ("native tree equality: " ++ show result))
+  numeral <- run (request "step (_, (_,i)) = (0,withNat 0 (\\_ -> 1) i)")
+  tag :| moreTags <- either fail pure (decode numeral)
+  unless (null moreTags) (fail "withNat emitted a traversal")
+  linked tag moreTags $ \execute -> do
+    result <- execute ["--instructions","10"]
+      "0\n3\n18446744073709551616\n(0,3)\n(0,(1,0))\n(1,2)\n"
+    unless (result == (ExitSuccess,"1\n1\n1\n1\n0\n0\n",""))
+      (fail ("native numeral tags: " ++ show result))
+  mutual <- run (request (unlines
+    [ "f 0 = 1", "f n = g (n-1)", "g 0 = 0", "g n = f (n-1)"
+    , "step ((_,n),_) = (0,(f n,g n))" ]))
+  parity :| group <- either fail pure (decode mutual)
+  -- Two entry points, one shared loop and one resume helper.
+  unless (length group == 4) (fail ("unexpected mutual function count: " ++ show (length group)))
+  linked parity group $ \execute -> do
+    let evenAnswer = numbers 1 0
+        oddAnswer = numbers 0 1
+    result <- execute ["--cells","64"] "0\n5\n60\n"
+    unless (result == (ExitSuccess,unlines (map showVal [evenAnswer,oddAnswer,evenAnswer]),""))
+      (fail ("native mutual recursion: " ++ show result))
+  -- Two references must share one definition. Dead definitions need no
+  -- code. Exercise zero fuel, exhaustion, wide fuel and an early return.
+  client <- loadClient "self-host/X86.surface"
+    [ "import MachineCode", "import X86"
+    , "step _ ="
+    , "  let body = Repeat (Test Pass (stop Pass) (go unit))"
+    , "      root = Fan nil (Seq (Skip 2) (Fan (Use 90) (Use 90)))"
+    , "  in (0,native (Object [(80,BadCode),(90,body)] root))" ]
+  shared :| functions <- runBoth client "native loop" zeroV >>= either fail pure . decode
+  unless (length functions == 1) (fail "expected one shared loop")
+  linked shared functions $ \execute -> do
+    result <- execute [] "0\n(1,0)\n(1180591620717411303424,0)\n(3,8)\n"
+    unless (result == (ExitSuccess,"1\n(1, 1)\n(1, 1)\n(8, 8)\n",""))
+      (fail ("native loop: " ++ show result))
+  let emit label body = do
+        program <- loadClient "self-host/X86.surface"
+          (["import MachineCode", "import X86", "step _ ="] ++ body)
+        runBoth program label zeroV >>= either fail pure . decode
+  -- List matches must test the value directly. Scanning the spine of
+  -- each successive tail makes a linear traversal quadratic. Exercise
+  -- a saved operand, a computed operand and both encodings of zero.
+  tests :| testBodies <- emit "native zero comparisons"
+    [ "  let input = sn Second"
+    , "      eq a b = Seq (Fan a b) (Use 4)"
+    , "      positive = Seq (Fan nil (ReadSlot 0)) (Use 3)"
+    , "      answers = fields [eq (ReadSlot 0) nil,eq (literal 0) input,positive]"
+    , "  in (0,native (Object [] (LetSlot input (Fan nil answers))))" ]
+  when ("nl_x86_prim2" `elem` concatMap (map relSymbol . elfRelocs) (tests:testBodies))
+    (fail "zero comparison emitted a general arithmetic call")
+  linked tests testBodies $ \execute -> do
+    let inputs = [zeroV,N 256,N (2^(64::Int)),pairV zeroV (pairV (N 1) zeroV),listV [N 3,N 4]]
+        answer v = if isZero v then listV [N 1,N 1,zeroV] else listV [zeroV,zeroV,N 1]
+    result <- execute [] (unlines (map showVal inputs))
+    unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
+      (fail ("native zero comparisons: " ++ show result))
+  -- Seventy shared levels need a wide count. Both reads must count
+  -- each occurrence, including after collection and reuse of cells.
+  counted :| defs <- emit "native node count"
+    [ "  let grow = Seq (Fan (literal 70) (Skip 2)) (Repeat (go (Fan Pass Pass)))"
+    , "      root = Fan nil (Seq grow (Fan CountNodes CountNodes))"
+    , "  in (0,native (Object [] root))" ]
+  linked counted defs $ \execute -> do
+    let answer k = let n = N ((k+1)*2^(70::Int)-1) in showVal (pairV n n)
+    result <- execute ["--cells","150"] "0\n3\n0\n"
+    unless (result == (ExitSuccess,unlines (map answer [0,3,0]),""))
+      (fail ("native shared size: " ++ show result))
+    (status,out,err) <- execute ["--cells","150"] "18446744073709551616\n0\n"
+    unless (status /= ExitSuccess && "Exhausted" `isInfixOf` err && out == answer 0 ++ "\n")
+      (fail ("native node count rollback: " ++ show (status,out,err)))
+  -- The result pair is the only cons. Neither the two bindings nor
+  -- the argument to addition should need an arena cell.
+  local :| rest <- emit "native locals"
+    [ "  let add = plus (ReadSlot 1) (ReadSlot 0)"
+    , "      code = LetSlot (Skip 2) (LetSlot (literal 2) (Fan nil add))"
+    , "  in (0,native (Object [] code))" ]
+  let symbols = map relSymbol (elfRelocs local)
+  unless (length (filter (== "nl_x86_cons") symbols) == 1 &&
+          "nl_x86_prim2" `elem` symbols) (fail "materialized a local or primitive operand pair")
+  linked local rest $ \execute -> do
+    result <- execute [] "0\n5\n18446744073709551616\n"
+    unless (result == (ExitSuccess,"2\n7\n18446744073709551618\n",""))
+      (fail ("native local arithmetic: " ++ show result))
+    (status,out,err) <- execute ["--instructions","2"] "5\n"
+    unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && null out)
+      (fail ("missing projection charge: " ++ show (status,out,err)))
+  tooFar <- loadClient "self-host/X86.surface"
+    [ "import MachineCode", "import X86"
+    , "step _ = (0,native (Object [] (Skip 2147483648)))" ]
+  refused <- runBoth tooFar "unencodable projection charge" zeroV
+  unless (refused == pairV (N 4) zeroV) (fail "accepted a negative projection charge")
+  -- Only a saved environment needs to rebuild the list of locals.
+  -- Test reads spanning the frame and the underlying input, including
+  -- a temporary between bindings, plus reconstruction in both branches.
+  saved :| more <- emit "escaping native locals"
+    [ "  let inside = fields [ReadSlot 0,ReadSlot 1,ReadSlot 3,First,Second,Pass]"
+    , "      branch = LetSlot (literal 18446744073709551617) inside"
+    , "      code = LetSlot (ReadSlot 0) (Fan nil (Test Second branch First))"
+    , "  in (0,native (Object [] (Seq (Skip 2) code)))" ]
+  linked saved more $ \execute -> do
+    let big = N (2^(64::Int)+1)
+        env = listV [N 7,N 7,N 8]
+        full = pairV big env
+        expected = listV [big,N 7,N 8,full,N 3,pairV full (N 3)]
+    result <- execute [] "([7,8],3)\n([7,8],0)\n"
+    unless (result == (ExitSuccess,unlines (map showVal [expected,env]),""))
+      (fail ("native environment: " ++ show result))
+
 small :: IO ()
 small = do
   machineCosts
   compiler <- loadStep "self-host/BuildMain.surface"
-  let run = runner (cStep compiler)
+  let run = Host.fromCore (cStep compiler)
       swap = "step (_, (s,i)) = (i,s)"
       verifyOnly src = run (checkBundle "Root" [("Root",src)] [("Prelude","")])
       example src expected = do
         putStrLn src
         result <- build run (tiny src)
         check result [(boundary (N n) (N m),expected n m) | (n,m) <- [(0,0),(4,3),(5,1)]]
+  nativeChecks run
   library <- verifyOnly "id x = x"
   unless (library == pairV zeroV zeroV) (fail ("library check failed " ++ diagnostic library))
   reject run 14 "id x = x"
@@ -297,20 +456,41 @@ small = do
   reject run 99 "step = snd; law bad x = x+1 == x"
   putStrLn "Matched step execution and bounded measured digits costs"
 
-examples :: Runner -> [String] -> IO ()
-examples run names = do
+forExamples :: [String] -> (String -> [(String,String)] -> (Val -> Val) -> IO ()) -> IO ()
+forExamples names test = do
   let dir = "examples/surface"
-      inputs = [zeroV,N 2,listV [N 1,N 3,N 5],numbers 2 1]
   files <- readSources dir
   let available = [n | (n,src) <- files,any ("step " `isPrefixOf`) (lines src)]
   forM_ (if null names then available else names) $ \name -> do
     putStrLn name
     ref <- compileFile (dir </> name <.> "surface") >>= either fail pure
-    artifacts <- build run (bundle name files libraryFiles)
-    let expected = evalWith True (cStep ref)
-        inputsFor s = [boundary s i | i <- inputs]
-        resumed = fstV (expected (boundary (N 2) (N 1)))
-    check artifacts [(x,expected x) | x <- inputsFor (N 2) ++ inputsFor resumed]
+    test name files (evalWith True (cStep ref))
+
+examples :: Runner -> [String] -> IO ()
+examples run names = forExamples names $ \name files expected -> do
+  artifacts <- build run (bundle name files libraryFiles)
+  let inputs = [zeroV,N 2,listV [N 1,N 3,N 5],numbers 2 1]
+      inputsFor s = [boundary s i | i <- inputs]
+      resumed = fstV (expected (boundary (N 2) (N 1)))
+  check artifacts [(x,expected x) | x <- inputsFor (N 2) ++ inputsFor resumed]
+
+-- Run the standalone compiler, then link and run its actual reply.
+nativeExamples :: FilePath -> [String] -> IO ()
+nativeExamples compiler names = do
+  unless (arch == "x86_64" && os == "linux") (fail "native examples require x86-64 Linux")
+  selected <- Host.load (Host.Selection compiler Nothing)
+  forExamples names $ \name files expected -> do
+    reply <- selected (nativeBundle name files libraryFiles)
+    unless (isZero (fstV reply)) (fail (diagnostic reply))
+    entry :| bodies <- either fail pure (decodeNative "nl_main" reply)
+    linked entry bodies $ \execute -> do
+      let inputs = [zeroV,N 2,listV [N 1,N 3,N 5],numbers 2 1,listV [N 2,N 8],N 3,zeroV]
+          advance s i = let r = expected (boundary s i) in (fstV r,sndV r)
+          answers = snd (mapAccumL advance (N 2) inputs)
+      result <- execute ["--state","2","--instructions","1000000000","--cells","1000000"]
+                        (unlines (map showVal inputs))
+      unless (result == (ExitSuccess,unlines (map showVal answers),""))
+        (fail (name ++ " expected " ++ show answers ++ ", got " ++ show result))
 
 -- Check the particular diagnostic. A work limit or a different
 -- rejection is a regression even if both compilers reject the file.
@@ -391,7 +571,7 @@ stage dir label = do
   else do
     source <- readCore (if label == "two" then "one" else "two")
     let (sources,library) = if label == "changed" then change (files,libs) else (files,libs)
-    (code,clock) <- build (runner source) (bundle "BuildMain" sources library)
+    (code,clock) <- build (Host.fromCore source) (bundle "BuildMain" sources library)
     writeFile (out ++ ".core") (printTerm "step" code)
     writeFile (out ++ ".cost.core") (digitsFile clock)
     parsed <- readCore label
@@ -404,7 +584,7 @@ stage dir label = do
       (fail ("invalid saved artifacts at " ++ label))
     putStrLn (label ++ " " ++ ids)
     writeFile (out ++ ".ids") ids
-    smoke (runner parsed) (if label == "changed" then 190 else 90)
+    smoke (Host.fromCore parsed) (if label == "changed" then 190 else 90)
     when (label == "two") (compilerCost (parsed,predictionTerm price))
 
 rebuild :: FilePath -> IO ()
@@ -426,19 +606,22 @@ main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
   args <- getArgs
-  let withCompiler Nothing f = loadStep "self-host/BuildMain.surface" >>= f . runner . cStep
-      withCompiler (Just path) f = readFile path >>= either fail (f . runner) . parseTerm
+  let withCompiler Nothing f = loadStep "self-host/BuildMain.surface" >>= f . Host.fromCore . cStep
+      withCompiler (Just path) f = Host.load (Host.Selection path Nothing) >>= f
+      options path ["--native"] = withCompiler path nativeChecks
       options path ("--cases":names) = withCompiler path (\run -> cases run names)
       options path ("--typed":dir:names) = withCompiler path (\run -> typedParity run dir names)
-      options _ _ = fail "expected --cases [NAME ...] or --typed DIR [--rejects] [NAME ...]"
+      options _ _ = fail "expected --native, --cases [NAME ...] or --typed DIR [--rejects] [NAME ...]"
   case args of
     [] -> small
     "--compiler":path:rest -> options (Just path) rest
+    ["--native"] -> options Nothing args
     "--cases":_ -> options Nothing args
     "--typed":_ -> options Nothing args
+    "--native-examples":exe:names -> nativeExamples exe names
     "--examples":names -> do
       seed <- loadStep "self-host/BuildMain.surface"
-      examples (runner (cStep seed)) names
+      examples (Host.fromCore (cStep seed)) names
     ["--cost",base] -> do
       code <- readFile (base ++ ".core") >>= either fail pure . parseTerm
       price <- readFile (base ++ ".cost.core") >>= either fail pure . parsePredictor
@@ -447,4 +630,4 @@ main = do
       compilerCost (code,predictionTerm price)
     ["--rebuild",dir] -> rebuild dir
     ["--stage",dir,label] | label `elem` ["one","two","three","changed"] -> stage dir label
-    _ -> fail "usage: build-test [[--compiler STEP.core] (--cases | --typed DIR [--rejects]) [NAME ...] | --examples [NAME ...] | --cost COMPILER_BASE | --rebuild NEW_DIRECTORY]"
+    _ -> fail "usage: build-test [[--compiler PATH] (--native | --cases | --typed DIR [--rejects]) [NAME ...] | --examples [NAME ...] | --native-examples EXE [NAME ...] | --cost COMPILER_BASE | --rebuild NEW_DIRECTORY]"

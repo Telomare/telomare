@@ -13,13 +13,14 @@ file (PackFix (version:name:src)) = withNat Nothing (\k ->
     (\n -> fmapMaybe (FileText (k == 1) n) (traverseMaybe scalar src))) version
 file _ = Nothing
 
--- Only the compiler supports checking without producing an artifact.
-requestBundle accept = request False (\_ -> accept)
+-- BuildMain also accepts check-only (3) and native (4) requests.
+-- The other front ends retain their version 2 protocol.
+requestBundle accept = request False (\_ _ -> accept)
 requestBuild accept = request True accept
 
-request allowCheck accept (PackFix (version:entry:files)) =
-  withNat (1,[]) (\n -> if n == 2 || (allowCheck && n == 3) then case (text entry,traverseMaybe file files) of
-    (Just name,Just sources) -> if nonempty name then accept (n == 3) name sources else (1,[])
+request build accept (PackFix (version:entry:files)) =
+  withNat (1,[]) (\n -> if n == 2 || (build && (n == 3 || n == 4)) then case (text entry,traverseMaybe file files) of
+    (Just name,Just sources) -> if nonempty name then accept (n == 4) (n == 3) name sources else (1,[])
     _ -> (1,[])
    else (1,[])) version
 request _ _ _ = (1,[])

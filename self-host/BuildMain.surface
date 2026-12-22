@@ -1,16 +1,18 @@
--- Both artifacts use the very same verified program. Tag 9 gives the
+-- Both backends consume the same verified machine. Tag 9 gives the
 -- step and standard digits report roots of one postorder Core table.
 import Assemble
 import Core
 import Machine
+import MachineCode
 import Pipeline
 import SourceRequest
+import X86
 
-generate fuel program orders = case machine fuel program orders of
+generate useNative fuel program orders = case machine (if useNative then Plain else Sized) fuel program orders of
   Left _ -> (4,[])
-  Right object -> case assemble object of
+  Right object -> if useNative then native object else case assemble object of
     Nothing -> (4,[])
     Just ((code,clock),table) ->
       (0,(1,1,9,[code,clock]):map row (tableRows table))
 
-step (_,(_,input)) = (0,requestBuild (compileBundle generate) input)
+step (_,(_,input)) = (0,requestBuild (\useNative -> compileBundle (generate useNative)) input)

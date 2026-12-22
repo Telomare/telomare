@@ -1,0 +1,123 @@
+--- a/Backend/X86.hs
++++ b/Backend/X86.hs
+@@ -21,7 +21,6 @@
+ import Backend.X86.RegAlloc (CompiledPlan(..), FuelLoc(..), Loc(..), preparePlan)
+ import Backend.X86.Runtime (arenaHeaderSource, arenaRuntimeSource, hostDriverSource)
+ import Control.Exception (bracket)
+-import Core.Term (Term)
+ import qualified Data.ByteString as BS
+ import Data.Char (isAlphaNum, isDigit, toLower)
+ import qualified Data.IntMap.Strict as IM
+@@ -67,11 +66,10 @@
+        c:_ | isDigit c -> "nl_" ++ clean
+            | otherwise -> clean
+ 
+--- | Compile a Core.Term to an optimized x86-64 ELF64 relocatable object artifact.
+-compileTerm :: String -> Term -> Either Failure Artifact
+-compileTerm prefix term = do
+-  let rawGraph = G.lowerTerm term
+-      optGraph = optimize rawGraph
++-- | Compile a shared graph to an optimized x86-64 ELF64 relocatable object artifact.
++compileTerm :: String -> G.Graph -> Either Failure Artifact
++compileTerm prefix rawGraph = do
++  let optGraph = optimize rawGraph
+       (nSimple, nCons, nPrim2, nLoops, nChoices) = countXOps optGraph
+   plan <- preparePlan optGraph
+   let insts = generateCode plan
+--- a/Backend/X86/IR.hs
++++ b/Backend/X86/IR.hs
+@@ -12,8 +12,8 @@
+ type Ref = Int
+ 
+ data Prim2Op
+-  = P2Add | P2Monus | P2Mul | P2Lt | P2Eq | P2Divmod | P2Quot | P2Rem
+-  deriving (Eq, Ord, Enum, Bounded, Show)
++  = P2Add | P2Monus | P2Mul | P2Lt | P2Eq | P2Divmod | P2Quot | P2Rem | P2Call !Int
++  deriving (Eq, Ord, Show)
+ 
+ primToPrim2 :: Prim -> Prim2Op
+ primToPrim2 p = case p of
+@@ -25,7 +25,16 @@
+   PDivmod -> P2Divmod
+ 
+ prim2Code :: Prim2Op -> Word32
+-prim2Code = fromIntegral . fromEnum
++prim2Code op = case op of
++  P2Add    -> 0
++  P2Monus  -> 1
++  P2Mul    -> 2
++  P2Lt     -> 3
++  P2Eq     -> 4
++  P2Divmod -> 5
++  P2Quot   -> 6
++  P2Rem    -> 7
++  P2Call i -> 8 + fromIntegral i
+ 
+ data XOp
+   = XImm !Word64
+--- a/Backend/X86/Opt.hs
++++ b/Backend/X86/Opt.hs
+@@ -48,8 +48,7 @@
+       let XBlock lops lo = goBlock l
+           XBlock rops ro = goBlock r'
+       in ([r], XChoose c (XBlock lops [lo]) (XBlock rops [ro]))
+-    goInstr (r, G.Loop n s arg (G.Block bops (fl, st))) =
+-      ([r], XLoop n [s] (PLeaf s) [arg] (XBlock (map goInstr bops) (XTailDynamic fl st)))
++    goInstr (r, G.Loop n s target _) = ([r], XSimple (XPrim2 (P2Call target) n s))
+     goOp op = case op of
+       G.Const       -> XImm 0
+       G.LeftOf a    -> XLeft a
+--- a/Backend/X86/Codegen.hs
++++ b/Backend/X86/Codegen.hs
+@@ -810,6 +810,10 @@
+   bLoc <- locOf b
+ 
+   case op of
++    P2Call _ -> do
++      emit (Jmp lblCold)
++      emit (LabelDef lblDone)
++      emitStore dstLoc RAX
+     P2Add -> do
+       emitLoad RAX aLoc
+       emitLoad RCX bLoc
+--- a/runtime.c
++++ b/runtime.c
+@@ -476,6 +476,9 @@
+       s->marks[i] = 0;
+       if (i > hi) hi = i;
+     } else {
++#ifdef LAZY
++      s->memo[i] = 0;
++#endif
+       s->vm.second[i] = (nl_val)s->vm.next_free;
+       s->vm.next_free = i;
+     }
+@@ -619,7 +622,27 @@
+ 
+ static void spine_of(const nl_session *s, nl_val v, uint64_t *prefix_out, nl_val *tail_out) {
+   uint64_t n = 0;
+-#ifdef CACHE
++#ifdef LAZY
++  nl_val start = v;
++  uint32_t last = 0;
++  while (is_ordinary(v)) {
++    last = addr_of(v);
++    uint64_t info = s->memo[last];
++    if (info) {
++      n += info >> 32;
++      last = (uint32_t)info;
++      v = s->vm.second[last];
++      break;
++    }
++    n++;
++    v = s->vm.second[last];
++  }
++  uint64_t remaining = n;
++  while (is_ordinary(start) && !s->memo[addr_of(start)]) {
++    s->memo[addr_of(start)] = (remaining-- << 32) | last;
++    start = s->vm.second[addr_of(start)];
++  }
++#elif defined(CACHE)
+   if (is_ordinary(v)) {
+     uint64_t info = s->memo[addr_of(v)];
+     n = info >> 32;

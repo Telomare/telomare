@@ -73,30 +73,33 @@ runG m = evalState (runContT m pure) 0
 lam :: (E -> G E) -> Term
 lam f = compileE [("x%in", Id)] (runG (f (V "x%in")))
 
--- | Compile under an environment giving each variable's projection.
+-- | Each binder pairs a new value with the previous environment.
+-- Remember its depth so unrelated bindings need no work on scope entry.
 compileE :: [(String, Term)] -> E -> Term
-compileE env e = case e of
-  V x -> case lookup x env of
-    Just t  -> t
-    Nothing -> error ("Core.Build: unbound variable " ++ x)
-  Z        -> Zero
-  a :& b   -> Pair (compileE env a) (compileE env b)
-  Fs a     -> compileE env a >>> Fst
-  Sn a     -> compileE env a >>> Snd
-  Ap t a   -> compileE env a >>> t
-  Let x a b ->
-    Pair (compileE env a) Id >>> compileE ((x, Fst) : under Snd) b
-  IfZ c a b ->
-    cond (compileE env c) (compileE env a) (compileE env b)
-  Loop fuel ini (hs, hb) ->
-    -- the loop state is (s, input), so bodies can see the environment
-    let hEnv = (hs, Fst) : under Snd
-        h' = Pair (compileE hEnv hb) Snd
-               >>> Pair (Fst >>> Fst) (Pair (Fst >>> Snd) Snd)
-    in Pair (compileE env fuel) (Pair (compileE env ini) Id)
-         >>> Repeat h' >>> Fst
+compileE initial = go 0 M.empty
   where
-    under p = [ (y, p >>> t) | (y, t) <- env ]
+    projections = iterate (Snd >>>) Fst
+    go depth env expr =
+      let emit = go depth env
+          bind x = go (depth+1) (M.insert x depth env)
+      in case expr of
+        V x -> case M.lookup x env of
+          Just level -> projections !! (depth-level-1)
+          Nothing -> case lookup x initial of
+            Just t -> iterate (Snd >>>) t !! depth
+            Nothing -> error ("Core.Build: unbound variable " ++ x)
+        Z -> Zero
+        a :& b -> Pair (emit a) (emit b)
+        Fs a -> emit a >>> Fst
+        Sn a -> emit a >>> Snd
+        Ap t a -> emit a >>> t
+        Let x a b -> Pair (emit a) Id >>> bind x b
+        IfZ c a b -> cond (emit c) (emit a) (emit b)
+        Loop fuel ini (hs, hb) ->
+          -- The state is (s, input), so bodies can see the environment.
+          let h = Pair (bind hs hb) Snd
+                    >>> Pair (Fst >>> Fst) (Pair (Fst >>> Snd) Snd)
+          in Pair (emit fuel) (Pair (emit ini) Id) >>> Repeat h >>> Fst
 
 -- Absence means unused. Saturate at Many so nested loop bodies never
 -- overflow a counter and make a live binding look dead.

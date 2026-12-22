@@ -237,7 +237,36 @@ printf '2\n3\n5\n' | "$work/counter"
 ```
 
 The default is `--emit exe`. Use `--emit obj` for an object file or
-`--emit asm` for an assembly listing.
+`--emit asm` for an assembly listing from the built-in Core backend.
+In that backend, repeated loop bodies and large
+private bodies compile to [separate functions](compiler.md#native-loop-bodies)
+in the same object. The compiler reports their count when present.
+The runtime limits nesting to 512 active body calls, returning
+`Exhausted` beyond that depth. Iterations of the same loop reuse its
+frame. The per-step instruction limit covers all functions.
+
+With [`--compiler ./BuildMain` or `--compiler BuildMain.core`](../self-host/README.md#using-the-cli)
+on a source file, the CLI runs the specified executable or evaluates
+the saved Core step. Both produce executable and object code with the self-hosted
+[x86-64 emitter](../self-host/X86.surface). It shares named machine
+definitions, including recursive groups. When a recursive loop needs
+a tree size for fuel, the runtime counts logical nodes on demand and
+reuses the counts until collection. The instruction budget charges
+function entries and loop iterations. A projection that skips two or
+more links debits the whole count before traversing the list. Reading
+a local directly from the frame has no such charge. Choose limits
+for the backend you run. To inspect those exact
+instructions, run `objdump -dr` on the emitted object.
+
+When linking an object into a C host, use the matching
+[arena runtime](../runtime/c/newlang_arena.c) and pass the address of
+the exported `<name>_native_prog` directly to `nl_session_open_native`.
+The entry starts a contiguous table of descriptors. Keep that table
+alive for the session. Copying just the first descriptor loses the
+other functions. The new `body_count` field uses four previously zero
+padding bytes. Existing single-function objects still work. Handwritten
+C initializers should use designated fields and set `body_count` to zero
+for a single function.
 
 ## Haskell API
 

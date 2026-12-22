@@ -110,7 +110,9 @@ parseVal s = case value (dropWhile isSpace s) of
     items close str
       | take 1 str == [close] = Right ([], drop 1 str)
       | otherwise = do
-          (v, rest) <- value str
+          -- Consume each element before advancing. Deferring number
+          -- conversion keeps every digit of large compiler replies live.
+          (!v, rest) <- value str
           case ws rest of
             ',' : rest' -> do
               (vs, rest'') <- items close (ws rest')

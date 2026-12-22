@@ -35,6 +35,7 @@ data XOp
   | XCons !Ref !Ref
   | XConsNZ !Ref !Ref
   | XSucc !Ref
+  | XCall !Int !Ref
   | XPrim1 !Prim !Ref
   | XPrim2 !Prim2Op !Ref !Ref
   deriving (Eq, Ord, Show)
@@ -77,6 +78,7 @@ xopUses op = case op of
   XCons a b    -> [a, b]
   XConsNZ a b  -> [a, b]
   XSucc a      -> [a]
+  XCall _ a    -> [a]
   XPrim1 _ a   -> [a]
   XPrim2 _ a b -> [a, b]
 

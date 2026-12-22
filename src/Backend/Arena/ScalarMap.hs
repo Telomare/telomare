@@ -3,7 +3,7 @@
 module Backend.Arena.ScalarMap (Plan, recognize, execute) where
 
 import qualified Backend.Arena.Graph as G
-import Backend.Arena.Graph (Graph, Block(..), Instr(..), Op(..))
+import Backend.Arena.Graph (Graph, Block, Instr, BlockF(..), InstrF(..), Op(..))
 import qualified Backend.Arena.Machine as M
 import Backend.Arena.Workspace (VM)
 import Control.Monad (guard)

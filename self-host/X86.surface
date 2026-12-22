@@ -1,0 +1,218 @@
+-- System V x86-64. A function maps RAX to RAX. The first d frame
+-- slots hold the continuation, so the live set at any call is a prefix.
+export (native)
+import MachineCode
+import Map
+
+-- Keep a measured tree until branch distances are known. Each byte
+-- and external relocation is written once in the final traversal.
+data Part = Bytes Nat Nat | External Nat | Together Part Part
+data Fragment = Fragment Nat Nat Part | Invalid
+
+size (Fragment n _ _) = n
+size Invalid = 0
+-- Pack up to seven little-endian bytes per numeral. A leading one
+-- beyond the last byte preserves trailing zeros.
+bytes xs = let n = length xs in Fragment n 0 (Bytes n (foldr (\x p -> x+256*p) 1 xs))
+join (Fragment a i x) (Fragment b j y) = Fragment (a+b) (max i j) (Together x y)
+join _ _ = Invalid
+block = foldr join (bytes [])
+
+wordLimit = 65536 * 65536
+word n = Fragment 4 0 (Bytes 4 (wordLimit+n))
+immediate prefix n = join (bytes prefix) (word n)
+back prefix n = immediate prefix (wordLimit-n)
+slot prefix d = join (bytes prefix) (Fragment 4 (d+1) (Bytes 4 (wordLimit+8*d)))
+
+-- Save RBX (session), R12 (frame), R13 (result pointer). Three
+-- pushes align RSP for calls. Return the status in EAX on every exit.
+enter = block [bytes [83,65,84,65,85,72,137],bytes [251,76,139,99,16,73,137],
+               bytes [213,72,137,240]]
+leave = bytes [65,93,65,92,91,195]
+success = join (bytes [73,137,69,0,49,192]) leave
+
+-- sub qword [rbx+32],n / jnc ok / return InstructionLimit
+-- Both immediate forms sign-extend. Reject an unencodable count.
+debit n =
+  let sub = if n < 128 then bytes [72,131,107,32,n]
+            else if n < 2147483648 then immediate [72,129,107,32] n else Invalid
+  in block [sub,bytes [115,11,184,7,0,0,0],leave]
+charge = debit 1
+save d = slot [73,137,132,36] d
+load d = slot [73,139,132,36] d
+exchange d = block [bytes [72,137,193],load d,slot [73,137,140,36] d]
+isEmpty d = join (slot [73,131,188,36] d) (bytes [0])
+
+-- Only an ordinary pair (top bits 10) can have a nonzero first child.
+-- Clear bit 63 and index the first array through the session ABI.
+project address fallback =
+  let read = block [bytes [72,15,186,240,63],address,bytes [72,139,4,193,235,size fallback]]
+  in block [bytes [72,137,193,72,193,233,62],bytes [131,249,2,117,size read],read,fallback]
+left = project (bytes [72,139,11]) (bytes [49,192])
+
+-- RDI = session, ESI = site d (no separate fuel registers).
+-- The result overwrites slot d. Propagate a refused call immediately.
+invoke d symbol args =
+  block [immediate [72,137,223,190] d,args,Fragment 5 0 (External symbol),
+         bytes [133,192,116,6],leave,load d]
+unary d symbol = invoke d symbol (slot [72,137,194,73,141,140,36] d)
+right d = project (bytes [72,139,75,8]) (unary d 0)
+
+-- Canonical zero spines have immediate or limb tags. Shifting leaves
+-- only the tag in AL, so SETNE writes the entire result.
+isNumeral = block [bytes [72,193,232,62,131,248,2],bytes [15,149,192]]
+
+-- A leaf already in a frame slot or encoded by an immediate can be
+-- loaded straight into its argument register after evaluating its sibling.
+data Operand = Accumulator | InFrame Nat | Immediate Nat
+
+move fromAcc fromFrame fromImm operand = case operand of
+  Accumulator -> bytes fromAcc
+  InFrame i -> slot fromFrame i
+  Immediate n -> immediate fromImm n
+rdx = move [72,137,194] [73,139,148,36] [186]
+rcx = move [72,137,193] [73,139,140,36] [185]
+r8 = move [73,137,192] [77,139,132,36] [65,184]
+pair d a b = invoke d 1 (block [rdx a,rcx b,slot [77,141,132,36] d])
+consFrom d i = pair d (InFrame i) Accumulator
+apply d symbol i = invoke d symbol (join (immediate [186] i) (slot [72,137,193,77,141,132,36] d))
+
+-- Pass x and y directly in RCX and R8. R9 points to the result slot.
+binary d i args = invoke d 4 (block [immediate [186] i,args,slot [77,141,140,36] d])
+-- A spine has length zero precisely when the whole value is zero.
+-- TEST RCX,RCX / SETcc AL / MOVZX EAX,AL
+testZero op arg = join (rcx arg) (block [bytes [72,133,201,15,op,192],bytes [15,182,192]])
+primitive _ 4 a (Immediate 0) = testZero 148 a
+primitive _ 4 (Immediate 0) b = testZero 148 b
+primitive _ 3 (Immediate 0) b = testZero 149 b
+primitive d i a b = binary d i (join (rcx a) (r8 b))
+withNumber d i n = primitive d i Accumulator (Immediate n)
+
+-- Monus drops a prefix even on non-numerals. Charge the same number
+-- of ticks as the original counted projection loop.
+skip _ 0 = bytes []
+skip d 1 = right d
+skip d n = join (debit n) (withNumber d 1 n)
+
+-- An immediate write to EAX zero-extends. Larger naturals keep their
+-- logarithmic representation and use the ordinary wide arithmetic ABI.
+constant d n =
+  if n < wordLimit then immediate [184] n
+  else block [constant d (n/2),withNumber d 2 2,if even n then bytes [] else withNumber d 0 1]
+
+choose d test yes no =
+  block [save d,test,bytes [72,133,192],load d,immediate [15,132] (size yes+5),
+         yes,immediate [233] (size no),no]
+
+-- Split RAX into frame[d] and RAX. For Repeat these are first
+-- (fuel,state), then (continue,next). Both exits leave the state in RAX.
+splitAtSlot d = block [save d,left,exchange d,right (d+1)]
+loop d body =
+  let decrease = block [exchange d,right (d+1),exchange d]
+      tick = block [charge,body,splitAtSlot (d+1),isEmpty (d+1),
+                    immediate [15,132] (size decrease+5),decrease]
+      cycleCode = block [isEmpty d,immediate [15,132] (size tick+5),tick]
+  in block [splitAtSlot d,cycleCode,back [233] (size cycleCode+5)]
+
+applyName env d i =
+  if i < 6 then apply d 2 i
+  else if i == 17 then bytes [49,192]
+  else case lookupMap compare i env of
+    Just j -> apply d 3 j
+    Nothing -> Invalid
+
+-- RAX holds the state at block entry. Locals are the frame locations
+-- of subsequent bindings, newest first. A read either names a slot or
+-- projects from the original environment. Only an escaping environment
+-- (for instance, a saved continuation) needs its list of pairs.
+readSlot d [] i = block [left,skip d i,left]
+readSlot _ (j:_) 0 = load j
+readSlot d (_:js) i = readSlot d js (i-1)
+
+environment d locals = foldr (\i rest -> join rest (consFrom d i)) left locals
+state _ [] = bytes []
+state d locals = block [save d,environment (d+1) locals,exchange d,right (d+1),consFrom d d]
+
+resident _ (Use 17) = Just (Immediate 0)
+resident _ (NatCode n) = if n < wordLimit then Just (Immediate n) else Nothing
+resident locals (ReadSlot i) = fmapMaybe InFrame (atMay i locals)
+resident _ _ = Nothing
+
+-- Spill the first result only if both operands need the accumulator.
+inputs locals d a b = case (resident locals a,resident locals b) of
+  (Just x,Just y) -> (d,x,y)
+  (Just x,Nothing) -> (d,x,Accumulator)
+  (Nothing,Just y) -> (d,Accumulator,y)
+  (Nothing,Nothing) -> (d+1,InFrame d,Accumulator)
+operands d (j,x,y) a b finish =
+  if d < j then block [save d,a,exchange d,b,finish x y]
+  else case (x,y) of
+    (Accumulator,_) -> join a (finish x y)
+    (_,Accumulator) -> join b (finish x y)
+    _ -> finish x y
+
+compile env locals d code = case code of
+  Pass -> state d locals
+  First -> environment d locals
+  Second -> right d
+  CountNodes -> join (state d locals) (unary d 5)
+  IsNumeral -> join (state d locals) isNumeral
+  Skip 0 -> state d locals
+  Skip n -> skip d n
+  NatCode n -> constant d n
+  ReadSlot i -> readSlot d locals i
+  LetSlot x y -> block [save d,compile env locals (d+1) x,exchange d,
+                        compile env (d:locals) (d+1) y]
+  Use 17 -> bytes [49,192]
+  Use i -> join (state d locals) (applyName env d i)
+  Fan a b -> case inputs locals d a b of
+    (j,x,y) -> operands d (j,x,y) (compile env locals j a) (compile env locals j b) (pair d)
+  Seq (Fan a b) (Use i) -> case inputs locals d a b of
+    (j,x,y) ->
+      let finish l r = if i < 6 then primitive d i l r else join (pair d l r) (applyName env d i)
+      in operands d (j,x,y) (compile env locals j a) (compile env locals j b) finish
+  Seq a b -> join (compile env locals d a) (compile env [] d b)
+  Test p a b -> choose d (compile env locals (d+1) p) (compile env locals d a) (compile env locals d b)
+  Repeat body -> join (state d locals) (loop d (compile env [] (d+1) body))
+  BadCode -> Invalid
+
+-- Assemble backwards, tracking the end offset in this function.
+flatten (Bytes n x) end text rels = (end-n,x:text,rels)
+flatten (External i) end text rels =
+  (end-5,(wordLimit*256+232):text,(end-4):i:rels)
+flatten (Together a b) end text rels = case flatten b end text rels of
+  (mid,bs,rs) -> flatten a mid bs rs
+
+function env code rows = case block [enter,charge,compile env [] 0 code,success] of
+  Invalid -> Nothing
+  Fragment n slots parts -> case flatten parts n [] [] of
+    (_,text,rels) -> Just ((0,0,11,max 1 slots:text):(0,0,12,rels):rows)
+
+-- Finish one function before starting the next. A suspended traversal
+-- would keep the assembly temporaries in its saved environment.
+emitAll _ [] rows = Just rows
+emitAll env (c:cs) rows = case function env c rows of
+  Nothing -> Nothing
+  Just more -> emitAll env cs more
+
+-- Definitions only refer to earlier definitions. Visit them backwards
+-- starting at the entry, skipping components outside its dependency set.
+uses (Use i) m = if i < 6 || i == 17 then m else insertMap compare i () m
+uses (LetSlot a b) m = uses a (uses b m)
+uses (Fan a b) m = uses a (uses b m)
+uses (Seq a b) m = uses a (uses b m)
+uses (Test p a b) m = uses p (uses a (uses b m))
+uses (Repeat x) m = uses x m
+uses _ m = m
+reachable [] _ = []
+reachable ((i,c):xs) m = if memberMap compare i m then (i,c):reachable xs (uses c m)
+                          else reachable xs m
+
+native (Object defs root) =
+  let called = reachable (reverse defs) (uses root emptyMap)
+      numbers = map (\i -> i+1) (indices (length called))
+      env = mapFromList compare (zip (map fst called) numbers)
+      functions = root:map snd called
+  in case emitAll env (reverse functions) [] of
+    Nothing -> (4,[])
+    Just rows -> (0,(0,0,10,[1,length functions]):rows)

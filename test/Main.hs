@@ -295,6 +295,15 @@ bindingChecks check = do
       depth = 40000 :: Int
   fast <- timeout 5000000 (evaluate (intact depth (B.optE (chain depth input))))
   check "eliminate a long chain of single-use bindings" (fast == Just True) (show fast)
+  -- Without rewriting the expression, reach the outer binding across
+  -- thousands of intervening lets. Only the final read needs a path.
+  let nested = B.Let "x" input
+        (foldr (\i -> B.Let (show i) B.Z) x [1..depth])
+      expected = foldr (\_ body -> Comp (Pair Zero Id) body)
+                   (iterate (Comp Snd) Fst !! depth) [1..depth]
+  captured <- timeout 5000000 (evaluate
+    (B.compileE [("input",Id)] nested == Comp (Pair Id Id) expected))
+  check "compile a deep environment projection" (captured == Just True) (show captured)
 
 -- Check every Boolean function of the parameter and an independent
 -- flag, with the recursive call on either edge. The edge is safe iff

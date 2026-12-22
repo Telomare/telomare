@@ -15,7 +15,7 @@ fits a particular budget.
 The [self-hosted compiler](docs/self-hosting.md#core-self-build)
 can rebuild its own step and cost program. The Haskell seed remains the
 default. To try the self-hosted compiler with `check`, `build`, `compile`
-or `stream`, [pass a saved compiler with `--compiler`](self-host/README.md#using-the-cli).
+or `stream`, [pass a native executable or saved Core step with `--compiler`](self-host/README.md#using-the-cli).
 Expect breaking changes as work continues on the language, standard library and tools.
 
 [Language guide](surface-language.md) · [Examples](examples/surface) ·

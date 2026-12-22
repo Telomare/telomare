@@ -2,7 +2,7 @@
 
 The compiler in [self-host](../self-host/README.md) is written in ordinary
 `.surface` modules. It can rebuild its [Core step and predictor](#core-self-build)
-from source. The CLI [accepts a saved compiler](../self-host/README.md#using-the-cli)
+from source. The CLI [accepts a native executable or Core step](../self-host/README.md#using-the-cli)
 for source checking, building, native compilation and streams. The Haskell
 compiler remains the default, bootstrap seed and independent reference.
 
@@ -65,6 +65,15 @@ only Core and the input value. All source checks, recursion lowering
 and cost generation ran in the compiled step. The checked-in
 `build-test --rebuild` uses the slower Haskell Core evaluator.
 
+The later [shared loop experiment](../experiments/compiler-loops/README.md)
+runs a saved compiler through the register interpreter, a variant of the
+C arena and an [experimental x86-64 build](../experiments/compiler-loops/Native.md).
+All three reproduced the same full reply when rebuilding the compiler.
+The native prototype was fastest once prepared. The [integrated
+backend](#native-loop-sharing) uses the ordinary runtime and instruction
+limits. The CLI runs executable compilers directly. A saved `.core`
+compiler runs in the Haskell Core evaluator.
+
 The Haskell evaluator ran the saved stage 2 and stage 3 compilers on
 factorial and an invalid loop. Both emitted steps computed 5! = 120
 and both compilers rejected the loop with diagnostic 90. Changing 90
@@ -78,6 +87,345 @@ time and inherited storage plus cumulative allocation on all 328 runs.
 This establishes a fixed point for this source bundle. Acceptance,
 diagnostics, plan quality and resource bounds can still differ from
 the Haskell compiler.
+
+### Generating machine code in newlang
+
+For `compile App.surface --compiler ./BuildMain`, the compiler step
+can go straight from [MachineCode](../self-host/MachineCode.surface)
+to [x86-64](../self-host/X86.surface). The verified machine already has
+one named definition per recursive group and explicit calls. Walking its
+definitions backwards from the entry discards unreachable code and
+gives every caller a smaller index than its callees. Two references to
+one recursive group therefore share its loop without rediscovering
+sharing in a Core tree.
+
+The emitter keeps the current value in RAX. A pending computation saves
+its values in consecutive frame slots. At a runtime call, the depth is
+both the first free slot and the index of the live bitmap. Loop fuel
+uses an ordinary slot, so collection handles it like every other value.
+Each fragment records its byte length and maximum frame requirement.
+This lets the compiler resolve both directions of a branch before
+flattening the fragments into bytes and external call relocations.
+
+The [host adapter](../self-host/NativeReply.hs) decodes the
+[reply](../self-host/README.md#bundle-protocol), constructs the prefix
+bitmaps and uses the same ELF writer and C runtime as the built-in
+backend. The emitter places simple operands directly in argument
+registers. It has no SSA optimization or general register allocation
+pass. Compiling a saved Core file still uses the optimizing backend
+described below.
+
+For `x == 0`, `0 == x` and `0 < x` with a literal zero, the native
+emitter tests the entire value with `TEST`, then produces a Boolean
+with `SETcc` and `MOVZX`. Only zero has an empty right spine. An
+ordinary pair and a wide numeral always have nonzero representations.
+This keeps a list match constant time even when the program tests each
+successive tail. The [stage comparison](../experiments/compiler-loops/StageGap.md)
+includes a small reproducer. Rebuild BuildMain to generate the new code,
+then recompile applications to pick it up. The runtime ABI, emitted
+Core and predictor rules are unchanged.
+
+The first emitter generated eight functions and 15,204 bytes for the counter.
+Packing up to seven bytes into each numeral cut the experimental
+binary reply from 245 KiB to 67 KiB with a byte-identical ELF object.
+The seed-built compiler and a compiler rebuilt by the previous
+self-hosted compiler also produced identical counter objects.
+
+Two costs showed up while bootstrapping the emitter. The seed used to
+extend every visible projection at every binding. Recording the depth
+of each binder lets the seed share paths to the same relative slot.
+This reduced memory, but the first import into the Core graph could
+still revisit entire subgraphs when the next caller was more than a
+cache window away. Keeping the full stable-name hash during import
+let the seed finish. Names are checked for equality and structural
+interning still determines the graph. The table can grow with the
+number of input objects during an import. For the packed emitter a
+seed build with `+RTS -A512m` took 74 seconds and 6.2 GiB peak RSS.
+
+#### Initial native self-build experiment
+
+The previous self-hosted compiler built a Core step containing the
+emitter. The optimizing backend compiled that step to speed up the
+experiment. Running it on its own sources with request 4 produced
+1,529 native functions. A temporary binary reader decoded one function
+at a time using the host adapter. The ELF writer and C linker then
+produced a standalone BuildMain accepting source bundles.
+
+The initial `traverseMaybe` kept assembly temporaries in saved
+environments while compiling later functions. A full collection still
+found 1.3 billion live cells. Visiting functions in reverse order with
+a tail call lets the compiler prepend completed rows and discard those
+temporaries. The whole run then fit in 1.1 billion cells. Both runs
+used a temporary runtime with cached spine lengths and periodic full
+collections between collections of new allocations.
+
+| Emission traversal | Arena capacity | Code generation | Peak RSS |
+| --- | ---: | ---: | ---: |
+| Suspended calls | 1.7 billion cells | 222 s | 39.7 GiB |
+| Tail calls | 1.1 billion cells | 180 s | 25.8 GiB |
+
+The arena capacity determines much of the peak RSS. The measurements
+exclude ELF packaging and linking.
+
+Both native compilers ran the same CheckedCounter request with the
+stock C runtime and a 30 million cell arena. The entire replies matched
+byte for byte, including the machine code and external relocations.
+These single runs show the remaining performance gap.
+
+| Backend that compiled BuildMain | BuildMain text section | Compile CheckedCounter |
+| --- | ---: | ---: |
+| Built-in optimizing Core backend | 75,707,284 bytes | 2.17 s |
+| Self-hosted machine emitter | 248,934,658 bytes | 31.29 s |
+
+#### Keeping local bindings in the native frame
+
+The first compiler called `nl_x86_tail` 1.32 billion times for that
+request. Ordinary pairs accounted for 98% of those calls. Reading their
+children directly, using one subtraction to drop a prefix and passing
+primitive operands separately roughly halved runtime. The compiler
+still allocated a list cell for each binding and walked that list
+again for each read.
+
+[MachineCode](../self-host/MachineCode.surface) now represents bindings,
+reads and natural literals explicitly. [Assemble](../self-host/Assemble.surface)
+expands them to the original Core operations for both the step and its
+predictor. Rebuilding the earlier compiler's frozen sources reproduced
+the entire 106,618,024-byte binary reply byte for byte.
+
+The native emitter keeps the incoming environment in RAX and new
+bindings in the frame. It rebuilds the list only when the program
+needs the environment as a value, for example to save a continuation.
+Constants and local reads can go straight into argument registers.
+Only two computed operands require saving the first result while
+evaluating the second. The existing prefix bitmaps cover these slots
+at every allocation.
+
+All versions ran the same CheckedCounter request with the bundled
+library, a 30 million cell arena and the stock C runtime. Each compiler
+includes its own emitter source. Times include reading the request and
+writing the reply. Sizes count only the ELF text section. The first
+and last rows give medians of three runs. Intermediate measurements
+are single runs.
+
+| BuildMain version | BuildMain bytes | CheckedCounter bytes | Elapsed |
+| --- | ---: | ---: | ---: |
+| Initial emitter | 248,934,658 | 15,204 | 32.73 s |
+| Direct projections and primitive arguments | 249,239,661 | 16,631 | 15.07 s |
+| Frame locals and immediate literals | 80,133,231 | 11,215 | 9.57 s |
+| One argument directly in its register | 61,815,355 | 10,046 | 9.41 s |
+| Both arguments eligible, checked projection count | 61,916,257 | 10,034 | 9.89 s |
+
+The register change mainly saved code space. In instrumented runs,
+arena allocations fell from 597 million to 300 million cells, including
+input. The final version still made 29 million calls to `nl_x86_tail`
+and 128 million calls to shared functions. The optimizing Core backend
+compiled the final compiler step to 83,343,497 bytes and ran it in a
+median of 2.25 s. Both builds returned identical native replies.
+
+#### Native values and recursion fuel
+
+Nine helpers accounted for 124 million of the 128 million calls.
+They handled pairs, projections and arithmetic on registers containing
+a value and its size information. Almost all those operations could
+use the value directly. Only an entry that derives fuel from a tree
+size needs to know the node count.
+
+[MachineCode](../self-host/MachineCode.surface) now has two register
+layouts. Core keeps the size companions and charges their operations in
+the predictor. Native code keeps just the value. Both use the same
+verified ranks, call bounds and continuation labels. At a structural
+entry the [arena](../runtime/c/newlang_arena.c) computes the exact
+expanded count. It caches a shared child's count and adds it for
+each incoming edge. Collection clears those counts before reusing
+cells. If a wide count needs more space, the runtime protects the
+argument and suspended callers, collects, then retries once.
+
+The first run with plain registers still allocated 22 million cells
+in the numeral test alone. Checking a source bundle examines every
+character. The arena stores every zero spine as an immediate or a
+wide numeral, so `withNat` can inspect the tag in constant time.
+This also handles a wide numeral and a pair whose first child is zero
+but whose tail contains a nonzero child.
+
+The machine now keeps the distinction between returning a value
+and transferring control until the whole group is known. A single
+returning block needs no loop. A single recursive entry contains its
+own loop. Multiple entries in a mutual group still call one shared
+loop body. Rebuilding the previous compiler sources reproduced the
+entire 111,576,664-byte Core and predictor reply byte for byte.
+
+These medians cover three runs pinned to one CPU per version. Each
+build compiled CheckedCounter and the shipped library with the stock
+runtime and a 30 million cell arena. The allocation and call counts
+come from separate instrumented runs. Each version includes its own
+emitter source.
+
+| BuildMain version | Code bytes | Shared calls | Cells allocated | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Size companions | 61,916,257 | 127,544,654 | 300,365,464 | 9.85 s |
+| Plain registers | 35,425,292 | 6,598,706 | 86,319,116 | 3.43 s |
+| Plain registers, tag test and simpler dispatch | 35,502,467 | 4,742,684 | 64,222,775 | 3.01 s |
+
+The optimizing Core backend compiled the same final step to 84,876,503
+bytes. It took 2.20 s to produce the same CheckedCounter reply, including
+all 2,394 bytes of machine code. The initial native emitter used 15,204
+bytes for that program.
+
+With 30 million cells, using the existing memo table during execution
+increased peak RSS from 519 to 695 MiB. A smaller arena worked well
+for this request. Single runs with three million and one million cells
+took 2.91 s and 2.99 s at 92 MiB and 44 MiB respectively. Both replies
+matched the larger run.
+
+#### Reproducing the native self-build
+
+With direct zero tests, BuildMain reproduced its own object byte for
+byte. It had 765 functions and 34,889,153 instruction bytes. Its SHA-256
+was `4f4320d36af0985ffe064ea037c586b68c6c4bde6ccaf4c74a7f2ec757e59ba9`.
+One self-build through the CLI took 106 s including ELF packaging, with
+the stock runtime at `-O2` and 240 million cells. The updated compiler
+passed all 41 native examples. These measurements include the new
+emitter source in the input bundle.
+
+BuildMain also reached a native fixed point before the direct zero
+tests. The compiler built by the optimizing Core backend and the one
+built by the newlang emitter returned identical 178,505,208-byte
+replies on their own sources.
+The ELF objects matched byte for byte, with 765 functions and
+35,502,467 bytes of instructions. The generated object's SHA-256 was
+`ece1519497595bdcf716df0bb0b0f84cfd1b9ae4b9c717ae21b1a056b55a0f38`.
+
+The stock runtime sufficed for both builds. These are single runs,
+excluding ELF packaging and linking. The two stock runs overlapped,
+so their small timing difference does not establish a speed advantage.
+The previous self-hosted emitter with size companions took 438.67 s
+to rebuild its own sources using the experimental runtime.
+
+| Runtime | Cell capacity | Optimizing backend | Self-hosted emitter |
+| --- | ---: | ---: | ---: |
+| Stock | 240 million | 160.90 s | 155.79 s |
+| Experimental spine cache | 790 million | 40.46 s | 100.47 s |
+
+On x86-64 Linux you can reproduce the object comparison from source
+using just the CLI. The first command builds the compiler with the seed.
+The second lets that compiler emit its own machine code.
+
+```sh
+work=$(mktemp -d)
+src=self-host/BuildMain.surface
+newlang compile "$src" -o "$work/start" +RTS -A128m -M18G -K1G
+newlang compile "$src" --compiler "$work/start" --compiler-cells 240000000 \
+  -o "$work/BuildMain" +RTS -A128m -M4G -K1G
+for compiler in start BuildMain
+do
+  newlang compile "$src" --compiler "$work/$compiler" --compiler-cells 240000000 \
+    --emit obj --name nl_main -o "$work/$compiler.o" +RTS -A128m -M4G -K1G
+done
+cmp "$work/start.o" "$work/BuildMain.o"
+```
+
+With the new emitter and `+RTS -A384m -M23G -K1G`, a seed build took
+318 s and peaked at 21 GiB. The resulting 249 MiB executable rebuilt
+BuildMain in 38 s including linking. If you already
+have a trusted stage 2 step from the [Core rebuild](../self-host/README.md#bundle-checks),
+you can also create `start` with
+`newlang compile "$stages/two.core" -o "$work/start" +RTS -M7G -A128m`.
+
+The CLI sends one text request to each standalone executable. Before
+direct zero tests, the two starting compilers emitted identical 58 MiB
+executables. The seed build took 417 s and peaked at 19 GiB. In two
+local runs its output took 0.50 and 0.57 s to build CheckedCounter with
+`--model digits`. The self-hosted executable took 3.01 s. Both emitted
+the same step and predictor as the saved Core compiler, which took
+33.41 s in the reference evaluator.
+The [stage comparison](../experiments/compiler-loops/StageGap.md)
+traces the difference to repeated list length comparisons and the cost
+of constructing pairs through runtime helpers.
+
+That earlier self-hosted executable took 183 s on its own sources
+through the CLI including ELF packaging, with peak RSS of 5.7 GiB. The object
+matched the binary experiment above. For executable comparisons use the
+same C dialect, link order and input object name. The CLI uses C99 and
+the linker records `prog.o` in the symbol table.
+
+In a replay of the same 116 MB reply, collecting stdout as a string
+took 31 s and 10.2 GiB peak RSS through ELF packaging. Keeping stdout
+as bytes saved about 2 GiB, but the parser still retained the digits of
+every deferred number. Forcing each element before parsing the next
+reduced the replay to 12 s and 2.0 GiB with identical object bytes.
+These measurements exclude running the compiler.
+
+To compare the complete binary replies as well, use the experiment below.
+
+```sh
+work=$(mktemp -d)
+cabal run newlang -- compile "$stages/two.core" --emit obj --name nl_main \
+  -o "$work/start.o" +RTS -M7G -A128m
+study=experiments/compiler-loops/self-build.sh
+"$study" "$work/native" "$work/start.o"
+"$study" "$work/native"
+cabal test build-test --test-options="--native-examples $work/native/BuildMain"
+```
+
+The [script](../experiments/compiler-loops/self-build.sh) freezes one
+request with all compiler sources and the library. Its first invocation
+runs the optimized compiler on that request. The second runs the
+resulting native compiler on the same bytes, then compares the complete
+binary replies and the ELF objects. The stock runs used 3.9 and 5.6 GiB
+peak RSS respectively. The [adapter](../experiments/compiler-loops/SelfBuild.hs)
+decodes one function at a time and uses the same ELF writer as the CLI.
+
+To reproduce the experimental runs, set `CACHE_SPINES=1` for both script
+invocations in a fresh work directory. Only the binary driver uses the
+patched runtime, with cached spine lengths and periodic full collections.
+The driver uses the memo table for cached spines until node counting
+claims an entry. The next collection then clears both caches. Allow
+about 19 GiB of resident memory for the 790 million cell arena.
+
+The standalone `BuildMain` and the programs it produces use the stock
+runtime. Running it on all 41 examples and linking each reply gave the
+same 287 successive outputs as the seed, seven per example from state 2.
+
+### Native loop sharing
+
+On x86-64 Linux, compile a saved stage 2 BuildMain step directly with
+the [native backend](compiler.md#native-loop-bodies).
+
+```sh
+cabal run newlang -- compile "$stages/two.core" -o "$work/build-main" +RTS -M3G -A64m
+```
+
+The result is a standalone step accepting encoded bundle requests.
+Source discovery and bundling still belong to the host. For a C host,
+use `--emit obj --name build_main` and link the single object with
+`runtime/c/newlang_arena.c`.
+
+For the [experiment's stage 2 compiler](../experiments/compiler-loops/README.md),
+the original native backend exhausted a 5 GiB GHC heap in 91 seconds.
+Sharing only repeated bodies worked, but inlining private loops produced
+one 28.6 MB function. Keeping large private bodies separate reduced
+compiler memory and code size. These are individual object builds on a
+Ryzen 9 9950X with a 64 MiB nursery.
+
+| Policy | Separate bodies | Machine code | Elapsed | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Repeated only | 328 | 75,496,880 bytes | 58.4 s | 5.12 GiB |
+| Repeated or over 1,024 local SSA definitions | 371 | 73,380,306 bytes | 53.7 s | 2.37 GiB |
+
+The executable took 53.1 seconds to build and accepted two consecutive
+checks. A C host using the object reproduced the reference outputs for
+the empty Prelude, normal check, CheckedCounter build and rejection of
+`bad_cyclic`. With the standard runtime, both policies hit the 480-second
+timeout when rebuilding the compiler itself.
+
+Adding the experimental lazy spine cache to a temporary copy of the
+runtime let the same machine code rebuild the compiler in 51.2 seconds.
+A second run with the annotated boundary reproduced both interpreters'
+entire 104,420,248-byte reply, including the predictor. Summing the
+lengths returned by `spine_of` gives the number of ordinary pairs the
+uncached helper would visit, about 1.17 billion for the check and
+1.23 trillion for the rebuild. The standard runtime still needs a
+cache that can coexist with node counting and output formatting.
 
 ### Where the compiler spends its time
 

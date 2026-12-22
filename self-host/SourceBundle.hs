@@ -1,6 +1,6 @@
 -- Host framing only. Sibling selection and traversal of the import graph
 -- happen in the compiled newlang step.
-module SourceBundle (bundle, checkBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
+module SourceBundle (bundle, checkBundle, nativeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
 
 import Control.Monad (forM)
 import Data.Char (chr, ord)
@@ -10,9 +10,10 @@ import System.FilePath ((</>), takeBaseName, takeExtension)
 import Core.Value
 import Surface.Prelude (preludeSource, bundledSources)
 
-bundle, checkBundle :: String -> [(String,String)] -> [(String,String)] -> Val
+bundle, checkBundle, nativeBundle :: String -> [(String,String)] -> [(String,String)] -> Val
 bundle = requestFiles (N 2)
 checkBundle = requestFiles (N 3)
+nativeBundle = requestFiles (N 4)
 
 requestFiles :: Val -> String -> [(String,String)] -> [(String,String)] -> Val
 requestFiles version name siblings libraries = pairV version (pairV (text name) (listV files))

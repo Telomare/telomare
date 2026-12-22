@@ -1,37 +1,47 @@
 -- Structured SSA for the arena backend. Each block may read dominating definitions.
 module Backend.Arena.Graph
   ( Graph, lower, lowerTerm, counts, valid, frameSize, lastUse
-  , Block(..), Instr(..), Op(..), uses
+  , Block, Instr, BlockF(..), InstrF(..), Op(..), uses, lowerModule
   ) where
 
 import Control.Monad.State.Strict
 import qualified Data.IntMap.Strict as I
 import qualified Data.IntSet as S
 import qualified Data.Map.Strict as M
+import Data.Foldable (toList)
+import Data.List.NonEmpty (NonEmpty(..))
+import Data.Void (Void)
 import Core.Library (Code, CodeF(..), CodePlan, Prim, compilePlan, indexCode,
-                     matchPlanBranch, memoPlan)
+                     matchPlanBranch, memoPlan, planId)
 import Core.Term (Term)
 
 type Ref = Int
 data Op = Const | LeftOf !Ref | RightOf !Ref | Cons !Ref !Ref | Apply !Prim !Ref
   deriving (Eq, Ord)
-data Instr = Simple !Op
-           | Loop !Ref !Ref !Ref !(Block (Ref, Ref))
-           | Choose !Ref !(Block Ref) !(Block Ref)
-data Block a = Block [(Ref, Instr)] !a
+-- The arena takes closed graphs. A module can additionally call a body
+-- with a single state argument. Targets are separate from SSA references.
+data InstrF t = Simple !Op
+              | Loop !Ref !Ref !Ref !(BlockF (Ref, Ref) t)
+              | Choose !Ref !(BlockF Ref t) !(BlockF Ref t)
+              | Call !t !Ref
+              deriving (Functor, Foldable)
+data BlockF a t = Block [(Ref, InstrF t)] !a deriving (Functor, Foldable)
+type Instr = InstrF Void
+type Block a = BlockF a Void
 type Graph = Block Ref
 
-data Build = Build { next :: !Int, segment :: !Ref, available :: !(M.Map Op Ref),
-                     known :: !(I.IntMap Op), pending :: [(Ref, Instr)] }
-type Gen = State Build
+data Build t = Build { next :: !Int, segment :: !Ref, available :: !(M.Map Op Ref),
+                       known :: !(I.IntMap Op), pending :: [(Ref, InstrF t)],
+                       target :: CodePlan -> Maybe t }
+type Gen t = State (Build t)
 
-fresh :: Gen Ref
+fresh :: Gen t Ref
 fresh = do
   n <- gets next
   modify' (\s -> s { next = n + 1 })
   pure n
 
-emit :: Instr -> Gen Ref
+emit :: InstrF t -> Gen t Ref
 emit op = do
   r <- fresh
   -- The last control result identifies the current straight-line segment.
@@ -41,7 +51,7 @@ emit op = do
                     segment = case op of Simple _ -> segment s; _ -> r })
   pure r
 
-intern :: Op -> Gen Ref
+intern :: Op -> Gen t Ref
 intern op = do
   hit <- gets (M.lookup op . available)
   case hit of
@@ -51,7 +61,7 @@ intern op = do
       modify' (\s -> s { available = M.insert op r (available s), known = I.insert r op (known s) })
       pure r
 
-project :: Bool -> Ref -> Gen Ref
+project :: Bool -> Ref -> Gen t Ref
 project left x = do
   shape <- gets (I.lookup x . known)
   case shape of
@@ -60,7 +70,7 @@ project left x = do
     _ -> intern (if left then LeftOf x else RightOf x)
 
 -- Leave definitions in their original scope. Only numbering escapes.
-block :: Gen a -> Gen (Block a)
+block :: Gen t a -> Gen t (BlockF a t)
 block action = do
   outer <- get
   put outer { pending = [] }
@@ -77,14 +87,47 @@ lowerTerm :: Term -> Graph
 lowerTerm = lowerPlan . compilePlan True
 
 lowerPlan :: CodePlan -> Graph
-lowerPlan root = fst (prune (:[]) raw)
+lowerPlan = lowerWith (const Nothing)
+
+lowerWith :: (CodePlan -> Maybe t) -> CodePlan -> BlockF Ref t
+lowerWith select root = fst (prune (:[]) raw)
   where
-    raw = evalState (lowerBlock 0 [root] pure) (Build 1 0 M.empty I.empty [])
+    raw = evalState (lowerBlock 0 [root] pure) (Build 1 0 M.empty I.empty [] select)
+
+-- Discover calls after pruning, with every loop boundary closed. Count sites
+-- in each distinct body once, so reuse of a parent does not force its private
+-- children out of line. Plan IDs are topological, with the root last.
+-- Return dense function numbers in caller-before-callee order, entry first.
+lowerModule :: Term -> NonEmpty (BlockF Ref Int)
+lowerModule term = number entry :| map (number . snd) (I.toDescList rest)
+  where
+    root = compilePlan True term
+    discover seen [] = seen
+    discover seen (p:ps)
+      | I.member i seen = discover seen ps
+      | otherwise = discover (I.insert i (p,g) seen) (toList g ++ ps)
+      where
+        i = planId p
+        g = lowerWith Just p
+    bodies = discover I.empty [root]
+    usesById = I.fromListWith (+) [(planId p, 1 :: Int) | (_,g) <- I.elems bodies, p <- toList g]
+    -- Even singly referenced bodies can overwhelm instruction encoding
+    -- when merged. Keep large functions as independent compilation units.
+    private i (_,g) = I.lookup i usesById == Just 1 && null (drop 1024 (slots g))
+    (inline, retained) = I.partitionWithKey private bodies
+    ((_,entry), rest) = I.deleteFindMax retained
+    indices = I.fromList (zip (reverse (I.keys retained)) [0..])
+    -- Only reopen known private loops. A dead loop discarded by the
+    -- first pass must remain opaque until it is pruned again.
+    isPrivate p = I.member (planId p) inline
+    select p = if isPrivate p then Nothing else Just p
+    number (p,g) = fmap ((indices I.!) . planId) $
+      if any isPrivate g then lowerWith select p else g
 
 -- Each block inherits dominating simple operations through 'block', but
 -- has a private table of lowered subprograms. A sibling cannot read its
 -- definitions, even if the same plan runs on the same input reference.
-lowerBlock :: Ref -> [CodePlan] -> (Ref -> Gen a) -> Gen (Block a)
+lowerBlock :: Ref -> [CodePlan] -> (Ref -> Gen t a) -> Gen t (BlockF a t)
 lowerBlock start cs finish = block $ do
   out <- memoPlan visit (\query -> pipeline query start cs)
   finish out
@@ -106,7 +149,11 @@ lowerBlock start cs finish = block $ do
         n <- project True x
         s <- project False x
         param <- fresh
-        body <- lowerBlock param [h] (\y -> (,) <$> project True y <*> project False y)
+        callee <- gets (\b -> target b h)
+        let split y = (,) <$> project True y <*> project False y
+        body <- case callee of
+          Nothing -> lowerBlock param [h] split
+          Just t -> block (emit (Call t param) >>= split)
         emit (Loop n s param body)
     pipeline _ x [] = pure x
     pipeline query x steps
@@ -129,7 +176,7 @@ both :: (a, a) -> [a]
 both (x, y) = [x, y]
 
 -- Input instructions arrive in reverse order. Return live captures to the parent.
-prune :: (a -> [Ref]) -> Block a -> (Block a, S.IntSet)
+prune :: (a -> [Ref]) -> BlockF a t -> (BlockF a t, S.IntSet)
 prune roots (Block ops out) = (Block kept out, free)
   where
     (kept, free) = foldl' visit ([], S.fromList (roots out)) ops
@@ -138,6 +185,7 @@ prune roots (Block ops out) = (Block kept out, free)
       | otherwise =
           let (j, refs) = case i of
                 Simple op -> (i, S.fromList (uses op))
+                Call _ x -> (i, S.singleton x)
                 Loop n s arg body ->
                   let (b, caps) = prune both body
                   in (Loop n s arg b, S.insert n (S.insert s (S.delete arg caps)))
@@ -163,7 +211,7 @@ valid g = check (:[]) (S.singleton 0) g && length ids == S.size (S.fromList ids)
               Loop n s arg b -> all (`S.member` e) [n, s] && check both (S.insert arg e) b
               Choose c l h -> S.member c e && check (:[]) e l && check (:[]) e h
 
-slots :: Block a -> [Ref]
+slots :: BlockF a t -> [Ref]
 slots (Block ops _) = concatMap names ops
   where
     names (r, Loop _ _ arg b) = r : arg : slots b

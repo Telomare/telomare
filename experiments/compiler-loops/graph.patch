@@ -1,0 +1,65 @@
+--- a/Backend/Arena/Graph.hs
++++ b/Backend/Arena/Graph.hs
+@@ -1,6 +1,6 @@
+ -- Structured SSA for the arena backend. Each block may read dominating definitions.
+ module Backend.Arena.Graph
+-  ( Graph, lower, lowerTerm, counts, valid, frameSize, lastUse
++  ( Graph, lower, lowerTerm, counts, valid, frameSize, lastUse, shared
+   , Block(..), Instr(..), Op(..), uses
+   ) where
+ 
+@@ -22,7 +22,8 @@
+ type Graph = Block Ref
+ 
+ data Build = Build { next :: !Int, segment :: !Ref, available :: !(M.Map Op Ref),
+-                     known :: !(I.IntMap Op), pending :: [(Ref, Instr)] }
++                     known :: !(I.IntMap Op), pending :: [(Ref, Instr)],
++                     targets :: Maybe (I.IntMap CodePlan) }
+ type Gen = State Build
+ 
+ fresh :: Gen Ref
+@@ -66,7 +67,7 @@
+   put outer { pending = [] }
+   out <- action
+   inner <- get
+-  put outer { next = next inner }
++  put outer { next = next inner, targets = targets inner }
+   pure (Block (pending inner) out)
+ 
+ lower :: Code -> Graph
+@@ -79,7 +80,21 @@
+ lowerPlan :: CodePlan -> Graph
+ lowerPlan root = fst (prune (:[]) raw)
+   where
+-    raw = evalState (lowerBlock 0 [root] pure) (Build 1 0 M.empty I.empty [])
++    raw = evalState (lowerBlock 0 [root] pure) (Build 1 0 M.empty I.empty [] Nothing)
++
++-- An empty loop reserves the parameter, continuation roots and fuel slot
++-- using the ordinary scheduler. Recover targets after pruning, before
++-- scheduling renames the parameters. Flattening preserves this order.
++shared :: CodePlan -> (Graph, [CodePlan])
++shared root = (graph, calls graph)
++  where
++    (raw, result) = runState (lowerBlock 0 [root] pure)
++                   (Build 1 0 M.empty I.empty [] (Just I.empty))
++    graph = fst (prune (:[]) raw)
++    calls (Block ops _) = concatMap (visit . snd) ops
++    visit (Choose _ l r) = calls l ++ calls r
++    visit (Loop _ _ arg _) = maybe [] (pure . (I.! arg)) (targets result)
++    visit _ = []
+ 
+ -- Each block inherits dominating simple operations through 'block', but
+ -- has a private table of lowered subprograms. A sibling cannot read its
+@@ -106,7 +121,11 @@
+         n <- project True x
+         s <- project False x
+         param <- fresh
+-        body <- lowerBlock param [h] (\y -> (,) <$> project True y <*> project False y)
++        body <- gets targets >>= \case
++          Nothing -> lowerBlock param [h] (\y -> (,) <$> project True y <*> project False y)
++          Just ts -> do
++            modify' (\b -> b { targets = Just (I.insert param h ts) })
++            pure (Block [] (param,param))
+         emit (Loop n s param body)
+     pipeline _ x [] = pure x
+     pipeline query x steps

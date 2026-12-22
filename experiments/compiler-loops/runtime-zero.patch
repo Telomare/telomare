@@ -1,0 +1,11 @@
+--- newlang_arena.c
++++ newlang_arena.c
+@@ -997,6 +997,8 @@
+                        nl_val l, nl_val r_val, nl_val *out) {
+   nl_ctx ctx = ctx_protect(ctx_protect(x86_ctx(site_depth), l), r_val);
+   nl_x86_prim2_op op = (nl_x86_prim2_op)prim2;
++  if (op == NL_X86_PRIM_EQ && r_val == 0) { *out = (l == 0); return NL_OK; }
++  if (op == NL_X86_PRIM_LT && l == 0) { *out = (r_val != 0); return NL_OK; }
+   uint64_t pb = 0;
+   nl_val tb = 0;
+   spine_of(s, r_val, &pb, &tb);

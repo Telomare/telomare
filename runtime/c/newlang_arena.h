@@ -108,6 +108,9 @@ typedef struct {
   int32_t slots;
   int32_t sites;
   int32_t fuel_slots;
+  /* Number of additional descriptors following the entry in this object.
+     Occupies the old zero padding. Keep the entire object live per session. */
+  int32_t body_count;
   const uint8_t *bitmap;
   const uint16_t *indices;
   nl_native_dispatch_fn dispatch;
@@ -132,9 +135,11 @@ nl_status nl_session_open_native(const nl_native_program *prog, const nl_limits 
 void nl_session_close(nl_session *s);
 
 /* Slow-path runtime helpers invoked directly by compiled x86-64 machine code. */
+nl_status nl_x86_call(nl_session *s, uint64_t site_depth, uint32_t target, nl_val state, nl_val *out);
 nl_status nl_x86_alloc_pair(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out);
 nl_status nl_x86_cons(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out);
 nl_status nl_x86_tail(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out);
+nl_status nl_x86_nodes(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out);
 nl_status nl_x86_back_tail(nl_session *s, uint64_t site_depth, nl_val fuel, nl_val state, nl_val *out);
 nl_status nl_x86_prim1(nl_session *s, uint64_t site_depth, uint32_t prim, nl_val x, nl_val *out);
 nl_status nl_x86_prim2(nl_session *s, uint64_t site_depth, uint32_t prim2, nl_val a, nl_val b, nl_val *out);

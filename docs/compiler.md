@@ -631,8 +631,37 @@ This lets a pair reuse a straight-line operand without walking it twice.
 Each loop or choice starts a new segment, so a repeated control still
 gets its own dispatch and allocation sites. Branch arms and loop bodies
 inherit dominating simple operations but keep their own lookup tables.
-The ordinary arena, checked arena, C bindings, x86 backend and compiled
-predictor helpers all use this path.
+The ordinary arena, checked arena, C bindings and compiled predictor
+helpers all use this path.
+
+### Native loop bodies
+
+The built-in x86-64 backend uses `lowerModule` in the same module. Each loop
+owns its fuel, initial state and continuation. Its body is a closed
+function of one state, returning the flag and next state. Lower each
+distinct body once with calls at all nested loops, prune dead code,
+then count call sites across the surviving functions. A body used
+twice gets one definition, even if its two callers are themselves
+shared. A private body with at most 1,024 local SSA definitions
+(including parameters) can be inlined. This lets the optimizer remove
+intermediate pairs in small loops and keeps large functions separate
+during machine code generation.
+
+The call target is a function number, separate from SSA references.
+Closed graphs for the arena use `Void` as their target type. Native
+functions are numbered in reverse Core plan order, with the entry at
+zero. Each call goes to a higher index. The runtime reserves the sum
+of all frame and fuel sizes per session and gives active functions
+disjoint slices. Before a call, generated code publishes its remaining
+instruction budget and the live registers at the call site. Collection
+visits these suspended frames as well as the active frame. The caller
+resumes with the remaining budget, or unwinds on a refusal.
+
+The [x86 tests](../test/x86/Main.hs) include nested calls during collection,
+wide fuel, rollback and a chain where each body calls the next twice.
+Eighteen levels in that example compile to 20 functions with 39 loop
+sites. See the [compiler measurement](self-hosting.md#native-loop-sharing)
+for a larger example.
 
 The optimizer keeps its IDs through up to three passes. An unchanged
 root ends the pass sequence early. The printer numbers reachable nodes

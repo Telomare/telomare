@@ -819,10 +819,13 @@ explicit promises independently of current callers.
      this path bound directly for at most one child per invocation,
      or as the exponent in 11.3b otherwise.
 
-11.7 For non-spine recursion the compiler threads upper bounds on logical
-     node counts from the exact boundary sizes, updating them as values
-     are built. This supplies enough fuel. The resource calculation then
-     prices the resulting code, including its size arithmetic.
+11.7 For structural descent beyond the spine the compiler needs an upper
+     bound on the logical node count of the selected argument. Core
+     threads bounds from the exact boundary sizes, updating them as
+     values are built. The resource calculation prices the resulting
+     code, including its size arithmetic. A native implementation can
+     instead compute the exact count at loop entry, counting each
+     occurrence of a shared subtree. Both choices supply enough fuel.
 
 11.8 The argument for fuel sufficiency applies once to the rules in
      11.2–11.3 and 11.6. Each program must satisfy the premises of the rule used.

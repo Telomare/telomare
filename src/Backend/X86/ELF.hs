@@ -1,6 +1,6 @@
 -- | Pure Haskell ELF64 relocatable object (.o) emitter for x86-64 Linux.
 module Backend.X86.ELF
-  ( ElfInput(..), buildElfObject
+  ( ElfInput(..), buildElfObject, buildElfModule
   ) where
 
 import Backend.X86.Encode (Reloc(..))
@@ -10,7 +10,7 @@ import qualified Data.ByteString.Builder as B
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
 import Data.Int (Int32, Int64)
-import Data.List (nub)
+import Data.List (mapAccumL, nub)
 import qualified Data.Map.Strict as M
 import Data.Word (Word8, Word16, Word32, Word64)
 
@@ -105,34 +105,47 @@ putShdr s =
   <> B.word64LE (shEntsize s)
 
 buildElfObject :: ElfInput -> BS.ByteString
-buildElfObject inp =
+buildElfObject inp = buildElfModule inp []
+
+-- One object, one exported entry, one contiguous array of descriptors.
+-- Body-local branches are already resolved. Rebase only external calls
+-- and the three pointers in each descriptor.
+buildElfModule :: ElfInput -> [ElfInput] -> BS.ByteString
+buildElfModule inp bodies =
   let pfx = elfPrefix inp
       dispatchSym = pfx ++ "_dispatch"
       progSym = pfx ++ "_native_prog"
-      extSyms = nub (map relSymbol (elfRelocs inp))
-
-      -- .rodata: bitmap bytes (at least 1 byte), then optional aligned uint16 indices.
-      bitmapBs = if null (elfBitmap inp) then BS.singleton 0 else BS.pack (elfBitmap inp)
-      (rodataBs, mIdxOff) = case elfIndices inp of
-        Nothing -> (bitmapBs, Nothing)
-        Just idxs ->
-          let off = alignUp 2 (BS.length bitmapBs)
-              pad = BS.replicate (off - BS.length bitmapBs) 0
-              idxBs = BL.toStrict (B.toLazyByteString (foldMap B.word16LE idxs))
-          in (bitmapBs <> pad <> idxBs, Just (fromIntegral off :: Int64))
-
-      -- .data.rel.ro: 40-byte nl_native_program struct (pointer fields filled by relocs).
-      dataRelRoBs = BL.toStrict $ B.toLazyByteString $
-        B.int32LE (elfSlots inp)
-        <> B.int32LE (elfSites inp)
-        <> B.int32LE (elfFuelSlots inp)
-        <> B.int32LE 0 -- padding
-        <> B.word64LE 0 -- bitmap (relocated)
-        <> B.word64LE 0 -- indices (relocated if Just, else NULL)
-        <> B.word64LE 0 -- dispatch (relocated)
+      bodyNames = [pfx ++ "_body_" ++ show j | j <- [1..length bodies]]
+      textSize = fromIntegral . BS.length . elfText
+      starts = scanl (+) (textSize inp) (map textSize bodies)
+      layout (!pc,!ro) (i,f) =
+        let bitmap = if null (elfBitmap f) then BS.singleton 0 else BS.pack (elfBitmap f)
+            end = ro + BS.length bitmap
+            (next, indices, indexPtr) = case elfIndices f of
+              Nothing -> (end, mempty, [])
+              Just xs ->
+                let idx = alignUp 2 end
+                in (idx + 2 * length xs, padTo end idx <> foldMap B.word16LE xs, [ptr 24 2 idx])
+            table = B.byteString bitmap <> indices
+            descriptor = B.int32LE (elfSlots f) <> B.int32LE (elfSites f)
+                      <> B.int32LE (elfFuelSlots f)
+                      <> B.int32LE (if i == 0 then fromIntegral (length bodies) else 0)
+                      <> B.word64LE 0 <> B.word64LE 0 <> B.word64LE 0
+            ptr off sym add = RelaEntry (40*i + off) sym 1 (fromIntegral add)
+            pointers = [ptr 16 2 ro] ++ indexPtr
+                       ++ [ptr 32 1 pc]
+            calls = [r { relOffset = relOffset r + fromIntegral pc } | r <- elfRelocs f]
+        in ((pc + BS.length (elfText f), next), (table,descriptor,pointers,calls))
+      functions = inp : bodies
+      (_, parts) = mapAccumL layout (0,0) (zip [0..] functions)
+      textBs = BS.concat (map elfText functions)
+      rodataBs = BL.toStrict (B.toLazyByteString (foldMap (\(r,_,_,_) -> r) parts))
+      dataRelRoBs = BL.toStrict (B.toLazyByteString (foldMap (\(_,d,_,_) -> d) parts))
+      relocs = concat [rs | (_,_,_,rs) <- parts]
+      extSyms = nub (map relSymbol relocs)
 
       -- String tables.
-      (strtabBs, strOff) = buildStrTab (dispatchSym : progSym : extSyms)
+      (strtabBs, strOff) = buildStrTab (dispatchSym : progSym : extSyms ++ bodyNames)
       secNames =
         [ ".text", ".rela.text", ".rodata", ".data.rel.ro"
         , ".rela.data.rel.ro", ".note.GNU-stack", ".symtab", ".strtab", ".shstrtab"
@@ -142,14 +155,19 @@ buildElfObject inp =
       -- Section indices:
       -- 0: NULL, 1: .text, 2: .rela.text, 3: .rodata, 4: .data.rel.ro,
       -- 5: .rela.data.rel.ro, 6: .note.GNU-stack, 7: .symtab, 8: .strtab, 9: .shstrtab
-      -- Symbols: 0=NULL, 1=.text, 2=.rodata, 3=.data.rel.ro, 4=dispatchSym, 5=progSym, 6..=extSyms
-      extSymIdx = M.fromList (zip extSyms [6 :: Word32 ..])
+      -- The four fixed local symbols and private functions precede globals.
+      firstGlobal = 4 + fromIntegral (length bodies)
+      extSymIdx = M.fromList (zip extSyms [firstGlobal + 2 ..])
       syms =
         [ SymEntry 0 0 0 0 0 0
         , SymEntry 0 0 3 1 0 0 -- STT_SECTION .text
         , SymEntry 0 0 3 3 0 0 -- STT_SECTION .rodata
         , SymEntry 0 0 3 4 0 0 -- STT_SECTION .data.rel.ro
-        , SymEntry (strOff M.! dispatchSym) 1 2 1 0 (fromIntegral (BS.length (elfText inp)))
+        ] ++
+        [ SymEntry (strOff M.! name) 0 2 1 off (textSize f)
+        | (name,off,f) <- zip3 bodyNames starts bodies
+        ] ++
+        [ SymEntry (strOff M.! dispatchSym) 1 2 1 0 (textSize inp)
         , SymEntry (strOff M.! progSym)     1 1 4 0 (fromIntegral (BS.length dataRelRoBs))
         ] ++
         [ SymEntry (strOff M.! nm) 1 0 0 0 0 | nm <- extSyms ]
@@ -158,20 +176,17 @@ buildElfObject inp =
       -- .rela.text: R_X86_64_PLT32 (4)
       relaText =
         [ RelaEntry (relOffset r) (extSymIdx M.! relSymbol r) 4 (fromIntegral (relAddend r))
-        | r <- elfRelocs inp
+        | r <- relocs
         ]
       relaTextBs = BL.toStrict (B.toLazyByteString (foldMap putRela relaText))
 
       -- .rela.data.rel.ro: R_X86_64_64 (1)
-      relaData =
-        [ RelaEntry 16 2 1 0 ] -- bitmap -> .rodata + 0
-        ++ maybe [] (\off -> [RelaEntry 24 2 1 off]) mIdxOff -- indices -> .rodata + off
-        ++ [ RelaEntry 32 4 1 0 ] -- dispatch -> <prefix>_dispatch + 0
+      relaData = concat [ps | (_,_,ps,_) <- parts]
       relaDataBs = BL.toStrict (B.toLazyByteString (foldMap putRela relaData))
 
       -- Layout sections sequentially after 64-byte ELF header.
       textOff      = alignUp 16 64
-      relaTextOff  = alignUp 8 (textOff + BS.length (elfText inp))
+      relaTextOff  = alignUp 8 (textOff + BS.length textBs)
       rodataOff    = alignUp 8 (relaTextOff + BS.length relaTextBs)
       dataOff      = alignUp 8 (rodataOff + BS.length rodataBs)
       relaDataOff  = alignUp 8 (dataOff + BS.length dataRelRoBs)
@@ -183,13 +198,13 @@ buildElfObject inp =
 
       shdrs =
         [ Shdr 0 0 0 0 0 0 0 0 0
-        , Shdr (shOff M.! ".text") 1 6 (fromIntegral textOff) (fromIntegral (BS.length (elfText inp))) 0 0 16 0
+        , Shdr (shOff M.! ".text") 1 6 (fromIntegral textOff) (fromIntegral (BS.length textBs)) 0 0 16 0
         , Shdr (shOff M.! ".rela.text") 4 0x40 (fromIntegral relaTextOff) (fromIntegral (BS.length relaTextBs)) 7 1 8 24
         , Shdr (shOff M.! ".rodata") 1 2 (fromIntegral rodataOff) (fromIntegral (BS.length rodataBs)) 0 0 8 0
         , Shdr (shOff M.! ".data.rel.ro") 1 3 (fromIntegral dataOff) (fromIntegral (BS.length dataRelRoBs)) 0 0 8 0
         , Shdr (shOff M.! ".rela.data.rel.ro") 4 0x40 (fromIntegral relaDataOff) (fromIntegral (BS.length relaDataBs)) 7 4 8 24
         , Shdr (shOff M.! ".note.GNU-stack") 1 0 (fromIntegral noteOff) 0 0 0 1 0
-        , Shdr (shOff M.! ".symtab") 2 0 (fromIntegral symtabOff) (fromIntegral (BS.length symtabBs)) 8 4 8 24
+        , Shdr (shOff M.! ".symtab") 2 0 (fromIntegral symtabOff) (fromIntegral (BS.length symtabBs)) 8 firstGlobal 8 24
         , Shdr (shOff M.! ".strtab") 3 0 (fromIntegral strtabOff) (fromIntegral (BS.length strtabBs)) 0 0 1 0
         , Shdr (shOff M.! ".shstrtab") 3 0 (fromIntegral shstrtabOff) (fromIntegral (BS.length shstrtabBs)) 0 0 1 0
         ]
@@ -212,8 +227,8 @@ buildElfObject inp =
 
       body =
         ehdr
-        <> padTo 64 textOff <> B.byteString (elfText inp)
-        <> padTo (textOff + BS.length (elfText inp)) relaTextOff <> B.byteString relaTextBs
+        <> padTo 64 textOff <> B.byteString textBs
+        <> padTo (textOff + BS.length textBs) relaTextOff <> B.byteString relaTextBs
         <> padTo (relaTextOff + BS.length relaTextBs) rodataOff <> B.byteString rodataBs
         <> padTo (rodataOff + BS.length rodataBs) dataOff <> B.byteString dataRelRoBs
         <> padTo (dataOff + BS.length dataRelRoBs) relaDataOff <> B.byteString relaDataBs

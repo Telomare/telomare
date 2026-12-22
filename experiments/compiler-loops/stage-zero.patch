@@ -1,0 +1,15 @@
+--- X86.surface
++++ X86.surface
+@@ -79,6 +79,12 @@
+ 
+ -- Pass x and y directly in RCX and R8. R9 points to the result slot.
+ binary d i args = invoke d 4 (block [immediate [186] i,args,slot [77,141,140,36] d])
++-- A spine has length zero precisely when the whole value is zero.
++-- TEST RCX,RCX / SETcc AL / MOVZX EAX,AL
++testZero op arg = join (rcx arg) (block [bytes [72,133,201,15,op,192],bytes [15,182,192]])
++primitive _ 4 a (Immediate 0) = testZero 148 a
++primitive _ 4 (Immediate 0) b = testZero 148 b
++primitive _ 3 (Immediate 0) b = testZero 149 b
+ primitive d i a b = binary d i (join (rcx a) (r8 b))
+ withNumber d i n = primitive d i Accumulator (Immediate n)
+ 

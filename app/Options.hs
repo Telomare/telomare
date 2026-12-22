@@ -2,6 +2,7 @@ module Options (Program(..), Stream(..), Policy(..), BuildScope(..), Checked(..)
 
 import qualified Backend.Arena as A
 import qualified Backend.Arena.Checked as C
+import CompilerHost (Selection(..), maxCells)
 import Numeric.Natural (Natural)
 import Core.Cost (Model(..))
 import Core.Report (Schema(..), Field(..), parseModel, parseSchema)
@@ -55,20 +56,24 @@ options switches params = go Nothing []
 
 -- Select a compiler only for commands that can consume the bundle
 -- protocol. A saved Core program remains a separate kind of input.
-data Program = Program { programFile :: FilePath, compiler :: Maybe FilePath }
+data Program = Program { programFile :: FilePath, compiler :: Maybe Selection }
 
 programOptions :: [String] -> [String] -> [String] -> Either String (Program,Options)
 programOptions switches params args = do
-  (file,opts) <- options switches ("--compiler":params) args
-  let path = lookup "--compiler" opts
-  case path of
-    Nothing -> pure ()
+  let capacity = "--compiler-cells"
+  (file,opts) <- options switches ("--compiler":capacity:params) args
+  selected <- case lookup "--compiler" opts of
+    Nothing | Just _ <- lookup capacity opts -> Left "--compiler-cells requires --compiler"
+            | otherwise -> pure Nothing
     Just "" -> Left "empty compiler path"
-    Just _ | takeExtension file /= ".surface" -> Left "--compiler requires a .surface input"
-           | key:_ <- filter (\k -> lookup k opts /= Nothing) ["--proof-opt","--contracts","--state-invariant"]
-               -> Left (key ++ " requires the seed compiler")
-           | otherwise -> pure ()
-  pure (Program file path,opts)
+    Just path
+      | takeExtension file /= ".surface" -> Left "--compiler requires a .surface input"
+      | key:_ <- filter (\k -> lookup k opts /= Nothing) ["--proof-opt","--contracts","--state-invariant"]
+        -> Left (key ++ " requires the seed compiler")
+      | otherwise -> do
+          cells <- optionalLimit opts capacity 1 maxCells
+          pure (Just (Selection path cells))
+  pure (Program file selected,opts)
 
 checkOptions :: [String] -> Either String (Program,Maybe FilePath)
 checkOptions args = do
@@ -190,10 +195,13 @@ compileOptions args = do
 
 -- Validate before narrowing. Reserve room for each array's element width.
 limit :: Options -> String -> Int -> Int -> Int -> Either String Int
-limit opts name low high def = case lookup name opts of
-  Nothing -> Right def
+limit opts name low high def = fromMaybe def <$> optionalLimit opts name low high
+
+optionalLimit :: Options -> String -> Int -> Int -> Either String (Maybe Int)
+optionalLimit opts name low high = case lookup name opts of
+  Nothing -> Right Nothing
   Just raw -> case readMaybe raw of
-    Just n | n >= toInteger low && n <= toInteger high -> Right (fromInteger n)
+    Just n | n >= toInteger low && n <= toInteger high -> Right (Just (fromInteger n))
     _ -> Left (name ++ " requires an integer from " ++ show low ++ " to " ++ show high)
 
 -- Work and byte allowances are not machine indices.

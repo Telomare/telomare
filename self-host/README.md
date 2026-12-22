@@ -1,42 +1,74 @@
 # A bootstrap compiler written in newlang
 
 The [module compiler](BuildMain.surface) checks a bundle of modules and
-emits a Core step and its standard digits predictor. [FrontMain.surface](FrontMain.surface)
+emits either a Core step and its standard digits predictor or native
+x86-64 code. [FrontMain.surface](FrontMain.surface)
 exposes the verified first-order program for inspection. The older
 [single-file bootstrap](#single-file-bootstrap) compiles a smaller language.
 
 ## Using the CLI
 
-From the repository root, use the default Haskell seed to build the
-compiler once. Pass its step file to compile an application.
+Use `--compiler PATH` to select a trusted BuildMain executable or saved
+Core step for a single command. The Haskell seed remains the default.
+On x86-64 Linux you can build a native compiler directly from a fresh
+checkout. Run these commands from the repository root.
 
 ```sh
 work=$(mktemp -d)
-compiler="$work/BuildMain.core"
-newlang compile self-host/BuildMain.surface --emit core -o "$compiler" +RTS -A64m -RTS
+compiler="$work/BuildMain-stage1"
+newlang compile self-host/BuildMain.surface -o "$compiler" +RTS -A128m -M18G -K1G
+```
+
+That one-time build took about seven minutes and peaked at 19 GiB here.
+If you already have a [native BuildMain](../docs/self-hosting.md#reproducing-the-native-self-build),
+set `compiler` to its path and use a fresh output directory for `work`.
+The following commands work with either executable.
+
+```sh
 source=examples/surface/CheckedCounter.surface
 newlang check "$source" --compiler "$compiler"
 newlang build "$source" --compiler "$compiler" --model digits -o "$work"
 printf '2\n3\n5\n' | newlang stream "$work/CheckedCounter.core"
-```
-
-The stream prints `2`, `5` and `10` on successive lines. For the initial
-build, `--emit core` skips generating a cost program for the compiler
-itself. The larger GHC allocation area reduces garbage collection during
-this build. You can also supply source directly to either stream backend
-or to the native compiler.
-
-```sh
 printf '3\n' | newlang stream "$source" --compiler "$compiler" --state 2
 newlang compile "$source" --compiler "$compiler" --emit obj -o "$work/counter.o"
+newlang compile "$source" --compiler "$compiler" -o "$work/counter"
+printf '2\n3\n5\n' | "$work/counter"
 ```
 
-Use a trusted compiler file. The host runs it in the reference Core
-evaluator once per command, passing the source file, its siblings and
-the bundled library. This can take minutes. Reuse the application's
-saved Core for repeated runs. A compiler error ends the command without
-retrying with the seed. A library without a `step` can still be checked.
+The saved step and the executable both print `2`, `5` and `10`. Streaming
+directly from source with initial state 2 prints `5`. A library without a
+`step` can still be checked.
 
+For a portable bootstrap, the seed can also save the compiler as Core.
+
+```sh
+work=$(mktemp -d)
+newlang compile self-host/BuildMain.surface --emit core -o "$work/BuildMain.core" +RTS -A64m
+newlang check examples/surface/CheckedCounter.surface --compiler "$work/BuildMain.core"
+```
+
+The CLI reads the exact path supplied. A `.core` file always runs in the
+reference Core evaluator, as does a file without execute permission.
+This can take minutes per command. Other executable files run directly,
+with no shell or search of `PATH`. Each command sends the source file,
+its siblings and the bundled library once. Compiler failures end the
+command without retrying with the seed.
+
+A native compiler starts with state zero and receives one line on its
+own stdin. The CLI expects one reply and a successful exit. The child
+discards its final state. The default compiler arena holds 3,000,000
+cells. Set `--compiler-cells N` for larger builds, up to 268,435,455.
+The compiler gets a trillion instructions and up to 256 MiB of output.
+Options such as `stream --cells` and `--state` apply to the application.
+
+* For executable and object output, [X86.surface](X86.surface) writes
+  the machine instructions and branch displacements. The host packages
+  the bytes and relocations into ELF and links executables with the C
+  runtime. Treat the compiler file as executable code. The host checks
+  the reply format but cannot establish that the instructions are safe.
+  Rebuild older compiler files for request 4, or save the application
+  with `--emit core` and compile that file with the built-in backend.
+  The `--emit asm` listing describes that built-in Core backend.
 * A standard `--model digits` build writes both terms from the compiler.
   For certification, the default reference model, allocation reports or
   builds with `--store`, the host derives or retrieves a predictor for the
@@ -60,7 +92,7 @@ cabal exec -- ghc -O2 -iself-host -package=newlang -outputdir "$work" self-host/
 
 The build writes `Tree.core` and `Tree.cost.core` and prints their canonical
 IDs. The check prints `ok` and writes no artifacts. To use a compiler
-produced by a previous build, pass its step file.
+produced by a previous build, pass its Core file or executable.
 
 ```sh
 "$work/bootstrap" --build self-host/BuildMain.surface "$work"
@@ -68,10 +100,9 @@ produced by a previous build, pass its step file.
 "$work/bootstrap" --compiler "$work/BuildMain.core" --check examples/surface/Transform.surface
 ```
 
-Without `--compiler` the driver loads a seed-built compiler. With
-`--compiler`, the driver runs the supplied Core directly. Both modes use
-the reference Core evaluator, which is slow on large requests. The
-driver reads the source directory and supplies the shipped library.
+Without `--compiler` the driver loads a seed-built compiler. It uses
+the same compiler selection as the CLI, reads the source directory
+and supplies the shipped library.
 The compiler selects imports, checks declarations and verifies recursion.
 `--build` requires a `step` and constructs both artifacts. `--check`
 accepts libraries and prints `ok` on success. If the source defines a
@@ -103,6 +134,7 @@ proof expressions. See the [pass boundaries and experiments](../docs/self-hostin
 
 ```sh
 cabal test build-test --test-show-details=direct
+cabal test build-test --test-options="--compiler $compiler --native"
 cabal test build-test --test-options='--examples Tree TreeFolds Gcd PrefixTree Fibonacci'
 cabal test build-test --test-options=--examples
 cabal test build-test --test-options='--cases bad_closure bad_mutual_closure ok_deep_capture'
@@ -114,10 +146,19 @@ cabal test build-test --test-options=--cases --test-show-details=direct
 cabal test build-test --test-options="--rebuild $work/stages" --test-show-details=direct
 cabal test build-test --test-options="--compiler $work/stages/two.core --cases" --test-show-details=direct
 cabal test build-test --test-options="--cost $work/stages/two" --test-show-details=direct
+newlang compile "$work/stages/two.core" -o "$work/build-main" +RTS -M7G -A128m
+cabal test build-test --test-options="--native-examples $work/build-main CheckedCounter Tree"
 ```
 
 The default build checks exercise small programs, rejection, file round
-trips and measured costs. The examples check compares eight boundaries
+trips and measured costs. They include the `--native` checks, which
+verify sharing and run the linked output on x86-64 Linux.
+`--native-examples` runs a trusted standalone BuildMain, links each
+native reply and compares seven successive outputs with the seed,
+starting with state 2. Omit the example names to run every program.
+The [native self-build](../docs/self-hosting.md#reproducing-the-native-self-build)
+also produces a suitable executable.
+The `--examples` check compares eight boundaries
 per program with the seed and checks the emitted bounds. The full
 [self-build](../docs/self-hosting.md#what-counts-as-success) needs a
 new directory. It freezes the sources, runs each stage in a fresh
@@ -133,7 +174,7 @@ GHC reported 39,162 MiB of total memory in use with `+RTS -A64m`.
 
 The optional `--cases` suite runs the [source fixtures](../test/cases)
 with both compilers. It uses a seed-built `BuildMain` by default.
-Pass `--compiler` to exercise a saved compiler directly. Use fixture
+Pass `--compiler` to exercise a saved Core step or executable directly. Use fixture
 names without the extension to select a subset. The reference evaluator
 can take minutes per file.
 
@@ -222,6 +263,20 @@ source position, diagnostic number and details. Tags 90 through 99 cover
 termination, match coverage, refinements, contracts and laws.
 Tag 91 identifies a callback that keeps growing during recursive
 specialization. Its payload names the called function.
+
+For native code, use request 4. The success header is
+`(0,0,10,[1,functionCount])`. Version 1 targets System V x86-64.
+Each function has two rows, `(0,0,11,slots:chunks)` and
+`(0,0,12,[offset,helper,...])`. A chunk packs up to seven bytes in
+little-endian order with an extra high byte of 1 to preserve zeros.
+Offsets count bytes from the start of
+the function to the four-byte displacement following a call opcode.
+Helpers 0 through 5 denote `nl_x86_tail`, `nl_x86_cons`,
+`nl_x86_prim1`, `nl_x86_call`, `nl_x86_prim2` and `nl_x86_nodes`.
+Rebuild the host CLI and C runtime for emitters that use helper 5
+to count nodes for structural recursion. The current host still
+accepts earlier replies. Function zero is the step. Each
+shared function has a higher number than every caller.
 
 A successful `--build` reply begins with `(1,1,9,[stepRoot,costRoot])`.
 Both indices refer to the same zero-based Core table following the

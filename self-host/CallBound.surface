@@ -71,11 +71,11 @@ scale k m = if k == 1 then m else times m (literal k)
 -- component costs one call, with at most limit more per cyclic one.
 -- The ordinary fuel formula expects the number of edges, excluding
 -- the initial call. Multiplication yields a numeral, even on lists.
-nestedDepth outer limit parts loops =
+nestedDepth layout outer limit parts loops =
   let width = if loops == 0 then literal parts else plus (literal parts) (scale loops limit)
-  in number (sn (times (inc outer) width))
+  in regNumber layout (sn (times (inc outer) width))
 
-fuelFor (Bounds b paths) factor rank arg =
+fuelFor layout (Bounds b paths) factor rank arg =
   let tree = case rank of
         ChildOf _ -> True
         _ -> False
@@ -83,7 +83,7 @@ fuelFor (Bounds b paths) factor rank arg =
       bySpine = case rank of
         SpineOf _ -> True
         _ -> tree && b <= 1 && rightOnly
-      depth = if tree && not bySpine then cap arg else raw arg
+      depth = if tree && not bySpine then sizeOf layout arg else valueOf layout arg
       linear k = plus (literal factor) (scale (factor*k) depth)
   in if b <= 1 then (if factor == 1 then inc depth else linear 1)
      else if tree && isJust paths then linear b

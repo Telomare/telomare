@@ -98,6 +98,22 @@ skip h env n (Store cache table offsets) =
     Just (Store c t paths) -> reference paths n (Store c t paths)
     Nothing -> Nothing
 
+-- The Core step and its predictor both see the same explicit operations.
+-- A binding extends the environment and leaves the resume stack alone.
+binaryLiteral 0 = nil
+binaryLiteral n =
+  let twice = Seq (Fan (binaryLiteral (n/2)) (inc (inc nil))) (Use 2)
+  in if n == 1 then inc nil else if even n then twice else inc twice
+
+expand (LetSlot x y) = Seq (Fan (Fan (expand x) First) Second) (expand y)
+expand (ReadSlot i) = Seq First (pick i)
+expand (NatCode n) = binaryLiteral n
+expand (Fan a b) = Fan (expand a) (expand b)
+expand (Seq a b) = Seq (expand a) (expand b)
+expand (Test p a b) = Test (expand p) (expand a) (expand b)
+expand (Repeat body) = Repeat (expand body)
+expand op = op
+
 -- Machine code is a finite tree. Visit each child once, threading
 -- the table in postorder. A source-length budget would reject a large
 -- specialized body depending on which unrelated files were supplied.
@@ -118,10 +134,10 @@ build h env code t =
       bindMaybe (build h env y u) (\(b,v) ->
         bindMaybe (build h env z v) (\(c,w) -> join Select [a,b,c] w)))
     Repeat x -> bindMaybe (build h env x t) (\(a,u) -> join Iterate [a] u)
-    BadCode -> Nothing
+    _ -> Nothing
 
 install helpers env [] root store =
-  case build helpers env root store of
+  case build helpers env (expand root) store of
     Nothing -> Nothing
     Just ((stepId,cost),Store _ t _) ->
       case helpers of
@@ -133,7 +149,7 @@ install helpers env [] root store =
                   (total,y) -> case intern (Comp begin total) y of
                     (report,endTable) -> Just ((stepId,report),endTable)
 install helpers env ((i,code):defs) root store =
-  case build helpers env code store of
+  case build helpers env (expand code) store of
     Nothing -> Nothing
     Just (ids,next) -> install helpers (insertMap compare i ids env) defs root next
 
