@@ -19,6 +19,11 @@ data Task = Size Linear Atom | Bound Nat Nat Atom | Run (Fix Statement) | Check 
           | Save Bool Atom | Alias Nat Atom
 data Path = Path Facts (Maybe (Atom,Linear)) (Maybe Atom) (List Task)
 
+-- Only a call within the group needs to distinguish the two proofs.
+-- Carry that choice in the accumulator so specialization shares the
+-- whole symbolic walk. Each call preserves the accumulator's tag.
+data Evidence = Edges (List Edge) | Flows (List Flow)
+
 schedule xs rest = foldr (\stmt todo -> Run stmt:todo) rest xs
 reason Matches = 92
 reason Positive = 93
@@ -58,11 +63,11 @@ free (_:fuel) group (PackFix stmt:rest) = case stmt of
   Choose _ _ a _ b _ -> free fuel group (append a (append b rest))
   _ -> False
 
-advance record ((trial,listsChecked),group,summary) source facts own incoming task rest paths edges =
-  let go next todo = Right (Path next own incoming todo:paths,edges)
+advance ((trial,listsChecked),group,summary) source facts own incoming task rest paths evidence =
+  let go next todo = Right (Path next own incoming todo:paths,evidence)
       branchOn yes test todo todoPaths =
         foldr (\f ps -> Path f own incoming todo:ps) todoPaths (branch facts yes test)
-      assume x = Right (branchOn True x rest paths,edges)
+      assume x = Right (branchOn True x rest paths,evidence)
   in case task of
     Bound i n a ->
       let upper = plus (constant n) (measure facts (Register i))
@@ -74,8 +79,8 @@ advance record ((trial,listsChecked),group,summary) source facts own incoming ta
       if holds facts x || all (compose refutedByCases constraints) (branch facts False x)
          then assume x else Left (Invalid p (reason claim) [])
     Refine x -> assume x
-    Save True x -> Right (Path facts (Just (x,zeroSize)) incoming rest:paths,edges)
-    Save False x -> Right (Path facts own (Just x) rest:paths,edges)
+    Save True x -> Right (Path facts (Just (x,zeroSize)) incoming rest:paths,evidence)
+    Save False x -> Right (Path facts own (Just x) rest:paths,evidence)
     Run (PackFix stmt) -> case stmt of
       Require p claim xs x ->
         let discharged = case claim of
@@ -85,29 +90,31 @@ advance record ((trial,listsChecked),group,summary) source facts own incoming ta
         in go facts (schedule xs ((if discharged then Refine x else Check p claim x):rest))
       Assume xs x -> go facts (schedule xs (Refine x:rest))
       SetRank here xs x -> go facts (schedule xs (Save here x:rest))
-      Impossible p -> if listsChecked then Right (paths,edges) else Left (Invalid p 92 [])
+      Impossible p -> if listsChecked then Right (paths,evidence) else Left (Invalid p 92 [])
       Choose i test yes a no b ->
         let arm xs x = schedule xs (Alias i x:rest)
             other = branchOn False test (arm no b) paths
         in if trial && free (workList 1024) group (append yes no)
            then go (plain facts i (variable i)) rest
-           else Right (branchOn True test (arm yes a) other,edges)
+           else Right (branchOn True test (arm yes a) other,evidence)
       Assign i (Invoke p j args) ->
         let next = summarize facts i summary j args
             resume budget more = Right (Path next budget Nothing rest:paths,more)
         in case find (\inst -> instanceId inst == j) group of
-          Nothing -> resume own edges
-          Just dest -> case record facts source dest args own incoming of
-            (budget,proof) -> resume budget (proof:edges)
+          Nothing -> resume own evidence
+          Just dest -> case evidence of
+            Flows xs -> resume own (Flows (flow facts source dest args:xs))
+            Edges xs -> case edge facts source dest args own incoming of
+              (budget,proof) -> resume budget (Edges (proof:xs))
       Assign i op -> go (assign facts i op) rest
 
-walk _ _ _ _ [] edges = Right edges
-walk _ [] _ _ _ _ = Left Limit
-walk record (_:fuel) group source (Path _ _ _ []:paths) edges = walk record fuel group source paths edges
-walk record (_:fuel) group source (Path facts own incoming (task:rest):paths) edges =
-  case advance record group source facts own incoming task rest paths edges of
+walk _ _ _ [] evidence = Right evidence
+walk [] _ _ _ _ = Left Limit
+walk (_:fuel) group source (Path _ _ _ []:paths) evidence = walk fuel group source paths evidence
+walk (_:fuel) group source (Path facts own incoming (task:rest):paths) evidence =
+  case advance group source facts own incoming task rest paths evidence of
     Left e -> Left e
-    Right (more,updated) -> walk record fuel group source more updated
+    Right (more,updated) -> walk fuel group source more updated
 
 -- Prove a return-size summary by induction on completed evaluations.
 -- The trial assumes just that summary on self calls. A failed trial
@@ -119,7 +126,7 @@ candidate fuel inst (offset,ps) =
   in case (bodyOf inst,prediction facts (map Register args) offset ps) of
     (Block xs result,Just n) ->
       let path = Path facts Nothing Nothing (schedule xs [Size n result])
-      in case walk edge fuel ((False,False),[],([],[guess],[])) inst [path] [] of
+      in case walk fuel ((False,False),[],([],[guess],[])) inst [path] (Edges []) of
         Right _ -> Just guess
         Left _ -> Nothing
     _ -> Nothing
@@ -154,9 +161,9 @@ boundedOrder fuel [inst] (known,sizes) failure = case (parameters inst,bodyOf in
         summary = (known,guess:sizes,[])
         todo = schedule xs [Bound param 2 result]
         path = Path (initial [param]) Nothing Nothing todo
-    in case walk edge fuel ((False,False),[inst],summary) inst [path] [] of
-      Right edges -> selectRanks fuel [inst] edges
-      Left _ -> Left failure
+    in case walk fuel ((False,False),[inst],summary) inst [path] (Edges []) of
+      Right (Edges edges) -> selectRanks fuel [inst] edges
+      _ -> Left failure
   _ -> Left failure
 boundedOrder _ _ _ failure = Left failure
 
@@ -165,9 +172,9 @@ shapeSummary inst = fmapMaybe (\rows -> (instanceId inst,rows)) (transfer inst)
 -- Recheck the whole block, including proof-only calls, with independent
 -- length and depth facts for its already verified callees. Never assume
 -- an unproved summary of a member of the current recursive group.
-checkBlock record fuel ((trial,listsChecked),group,(known,sizes)) source facts (Block xs result) =
+checkBlock start fuel ((trial,listsChecked),group,(known,sizes)) source facts (Block xs result) =
   let path = Path facts Nothing Nothing (schedule xs [])
-      run quick lengths shapes = walk record fuel ((quick,listsChecked),group,(known,lengths,shapes)) source [path] []
+      run quick lengths shapes = walk fuel ((quick,listsChecked),group,(known,lengths,shapes)) source [path] start
       ordinary = run trial sizes []
       -- A return length such as 1 + length xs also proves nonemptiness.
       retry k = k == reason Nonempty || k == reason AssertionHolds || k == reason TheoremHolds
@@ -183,18 +190,27 @@ checkBlock record fuel ((trial,listsChecked),group,(known,sizes)) source facts (
                   -- Try the length alone, skipping choices with no local
                   -- obligations. Leave the ordinary list analysis available.
                   case run True lengths [] of
-                    Right edges -> Right edges
+                    Right evidence -> Right evidence
                     Left _ -> ordinary
                 else run False lengths (mapMaybe shapeSummary used)
     _ -> ordinary
 
 ordersFor nested fuel listsChecked group summary =
-  let check record trial inst = checkBlock record fuel ((trial,listsChecked),group,summary) inst (initial (parameters inst)) (bodyOf inst)
+  let check start trial inst =
+        checkBlock start fuel ((trial,listsChecked),group,summary) inst (initial (parameters inst)) (bodyOf inst)
+      ordinary trial inst = case check (Edges []) trial inst of
+        Right (Edges xs) -> Right xs
+        Left e -> Left e
+        _ -> Left Limit
+      comparisons inst = case check (Flows []) False inst of
+        Right (Flows xs) -> Right xs
+        Left e -> Left e
+        _ -> Left Limit
       choose edges = selectRanks fuel group (concat edges)
-      run trial = bindRight (traverseEither (check edge trial) group) choose
+      run trial = bindRight (traverseEither (ordinary trial) group) choose
       retry failure =
         if nested && all (compose isNothing measureOf) group then
-          case traverseEither (check flow False) group of
+          case traverseEither comparisons group of
             Right paths -> maybe (Left failure) Right (nestedOrders fuel group (concat paths))
             Left e -> Left e
         else Left failure
@@ -228,7 +244,7 @@ attempt nested fuel listsChecked facts (Program instances main) =
       Left e -> Left e
       Right (summary,orders) -> case structural fuel [] root of
         Just _ -> Right orders
-        Nothing -> mapRight (\_ -> orders) (checkBlock edge fuel ((False,listsChecked),[],summary) root facts main)
+        Nothing -> mapRight (\_ -> orders) (checkBlock (Edges []) fuel ((False,listsChecked),[],summary) root facts main)
 
 -- A failed local list proof may need the caller's input lengths.
 -- Discharge just these obligations over reachable calls, then replay

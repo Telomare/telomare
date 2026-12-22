@@ -5,12 +5,13 @@ import Core
 import Machine
 import NativeCost
 import Pipeline
+import Sharing
 import SourceRequest
 import X86
 
 generateNative interpret fuel program = case nativePlan fuel program of
   Left _ -> (4,[])
-  Right plan -> emitPlan (interpret plan)
+  Right plan -> emitPlan (interpret (share plan))
 
 generate 4 fuel program = generateNative (\plan -> plan) fuel program
 generate 5 fuel program = generateNative forecast fuel program

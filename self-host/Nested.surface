@@ -10,7 +10,7 @@ import Symbolic
 
 data Flow = Flow Edge Edge
 
-flow facts source dest args own _ =
+flow facts source dest args =
   let check a (b,x) =
         let parent = measure facts (Register a)
             child = measure facts x
@@ -23,7 +23,7 @@ flow facts source dest args own _ =
       targets = zip (parameters dest) args
       links = concatMap (\a -> concatMap (check a) targets) (parameters source)
       edge xs = EdgeOf (instanceId source) (instanceId dest) (map snd xs)
-  in (own,Flow (edge links) (edge (filter fst links)))
+  in Flow (edge links) (edge (filter fst links))
 
 weak (Flow e _) = e
 strict (Flow _ e) = e

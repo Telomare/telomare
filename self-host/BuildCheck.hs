@@ -10,7 +10,7 @@ import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty(..))
 import Data.Char (isLower)
 import Data.Either (isLeft)
-import Data.List (isInfixOf, isPrefixOf, mapAccumL, stripPrefix)
+import Data.List (intercalate, isInfixOf, isPrefixOf, mapAccumL, stripPrefix)
 import Numeric.Natural (Natural)
 import System.Directory (createDirectory, getTemporaryDirectory, removeFile)
 import System.Environment (getArgs, getExecutablePath)
@@ -324,6 +324,13 @@ nativeChecks run = do
     result <- execute ["--state","3","--cells","128"] "0\n5\n11\n"
     unless (result == (ExitSuccess,"6\n21\n39\n",""))
       (fail ("native nested descent: " ++ show result))
+  -- The reset and countdown are valid. The extra path that keeps
+  -- both ranks unchanged must survive the retry with nested orders.
+  reject run 90 (unlines
+    [ "grid 0 0 m = 0"
+    , "grid n 0 m = grid (n-1) m m"
+    , "grid n j m = if j == 1 then grid n j m else grid n (j-1) m"
+    , "step ((n,m),_) = (0,grid n n m)" ])
   -- One arm projects from a known pair. Its sibling still needs the
   -- whole pair, so the backward pass must keep the original definition.
   let escape = "step ((s,n),_) = let p = (s,n) in if n > 2 then (s,p) else (s,(snd p,fst p))"
@@ -366,6 +373,28 @@ nativeChecks run = do
   linked linear extra $ \execute -> do
     result <- execute [] "2\n"
     unless (result == (ExitSuccess,"196608\n","")) (fail ("slot reuse: " ++ show result))
+  -- The total forces all 72 values before the smaller sums can
+  -- release their operands. The wide input forces collection with
+  -- gaps on both sides of slot 64 and sums in reused slots.
+  let indices = [0..71] :: [Natural]
+      kept = filter (`notElem` [2,4,5,66,68,69]) indices
+      name i = "x" ++ show i
+      gaps = unlines (["step ((s,n),_) ="] ++
+        [indent ++ name i ++ " = n+" ++ show (i+1)
+        | (i,indent) <- zip indices ("  let ":repeat "      ")] ++
+        ["      total = " ++ intercalate "+" (map name indices),
+         "      a = x5+x66", "      b = x4+x69", "      c = x2+x68",
+         "  in (s,[total,a,b,c," ++ intercalate "," (map name kept) ++ "])"])
+      answers n = let value i = n+i+1
+                      sums = [sum (map value indices),2*n+73,2*n+75,2*n+72]
+                  in showVal (listV (map N (sums ++ map value kept)))
+  wideFrame :| helpersWide <- run (request gaps) >>= either fail pure . decode
+  unless (elfSlots wideFrame <= 81) (fail ("wide slot reuse: " ++ show (elfSlots wideFrame)))
+  linked wideFrame helpersWide $ \execute -> do
+    let inputs = [0,2^(64::Int),0]
+    result <- execute ["--cells","212"] (unlines (map show inputs))
+    unless (result == (ExitSuccess,unlines (map answers inputs),""))
+      (fail ("wide frame roots: " ++ show result))
   forecastChecks run
   parallelChecks run
   -- Two references must share one definition. Dead definitions need no
@@ -482,6 +511,15 @@ nativeChecks run = do
     unless (result == (ExitSuccess,unlines (map showVal [expected,env]),""))
       (fail ("native environment: " ++ show result))
 
+-- The two expansions of mix see a predicate and a free argument
+-- beneath a chain of local bindings. The outer branches differ.
+sharingProgram :: String -> String -> [String]
+sharingProgram other fallback =
+  let mix name lastTerm = name ++ " n s = if n > 4 then n" ++
+        concat (replicate 23 "+1") ++ lastTerm ++ " else " ++ fallback
+  in [mix "mix" "+1",mix "other" other,
+      "step ((s,n),_) = if n < 8 then (s,mix n s) else (s,other n s + 100)"]
+
 -- The forecast visits the serial path. Check the trace independently
 -- against a linked step with different schedules and refusal thresholds.
 parallelChecks :: Runner -> IO ()
@@ -510,6 +548,8 @@ parallelChecks run = do
         , "work k (x:xs) = (if x < 2 then x else f x k) : work " ++ next ++ " xs"
         , "build 0 = []", "build n = n:build (n-1)"
         , "step ((s,n),_) = (s+1,work s (build n))" ]
+  profile (unlines (sharingProgram "+1" "n")) "1\n5\n11\n"
+    (unlines (replicate 3 "(2, 2, 0, 0, 3, 6, 3)"))
   profile (mapping "k") "0\n3\n4\n8\n9\n" (unlines
     ["(6, 6, 0, 0, 2, 5, 2)", "(30, 30, 0, 0, 29, 32, 29)",
      "(38, 26, 3, 3, 546, 41, 38)", "(89, 50, 6, 3, 582, 77, 74)",
@@ -684,6 +724,13 @@ forecastChecks run = do
           unless (status == ExitSuccess && null err) (fail (name ++ err))
           checkDispatch step "2" inputs out
           forM_ reports $ \want -> unless (lines out == want) (fail (name ++ out))
+  -- Same size, different literal. Same code, three inputs. Neither
+  -- should introduce a helper. The shared version charges one call.
+  forM_ [("+1","n",1),("+2","n",0),("+1","s",0)] $ \(term,arm,countBodies) -> do
+    _ :| bodies <- compile nativeBundle (unlines (sharingProgram term arm)) >>= decode
+    unless (length bodies == countBodies) (fail ("unexpected sharing for " ++ show (term,arm)))
+  suspended "shared decision" (sharingProgram "+1" "n") "6"
+    [("1","1"),("5","29"),("11","135")] (Just (replicate 3 "(2, 6, 3)"))
   -- Only the result is live. Repeated empty frames compress into a
   -- numeral, so a thousand pending additions fit in the same five cells.
   suspended "empty continuation"

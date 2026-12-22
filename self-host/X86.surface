@@ -318,22 +318,35 @@ analyse (EitherArm a b) live = case analyse b live of
 analyse (LocalScope n d body) live = case analyse body live of
   (before,plan) -> (before,Region n d before plan)
 
--- Slots below n belong to the component header. Locals have lexical
--- lifetimes and the remaining operands use consecutive scratch slots.
--- Enter a binding only after its RHS has finished. Keep the homes of
--- all surviving outer values and reuse the first available slot.
-data Layout = Layout Nat Nat (Map Nat Nat)
-home (Layout base top saved) i =
-  if i < base then fromMaybe i (lookupMap compare i saved) else top+(i-base)
-vacant [] _ i = i
-vacant (_:xs) busy i = if memberMap compare i busy then vacant xs busy (i+1) else i
+-- Header slots never move. Scratch slots starting at logical base are
+-- consecutive above the live locals, starting at physical top.
+data Layout = Layout Nat Nat Nat (Map Nat Nat)
+home (Layout header base top saved) i =
+  if i < header then i
+  else if i < base then fromMaybe i (lookupMap compare i saved)
+  else top+(i-base)
+
+-- At most k distinct slots at or above lo leave a gap in [lo,lo+k].
+-- If the lower half is full, discard it. Otherwise it contains the
+-- first gap. Either way at most half the entries survive each pass.
+vacant lo 0 _ = lo
+vacant lo k xs =
+  let half = 1+(k-1)/2
+      mid = lo+half
+      below i = i < mid
+      lower = filter below xs
+  in if length lower < half then vacant lo (half-1) lower
+     else vacant mid (k-half) (filter (\i -> not (below i)) xs)
+
+-- Enter a binding after its RHS. Keep every surviving home, including
+-- any spilled operands. A packed frame can append the new local directly.
 extend layout n d live =
   let saved = mapWithKey (\i _ -> home layout i) live
-      occupied = mapValues saved
-      busy = mapFromList compare (map (\i -> (i,())) occupied)
-      index = vacant occupied busy n
-      top = 1 + foldl max index occupied
-  in Layout (d+1) top (insertMap compare d index saved)
+      occupied = foldMapEntries (\i x xs -> if i < n then xs else x:xs) [] saved
+      highest = foldl max n occupied
+      count = length occupied
+      index = if highest < n+count then n+count else vacant n count occupied
+  in Layout n (d+1) (1+max index highest) (insertMap compare d index saved)
 
 -- Intern physical root sets per function. A call protects the operands
 -- in its ABI, so the bitmap describes only the caller's continuation.
@@ -470,7 +483,7 @@ routine env (Framed input body) = case prepare env input of
 function env code = case block [enter,charge,routine env code] of
   Invalid -> Nothing
   Fragment n parts -> case analyse parts emptyMap of
-    (live,plan) -> case flatten plan (Layout 0 0 emptyMap) (Assembly n 1 [] [] (Sites emptyMap [])) of
+    (live,plan) -> case flatten plan (Layout 0 0 0 emptyMap) (Assembly n 1 [] [] (Sites emptyMap [])) of
       Assembly end slots text rels (Sites _ masks) ->
         if end == 0 && mapSize live == 0
         then Just [(0,0,11,slots:text),(0,0,12,rels),(0,0,13,reverse masks)]
@@ -479,26 +492,6 @@ function env code = case block [enter,charge,routine env code] of
 -- Definitions only refer to earlier definitions. Visit them backwards
 -- starting at the entry, skipping components outside its dependency set.
 -- Count expression leaves on the same walk to estimate emission work.
-uses (Use i) (n,m) = (n+1,if i < 6 || i == 17 then m else insertMap compare i () m)
-uses (Before _ x) m = uses x m
-uses (LetSlot a b) m = uses a (uses b m)
-uses (Fan a b) m = uses a (uses b m)
-uses (DivPart _ a b) m = uses a (uses b m)
-uses (Seq a b) m = uses a (uses b m)
-uses (Test p a b) m = uses p (uses a (uses b m))
-uses (Repeat x) m = uses x m
-uses _ (n,m) = (n+1,m)
-flowUses (Finish x) m = uses x m
-flowUses (Notify _ x) m = flowUses x m
-flowUses (Restart x) m = uses x m
-flowUses (Recur args) m = foldr uses m args
-flowUses (Local x y) m = uses x (flowUses y m)
-flowUses (Store _ x y) m = uses x (flowUses y m)
-flowUses (Change x y) m = uses x (flowUses y m)
-flowUses (Branch p a b) m = uses p (flowUses a (flowUses b m))
-routineUses (Straight x) m = uses x m
-routineUses (Recursive x body) m = uses x (flowUses body m)
-routineUses (Framed _ body) m = flowUses body m
 reachable [] _ = []
 reachable ((i,c):xs) m =
   if memberMap compare i m then case routineUses c (0,m) of

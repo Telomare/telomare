@@ -1,3 +1,5 @@
+import Map
+
 -- Core with named, closed subterms, control forms and local bindings.
 -- References can only name earlier definitions. No recursive reference
 -- is left at this boundary.
@@ -119,3 +121,25 @@ initial layout =
       args = fields [regNumber layout n,regNumber layout m,
                      regBounded layout (fs Second) n,regBounded layout (sn Second) m]
   in Fan args nil
+
+-- Collect direct callees and count expression leaves for scheduling.
+codeUses (Use i) (n,m) = (n+1,if i < 6 || i == 17 then m else insertMap compare i () m)
+codeUses (Before _ x) m = codeUses x m
+codeUses (LetSlot a b) m = codeUses a (codeUses b m)
+codeUses (Fan a b) m = codeUses a (codeUses b m)
+codeUses (DivPart _ a b) m = codeUses a (codeUses b m)
+codeUses (Seq a b) m = codeUses a (codeUses b m)
+codeUses (Test p a b) m = codeUses p (codeUses a (codeUses b m))
+codeUses (Repeat x) m = codeUses x m
+codeUses _ (n,m) = (n+1,m)
+flowUses (Finish x) m = codeUses x m
+flowUses (Notify _ x) m = flowUses x m
+flowUses (Restart x) m = codeUses x m
+flowUses (Recur args) m = foldr codeUses m args
+flowUses (Local x y) m = codeUses x (flowUses y m)
+flowUses (Store _ x y) m = codeUses x (flowUses y m)
+flowUses (Change x y) m = codeUses x (flowUses y m)
+flowUses (Branch p a b) m = codeUses p (flowUses a (flowUses b m))
+routineUses (Straight x) m = codeUses x m
+routineUses (Recursive x body) m = codeUses x (flowUses body m)
+routineUses (Framed _ body) m = flowUses body m

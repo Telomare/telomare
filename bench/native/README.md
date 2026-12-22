@@ -302,3 +302,169 @@ a serial finish or retry. Some of that work ran while the caller waited.
 The largest group still ran locally, and four workers used more total CPU
 time. The balanced MapCalls stream had warmed medians of 0.688, 0.515 and
 0.203 ms at one, two and four workers respectively.
+
+### Choosing frame slots
+
+The compiler used to build a balanced tree of occupied physical slots
+at every local binding. A trial that scanned the list of live slots
+for each candidate removed the tree, but on a packed frame it searched
+the same list once per occupied slot. To expose that case we generated
+a step with 512 bindings of the form `xi = n + (i+1)` and returned all
+512 values in a tuple. Compiling it took 48.3 million debits with the
+tree and 78.9 million with the repeated scan.
+
+The [new layout](../../self-host/X86.surface) bypasses lookups for
+fixed header slots, recognizes a packed frame by its highest slot and
+live count, and narrows the range containing the first gap by halves.
+It took 42.4 million debits on the same wide program. All three
+compilers emitted identical objects at widths 32, 64, 128, 256 and 512.
+We also tried saving only mappings that changed a slot's index. This
+required more tree insertions. On the four largest bodies of the
+`4c834bd` self-build request, that trial allocated 371 million cells
+versus 323 million when preserving the shape of the live map.
+
+We compared the compiler at `4c834bd` with the revised compiler on the
+same request to compile the revised BuildMain sources. The protocol and
+240-million-cell arena match the self-build comparison above. Each row
+shows median wall time over three runs per version on the same CPU set.
+The two rows ran concurrently on disjoint CPU sets alongside other
+checks, so compare versions within each row.
+
+| Workers | Previous | Revised | Time saved |
+| ---: | ---: | ---: | ---: |
+| 1 | 33.789 s | 29.394 s | 13.0% |
+| 4 | 31.176 s | 26.967 s | 13.5% |
+
+Both versions produced byte-identical replies. Compiler debits fell
+from 631,010,912 to 581,786,871. On four workers cumulative allocation
+fell from 1.449 billion to 1.221 billion cells and collections from
+eight to six. Neither version needed a retry or serial finish.
+
+### Sharing the verifier's symbolic walk
+
+With the frame changes above, the two specializations of
+[`Verify.walk`](../../self-host/Verify.surface) occupied 3,791,325 and
+3,749,504 bytes of native code. The callbacks differed only in the
+evidence they recorded at a recursive call. Carrying that choice in
+the accumulator gave us one 3,794,259-byte walk. Total instruction
+bytes fell from 26,282,853 to 22,541,629 (14.2%).
+
+We also tried a common list of strict and weak comparisons for both
+proofs. It gave nearly the same code size but required an extra pass
+to extract the strict comparisons for ordinary descent. A tagged
+accumulator with separate list types avoids the pass. Both designs
+reproduced the previous compiler's reply on its self-build input.
+
+The saving comes from compiling a smaller program. We cross-checked
+both versions on both inputs. For each input the two compilers gave
+byte-identical replies and used the same number of logical debits.
+Compiling the revised sources took 504,359,663 debits, down from
+581,786,871. On four workers cumulative allocation fell from 1.221
+billion to 1.062 billion cells and collections from six to five.
+
+Each compiler built its own sources in the timing runs. The baseline
+includes the frame changes above. We used the same arena, CPU sets
+and concurrent test setup as the frame comparison, alternating which
+compiler ran first in each of three pairs. Times are medians.
+
+| Workers | Two walks | Shared walk | Time saved |
+| ---: | ---: | ---: | ---: |
+| 1 | 29.141 s | 24.963 s | 14.3% |
+| 4 | 27.223 s | 22.690 s | 16.7% |
+
+### Where automatic sharing could help
+
+We examined the reachable native plan for the 860-function BuildMain
+above. Grouping identical routines found 25 groups containing 64
+routines. Keeping one copy per group would save just 48,973 instruction
+bytes. Most of the duplication was inside different routines.
+
+One tempting change is to stop inlining selected functions in
+[`Calls.saturated`](../../self-host/Calls.surface). Forcing
+`Symbolic.measure` and `Linear.impliesRow` through the existing instance
+mechanism reduced the self-build output to 20,671,893 bytes. But that
+boundary can hide facts from the verifier. Forcing the call to
+`measure` in this smaller example changed acceptance to diagnostic 93.
+Both branches return a positive divisor.
+
+```haskell
+measure n d = if d > 0 then d else n+1
+step ((n,d),_) = (0,n / measure n d)
+```
+
+We tried extracting helpers **after verification** in a temporary
+experiment. A newlang tool serialized the reachable
+[`NativePlan`](../../self-host/MachineCode.surface). An offline Python
+pass grouped identical `LetSlot` and `Test` expressions, including
+literal values, slot indices and callee identities in the comparison.
+It considered larger expressions first and counted each extracted
+body once when looking for smaller repetitions. Candidates had to
+depend only on explicit slots, with no scheduler operations. The pass
+renumbered free slots as arguments of a new framed function and left
+local bindings in place. The ordinary newlang x86 emitter compiled
+the resulting plan. A round trip without extraction reproduced the
+entire original native reply byte for byte.
+
+Each resulting compiler then compiled the **same** BuildMain request
+without the experimental pass. All replies matched the original.
+The last column measures the runtime cost of the extra calls in the
+compiler. These measurements exclude the cost of discovering and
+rewriting duplicates.
+
+| Minimum expression nodes | Maximum inputs | Helpers | Instruction bytes | Compiler debits |
+| ---: | ---: | ---: | ---: | ---: |
+| No extraction | | 0 | 22,541,629 | 504,359,663 |
+| 512 | 4 | 45 | 19,683,067 | 523,138,456 |
+| 128 | 4 | 228 | 17,818,931 | 525,655,334 |
+| 128 | 2 | 187 | 18,794,311 | 508,042,835 |
+
+With the 512-node cutoff, two four-input helpers accounted for
+17,872,818 of the 18,778,793 extra entries. Each appeared in six
+specializations of `Map.insertMapWith` and twice in `Map.deleteMap`.
+Counting static uses alone would favor both of these hot expressions.
+That led us to try a two-input cap. It cut native code by 16.6%
+while increasing compiler debits by 0.73%. Reading the serialized plan
+and emitting the native reply took 217.6 million debits with this cap
+versus 274.7 million without extraction. Part of that saving comes
+from decoding a smaller input, a step absent in the real compiler.
+
+### Integrated native sharing
+
+The [newlang pass](../../self-host/Sharing.surface) keeps the two-input
+cap and searches at decisions. The offline experiment considered
+every suffix of a binding sequence. Searching only decisions retained
+about 62% of the removable nodes in that experiment, with around
+5,700 candidates instead of 147,000. For the integrated search we
+count bindings and decisions, since operands require no separate
+index. We also tried indexing the first binding in each arm. With the
+same comparison budget on the original 860-function request, that
+trial took 494.2 million debits versus 482.9 million for decisions
+alone. Extra candidates competed for the same size buckets.
+
+We then built the revised BuildMain sources with the previous
+compiler and with a stable self-build of the new compiler. Both read
+the same serialized request. These figures include discovery, full
+comparisons, rewriting and the depth check.
+
+| Metric | Previous | Sharing | Reduction |
+| --- | ---: | ---: | ---: |
+| Instruction bytes | 22,866,443 | 21,136,162 | 7.6% |
+| Compiler debits | 509,945,426 | 489,956,865 | 3.9% |
+| Cumulative cells on four workers | 1.074 billion | 1.032 billion | 3.9% |
+
+The pass added 15 reachable helpers. To isolate their execution cost,
+we ran the new compiler built by the previous compiler on the same
+request. It spent 488,560,432 debits, so the extra calls cost 0.29%
+in this workload. It emitted the same reply as the stable self-build.
+
+The table shows median wall times over three pairs per worker count
+using the same 240-million-cell arena. The first compiler alternated
+between pairs. The one- and four-worker comparisons ran concurrently
+on disjoint CPU sets alongside other checks. The gains are small
+relative to timing variation. Each compiler returned identical bytes
+across repetitions and worker counts.
+
+| Workers | Previous | Sharing | Time saved |
+| ---: | ---: | ---: | ---: |
+| 1 | 26.499 s | 25.859 s | 2.4% |
+| 4 | 24.914 s | 24.037 s | 3.5% |

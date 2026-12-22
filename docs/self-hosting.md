@@ -178,11 +178,19 @@ The call from `walk` consumes an outer level. Both the call back into
 `walk` and the loop in `repeatN` preserve that level. Removing the
 first edge leaves just one cycle, the countdown in `repeatN`.
 
-[Nested](../self-host/Nested.surface) uses the ordinary verifier's path
-facts to record strict and non-strict comparisons on each call. It
-tries outer spine lengths and subtree sizes. For the remaining cycles
-it searches for strictly decreasing spines. If an outer assignment
-leaves an unsolved cycle, the search can try another assignment.
+[Verify](../self-host/Verify.surface) uses one symbolic walk for both
+proofs. The accumulator determines what to record at a call within
+the group. The ordinary check collects decreasing rank pairs and
+tracks any explicit running sum on that path. A nested retry starts
+with fresh evidence and records both strict and non-strict comparisons.
+Each walk consumes the same fuel per task and completed path. Passing
+the recording function as a callback used to specialize the entire
+walk twice.
+
+[Nested](../self-host/Nested.surface) tries outer spine lengths and
+subtree sizes. For the remaining cycles it searches for strictly
+decreasing spines. If an outer assignment leaves an unsolved cycle,
+the search can try another assignment.
 An explicit `decreasing` clause still has to succeed on its own.
 
 There is a second obligation. Every reset of the countdown must fit a
@@ -285,6 +293,16 @@ or a return in [x86-64](../self-host/X86.surface). This removes the rank
 computation, fuel counter, size metadata and continue flag. The termination
 checks, including the common bound on nested resets, still apply.
 
+[Sharing](../self-host/Sharing.surface) extracts repeated conditional
+expressions from that plan. It runs once before the choice of native
+execution, cost or span. This keeps the verifier's view of inlined
+functions intact and charges the generated calls in both forecasts.
+The pass compares decisions with at least 20 bindings and tests. It
+uses arm sizes to shortlist matches, then checks the entire expression
+and collects up to two free input slots. It can skip a match to limit
+search work. See the [measurements](../bench/native/README.md#integrated-native-sharing)
+and the [slot argument](../proofs/native-recursion.md#shared-conditional-expressions).
+
 The native path follows projections through known pairs before the
 backward liveness pass. This lets it drop the boundary tuple when
 `step` immediately destructures it. A pair that escapes still gets built.
@@ -334,6 +352,15 @@ values. The same layout determines frame offsets and bits in the
 collector's root maps. Calls with identical maps in one function share
 a site number. All offsets and site numbers have fixed widths, so this
 pass preserves the branch distances computed earlier.
+
+The layout records the header width so parameter accesses can use
+their original offsets directly. For each new local the emitter gathers
+the surviving non-header slots. If they occupy a consecutive prefix,
+the local goes immediately after it. Otherwise the emitter counts the
+slots in the lower half of the candidate range and searches only the
+half containing the first gap. This [linear search for a vacancy](../proofs/native-recursion.md#roots-in-an-active-frame)
+preserves the previous slot choices without constructing a second tree
+of occupied slots at each binding.
 
 The [host adapter](../self-host/NativeReply.hs) decodes the
 [reply](../self-host/README.md#bundle-protocol), expands each mask to

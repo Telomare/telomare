@@ -1,0 +1,173 @@
+-- Outline repeated conditional expressions in the verified native plan.
+-- Only framed expressions can be closed over their ReadSlot operands.
+export (share)
+import MachineCode
+import Map
+
+-- Compare the entire expression while collecting at most two free
+-- slots. A scheduler operation or implicit machine input stops a match.
+data InputsUsed = None | One Nat | Two Nat Nat | Reject
+addInput i None = One i
+addInput i (One a) = if i == a then One a else Two a i
+addInput i (Two a b) = if i == a || i == b then Two a b else Reject
+addInput _ Reject = Reject
+
+consumer First First = True
+consumer Second Second = True
+consumer IsNumeral IsNumeral = True
+consumer (Use i) (Use j) = i == j
+consumer _ _ = False
+
+matchCode _ _ _ Reject = Reject
+matchCode d (ReadSlot i) (ReadSlot j) inputs =
+  if i /= j then Reject else if i < d then inputs else addInput (i-d) inputs
+matchCode _ (NatCode i) (NatCode j) inputs = if i == j then inputs else Reject
+matchCode _ (Use 17) (Use 17) inputs = inputs
+matchCode d (Seq a x) (Seq b y) inputs =
+  if consumer x y then matchCode d a b inputs else Reject
+matchCode d (DivPart s a x) (DivPart t b y) inputs =
+  if (if s then t else not t) then matchCode d x y (matchCode d a b inputs) else Reject
+matchCode d (Fan a x) (Fan b y) inputs = matchCode d x y (matchCode d a b inputs)
+matchCode d (LetSlot a x) (LetSlot b y) inputs = matchCode (d+1) x y (matchCode d a b inputs)
+matchCode d (Test p a x) (Test q b y) inputs =
+  matchCode d x y (matchCode d a b (matchCode d p q inputs))
+matchCode _ _ _ _ = Reject
+
+-- Only the free slots move. Under d bindings, the first input has
+-- index d and the second has index d+1.
+closeOver first d code =
+  let go = closeOver first d
+  in case code of
+    ReadSlot i -> if i < d then code else ReadSlot (if i == d+first then d else d+1)
+    LetSlot x y -> LetSlot (go x) (closeOver first (d+1) y)
+    Fan x y -> Fan (go x) (go y)
+    DivPart s x y -> DivPart s (go x) (go y)
+    Seq x y -> Seq (go x) y
+    Test p x y -> Test (go p) (go x) (go y)
+    _ -> code
+
+-- Number bindings and decisions in preorder. A subtree occupies
+-- [start,end). Compare only decisions, skipping the chain
+-- of progressively shorter suffixes within a straight-line block.
+data Site = Site Nat Nat Code
+data Cut = Cut Nat Nat (List Nat)
+data Search = Search Nat Nat (Map Nat Site) (Map Nat Cut)
+
+-- Keep one example per pair of arm sizes. A collision can miss an
+-- opportunity but never substitutes for comparing the complete terms.
+-- Charge overlapping comparisons against the number of bindings and
+-- decisions visited so far. Repetitions can otherwise cause quadratic work.
+record start mid x state = case state of
+  Search end spent seen cuts ->
+    let key = (end-start)*65536 + (mid-start)
+        cost = spent+(end-start)
+    in if end-start < 20 || cost > 16*end then state else
+       case lookupMap compare key seen of
+         Nothing -> Search end spent (insertMap compare key (Site start end x) seen) cuts
+         Just (Site i j y) ->
+           let both args =
+                 let earlier = insertMap compare i (Cut j i args) cuts
+                 in Search end cost seen (insertMap compare start (Cut end i args) earlier)
+           in case matchCode 0 x y None of
+             Reject -> Search end cost seen cuts
+             None -> both []
+             One a -> both [a]
+             Two a b -> both [a,b]
+
+position (Search i _ _ _) = i
+advance (Search i spent seen cuts) = Search (i+1) spent seen cuts
+scan x state = case x of
+  LetSlot a b -> scan b (scan a (advance state))
+  Test _ a b ->
+    let mid = scan a (advance state)
+    in record (position state) (position mid) x (scan b mid)
+  Before _ y -> scan y state
+  _ -> state
+
+-- Keep outermost occurrences. If removing nested occurrences leaves
+-- a single use, keep that last copy inline.
+disjoint cuts =
+  let select (limit,counts,chosen) (i,Cut end group args) =
+        if i < limit then (limit,counts,chosen)
+        else (end,insertMapWith compare (\a b -> a+b) group 1 counts,(i,Cut end group args):chosen)
+  in case foldl select (0,emptyMap,[]) (mapEntries cuts) of
+    (_,counts,chosen) ->
+      let repeated (_,Cut _ group _) = fromMaybe 0 (lookupMap compare group counts) > 1
+      in reverse (filter repeated chosen)
+
+-- Number helpers by first surviving occurrence, in dependency order.
+data Edits = Edits Nat (List (Nat,Cut)) (Map Nat Nat) (List (Nat,Routine))
+
+replace base x ids defs (Cut end group args) rest =
+  let call k = Seq (fields (map ReadSlot args)) (Use k)
+  in case lookupMap compare group ids of
+    Just k -> (call k,Edits end rest ids defs)
+    Nothing ->
+      let key = base + mapSize ids
+          body = closeOver (fromMaybe 0 (atMay 0 args)) 0 x
+          routine = Framed (Arguments (length args) []) (Finish body)
+      in (call key,Edits end rest (insertMap compare group key ids) ((key,routine):defs))
+
+rewrite base x state = case state of
+  Edits i pending ids defs -> case pending of
+    [] -> (x,state)
+    (at,cut):rest ->
+      let pair make a b =
+            if at == i then replace base x ids defs cut rest else
+            case rewrite base a (Edits (i+1) pending ids defs) of
+              (left,m) -> case rewrite base b m of
+                (right,n) -> (make left right,n)
+      in case x of
+        LetSlot a b -> pair LetSlot a b
+        Test p a b -> pair (Test p) a b
+        Before e y -> case rewrite base y state of
+          (z,m) -> (Before e z,m)
+        _ -> (x,state)
+
+-- In Machine.direct the conditionals that return a value occur in
+-- Finish and Local. Flow branches and recursive transfers stay local.
+visit f (Finish x) s = case f x s of
+  (y,t) -> (Finish y,t)
+visit f (Local x body) s = case f x s of
+  (y,t) -> case visit f body t of
+    (b,u) -> (Local y b,u)
+visit f (Branch p a b) s = case visit f a s of
+  (x,t) -> case visit f b t of
+    (y,u) -> (Branch p x y,u)
+visit f (Store i x body) s = case visit f body s of
+  (b,t) -> (Store i x b,t)
+visit f (Notify e body) s = case visit f body s of
+  (b,t) -> (Notify e b,t)
+visit _ other s = (other,s)
+
+walk f (Framed input body) s = case visit f body s of
+  (b,t) -> (Framed input b,t)
+walk _ other s = (other,s)
+
+search s routine = snd (walk (\x t -> (x,scan x t)) routine s)
+apply base s (i,routine) = case walk (rewrite base) routine s of
+  (r,Edits n rest ids defs) -> Edits n rest ids ((i,r):defs)
+
+share (NativePlan defs root) =
+  let init = Search 0 0 emptyMap emptyMap
+      found = foldl (\s entry -> search s (snd entry)) init defs
+  in case search found root of
+    Search _ _ _ cuts ->
+      if mapSize cuts == 0 then NativePlan defs root else
+      let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
+          begin = Edits 0 (disjoint cuts) emptyMap []
+          state = foldl (apply base) begin defs
+      in case walk (rewrite base) root state of
+        (r,Edits _ _ _ out) ->
+          let result = reverse out
+          in if fits result then NativePlan result r else NativePlan defs root
+
+-- A native call increments the runtime's depth counter. Keep room for
+-- every reserved cost/span helper (keys below 32). In dependency order
+-- every callee already has a bound when its caller is processed.
+fits defs =
+  let add depths (i,routine) =
+        let calls = snd (routineUses routine (0,emptyMap))
+            longest j _ n = max n (fromMaybe 0 (lookupMap compare j depths))
+        in insertMap compare i (1+foldMapEntries longest 0 calls) depths
+  in length defs <= 480 || all (\d -> d <= 480) (mapValues (foldl add emptyMap defs))

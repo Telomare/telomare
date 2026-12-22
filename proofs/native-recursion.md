@@ -47,6 +47,35 @@ The induction establishes both termination and the same result as
 evaluating the body with ordinary calls, assuming sufficient resources.
 The same transfers have a bounded interpretation for Core.
 
+### Shared conditional expressions
+
+[Sharing](../self-host/Sharing.surface) operates on framed value
+expressions after verification. It visits bindings and decisions in
+preorder. Each candidate spans a contiguous interval. Removing nested
+intervals leaves disjoint replacements, so scanning and rewriting
+agree on the next position even when a whole subtree becomes a call.
+Arm sizes only guide the search. A match checks the operators, branch
+order, literals, callees and slot references. It excludes scheduler
+operations and reads of the implicit machine input.
+
+Under `d` local bindings a slot below `d` still denotes the same local.
+Every other read names an input `i-d` at the extraction site. Pass each
+distinct input once, in order of first use, and replace its reads by
+`d` or `d+1` according to argument position. The right-hand side of a
+binding uses the old depth and its suffix uses the extended depth.
+Induction on the expression gives the same result for each occurrence,
+even when the actual slot values differ. Passing slots evaluates no
+branch early.
+
+The helper is a single return inserted before its first caller. All
+its callees precede that caller in the original plan, and none of its
+code contains a recursive transfer. Thus the dependency order remains
+acyclic. The pass discards the rewrite if the longest chain of named
+bodies exceeds 480, reserving 32 of the runtime's 512 calls for the
+low-numbered support routines. Execution and both resource forecasts
+consume the same final plan, including argument construction and the
+additional entry debit.
+
 ### Fixed frames and parallel assignment
 
 [RuntimeBlock](../self-host/RuntimeBlock.surface) records the two operands
@@ -130,6 +159,20 @@ across bindings. The local cannot escape its scope, and any outer value
 needed afterwards has kept its slot throughout. Applying this layout
 to both displacements and root sets makes each marked bit refer to the
 same value the code will read.
+
+To find that first unused slot, let `lo` be the header width and `k`
+the number of surviving non-header values. Their physical indices are
+distinct and at least `lo`. If all are below `lo+k`, they fill the
+entire prefix and the first vacancy is `lo+k`. Otherwise the search
+maintains at most `k` distinct indices at or above `lo`, so a vacancy
+exists in the inclusive range `[lo,lo+k]`. With `k = 0` return `lo`.
+For positive `k`, count the indices below `lo+h`, where `h = ceil(k/2)`.
+If fewer than `h` are present, the first vacancy lies in those `h`
+slots. Keep just those indices and set `k` to `h-1`. Otherwise all
+`h` slots are occupied. Drop their indices, advance `lo` by `h` and
+reduce `k` by `h`. Both bounds are at most half the previous bound.
+Thus the search visits a linear number of list elements in total,
+independent of the order of the indices or the size of the largest gap.
 
 These choices change neither the instruction debits nor the number of
 fresh allocations. A smaller root set can let collection recover cells
