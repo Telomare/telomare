@@ -45,8 +45,8 @@ load (Selection path cells) = do
 sources :: (String -> [(String,String)] -> [(String,String)] -> Val) -> FilePath -> IO Val
 sources requestFiles file = do
   exists <- doesFileExist file
-  if exists && takeExtension file == ".surface" then pure ()
-    else die ("expected an existing .surface file, got " ++ file)
+  if exists && takeExtension file == ".tel" then pure ()
+    else die ("expected an existing .tel file, got " ++ file)
   files <- readSources (takeDirectory file)
   pure (requestFiles (takeBaseName file) files libraryFiles)
 

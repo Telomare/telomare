@@ -897,7 +897,7 @@ expressionInduction cx env original
 -- This use of provenance affects proof search, not just diagnostics.
 totalLength :: Inst -> Bool
 totalLength f = (instName f,posFile (instPos f)) `elem`
-  [("length","<prelude>"),("@Prelude.length","<lib/Prelude.surface>")]
+  [("length","<prelude>"),("@Prelude.length","<lib/Prelude.tel>")]
 
 -- | Verify an instance's body against a lemma. Hypotheses that recursive
 -- calls fail to re-establish are dropped and the proof is retried.

@@ -29,7 +29,7 @@ runActions (a:as) = case a of
 
 main :: IO ()
 main = do
-  prog <- loadProgram "examples/tictactoe.surface" >>= either die pure
+  prog <- loadProgram "examples/tictactoe.tel" >>= either die pure
   session <- open A.defaultLimits prog >>= either (die . show) pure
   let dispatch inp = do
         actions <- step session inp >>= either (die . show) pure

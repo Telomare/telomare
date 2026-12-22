@@ -1,6 +1,6 @@
 # Functional interfaces
 
-The [prelude](lib/Prelude.surface) provides the common interfaces,
+The [prelude](lib/Prelude.tel) provides the common interfaces,
 generic functions and checked implementations for lists, optional
 values and results. The following example works without imports.
 
@@ -20,8 +20,8 @@ visit. The second determines how to combine the effects.
 traverse :: Traversable t -> Applicative f -> (a -> f b) -> t a -> f (t b)
 ```
 
-Try the [executable example](examples/surface/Traverse.surface) with
-`printf '0\n1\n2\n' | newlang stream examples/surface/Traverse.surface`.
+Try the [executable example](examples/surface/Traverse.tel) with
+`printf '0\n1\n2\n' | telomare stream examples/surface/Traverse.tel`.
 Each result gives the number of choices and the sum of the predecessors,
 using zero if the check failed.
 
@@ -47,11 +47,11 @@ lets `liftA2 listOps (+) [1,2] [3,4]` yield `[4,5,5,6]` while
 `mzipWith listOps (+) [1,2] [3,4]` yields `[4,6]`.
 
 Use `toList`, `foldWith` and `foldMapWith` for generic folds. The latter
-two take an explicit [Monoid](lib/Monoid.surface). The prelude's
+two take an explicit [Monoid](lib/Monoid.tel). The prelude's
 `foldr` and `foldMap` remain available for lists. Other derived operations
 include `sequenceA`, `for`, `mapM`, `sequence`, `flatten` and `kleisli`.
-Run `newlang types lib/Prelude.surface` for their signatures. Import
-[Functional](lib/Functional.surface) for `Comonad` and additional
+Run `telomare types lib/Prelude.tel` for their signatures. Import
+[Functional](lib/Functional.tel) for `Comonad` and additional
 combinators such as `guardA`, `asum` and `duplicate`.
 
 ## Choosing an implementation
@@ -61,7 +61,7 @@ combinators such as `guardA`, `asum` and `duplicate`.
   the first success for `Maybe` and appends alternatives for `List`.
 * `eitherOps` supplies `TraversableMonad (Either e)` for any error type
   `e`. Mapping acts on `Right`. Sequencing propagates the first `Left`.
-* Import [FunctionalInstances](lib/FunctionalInstances.surface) for
+* Import [FunctionalInstances](lib/FunctionalInstances.tel) for
   `identityOps`. It supplies `IdentityOps Identity`, combining
   `TraversableMonad`, `Comonad` and `MonadZip`. Use `runIdentity` to
   recover the value.
@@ -83,7 +83,7 @@ implementation box :: Functor Box where
 
 ## Composing implementations
 
-Import [Composition](lib/Composition.surface) for the wrapper
+Import [Composition](lib/Composition.tel) for the wrapper
 `Compose f g a` and its builders. Each layer can have a different
 constructor. Its argument supplies the operations to use there.
 
@@ -101,8 +101,8 @@ requires only two `Foldable` arguments. `composeApplicative` and
 fields use `Product f g a`. For example, `Product [2,3] (Just 4)` has
 type `Product List Maybe Nat`. Use `productFunctor` to map both fields.
 
-Run `printf '2\n' | newlang stream examples/surface/Composed.surface` to
-see `([3, 4], 7)`. The [example](examples/surface/Composed.surface)
+Run `printf '2\n' | telomare stream examples/surface/Composed.tel` to
+see `([3, 4], 7)`. The [example](examples/surface/Composed.tel)
 also proves identity and composition using the imported builder.
 
 The compiler checks the inherited mapping laws. The
@@ -115,7 +115,7 @@ is insufficient to construct a lawful composed monad.
 Every `Functor` implementation proves identity and composition. The
 obligations follow `fmap` through inheritance, so a `Traversable List`
 implementation that always maps to `[]` fails even if nobody calls it.
-The [prelude](lib/Prelude.surface) uses those laws twice to prove
+The [prelude](lib/Prelude.tel) uses those laws twice to prove
 composition for a nested map.
 
 ```haskell
@@ -129,7 +129,7 @@ The [proof guide](surface-obligations.md) explains how the checker
 distinguishes the witnesses and where structural induction applies.
 
 For additional concrete properties, import
-[FunctionalLaws](lib/FunctionalLaws.surface). Its predicates take an
+[FunctionalLaws](lib/FunctionalLaws.tel). Its predicates take an
 explicit comparison at the result type.
 
 ```haskell
@@ -147,6 +147,6 @@ operations and types. The compiler currently accepts only identity
 and composition as interface laws on type-changing maps. Other
 methods such as `bind` and `traverse` have no generic laws of their own.
 
-The [executable checks](test/prelude/FunctionalChecks.surface) exercise
+The [executable checks](test/prelude/FunctionalChecks.tel) exercise
 additional laws, including composition and associativity, over all 40
 lists of length at most three with elements drawn from `[0,1,2]`.

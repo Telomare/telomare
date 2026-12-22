@@ -316,7 +316,7 @@ individual callers cannot supply the uniform sum certificate.
 
 ### Bounded nested recursion
 
-The [self-hosted verifier](../self-host/Nested.surface) can bound a
+The [self-hosted verifier](../self-host/Nested.tel) can bound a
 path through a recursive group in two stages. Choose one outer rank
 per member, nonincreasing on every call. Compare spine lengths with
 spine lengths and logical node counts with logical node counts.
@@ -501,7 +501,7 @@ before translating its continuation. A conditional translates both
 branches before reserving the join tag and translating the code after
 the join. The traversal in `konts` follows that same order across all
 members, so each index selects the continuation that saved the frame.
-The [tree size regression](../test/cases/ok_tree_join.surface) exercises
+The [tree size regression](../test/cases/ok_tree_join.tel) exercises
 both kinds of frame together.
 
 With no stack, at most N entries suffice and the last one stops directly.
@@ -521,20 +521,20 @@ proves the claim.
 
 Run `cabal test --offline`. The surface cases cover mutual recursion,
 disjoint trees, overlapping calls, measured chains, splitting and
-exponential branching. `ok_fuel_join.surface` combines a branch continuation
-with a zero-rank sibling. `bad_circular_measure.surface` checks the order of
-descent and postcondition use. `bad_fuel_cycle.surface` checks indirect
+exponential branching. `ok_fuel_join.tel` combines a branch continuation
+with a zero-rank sibling. `bad_circular_measure.tel` checks the order of
+descent and postcondition use. `bad_fuel_cycle.tel` checks indirect
 dependence of a measure on its own group.
 
-`ok_mutual_positions.surface` exercises a six-member group whose valid
+`ok_mutual_positions.tel` exercises a six-member group whose valid
 assignment fell beyond the previous 4,096 combination limit.
-`bad_mutual_positions.surface` checks conflicting origins across calls.
-`ok_fuel_positions.surface` checks that disjoint descent takes priority
+`bad_mutual_positions.tel` checks conflicting origins across calls.
+`ok_fuel_positions.tel` checks that disjoint descent takes priority
 over an overlapping alternative.
-`ok_match_retry.surface` checks two callbacks to one recursive definition.
-The independently bounded instance retains its body. `ok_match_mutual.surface`
-needs specialization in both members. `bad_match_parent.surface` and
-`bad_match_obligation.surface` exercise rejection after a retry.
+`ok_match_retry.tel` checks two callbacks to one recursive definition.
+The independently bounded instance retains its body. `ok_match_mutual.tel`
+needs specialization in both members. `bad_match_parent.tel` and
+`bad_match_obligation.tel` exercise rejection after a retry.
 
 [ParserDescent](../test/ParserDescent.hs) compares the interpreter and
 the lowered prefix parser against an independent reference, checks

@@ -1,5 +1,5 @@
 {
-  description = "newlang: a total language with a point-free core and cost programs";
+  description = "Telomare: a total language with a point-free core and cost programs";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -15,7 +15,7 @@
       src = nixpkgs.lib.fileset.toSource {
         root = ./.;
         fileset = nixpkgs.lib.fileset.unions [
-          ./newlang.cabal
+          ./telomare.cabal
           ./src
           ./app
           ./self-host
@@ -25,12 +25,12 @@
           ./examples
         ];
       };
-      newlangFor = pkgs: pkgs.haskellPackages.callCabal2nix "newlang" src { };
+      telomareFor = pkgs: pkgs.haskellPackages.callCabal2nix "telomare" src { };
       # Keep Bend's own locked nixpkgs for the Lean kernel toolchain.
       proofSystem = "x86_64-linux";
       proofPkgs = bend.inputs.nixpkgs.legacyPackages.${proofSystem};
       checker = bend.packages.${proofSystem}.default;
-      kernel = proofPkgs.runCommand "newlang-bendtt" {
+      kernel = proofPkgs.runCommand "telomare-bendtt" {
         nativeBuildInputs = [ proofPkgs.lean4 ];
       } ''
         cp ${checker}/libexec/bend/bend2/bendtt.lean .
@@ -46,7 +46,7 @@
         root = ./proofs/bend;
         fileset = nixpkgs.lib.fileset.fileFilter (f: f.hasExt "bend" || f.name == "check.sh") ./proofs/bend;
       };
-      proofs = proofPkgs.runCommand "newlang-proofs" {
+      proofs = proofPkgs.runCommand "telomare-proofs" {
         nativeBuildInputs = [ proofTools ];
       } ''
         cp -r ${proofSources} model
@@ -57,26 +57,26 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        newlang = newlangFor pkgs;
-        default = newlang;
+        telomare = telomareFor pkgs;
+        default = telomare;
       } // onProofSystem pkgs {
         proof-tools = proofTools;
       });
 
       checks = forAllSystems (pkgs: {
-        newlang = newlangFor pkgs;
+        telomare = telomareFor pkgs;
       } // onProofSystem pkgs { inherit proofs; });
 
       apps = forAllSystems (pkgs: {
         default = {
           type = "app";
-          program = "${newlangFor pkgs}/bin/newlang";
+          program = "${telomareFor pkgs}/bin/telomare";
         };
       });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.haskellPackages.shellFor {
-          packages = _: [ (newlangFor pkgs) ];
+          packages = _: [ (telomareFor pkgs) ];
           nativeBuildInputs = [ pkgs.cabal-install pkgs.haskellPackages.haskell-language-server ];
         };
       });

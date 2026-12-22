@@ -199,9 +199,9 @@ checkStepCounters = do
 
 main :: IO ()
 main = do
-  forM_ [("examples/gcd.surface",True),("examples/sumlist.surface",True),
-         ("test/cases/ok_fib.surface",True),("examples/tree.surface",False),
-         ("examples/counter.surface",False)] $ \(path,expected) -> do
+  forM_ [("examples/gcd.tel",True),("examples/sumlist.tel",True),
+         ("test/cases/ok_fib.tel",True),("examples/tree.tel",False),
+         ("examples/counter.tel",False)] $ \(path,expected) -> do
     term <- cStep <$> (compileFile path >>= either fail pure)
     unless (A.preservesState (A.prepare term) == expected) (fail ("state proof " ++ path))
   checkStepCounters
@@ -209,7 +209,7 @@ main = do
   RecursiveChecks.checks
   publicChecks
   ConformanceChecks.checks
-  files <- sort . filter (\s -> take 1 s >= "a" && ".surface" `isSuffixOf` s) <$> listDirectory "test/cases"
+  files <- sort . filter (\s -> take 1 s >= "a" && ".tel" `isSuffixOf` s) <$> listDirectory "test/cases"
   counts <- mapM (checkFile . ("test/cases/" ++)) files
   unless (sum counts > 0) (fail "no successful cases")
   putStrLn (show (length (filter (>0) counts)) ++ " programs, " ++ show (sum counts) ++

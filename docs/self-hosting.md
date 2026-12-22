@@ -1,9 +1,9 @@
-# Self-hosting newlang
+# Self-hosting Telomare
 
 The compiler in [self-host](../self-host/README.md) is written in ordinary
-`.surface` modules. It can rebuild its [Core step and predictor](#core-self-build)
+`.tel` modules. It can rebuild its [Core step and predictor](#core-self-build)
 from source and [emit its own native object](#reproducing-the-native-self-build).
-The CLI uses it by default for native compilation of `.surface` files.
+The CLI uses it by default for native compilation of `.tel` files.
 The Haskell compiler remains the bootstrap seed and independent reference.
 
 For everyday use, see [CLI examples, request formats and test commands](../self-host/README.md).
@@ -14,7 +14,7 @@ or [native code](#native-loop-sharing).
 ## How the CLI gets its compiler
 
 When Cabal builds the CLI, [BundledCompiler](../app/BundledCompiler.hs)
-asks the seed to check `self-host/BuildMain.surface` and embeds its
+asks the seed to check `self-host/BuildMain.tel` and embeds its
 erased program. GHC tracks the compiler and library sources as build
 dependencies. The installed CLI needs no compiler files in the working
 directory. A broken BuildMain can now prevent the CLI from building.
@@ -91,30 +91,30 @@ that path. On x86-64 Linux, compile the saved step to run the same checks
 faster.
 
 ```sh
-newlang compile "$work/stages/two.core" -o "$work/build-main" +RTS -M7G -A128m
+telomare compile "$work/stages/two.core" -o "$work/build-main" +RTS -M7G -A128m
 cabal test build-test --test-options="--compiler $work/build-main --cases"
 ```
 
 ## The module front end
 
-[FrontMain.surface](../self-host/FrontMain.surface) implements the path
+[FrontMain.tel](../self-host/FrontMain.tel) implements the path
 from a [source bundle](../self-host/README.md#bundle-protocol) to
 verified first-order code. It shares the lexer and expression parser
 with the single-file bootstrap. It has its own module, inference,
-specialization and verification passes. [BuildMain](../self-host/BuildMain.surface)
+specialization and verification passes. [BuildMain](../self-host/BuildMain.tel)
 takes the same verified program through [Core emission](#from-verified-calls-to-core)
 or [native lowering](#native-loop-sharing).
 
 | Boundary | What the next pass can rely on |
 | --- | --- |
-| [Bundle](../self-host/Bundle.surface) | Located declarations in dependency order. The implicit Prelude is a source module. Siblings, library files and the entry have distinct roles. |
-| [Bindings](../self-host/Bindings.surface) and [Index](../self-host/Index.surface) | Grouped clauses, lexical dependencies and a separate identity for each expression occurrence. A refinement attaches to an occurrence even when other uses have the same source position. |
-| [CheckModules](../self-host/CheckModules.surface) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. Bindings retain declaration order and the dependency groups used for inference. |
-| [Link](../self-host/Link.surface) and [ProofRoots](../self-host/ProofRoots.surface) | Resolved targets and an ordered list of independent proof requests per module. Each request identifies a binding, its inferred type and the reason for the check. |
-| [Specialize](../self-host/Specialize.surface) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. A work list visits each new instance. |
-| [IR](../self-host/IR.surface) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
-| [Promises](../self-host/Promises.surface) and [Verify](../self-host/Verify.surface) | Independent declaration checks and a consistent order for each recursive group. The opaque `Certified` value binds the accepted specialization to its orders, including calls inside proof-only expressions. |
-| [Output](../self-host/Output.surface) | A prefix stream with distinct registers and literals, a return for each block and the chosen rank information for each instance. |
+| [Bundle](../self-host/Bundle.tel) | Located declarations in dependency order. The implicit Prelude is a source module. Siblings, library files and the entry have distinct roles. |
+| [Bindings](../self-host/Bindings.tel) and [Index](../self-host/Index.tel) | Grouped clauses, lexical dependencies and a separate identity for each expression occurrence. A refinement attaches to an occurrence even when other uses have the same source position. |
+| [CheckModules](../self-host/CheckModules.tel) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. Bindings retain declaration order and the dependency groups used for inference. |
+| [Link](../self-host/Link.tel) and [ProofRoots](../self-host/ProofRoots.tel) | Resolved targets and an ordered list of independent proof requests per module. Each request identifies a binding, its inferred type and the reason for the check. |
+| [Specialize](../self-host/Specialize.tel) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. A work list visits each new instance. |
+| [IR](../self-host/IR.tel) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
+| [Promises](../self-host/Promises.tel) and [Verify](../self-host/Verify.tel) | Independent declaration checks and a consistent order for each recursive group. The opaque `Certified` value binds the accepted specialization to its orders, including calls inside proof-only expressions. |
+| [Output](../self-host/Output.tel) | A prefix stream with distinct registers and literals, a return for each block and the chosen rank information for each instance. |
 
 ### Independent proofs
 
@@ -134,9 +134,9 @@ specialized `step` separately.
 
 ## From verified calls to Core
 
-[BuildMain](../self-host/BuildMain.surface) and
-[FrontMain](../self-host/FrontMain.surface) share the
-[pipeline](../self-host/Pipeline.surface) through verification. The
+[BuildMain](../self-host/BuildMain.tel) and
+[FrontMain](../self-host/FrontMain.tel) share the
+[pipeline](../self-host/Pipeline.tel) through verification. The
 inspection stream omits measure code. Reconstructing it from a rank tag
 would lose, for example, the projections that bind a pattern variable
 in a header. The backend takes the program and selected orders together
@@ -144,11 +144,11 @@ at the point where verification succeeds.
 
 | Pass | What it settles |
 | --- | --- |
-| [RuntimeBlock](../self-host/RuntimeBlock.surface) | Walk backwards from each result, keeping needed definitions. Slice a stated measure separately, including the header bindings it reads. |
-| [CallBound](../self-host/CallBound.surface) | Count possible calls along one path. Distinguish suffix walks, disjoint walks over a tree and overlapping calls. |
-| [Machine](../self-host/Machine.surface) | Separate calls from returns. Give each pending computation a resume label and save its environment. For Core, turn these transfers into a bounded loop over a label, environment and stack. |
-| [MachineCode](../self-host/MachineCode.surface) | Express the resulting program as primitive recursion and references to earlier definitions. Values carry size information for later loop entries. |
-| [Assemble](../self-host/Assemble.surface) | Share each distinct machine instruction before expanding it. Emit two roots in one table of ordinary Core terms. |
+| [RuntimeBlock](../self-host/RuntimeBlock.tel) | Walk backwards from each result, keeping needed definitions. Slice a stated measure separately, including the header bindings it reads. |
+| [CallBound](../self-host/CallBound.tel) | Count possible calls along one path. Distinguish suffix walks, disjoint walks over a tree and overlapping calls. |
+| [Machine](../self-host/Machine.tel) | Separate calls from returns. Give each pending computation a resume label and save its environment. For Core, turn these transfers into a bounded loop over a label, environment and stack. |
+| [MachineCode](../self-host/MachineCode.tel) | Express the resulting program as primitive recursion and references to earlier definitions. Values carry size information for later loop entries. |
+| [Assemble](../self-host/Assemble.tel) | Share each distinct machine instruction before expanding it. Emit two roots in one table of ordinary Core terms. |
 
 If a path can call the group at most once, a rank of m admits at most
 m+1 invocations. With branching factor b greater than one, a disjoint
@@ -178,7 +178,7 @@ The call from `walk` consumes an outer level. Both the call back into
 `walk` and the loop in `repeatN` preserve that level. Removing the
 first edge leaves just one cycle, the countdown in `repeatN`.
 
-[Verify](../self-host/Verify.surface) uses one symbolic walk for both
+[Verify](../self-host/Verify.tel) uses one symbolic walk for both
 proofs. The accumulator determines what to record at a call within
 the group. The ordinary check collects decreasing rank pairs and
 tracks any explicit running sum on that path. A nested retry starts
@@ -187,7 +187,7 @@ Each walk consumes the same fuel per task and completed path. Passing
 the recording function as a callback used to specialize the entire
 walk twice.
 
-[Nested](../self-host/Nested.surface) tries outer spine lengths and
+[Nested](../self-host/Nested.tel) tries outer spine lengths and
 subtree sizes. For the remaining cycles it searches for strictly
 decreasing spines. If an outer assignment leaves an unsolved cycle,
 the search can try another assignment.
@@ -209,14 +209,14 @@ specialization.
 
 ### Split recursion
 
-In [spread](../test/cases/ok_split.surface) the children have ranks
+In [spread](../test/cases/ok_split.tel) the children have ranks
 `q = n / 2` and `n - q` when `n >= 2`. The inequality `2*q <= n`
 proves that the first child is smaller. It also allows `q = 0`, which
 would leave the second child unchanged. For a positive constant divisor
-k, [Symbolic](../self-host/Symbolic.surface) keeps both bounds on the
+k, [Symbolic](../self-host/Symbolic.tel) keeps both bounds on the
 remainder, `0 <= n - k*q < k`. Now `n >= k` implies `q >= 1`.
 
-[Verify](../self-host/Verify.surface) checks strict descent at each
+[Verify](../self-host/Verify.tel) checks strict descent at each
 recursive call. Independently, it sums the child ranks seen so far on
 that path. Each branch inherits the same partial sum, then carries its
 own total through the continuation. Calls to other groups spend nothing.
@@ -224,16 +224,16 @@ Checking every prefix suffices because ranks are nonnegative. Changing
 the base case to `n < 1` still conserves the sum, but fails strict descent
 at one. Duplicating `n - 1` has the opposite behavior.
 
-[Ranks](../self-host/Ranks.surface) tries the sum certificate for the
+[Ranks](../self-host/Ranks.tel) tries the sum certificate for the
 entire group at once. With at most b children per invocation and b >= 2,
-[CallBound](../self-host/CallBound.surface) can then use `1 + 2*b*m`
+[CallBound](../self-host/CallBound.tel) can then use `1 + 2*b*m`
 calls for entry rank m. The [counting argument](../proofs/termination-and-fuel.md#2-count-invocations-including-zero-arguments)
 includes zero-rank siblings. One overlapping path in any member keeps
 the general exponential bound for the group.
 
 ### Predicting the emitted step
 
-[MachineCost](../self-host/MachineCost.surface) computes the result,
+[MachineCost](../self-host/MachineCost.tel) computes the result,
 digits time and cumulative allocation of each instruction. The standard
 report gives time and a space bound equal to inherited storage plus all
 fresh allocation. This covers peak live space even if no cells are
@@ -286,14 +286,14 @@ shares repeated loop bodies and emits large private bodies separately.
 Inlining every private body can still produce a single function large
 enough to dominate compilation time and memory.
 
-For `compile App.surface`, [Machine](../self-host/Machine.surface)
-lowers the verified program directly to a [native plan](../self-host/MachineCode.surface).
+For `compile App.tel`, [Machine](../self-host/Machine.tel)
+lowers the verified program directly to a [native plan](../self-host/MachineCode.tel).
 The same transfer that feeds a bounded iteration in Core becomes a jump
-or a return in [x86-64](../self-host/X86.surface). This removes the rank
+or a return in [x86-64](../self-host/X86.tel). This removes the rank
 computation, fuel counter, size metadata and continue flag. The termination
 checks, including the common bound on nested resets, still apply.
 
-[Sharing](../self-host/Sharing.surface) extracts repeated conditional
+[Sharing](../self-host/Sharing.tel) extracts repeated conditional
 expressions from that plan. It runs once before the choice of native
 execution, cost or span. This keeps the verifier's view of inlined
 functions intact and charges the generated calls in both forecasts.
@@ -321,7 +321,7 @@ slots for the widest member and clears any unused ones on a jump.
 Multiple labels require a dispatch tag. A group that can suspend also
 has a stack slot. A single-label loop needs neither.
 
-At each suspension the [backward pass](../self-host/RuntimeBlock.surface)
+At each suspension the [backward pass](../self-host/RuntimeBlock.tel)
 already knows which registers the suffix reads. Remove the result
 register and save the remainder in register order. A branch with a
 shared suffix saves it once before entering either arm. The stack
@@ -337,7 +337,7 @@ gives every caller a smaller index than its callees. Two references to
 one recursive group therefore share its loop without rediscovering
 sharing in a Core tree.
 
-The [emitter](../self-host/X86.surface) uses RAX for expression results.
+The [emitter](../self-host/X86.tel) uses RAX for expression results.
 It records frame reads, writes, helper calls and control flow in a tree
 of fragments with known byte lengths. A second liveness pass walks this
 tree backwards. It computes which slots the caller still needs when a
@@ -369,7 +369,7 @@ backend. The emitter places simple operands directly in argument
 registers. Allocation is local to an operation or a transfer. There is
 no global register allocator.
 
-[NativeCost](../self-host/NativeCost.surface) translates that same plan
+[NativeCost](../self-host/NativeCost.tel) translates that same plan
 into an executable recurrence for the [native meter and cell bounds](execution.md#forecasting-a-native-step).
 See the [termination and accounting argument](../proofs/native-recursion.md)
 for its invariants and limitations. To pick up changes to BuildMain,
@@ -471,7 +471,7 @@ including the CLI and linker. Concurrent work varied between runs.
 
 ### Inline arithmetic
 
-The [emitter](../self-host/X86.surface) keeps both operands in the helper's
+The [emitter](../self-host/X86.tel) keeps both operands in the helper's
 argument registers. For addition, monus, multiplication, less than and
 numeric equality it tests whether both values fit in 63 bits. A tagged
 operand goes directly to the existing helper. When both inputs fit,
@@ -491,11 +491,11 @@ quadratic time. The optimization leaves Core and predictor rules unchanged.
 
 For `/` and `%`, the verifier still checks the positive divisor and
 sees the full division followed by a projection. When the projection
-is the pair's last use, the [native plan](../self-host/Machine.surface)
+is the pair's last use, the [native plan](../self-host/Machine.tel)
 requests just the quotient or remainder. The emitter uses unsigned
 `DIV` on two immediate operands with a nonzero divisor. Tagged operands
 and raw zero divisors use the runtime's single-result helpers. The
-[forecast](../self-host/NativeCost.surface) charges only the selected
+[forecast](../self-host/NativeCost.tel) charges only the selected
 result's limbs. A live pair keeps the full operation.
 
 The emitter shares one hardware division when adjacent bindings request
@@ -518,14 +518,14 @@ compiler built the next stage in about 40 seconds.
 
 ### Scheduling independent calls
 
-[RuntimeBlock](../self-host/RuntimeBlock.surface) pairs adjacent live
+[RuntimeBlock](../self-host/RuntimeBlock.tel) pairs adjacent live
 calls inside a straight-line block. It slices backwards from the second
 call's arguments through any intervening assignments. A slice that needs
 the first result rules out the pair. Otherwise its producers move before
 the first call and the pass rebuilds liveness for the new order. It stops
 at branches and existing pairs. The portable path keeps its old order.
 
-[Machine](../self-host/Machine.surface) emits an offer before the first
+[Machine](../self-host/Machine.tel) emits an offer before the first
 call, a choice between the stolen result and the ordinary second call,
 and a marker at the common continuation. The parent still builds the
 second argument tuple or saves the second continuation. In a worker,
@@ -533,14 +533,14 @@ the reserved entry word `UINT64_MAX` selects arguments copied directly
 to fixed slots. A detached recursive call starts with an empty stack.
 This keeps both continuations and the observable state on the parent.
 
-The [emitter](../self-host/X86.surface) accepts up to 16 arguments on
+The [emitter](../self-host/X86.tel) accepts up to 16 arguments on
 each side, all resident slots or immediate numerals. Internal transfers
 in multi-member groups and unsupported operands stay serial. An offer
 with target zero still balances the join. The session ABI adds an enable
 flag at byte 56, the job count at 60 and the joined value at 64. With
 one worker the generated code skips both runtime calls.
 
-[Bulk](../self-host/Bulk.surface) recognizes a second form of independence
+[Bulk](../self-host/Bulk.tel) recognizes a second form of independence
 after specialization and verification. In a single-function recursive
 group it looks for the empty-list case and a single recursive call on
 the tail with unchanged parameters. The remaining computation must build
@@ -590,7 +590,7 @@ assumes 48 allocation cells per ordinary input pair and inspects at most
 one pair per four cells claimed since collection. These estimates only
 affect scheduling. Recovery still handles underestimates.
 
-[NativeSpan](../self-host/NativeSpan.surface) interprets the same
+[NativeSpan](../self-host/NativeSpan.tel) interprets the same
 markers on the serial path. This measures available parallelism before
 runtime admission. See the [invariants](../proofs/native-recursion.md#independent-calls)
 and [execution options](execution.md#automatic-parallelism-within-a-record).
@@ -603,17 +603,17 @@ The second lets that compiler emit its own machine code.
 
 ```sh
 work=$(mktemp -d)
-src=self-host/BuildMain.surface
-newlang compile "$src" --seed -o "$work/start" +RTS -A384m -M23G -K1G
-newlang compile "$src" --compiler "$work/start" --compiler-cells 240000000 \
+src=self-host/BuildMain.tel
+telomare compile "$src" --seed -o "$work/start" +RTS -A384m -M23G -K1G
+telomare compile "$src" --compiler "$work/start" --compiler-cells 240000000 \
   -o "$work/BuildMain" +RTS -A128m -M4G -K1G
 for compiler in start BuildMain
 do
-  newlang compile "$src" --compiler "$work/$compiler" --compiler-cells 240000000 \
+  telomare compile "$src" --compiler "$work/$compiler" --compiler-cells 240000000 \
     --emit obj --name nl_main -o "$work/$compiler.o" +RTS -A128m -M4G -K1G
 done
 cmp "$work/start.o" "$work/BuildMain.o"
-newlang compile "$src" -o "$work/default" +RTS -A64m -M14G -K1G
+telomare compile "$src" -o "$work/default" +RTS -A64m -M14G -K1G
 cmp "$work/default" "$work/BuildMain"
 cabal test build-test --test-options="--native-examples $work/BuildMain"
 ```

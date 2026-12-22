@@ -1,6 +1,6 @@
 # Cost reports and proof-directed optimization
 
-[newlang](../README.md) · [Running and hosting](execution.md) · [Tests and reuse](store.md) · [Compiler internals](compiler.md)
+[Telomare](../README.md) · [Running and hosting](execution.md) · [Tests and reuse](store.md) · [Compiler internals](compiler.md)
 
 A checked equation gives the compiler another implementation to try.
 The cost program for each implementation tells the host what it can
@@ -14,7 +14,7 @@ promise. Choose the scope of that promise before setting a budget.
 | [Cover arbitrary trees](#certifying-all-inputs) | `build --proof-opt --all-inputs` | Prove a symbolic bound for one plan |
 | Minimize Core size | `build --proof-opt` | Choose the fewest Core nodes |
 
-Run these commands from the repository root with [newlang on your path](../README.md#run-a-terminal-app).
+Run these commands from the repository root with [telomare on your path](../README.md#run-a-terminal-app).
 The [arena's execution limits](execution.md#arena-backend) use separate units.
 
 ## Cost reports
@@ -23,6 +23,7 @@ Both `build` and the interpreter accept `--model reference` (the default) or
 `--model digits`. Each model supports `--schema standard` (the default) or
 `--schema allocation`. The compiler writes a versioned comment on the first
 line of each cost file, for example `-- newlang-cost 1 reference allocation`.
+Telomare keeps the `newlang-cost` marker for compatibility with saved reports.
 Ordinary core readers ignore the header. `Core.Report.parsePredictor` reads
 it and rejects missing, duplicate or unsupported metadata.
 
@@ -53,12 +54,12 @@ report fields and modeled step costs.
 
 ## Proof-directed optimization
 
-Try [Fusion.surface](../examples/surface/Fusion.surface). It increments
+Try [Fusion.tel](../examples/surface/Fusion.tel). It increments
 each number inside a list of optional values, squares the results and
 sums them. Its `fusion` law lets the compiler combine the two traversals.
 
 ```sh
-printf '2\n' | newlang stream examples/surface/Fusion.surface \
+printf '2\n' | telomare stream examples/surface/Fusion.tel \
   --backend interpreter --proof-opt --model digits --cost --measure
 ```
 
@@ -66,7 +67,7 @@ Both versions return `25`. Among the diagnostics on stderr are the
 checked law, the candidate reports and the selected step's measurement.
 
 ```text
-proof-opt: plan 1 examples/surface/Fusion.surface:9:12 applied Fusion.fusion
+proof-opt: plan 1 examples/surface/Fusion.tel:9:12 applied Fusion.fusion
 proof-opt: 0 (time 1890, space 157), 1 (time 1499, space 141), frontier [1], chose rewrite 1
 bound:    time 1499, space 141  (digits model)
 measured: time 1326, space 53  (digits model)
@@ -96,12 +97,12 @@ The default is seven. A limited search can miss a feasible plan.
 * **`build --proof-opt --all-inputs`** looks for a [symbolic bound](#certifying-all-inputs)
   that covers every state and input tree.
 
-Both commands require a `.surface` input for optimization. A build
+Both commands require a `.tel` input for optimization. A build
 writes the selected step and its own predictor.
 
 ```sh
-newlang build examples/surface/Fusion.surface --proof-opt --model digits -o /tmp/fusion
-printf '2\n' | newlang stream /tmp/fusion/Fusion.core
+telomare build examples/surface/Fusion.tel --proof-opt --model digits -o /tmp/fusion
+printf '2\n' | telomare stream /tmp/fusion/Fusion.core
 ```
 
 ### Resource ceilings
@@ -119,10 +120,10 @@ over the compared boundaries. Among eligible plans it minimizes worst
 reported time, then space, then allocation when published. An exact tie
 favors the earlier plan. All bounds must belong to the same plan.
 
-Try the [two traversals](../examples/surface/Tradeoffs.surface) on two inputs.
+Try the [two traversals](../examples/surface/Tradeoffs.tel) on two inputs.
 
 ```sh
-printf '[]\n[1,2]\n' | newlang stream examples/surface/Tradeoffs.surface \
+printf '[]\n[1,2]\n' | telomare stream examples/surface/Tradeoffs.tel \
   --backend interpreter --proof-opt --model digits --max-space 71 --cost --measure
 ```
 
@@ -154,7 +155,7 @@ to prove upper and lower bounds once at startup. This works with either
 `--max-time` or `--budget`, for surface programs and saved Core steps.
 
 ```sh
-printf '256\n' | newlang stream examples/surface/Length.surface \
+printf '256\n' | telomare stream examples/surface/Length.tel \
   --backend interpreter --model digits --max-time 45254 --measure
 ```
 
@@ -180,7 +181,7 @@ counts work that a recognized traversal must do. A record can be rejected
 early only if that bound **exceeds** the limit. For example, try
 
 ```sh
-printf '128\n[128]\n64\n' | newlang stream examples/surface/Length.surface \
+printf '128\n[128]\n64\n' | telomare stream examples/surface/Length.tel \
   --backend interpreter --model digits --max-time 10000 --measure
 ```
 
@@ -205,10 +206,10 @@ the bound checks and any prediction together. Zero still declines immediately.
 
 With `--proof-opt` and explicit ceilings, the interpreter can sometimes
 choose a rewrite without evaluating any cost program. Try removing an
-identity traversal with the [relay](../examples/surface/Relay.surface).
+identity traversal with the [relay](../examples/surface/Relay.tel).
 
 ```sh
-printf '8\n' | newlang stream examples/surface/Relay.surface \
+printf '8\n' | telomare stream examples/surface/Relay.tel \
   --backend interpreter --proof-opt --model digits --max-time 14 --measure
 ```
 
@@ -219,10 +220,10 @@ Add `--cost` to see both reports and the full frontier.
 When the bounds overlap, the interpreter tries plans with smaller time
 upper bounds first. It then tries plans without upper bounds in order of
 increasing mandatory time. Each reported time that fits can rule out other plans.
-For example, run the [projection step](../examples/surface/Projections.surface).
+For example, run the [projection step](../examples/surface/Projections.tel).
 
 ```sh
-printf '1\n2\n8\n' | newlang stream examples/surface/Projections.surface \
+printf '1\n2\n8\n' | telomare stream examples/surface/Projections.tel \
   --backend interpreter --proof-opt --model digits --max-time 150 --measure
 ```
 
@@ -250,7 +251,7 @@ counts only storage allocated by the step. Both checks work with one
 plan or several.
 
 ```sh
-printf '8\n' | newlang stream examples/surface/Projections.surface \
+printf '8\n' | telomare stream examples/surface/Projections.tel \
   --backend interpreter --proof-opt --model digits --max-space 12
 ```
 
@@ -261,10 +262,10 @@ predictor runs. With `--max-allocation 124` alone, mandatory pair
 construction and numeral tails exclude both plans at 296 and 165 units respectively.
 
 A faster plan can eliminate slower plans only after it fits **every**
-ceiling. Try the [tradeoff example](../examples/surface/Tradeoffs.surface).
+ceiling. Try the [tradeoff example](../examples/surface/Tradeoffs.tel).
 
 ```sh
-printf '[1,2]\n' | newlang stream examples/surface/Tradeoffs.surface \
+printf '[1,2]\n' | telomare stream examples/surface/Tradeoffs.tel \
   --backend interpreter --proof-opt --model digits --max-space 71 --max-allocation 395
 ```
 
@@ -289,7 +290,7 @@ to the predictor when it cannot prove which branch runs.
 ### Certifying a build
 
 ```sh
-newlang build examples/surface/Tradeoffs.surface --proof-opt --model digits \
+telomare build examples/surface/Tradeoffs.tel --proof-opt --model digits \
   --domain examples/surface/Tradeoffs.domain --max-time 874 --max-space 71 -o /tmp/trade
 ```
 
@@ -310,7 +311,7 @@ each step leaves the next state in the checked set (spec §16.3).
 
 ## Inductive stream contracts
 
-[Window](../examples/surface/Window.surface) keeps the current input as
+[Window](../examples/surface/Window.tel) keeps the current input as
 its next state and returns the previous and current inputs together.
 
 ```haskell
@@ -323,7 +324,7 @@ again after every step. The compiler can prove this for all tree shapes
 without listing them in a domain file.
 
 ```sh
-newlang build examples/surface/Window.surface --model digits \
+telomare build examples/surface/Window.tel --model digits \
   --max-state-nodes 1024 --max-input-nodes 1024 \
   --max-time 56 --max-space 2125 --max-allocation 52 -o /tmp/window
 ```
@@ -364,7 +365,7 @@ bound and a bound for each field of the schema. See the
 
 ### State predicates
 
-[WrappingCounter](../examples/surface/WrappingCounter.surface) counts
+[WrappingCounter](../examples/surface/WrappingCounter.tel) counts
 each event and wraps from 15 to zero. A size estimate alone allows a
 16-node successor because the increment adds one node. The guard rules
 out that increment at 15 when the saved state is a numeral.
@@ -379,10 +380,10 @@ step (_, (s,_)) =
 ```
 
 ```sh
-newlang build examples/surface/WrappingCounter.surface --model digits \
+telomare build examples/surface/WrappingCounter.tel --model digits \
   --max-state-nodes 15 --max-input-nodes 5 --state-invariant valid \
   --max-time 189 --max-space 170 --max-allocation 140 -o /tmp/ticks
-printf '1\n2\n3\n' | newlang stream /tmp/ticks/WrappingCounter.core --state 14
+printf '1\n2\n3\n' | telomare stream /tmp/ticks/WrappingCounter.core --state 14
 # 15
 # 0
 # 1
@@ -404,13 +405,13 @@ particularly for recursive predicates on unknown trees.
 
 ## Certifying all inputs
 
-The [relay](../examples/surface/Relay.surface) returns each input unchanged.
+The [relay](../examples/surface/Relay.tel) returns each input unchanged.
 Its source maps the identity over the input spine. Removing this traversal
 using the checked identity law makes the cost independent of the number
 of elements except for the cost of handling wide numerals.
 
 ```sh
-newlang build examples/surface/Relay.surface --proof-opt --all-inputs \
+telomare build examples/surface/Relay.tel --proof-opt --all-inputs \
   --model digits --max-time 4+2D --max-space H0+1+2D \
   --max-allocation 1+2D -o /tmp/relay
 ```
@@ -435,25 +436,25 @@ the terms in this order. For example, `3+D` and `120LD` are valid.
 These units describe the selected cost model. Host work such as reading
 the input, counting nodes and evaluating a predictor is separate.
 
-The [two-record window](../examples/surface/Window.surface) stores each
+The [two-record window](../examples/surface/Window.tel) stores each
 input as the next state and returns the previous and current inputs.
 Its state can grow arbitrarily large. The same analysis certifies a
 time bound of `7+4D` and a space bound of `H0+3+4D` without a rewrite.
 
 ```sh
-newlang build examples/surface/Window.surface --all-inputs --model digits \
+telomare build examples/surface/Window.tel --all-inputs --model digits \
   --max-time 7+4D --max-space H0+3+4D -o /tmp/window
 ```
 
-The [projection example](../examples/surface/Projections.surface) maps
+The [projection example](../examples/surface/Projections.tel) maps
 `restTree` over a list, then maps `firstTree` over the result. The composition
 law lets one traversal extract the second field of each triple.
 
 ```sh
-newlang build examples/surface/Projections.surface --proof-opt --all-inputs \
+telomare build examples/surface/Projections.tel --proof-opt --all-inputs \
   --model digits --max-time 120LD --max-space H0+100LD \
   --max-allocation 100LD -o /tmp/projections
-echo '[(1,2,3),(4,5,6)]' | newlang stream /tmp/projections/Projections.core
+echo '[(1,2,3),(4,5,6)]' | telomare stream /tmp/projections/Projections.core
 # [2, 5]
 ```
 
@@ -462,7 +463,7 @@ Only the fused plan certifies these ceilings. Its time bound is
 inputs that do not encode lists of triples. These bounds can be loose,
 especially for compressed numerals whose logical size is large.
 
-The [length example](../examples/surface/Length.surface) counts the input's
+The [length example](../examples/surface/Length.tel) counts the input's
 right spine. Its recursive result starts at zero. Each frame adds one,
 so the compiler can prove the accumulator stays a numeral and bound the
 cost of addition by its digit width. This works under the digits model.
@@ -470,20 +471,20 @@ The reference model implements addition with an inner traversal and
 the analysis remains inconclusive there.
 
 ```sh
-newlang build examples/surface/Length.surface --all-inputs --model digits \
+telomare build examples/surface/Length.tel --all-inputs --model digits \
   --max-time 120LD --max-space H0+100LD --max-allocation 100LD -o /tmp/length
 ```
 
-In [reverse and project](../examples/surface/ReverseProject.surface),
+In [reverse and project](../examples/surface/ReverseProject.tel),
 each step of `reverse` removes one node from the source and adds one
 to the accumulator. Their combined length stays constant. The compiler
 uses this fact to bound the work of the following map, even when the
 input contains large nested elements.
 
 ```sh
-newlang build examples/surface/ReverseProject.surface --all-inputs --model digits \
+telomare build examples/surface/ReverseProject.tel --all-inputs --model digits \
   --max-time 190LD --max-space H0+165LD --max-allocation 165LD -o /tmp/reverse
-echo '[(1,2),(3,4),(5,6)]' | newlang stream /tmp/reverse/ReverseProject.core
+echo '[(1,2),(3,4),(5,6)]' | telomare stream /tmp/reverse/ReverseProject.core
 # [5, 3, 1]
 ```
 
@@ -504,15 +505,15 @@ checks instead.
 
 Add `--contracts` to an `--all-inputs` build to infer resource bounds
 once per distinct unary traversal and reuse them at matching calls.
-For example, [DualCount](../examples/surface/DualCount.surface) imports
-[`tally`](../examples/surface/Counts.surface) and applies it to both the
+For example, [DualCount](../examples/surface/DualCount.tel) imports
+[`tally`](../examples/surface/Counts.tel) and applies it to both the
 previous input and the current one.
 
 ```sh
-newlang build examples/surface/DualCount.surface --all-inputs --contracts \
+telomare build examples/surface/DualCount.tel --all-inputs --contracts \
   --model digits --max-time 230LD --max-space H0+200LD \
   --max-allocation 200LD -o /tmp/counts
-printf '[1,2]\n4\n' | newlang stream /tmp/counts/DualCount.core --state '[7]'
+printf '[1,2]\n4\n' | telomare stream /tmp/counts/DualCount.core --state '[7]'
 # (1, 2)
 # (2, 4)
 ```
@@ -550,17 +551,17 @@ prioritize candidates when the search limit matters.
 
 ### Reusing checked rewrites
 
-Consider [Fused.surface](../examples/surface/Fused.surface). Both traversals
+Consider [Fused.tel](../examples/surface/Fused.tel). Both traversals
 already use composition, so the source has no remaining fusion opportunity.
 Its worst space bound on the [Tradeoffs domain](#certifying-a-build) is 75. A compiler that has seen
-[Tradeoffs.surface](../examples/surface/Tradeoffs.surface) can recover a
+[Tradeoffs.tel](../examples/surface/Tradeoffs.tel) can recover a
 partially fused implementation that fits a space ceiling of 71.
 
 ```sh
 work=$(mktemp -d)
-newlang build examples/surface/Tradeoffs.surface --proof-opt --model digits \
+telomare build examples/surface/Tradeoffs.tel --proof-opt --model digits \
   --store "$work/store" -o "$work"
-newlang build examples/surface/Fused.surface --proof-opt --model digits \
+telomare build examples/surface/Fused.tel --proof-opt --model digits \
   --store "$work/store" -o "$work" --domain examples/surface/Tradeoffs.domain \
   --max-time 874 --max-space 71
 ```
@@ -593,17 +594,17 @@ change the program that runs.
 
 ### Reusing a traversal in another caller
 
-[Projections](../examples/surface/Projections.surface) uses a checked
+[Projections](../examples/surface/Projections.tel) uses a checked
 composition law to fuse two maps that extract the second field of each
-triple. [ProjectPair](../examples/surface/ProjectPair.surface) uses ordinary
+triple. [ProjectPair](../examples/surface/ProjectPair.tel) uses ordinary
 `map` in a helper that it calls on both the previous and current input.
 The two programs have different step IDs and different state updates.
 
 ```sh
 work=$(mktemp -d)
-newlang build examples/surface/Projections.surface --proof-opt --model digits \
+telomare build examples/surface/Projections.tel --proof-opt --model digits \
   --store "$work/store" -o "$work"
-printf '[(1,2,3),(4,5,6)]\n[]\n' | newlang stream examples/surface/ProjectPair.surface \
+printf '[(1,2,3),(4,5,6)]\n[]\n' | telomare stream examples/surface/ProjectPair.tel \
   --backend interpreter --model digits --proof-opt --cost --store "$work/store"
 ```
 
@@ -633,23 +634,23 @@ traversal links have separate keys.
 
 ### Combining proofs with an e-graph
 
-[Combined](../examples/surface/Combined.surface) returns the previous input
+[Combined](../examples/surface/Combined.tel) returns the previous input
 and extracts a field from the current input. Its state traversal can
-reuse the identity proof from [Relay](../examples/surface/Relay.surface).
+reuse the identity proof from [Relay](../examples/surface/Relay.tel).
 Its input traversal can reuse fusion from
-[Projections](../examples/surface/Projections.surface). Only the combination
+[Projections](../examples/surface/Projections.tel). Only the combination
 meets the requested time ceiling for all states and inputs.
 
 ```sh
 work=$(mktemp -d)
 for program in Relay Projections; do
-  newlang build "examples/surface/$program.surface" --model digits \
+  telomare build "examples/surface/$program.tel" --model digits \
     --proof-opt --store "$work/store" -o "$work"
 done
-newlang build examples/surface/Combined.surface --model digits \
+telomare build examples/surface/Combined.tel --model digits \
   --proof-opt --store "$work/store" -o "$work" --all-inputs --contracts \
   --max-time 154+26D+121L+19LD
-printf '[(1,2,3),(4,5,6)]\n[]\n' | newlang stream examples/surface/Combined.surface \
+printf '[(1,2,3),(4,5,6)]\n[]\n' | telomare stream examples/surface/Combined.tel \
   --backend interpreter --model digits --proof-opt --store "$work/store" --cost
 ```
 
@@ -668,7 +669,7 @@ The [e-graph](../src/Surface/EGraph.hs) groups bindings that compute equal
 values. When two arguments become equal, applying the same specialized
 function to either gives equal results. This lets the optimizer share a
 previous computation or discover a new match. In
-[HiddenFusion](../examples/surface/HiddenFusion.surface), removing an
+[HiddenFusion](../examples/surface/HiddenFusion.tel), removing an
 identity map between two other maps exposes a fusion in the next round.
 
 Only stored traversal proofs that hold for every tree enter the graph.
@@ -679,17 +680,17 @@ help decide which combinations to keep.
 
 ### Cost-directed extraction
 
-[Congruent](../examples/surface/Congruent.surface) projects the first field
+[Congruent](../examples/surface/Congruent.tel) projects the first field
 of every input element twice. The second projection maps over a copy
-made by `map id`. The identity proof from [Relay](../examples/surface/Relay.surface)
+made by `map id`. The identity proof from [Relay](../examples/surface/Relay.tel)
 lets the two projections share their result. Two implementations have
 the same Core size, yet only one meets the time ceiling below.
 
 ```sh
 work=$(mktemp -d)
-newlang build examples/surface/Relay.surface --proof-opt --model digits \
+telomare build examples/surface/Relay.tel --proof-opt --model digits \
   --store "$work/store" -o "$work"
-newlang build examples/surface/Congruent.surface --proof-opt --model digits \
+telomare build examples/surface/Congruent.tel --proof-opt --model digits \
   --store "$work/store" -o "$work" --rewrite-limit 1 --all-inputs --contracts \
   --max-time 151+25D+116L+18LD
 ```
@@ -713,7 +714,7 @@ combination.
 
 ### Keeping time and space tradeoffs
 
-[Frontier](../examples/surface/Frontier.surface) returns two copies of the
+[Frontier](../examples/surface/Frontier.tel) returns two copies of the
 state and two projections of the input. Removing identity maps lets the
 copies share the state. Fusing the projections still leaves a separate
 use of the intermediate list. On this record, fusion saves 41 units of
@@ -722,11 +723,11 @@ space at a cost of 6 units of time in the digits-model bounds.
 ```sh
 work=$(mktemp -d)
 for program in Relay Projections; do
-  newlang build "examples/surface/$program.surface" --model digits \
+  telomare build "examples/surface/$program.tel" --model digits \
     --proof-opt --store "$work/store" -o "$work"
 done
 run_frontier() {
-  printf '[1,2,3,4,5]\n' | newlang stream examples/surface/Frontier.surface \
+  printf '[1,2,3,4,5]\n' | telomare stream examples/surface/Frontier.tel \
     --backend interpreter --model digits --cost --proof-opt \
     --store "$work/store" --rewrite-limit 2 "$@"
 }
@@ -773,7 +774,7 @@ The same store also works for a build with a universal ceiling. After
 the two runs above, try the following command.
 
 ```sh
-newlang build examples/surface/Frontier.surface --model digits \
+telomare build examples/surface/Frontier.tel --model digits \
   --proof-opt --store "$work/store" -o "$work" --rewrite-limit 2 \
   --all-inputs --contracts --max-time 299+50D+241L+38LD
 ```

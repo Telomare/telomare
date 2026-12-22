@@ -16,7 +16,7 @@ bundled = fromStep (runImage $(do
   -- Include imports and library modules in GHC's recompilation check.
   mapM_ (\dir -> do
     names <- runIO (listDirectory dir)
-    mapM_ (addDependentFile . (dir </>)) (filter ((== ".surface") . takeExtension) names))
+    mapM_ (addDependentFile . (dir </>)) (filter ((== ".tel") . takeExtension) names))
     ["self-host","lib"]
-  compiler <- runIO (compileFile "self-host/BuildMain.surface") >>= either fail pure
+  compiler <- runIO (compileFile "self-host/BuildMain.tel") >>= either fail pure
   lift (snapshot compiler)))

@@ -18,9 +18,9 @@ typedTests = typedTestsWith (\_ _ -> pure ())
 -- Some cases reuse a file name with different definitions.
 typedTestsWith :: (FilePath -> Expectation -> IO ()) -> FilePath -> IO ()
 typedTestsWith observe dir = do
-  let example name = "examples/surface" </> name <.> "surface"
-      scratch name = dir </> name <.> "surface"
-      call args stdin = readProcessWithExitCode "newlang" args stdin
+  let example name = "examples/surface" </> name <.> "tel"
+      scratch name = dir </> name <.> "tel"
+      call args stdin = readProcessWithExitCode "telomare" args stdin
       success args stdin = do
         (code,out,err) <- call args stdin
         unless (code == ExitSuccess) (fail (show args ++ ": " ++ err))
@@ -48,7 +48,7 @@ typedTestsWith observe dir = do
         observe (scratch name) Accept
   forM_ ["Equality","Transform","Private","Edits","Every"] $ \n ->
     copyFile (example n) (scratch n)
-  api "lib/Prelude.surface" ["head : NonEmpty a -> a","headMaybe : List a -> Maybe a",
+  api "lib/Prelude.tel" ["head : NonEmpty a -> a","headMaybe : List a -> Maybe a",
     "quotRem : Nat -> Nat -> Maybe (Nat, Nat)",
     "map : (a -> b) -> List a -> List b","sortOn : (a -> Nat) -> List a -> List a",
     "interface Monoid a extends Semigroup a, UnitalMagma a",
@@ -72,24 +72,24 @@ typedTestsWith observe dir = do
   reject "NotBoolean" ["law wrong n = n + 1"] "cannot unify"
   reject "PartialLaw" ["law unsafe = 1 % 0 == 0"] "expected Positive"
   reject "NoEvidence" ["law unknown f n = f n == n"] "cannot prove"
-  api "lib/Algebra.surface" ["interface Field a extends DivisionRing a, IntegralDomain a",
+  api "lib/Algebra.tel" ["interface Field a extends DivisionRing a, IntegralDomain a",
     "law reciprocalRight x requires x !== empty","interface BooleanAlgebra a",
     "interface AbelianGroup a","interface Quasigroup a","interface LieRing a",
     "dot : NonUnitalSemiring a -> List a -> List a -> Maybe a"]
-  api "lib/AlgebraInstances.surface" ["bits : Field Bool","naturals : CommutativeSemiring Nat",
+  api "lib/AlgebraInstances.tel" ["bits : Field Bool","naturals : CommutativeSemiring Nat",
     "reachability : KleeneAlgebra Bool","logic : BooleanAlgebra Bool",
     "matrices : Semiring ((Nat, Nat), (Nat, Nat))"]
   program (example "Polynomial") "0\n1\n2\n3\n" "(1, 1)\n(6, 0)\n(17, 1)\n(34, 0)\n"
   program (example "Fibonacci") "0\n1\n2\n3\n5\n8\n10\n" "0\n1\n1\n2\n5\n21\n55\n"
-  program "test/prelude/AlgebraChecks.surface" "0\n1\n2\n3\n4\n5\n6\n7\n" (concat (replicate 8 "1\n"))
-  api "lib/Functional.surface" ["fmap : Functor f -> (a -> b) -> f a -> f b",
+  program "test/prelude/AlgebraChecks.tel" "0\n1\n2\n3\n4\n5\n6\n7\n" (concat (replicate 8 "1\n"))
+  api "lib/Functional.tel" ["fmap : Functor f -> (a -> b) -> f a -> f b",
     "law identity xs = fmap id xs === xs",
     "law composition p q xs = fmap q (fmap p xs) === fmap (compose q p) xs",
     "bind : Monad f -> f a -> (a -> f b) -> f b",
     "traverse : Traversable f -> Applicative g -> (a -> g b) -> f a -> g (f b)",
     "duplicate : Comonad f -> f a -> f (f a)",
     "interface MonadPlus m extends Monad m, Alternative m"]
-  api "lib/FunctionalInstances.surface" ["identityOps : IdentityOps Identity"]
+  api "lib/FunctionalInstances.tel" ["identityOps : IdentityOps Identity"]
   program (example "Traverse") "0\n1\n2\n" "(8, 0)\n(8, 3)\n(8, 6)\n"
   let functional body = "import Functional":body
   accept "Box" (functional ["data Box a = Box a",
@@ -106,12 +106,12 @@ typedTestsWith observe dir = do
   api (scratch "Nested") ["nested : Functor f -> Functor g -> (a -> b) -> f (g a) -> f (g b)"]
   reject "KindMismatch" (functional ["bad :: Functor f -> f -> f Nat","bad d x = fmap d id x"])
     "both a constructor and a type"
-  api "lib/Composition.surface" ["Compose : f (g a) -> Compose f g a",
+  api "lib/Composition.tel" ["Compose : f (g a) -> Compose f g a",
     "composeFunctor : Functor f -> Functor g -> Functor (Compose f g)",
     "composeTraversable : Traversable f -> Traversable g -> Traversable (Compose f g)",
     "productFunctor : Functor f -> Functor g -> Functor (Product f g)"]
   program (example "Composed") "0\n2\n" "([1, 4], 5)\n([3, 4], 7)\n"
-  api "lib/Recursion.surface" ["embed : f (Fix f) -> Fix f", "project : Fix f -> f (Fix f)",
+  api "lib/Recursion.tel" ["embed : f (Fix f) -> Fix f", "project : Fix f -> f (Fix f)",
     "observe : Recursive a -> a -> Layer a a", "build : Corecursive a -> Layer a a -> a",
     "layerOps : Recursive a -> Functor (Layer a)", "fixed : Functor f -> LayerIso (Fix f)",
     "interface LayerIso t extends Recursive t, Corecursive t",
@@ -281,7 +281,7 @@ typedTestsWith observe dir = do
   reject "BadComposition" (take 2 actions ++ [through,"data Duo a = Duo a a",
     "implementation swap :: Action Duo where","  act f (Duo x y) = Duo (f y) (f x)"])
     "law swap.through"
-  api "lib/Order.surface" ["le : PartialOrder a -> a -> a -> Bool",
+  api "lib/Order.tel" ["le : PartialOrder a -> a -> a -> Bool",
     "interface TotalOrder a extends PartialOrder a","law antisymmetric"]
   let order body = "import Order":body
       policy body = order ["implementation candidate :: TotalOrder Nat where","  le x y = " ++ body]
@@ -330,7 +330,7 @@ typedTestsWith observe dir = do
   reject "CrossSort" ["interface Singleton a where","  unique :: a","  law singleton x = x === unique",
     "law wrong m x y requires unique m === unique m = x === y"] "carrier type"
   -- Check the theory, client and concrete implementations separately.
-  api "lib/Monoid.surface" ["interface Monoid a extends Semigroup a, UnitalMagma a","law associative x y z",
+  api "lib/Monoid.tel" ["interface Monoid a extends Semigroup a, UnitalMagma a","law associative x y z",
                             "combine : Magma a -> a -> a -> a"]
   accept "BaseAction" ["interface Action t extends Functor t"]
   accept "PublicAction" ["export (Action)","import BaseAction"]
@@ -342,7 +342,7 @@ typedTestsWith observe dir = do
   reject "ShadowExport" ["export (Monoid)","combine x y = x"] "conflicting inherited method"
   api (example "Chunks") ["chunk : Monoid a -> a -> a -> a","reduce : Monoid a -> List a -> a",
                           "serial : Magma a -> a -> a -> a -> a -> a"]
-  api "lib/Commutative.surface" ["interface CommutativeMonoid a extends Monoid a, Commutative a",
+  api "lib/Commutative.tel" ["interface CommutativeMonoid a extends Monoid a, Commutative a",
                                 "law commute x y"]
   api (example "Monoids") ["addition : CommutativeMonoid Nat","largest : Monoid Nat","disjunction : Monoid Bool"]
   program (example "Monoids") "0\n1\n6\n7\n" "[6, 3]\n(7, 3, 1)\n[12, 6]\n(13, 7, 1)\n"
@@ -708,7 +708,7 @@ typedTestsWith observe dir = do
   let lists = concat [replicateM n [0,1,2 :: Int] | n <- [0..3]]
       trees = lists ++ [[0..11],reverse [0..11],[4,2,6,3,5,7,1,0,4],[3,1,2],[1,3,2]]
       collections = programWith ["--model","digits"]
-  collections "test/prelude/Collections.surface" (unlines (map show trees)) (unlines (map (const "1") trees))
+  collections "test/prelude/Collections.tel" (unlines (map show trees)) (unlines (map (const "1") trees))
   -- Compare all three-vertex graphs, including loops. The client also
   -- verifies dependency order before sorting the component codes.
   let keys = [1,2,4 :: Int]
@@ -719,12 +719,12 @@ typedTestsWith observe dir = do
         let rows = zipWith (\k js -> (k,k,js)) keys edges
             groups = Graph.stronglyConnComp rows
         in "[" ++ intercalate ", " (map show (1:1:sort (map code groups))) ++ "]"
-  collections "test/prelude/GraphChecks.surface" (unlines (map show graphs)) (unlines (map answer graphs))
-  program "test/prelude/Properties.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
-  program "test/prelude/Generic.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
-  program "test/prelude/FunctionalChecks.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
-  program "test/prelude/ParsingChecks.surface" (unlines (map show lists)) (unlines (map (const "1") lists))
-  program "test/prelude/Examples.surface" "0\n1\n9\n10\n42\n123\n" (concat (replicate 6 "1\n"))
+  collections "test/prelude/GraphChecks.tel" (unlines (map show graphs)) (unlines (map answer graphs))
+  program "test/prelude/Properties.tel" (unlines (map show lists)) (unlines (map (const "1") lists))
+  program "test/prelude/Generic.tel" (unlines (map show lists)) (unlines (map (const "1") lists))
+  program "test/prelude/FunctionalChecks.tel" (unlines (map show lists)) (unlines (map (const "1") lists))
+  program "test/prelude/ParsingChecks.tel" (unlines (map show lists)) (unlines (map (const "1") lists))
+  program "test/prelude/Examples.tel" "0\n1\n9\n10\n42\n123\n" (concat (replicate 6 "1\n"))
   api (example "Compare") ["equalEdit : (a -> b -> Bool) -> Edit a -> Edit b -> Bool",
                           "checkFields : Nat -> Nat -> (Bool, Bool)"]
   api (example "Lists") ["heads : List (NonEmpty a) -> List a",
@@ -999,7 +999,7 @@ typedTestsWith observe dir = do
     "Tree.project : Tree a -> Tree.Layer a (Tree a)",
     "Tree.embed : Tree.Layer a (Tree a) -> Tree a","Tree.Layer.functor : Functor (Tree.Layer a)"]
   program (example "TreeFolds") "[2,3,4]\n[5,1]\n" "(9, 9)\n(6, 6)\n"
-  program "test/cases/ok_layer.surface" "3\n0\n" "(5, 12)\n(5, 9)\n"
+  program "test/cases/ok_layer.tel" "3\n0\n" "(5, 12)\n(5, 9)\n"
   let carrier = ["import Recursion","data Tree a = Leaf a | Node (Tree a) (Tree a)","derive Layer Tree"]
       readOnly = "export (Tree, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node, Tree.recursive, sample)"
   accept "ReadTree" (carrier ++ [readOnly,"sample n = Node (Leaf n) (Leaf 1)"])
@@ -1009,7 +1009,7 @@ typedTestsWith observe dir = do
     "add (Tree.Layer.Node l r) = l + r","total = cata Tree.recursive add",
     "step (_, (s,i)) = (s,total (sample (readNat 0 i)))"]
   program (scratch "UseTree") "2\n5\n" "3\n6\n"
-  program "test/cases/ok_recursive.surface" "4\n7\n" "(6, 42)\n(9, 42)\n"
+  program "test/cases/ok_recursive.tel" "4\n7\n" "(6, 42)\n(9, 42)\n"
   reject "HiddenWriter" ["import ReadTree","bad = Tree.corecursive"] "private name Tree.corecursive"
   reject "HiddenPair" ["import ReadTree","bad = Tree.iso"] "private name Tree.iso"
   reject "HiddenMap" ["import ReadTree","bad = Tree.Layer.functor"] "private name Tree.Layer.functor"
@@ -1097,10 +1097,10 @@ typedTestsWith observe dir = do
   reject "HiddenReader" ["import WriteTree","bad = Tree.recursive"] "private name Tree.recursive"
   reject "WriterAsPair" ["import WriteTree","import Recursion",
     "bad = (Tree.corecursive :: LayerIso (Tree Nat))"] "does not supply LayerIso"
-  copyFile "test/cases/ok_layer_iso.surface" (scratch "Mirrored")
+  copyFile "test/cases/ok_layer_iso.tel" (scratch "Mirrored")
   program (scratch "Mirrored") "7\n2\n" "(7, 1)\n(2, 1)\n"
   forM_ ["arena","interpreter"] $ \backend -> do
-    let stream = ["stream","test/cases/ok_layer_state.surface","--backend",backend]
+    let stream = ["stream","test/cases/ok_layer_state.tel","--backend",backend]
     whole <- success stream "2\n3\n(4, 5)\n0\n"
     resumed <- success (stream ++ ["--state","[3,2]"]) "(4, 5)\n0\n"
     unless (lines whole == ["0","(2, 0)","[3, 2]","[(4, 5), 3, 2]"] &&

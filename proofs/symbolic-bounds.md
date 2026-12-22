@@ -159,7 +159,7 @@ only when the symbolic test determines which branch executes.
 
 In either case the returned accumulator's outer length is bounded by
 the sum of the two initial spine bounds. A subsequent loop can use
-this smaller fuel bound, as in [reverse and project](../examples/surface/ReverseProject.surface).
+this smaller fuel bound, as in [reverse and project](../examples/surface/ReverseProject.tel).
 Projecting a head discards the outer length bound because that element
 can itself have an arbitrarily long spine. If the transfer check fails,
 the ordinary growth recurrence still applies.
@@ -183,7 +183,7 @@ the ordinary growth recurrence still applies.
   numeral on the right. The right operand's physical work is then at
   most `B`. The left operand has no ordinary prefix, so the result
   remains a numeral, grows by at most the left operand's bound and
-  costs at most `B` to allocate. The [length example](../examples/surface/Length.surface)
+  costs at most `B` to allocate. The [length example](../examples/surface/Length.tel)
   uses this rule for `1 + length xs`. Either operand losing its numeral
   proof blocks this rule. Other intrinsics remain inconclusive here.
 * A repeat whose body explicitly returns a zero flag makes one test

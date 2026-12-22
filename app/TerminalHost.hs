@@ -67,7 +67,7 @@ terminalHost file = do
   loaded <- loadProgram file >>= either die pure
   let incompatible err = die (file ++ ": incompatible terminal interface (" ++
         fromMaybe err (stripPrefix "bindgen: " err) ++
-        ")\nSee examples/hello.surface for a terminal app, or use newlang stream for raw values.")
+        ")\nSee examples/hello.tel for a terminal app, or use telomare stream for raw values.")
   api <- either incompatible pure (extractSchema loaded >>= terminal)
   c <- either die pure (compileLoaded loaded)
   mapM_ (hPutStrLn stderr) (cWarnings c)

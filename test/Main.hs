@@ -420,7 +420,7 @@ stageChecks check = do
   -- Re-enter the public pipeline with the obligations intact. These cases
   -- use measured linear, measured exponential and structural size bounds.
   forM_ ["ok_split", "ok_fib", "ok_tree"] $ \name -> do
-    c <- compileFile ("test/cases/" ++ name ++ ".surface") >>= either fail pure
+    c <- compileFile ("test/cases/" ++ name ++ ".tel") >>= either fail pure
     verified <- either fail pure (Lower.verifyProgram (cIR c))
     let erased = Lower.eraseVerified verified
     check (name ++ " erasure") (IR.ppProgram (Lower.erasedIR erased) == IR.ppProgram (cErased c)) ""
@@ -595,7 +595,7 @@ main = do
         , ("x = 1\ny = then", "2:5: expected an expression, found 'then'")
         , ("x = -- comment", "1:15: expected an expression, found end of block")
         , ("x = \"a\\\nb\" then", "2:4: expected end of item, found 'then'")
-        ] $ \(src,msg) -> checkError ("bad.surface:" ++ msg) (parseTyped "bad.surface" src)
+        ] $ \(src,msg) -> checkError ("bad.tel:" ++ msg) (parseTyped "bad.tel" src)
 
   section "unary repeat and derived control flow"
   section "counted iteration and fixed points"
@@ -895,7 +895,7 @@ main = do
             (show (model,term,x,field,formula,limit,actual))
   section "recurrence bounds for input-sized loops"
   recurrenceChecks check
-  (source,rewrites,_) <- compilePlans 7 "examples/surface/Projections.surface" >>= either fail pure
+  (source,rewrites,_) <- compilePlans 7 "examples/surface/Projections.tel" >>= either fail pure
   let plans = cStep source : map (cStep . fst) rewrites
       traversal f = Pair (Snd >>> Snd) (Snd >>> Fst) >>> Repeat (go f)
       cases = [boundaryOf mixed v | v <- spineCases ++ [N 80,foldr pairV zeroV (replicate 70 mixed)]]
@@ -931,7 +931,7 @@ main = do
       Right bs -> fail ("certified nested traversal " ++ show bs)
   forM_ [PAdd,PMonus,PLt,PEq] $ \p ->
     testBound Digits (traversal (Pair Id (natT 3) >>> primTerm p))
-  count <- compileFile "examples/surface/Length.surface" >>= either fail pure
+  count <- compileFile "examples/surface/Length.tel" >>= either fail pure
   testBound Digits (cStep count)
   Just price <- pure (Rec.timeBound Digits (cStep count))
   check "state width matters but state size does not count as input trips"
@@ -986,7 +986,7 @@ main = do
   section "compositional traversal equivalence"
   [(fused,_)] <- pure rewrites
   [(before,after)] <- pure (Traversal.equalities (cBody source) (cBody fused))
-  caller <- compileFile "examples/surface/ProjectPair.surface" >>= either fail pure
+  caller <- compileFile "examples/surface/ProjectPair.tel" >>= either fail pure
   let body = cBody caller
       fusion t | t == before = pure [(after,["fusion"])]
                | t == after = pure [(before,["reverse"])]
@@ -1008,7 +1008,7 @@ main = do
       check "substitution preserves state and output" (all (\f -> original x == f x) optimized) (show x)
   testBound Digits substituted
   section "compositional resource contracts"
-  dual <- compileFile "examples/surface/DualCount.surface" >>= either fail pure
+  dual <- compileFile "examples/surface/DualCount.tel" >>= either fail pure
   [(name,tally)] <- pure (cFunctions dual)
   contract <- either fail pure (Rec.inferContract Digits tally)
   let imported = [(name,contract)]
@@ -1051,7 +1051,7 @@ main = do
       Left _ -> pure ()
       Right bs -> fail ("assumed an arbitrary spine was numeric " ++ show bs)
   section "amortized spine transfers"
-  backwards <- compileFile "examples/surface/ReverseProject.surface" >>= either fail pure
+  backwards <- compileFile "examples/surface/ReverseProject.tel" >>= either fail pure
   let src = Snd >>> Snd
       dst = Snd >>> Fst
       entry = Pair (Pair Zero src) (Pair src dst)
@@ -1129,7 +1129,7 @@ main = do
   Just earlyStop <- pure (Rec.timeLowerBound Digits (down >>> counted >>> Repeat (stop Id)))
   check "no unwinding charge without continued transfer"
     (all (\x -> firstOnly x == earlyStop x) cases) ""
-  (trade,alternatives,_) <- compilePlans 7 "examples/surface/Tradeoffs.surface" >>= either fail pure
+  (trade,alternatives,_) <- compilePlans 7 "examples/surface/Tradeoffs.tel" >>= either fail pure
   let candidates = cStep trade : map (cStep . fst) alternatives
   check "both independent maps have rewrite alternatives" (length candidates == 4) ""
   forM_ [Reference,Digits] $ \model -> forM_ candidates $ \term -> do
@@ -1371,7 +1371,7 @@ main = do
 
   section "main proof demand, intervals and exact retry"
   let compileStep expr = do
-        m <- parseTyped "Branch.surface" ("step ((a,b), (s,i)) = (s, " ++ expr ++ ")")
+        m <- parseTyped "Branch.tel" ("step ((a,b), (s,i)) = (s, " ++ expr ++ ")")
         (loaded,_) <- fromSources (M.singleton "Branch" m) "Branch"
         compileLoaded loaded
       verifyErasure name expr predicate =
@@ -1426,7 +1426,7 @@ main = do
 
   section "recursive instance proof demand and retry"
   let compileInstance src = do
-        m <- parseTyped "Recursive.surface" (unlines src)
+        m <- parseTyped "Recursive.tel" (unlines src)
         (loaded,_) <- fromSources (M.singleton "Recursive" m) "Recursive"
         compileLoaded loaded
       checkResult c i result = do
@@ -1793,8 +1793,8 @@ main = do
                 "step ((_,n),_) = (0,call n)"]
       counting = ["count 0 = 0", "count n = 1 + count (n - 1)"]
       imported name body = do
-        provider <- parseTyped "Grow.surface" (unlines body)
-        client <- parseTyped (name ++ ".surface") (unlines ("import Grow" : caller))
+        provider <- parseTyped "Grow.tel" (unlines body)
+        client <- parseTyped (name ++ ".tel") (unlines ("import Grow" : caller))
         (loaded,_) <- fromSources (M.fromList [("Grow",provider),(name,client)]) name
         compileLoaded loaded
   forM_ ["Client","ZClient"] $ \name -> do
@@ -2249,7 +2249,7 @@ main = do
 
   pre <- either fail pure (parseModule "<prelude>" kernelSource)
   let proveSource src = either fail pure $ do
-        m <- parseModule "Coverage.surface" src
+        m <- parseModule "Coverage.tel" src
         (ir,_) <- elaborate pre (M.singleton "Coverage" m) "Coverage"
         pure (prove ir)
       proveFunction defs = proveSource (unlines (defs ++ ["step (_, (s,i)) = (s, f i)"]))
@@ -2535,7 +2535,7 @@ main = do
         , "choose 45 _ = 3", "choose _ _ = 4"
         , "step ((a,b), (s,i)) = (s,choose a b)" ]
   choices <- either fail pure $ do
-    m <- parseTyped "Rows.surface" rows
+    m <- parseTyped "Rows.tel" rows
     (loaded,_) <- fromSources (M.singleton "Rows" m) "Rows"
     compileLoaded loaded
   forM_ [(0,0,1),(45,125,2),(45,0,45),(45,1,3),(6,0,6),(6,125,4)] $ \(a,b,r) -> do
@@ -2546,7 +2546,7 @@ main = do
   -- equal trees, even if a column contains only literals and wildcards.
   rawMatch <- either fail pure $ do
     pre <- parseModule "<prelude>" ""
-    m <- parseModule "Raw.surface" "step (_, (s,i)) = (s,case i of 2 -> 1; _ -> 0)"
+    m <- parseModule "Raw.tel" "step (_, (s,i)) = (s,case i of 2 -> 1; _ -> 0)"
     fst <$> elaborate pre (M.singleton "Raw" m) "Raw"
   forM_ [(N 2,1),(pairV (N 1) (N 1),0)] $ \(input,result) -> do
     let x = pairV (pairV zeroV (N (nodeCount input))) (pairV zeroV input)
@@ -2557,7 +2557,7 @@ main = do
   -- A miss anywhere in the first pattern should reach just one copy of
   -- the second recursive call. The catch-all still needs the original tree.
   shared <- either fail pure $ do
-    m <- parseModule "Shared.surface" (unlines
+    m <- parseModule "Shared.tel" (unlines
       [ "go ((2,0),(x,_)) = (0,go x)"
       , "go (x,((2,0),_)) = (1,go x)"
       , "go x = x"
@@ -2606,14 +2606,14 @@ main = do
     (answer == pairV zeroV (pairV (N 1) zeroV) && costTime price <= 36) (show (answer,price))
 
   section "typed entry points"
-  counter <- compileFile "examples/surface/CheckedCounter.surface" >>= either fail pure
+  counter <- compileFile "examples/surface/CheckedCounter.tel" >>= either fail pure
   manual <- either fail pure $ do
-    m <- parseTyped "Manual.surface"
+    m <- parseTyped "Manual.tel"
       "step (_, (s,i)) = let n = readNat 0 s + readNat 0 i in (n,n)"
     (loaded,_) <- fromSources (M.singleton "Manual" m) "Manual"
     compileLoaded loaded
   check "numeric adapter erasure" (cStep counter == cStep manual) "adapter changed Core"
-  stats <- compileFile "examples/surface/Stats.surface" >>= either fail pure
+  stats <- compileFile "examples/surface/Stats.tel" >>= either fail pure
   let saved count total = listV [N count, N total]
       malformed = pairV (N 1) zeroV
       resume state input next output = do
@@ -2631,7 +2631,7 @@ main = do
   -- A signature checks the constructor against an expected result.
   -- The inferred helper exercises ordinary application independently.
   let treeStep decl tip join leaf fork = do
-        m <- parseTyped "Tree.surface" (unlines
+        m <- parseTyped "Tree.tel" (unlines
           [decl, tip, join, leaf, fork,
            "step (_, (s,i)) = (s, total (join (tip (readNat 0 i)) (tip 1)))"])
         (loaded,_) <- fromSources (M.singleton "Tree" m) "Tree"
@@ -2650,9 +2650,9 @@ main = do
     (_,Left e) -> check "fixed tree" False e
 
   section "derived tree layers"
-  (folds,_) <- loadTyped "examples/surface/TreeFolds.surface" >>= either fail pure
+  (folds,_) <- loadTyped "examples/surface/TreeFolds.tel" >>= either fail pure
   let foldStep f xs = do
-        client <- parseTyped "Client.surface" (unlines
+        client <- parseTyped "Client.tel" (unlines
           ["import Recursion", "import LayeredTree", "import TreeFolds",
            "step (_, (s,i)) = (s, " ++ f ++ " (" ++ xs ++ " (forest i)))"])
         (loaded,_) <- fromSources (M.insert "Client" client (ldSources folds)) "Client"
@@ -2667,7 +2667,7 @@ main = do
 
   section "surface programs (test/cases, examples)"
   -- capitalized files are modules that the cases import
-  cases <- sort . filter (\f -> ".surface" `isSuffixOf` f && take 1 f >= "a")
+  cases <- sort . filter (\f -> ".tel" `isSuffixOf` f && take 1 f >= "a")
              <$> listDirectory "test/cases"
   forM_ cases $ \file -> do
     src <- readFile ("test/cases/" ++ file)
@@ -2684,7 +2684,7 @@ main = do
         check file (length inputs == length outputs && not (null inputs)) "bad test directives"
         check (file ++ ": core text round trip")
               (parseTerm (printTerm "step" (cStep c)) == Right (canon (cStep c))) ""
-        when (file == "ok_match_retry.surface") $ do
+        when (file == "ok_match_retry.tel") $ do
           -- Compiling a second callback for walk must not split the match
           -- in the first specialization, which already has a bound.
           let alone = unlines (init (lines src) ++ ["step (_, (s,i)) = (s, (walk direct i, 0))"])
@@ -2696,9 +2696,9 @@ main = do
           check "retry only the unbounded specialization"
             (length (walks c) == 2 && length (walks single) == 1 && all (`elem` walks c) (walks single))
             "the independently bounded callback changed"
-        when (file `elem` ["ok_weighted_paths.surface", "ok_dup.surface", "ok_fuel_positions.surface"]) $
+        when (file `elem` ["ok_weighted_paths.tel", "ok_dup.tel", "ok_fuel_positions.tel"]) $
           check (file ++ ": structural fuel")
-            (any ("exponential" `isInfixOf`) (cWarnings c) == (file == "ok_dup.surface"))
+            (any ("exponential" `isInfixOf`) (cWarnings c) == (file == "ok_dup.tel"))
             (show (cWarnings c))
         -- Both variants must actually select the two-phase lowering.
         when ("ok_two_phase" `isPrefixOf` file) $ do
@@ -2749,7 +2749,7 @@ main = do
               let (z, g'') = pick 5 g'
               rounds (k - 1) (if z == 0 then zeroV else fstV got) g''
         rounds 60 zeroV (Gen (fromIntegral (length src)))
-  examples <- sort . filter (".surface" `isSuffixOf`) <$> listDirectory "examples"
+  examples <- sort . filter (".tel" `isSuffixOf`) <$> listDirectory "examples"
   forM_ examples $ \file -> do
     r <- compileFile ("examples/" ++ file)
     check ("examples/" ++ file) (either (const False) (const True) r) (either id (const "") r)

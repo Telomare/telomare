@@ -10,7 +10,7 @@ bench/native/run.sh
 
 Set `CPU` to an available logical CPU to pin the timed processes with
 `taskset`. Set `SAMPLES=1` to include individual dispatch samples in
-the order case, round, native, helpers, direct. Set `NEWLANG` to an
+the order case, round, native, helpers, direct. Set `TELOMARE` to an
 existing CLI or `COMPILER` to a trusted BuildMain to compare revisions.
 
 ## What the columns measure
@@ -100,7 +100,7 @@ for text streams. Embedded applications can have a different balance.
    21.1 µs for Mix. Helper C fresh cells fell from 20 and 1,000 to one
    each. This measures the opportunity in C. A compiler change would
    also need to update the native plan and forecast.
-3. **Continuation work.** Length and [TailLength](TailLength.surface)
+3. **Continuation work.** Length and [TailLength](TailLength.tel)
    deliver the same answer in two fresh cells. The accumulator version
    runs 4.8× faster. It avoids 2,001 equality calls, 1,000 calls to the
    tail projection helper and 999 calls to the pair constructor.
@@ -178,7 +178,7 @@ Wide operands still take the single-result helper path.
 
 ## Sharing quotient and remainder
 
-[Split](Split.surface) runs 1,000 updates. Each adds the quotient and
+[Split](Split.tel) runs 1,000 updates. Each adds the quotient and
 remainder of the same dividend and a changing positive divisor. Direct
 C uses `/` and `%`. Helper C requests one division pair per update.
 The generated code keeps both results in separate locals in both builds.
@@ -202,7 +202,7 @@ keeps its original allocation and refusal behavior.
 ## Parallel records
 
 Run `python3 bench/native/parallel.py` from the repository root. Set
-`NEWLANG` or `COMPILER` as above. The script starts one persistent
+`TELOMARE` or `COMPILER` as above. The script starts one persistent
 process per worker count, rotates the order, checks every output and
 times a complete input/output exchange. Tree and Fib use one million
 cells. FibBatches uses 110,000 to force reclamation. The script prints
@@ -237,7 +237,7 @@ workers versus 411 ms with one. Counts depend on when workers wake.
 
 ### Reclaiming cells between forks
 
-[FibBatches](FibBatches.surface) runs 48 pairs of Fibonacci calls per
+[FibBatches](FibBatches.tel) runs 48 pairs of Fibonacci calls per
 record. It allocates 1,605,218 cells in an arena of 110,000. In a
 separate three-round comparison with the same generated object, the
 median times on four workers were 25.317 ms with a whole-record retry,
@@ -262,7 +262,7 @@ could prevent more profitable work later in the record.
 
 ### Ordered maps and the compiler self-build
 
-The current scheduler backs off per target. [MapCalls](MapCalls.surface)
+The current scheduler backs off per target. [MapCalls](MapCalls.tel)
 isolates the effect with eight independent loops of 100,000 increments.
 The output distinguishes all eight lanes. Run it alongside the other
 small benchmarks using `parallel.py`.
@@ -274,8 +274,8 @@ entire replies with `cmp`. It returns the checked reply to the CLI.
 
 ```sh
 work=$(mktemp -d)
-newlang compile self-host/BuildMain.surface -o "$work/compiler" +RTS -A64m -M14G -K1G
-COMPILER="$work/compiler" newlang compile self-host/BuildMain.surface \
+telomare compile self-host/BuildMain.tel -o "$work/compiler" +RTS -A64m -M14G -K1G
+COMPILER="$work/compiler" telomare compile self-host/BuildMain.tel \
   --compiler bench/native/self-build.sh --compiler-cells 240000000 \
   --emit obj --name nl_main -o "$work/BuildMain.o" +RTS -A128m -M4G -K1G
 ```
@@ -313,7 +313,7 @@ a step with 512 bindings of the form `xi = n + (i+1)` and returned all
 512 values in a tuple. Compiling it took 48.3 million debits with the
 tree and 78.9 million with the repeated scan.
 
-The [new layout](../../self-host/X86.surface) bypasses lookups for
+The [new layout](../../self-host/X86.tel) bypasses lookups for
 fixed header slots, recognizes a packed frame by its highest slot and
 live count, and narrows the range containing the first gap by halves.
 It took 42.4 million debits on the same wide program. All three
@@ -343,7 +343,7 @@ eight to six. Neither version needed a retry or serial finish.
 ### Sharing the verifier's symbolic walk
 
 With the frame changes above, the two specializations of
-[`Verify.walk`](../../self-host/Verify.surface) occupied 3,791,325 and
+[`Verify.walk`](../../self-host/Verify.tel) occupied 3,791,325 and
 3,749,504 bytes of native code. The callbacks differed only in the
 evidence they recorded at a recursive call. Carrying that choice in
 the accumulator gave us one 3,794,259-byte walk. Total instruction
@@ -380,7 +380,7 @@ routines. Keeping one copy per group would save just 48,973 instruction
 bytes. Most of the duplication was inside different routines.
 
 One tempting change is to stop inlining selected functions in
-[`Calls.saturated`](../../self-host/Calls.surface). Forcing
+[`Calls.saturated`](../../self-host/Calls.tel). Forcing
 `Symbolic.measure` and `Linear.impliesRow` through the existing instance
 mechanism reduced the self-build output to 20,671,893 bytes. But that
 boundary can hide facts from the verifier. Forcing the call to
@@ -393,15 +393,15 @@ step ((n,d),_) = (0,n / measure n d)
 ```
 
 We tried extracting helpers **after verification** in a temporary
-experiment. A newlang tool serialized the reachable
-[`NativePlan`](../../self-host/MachineCode.surface). An offline Python
+experiment. A Telomare tool serialized the reachable
+[`NativePlan`](../../self-host/MachineCode.tel). An offline Python
 pass grouped identical `LetSlot` and `Test` expressions, including
 literal values, slot indices and callee identities in the comparison.
 It considered larger expressions first and counted each extracted
 body once when looking for smaller repetitions. Candidates had to
 depend only on explicit slots, with no scheduler operations. The pass
 renumbered free slots as arguments of a new framed function and left
-local bindings in place. The ordinary newlang x86 emitter compiled
+local bindings in place. The ordinary Telomare x86 emitter compiled
 the resulting plan. A round trip without extraction reproduced the
 entire original native reply byte for byte.
 
@@ -430,7 +430,7 @@ from decoding a smaller input, a step absent in the real compiler.
 
 ### Integrated native sharing
 
-The [newlang pass](../../self-host/Sharing.surface) keeps the two-input
+The [Telomare pass](../../self-host/Sharing.tel) keeps the two-input
 cap and searches at decisions. The offline experiment considered
 every suffix of a binding sequence. Searching only decisions retained
 about 62% of the removable nodes in that experiment, with around

@@ -2,10 +2,10 @@
 
 The compiler accepts [constructor-valued parameters and signed
 builders](surface-language.md#interfaces-over-type-constructors).
-The [composition library](lib/Composition.surface) puts those features
+The [composition library](lib/Composition.tel) puts those features
 to use. Its functor proofs go through the existing mapping checker.
 
-The [composed traversal](examples/surface/Composed.surface) shows how to
+The [composed traversal](examples/surface/Composed.tel) shows how to
 combine two implementations. The choice of interface matters. A pair of
 functors gives a functor directly, while a pair of monads leaves a
 choice about how to exchange the layers.
@@ -53,7 +53,7 @@ callback's type as sufficient evidence of a lawful composition.
 
 ## The smallest useful positive case
 
-The [composition library](lib/Composition.surface) defines the wrapper
+The [composition library](lib/Composition.tel) defines the wrapper
 and its functor together.
 
 ```haskell
@@ -70,7 +70,7 @@ checks the method with abstract input implementations, then verifies
 both mapping laws before clients can use the result. Reversing the two
 layers fails the method signature.
 
-The [Lawful example](examples/surface/Lawful.surface) uses the same
+The [Lawful example](examples/surface/Lawful.tel) uses the same
 operation directly on the payload.
 
 ```haskell
@@ -83,7 +83,7 @@ Swapping fields of the *same* type passes the type check but fails the
 identity proof. A single test value reused in both positions would
 have missed this.
 
-The [composed traversal](examples/surface/Composed.surface) proves client
+The [composed traversal](examples/surface/Composed.tel) proves client
 equations using the public laws of an imported builder. The identity
 of the resulting implementation includes the ordered identities of
 its inputs, even when two input constructors coincide.
@@ -129,7 +129,7 @@ fmap m h (pure m x) === pure m (h x)
 liftA2 m h (pure m x) (pure m y) === pure m (h x y)
 ```
 
-Neither equation is part of the [interface](lib/Prelude.surface).
+Neither equation is part of the [interface](lib/Prelude.tel).
 For the second, the compiler accepts this counterexample.
 
 ```haskell
@@ -146,9 +146,9 @@ would therefore change which implementations qualify.
 ## Run the composed traversal
 
 ```sh
-newlang check lib/Composition.surface
-newlang check examples/surface/Composed.surface
-printf '0\n2\n' | newlang stream examples/surface/Composed.surface
+telomare check lib/Composition.tel
+telomare check examples/surface/Composed.tel
+printf '0\n2\n' | telomare stream examples/surface/Composed.tel
 ```
 
 The client combines `List` and `Maybe`. The two results are

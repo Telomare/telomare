@@ -14,7 +14,7 @@ import StepChecks
 import Surface.Compile (Compiled, cStep, cIR)
 import Surface.Interp (interp)
 
--- Compile each source through both newlang entry points. The step the
+-- Compile each source through both Telomare entry points. The step the
 -- bootstrap emits can differ from what the seed emits for the same source.
 type Runner = Compiled -> Val -> Either String Val
 
@@ -36,8 +36,8 @@ main = do
     [] -> pure (\c -> Right . evalWith True (cStep c))
     ["--ir"] -> pure (interp . cIR)
     _ -> fail "usage: report-test [--ir]"
-  stepFor <- compiler execute "self-host/CoreMain.surface"
-  reportFor <- compiler execute "self-host/ReportMain.surface"
+  stepFor <- compiler execute "self-host/CoreMain.tel"
+  reportFor <- compiler execute "self-host/ReportMain.tel"
   examples <- exampleSources
   let swapSource = "step (_, (s, i)) = (i, s)"
       values = [N 0,N 3,pairV (N 2) (N 1),listV [N 1,N 0,N 4]]

@@ -25,12 +25,12 @@ main = do
   let run compiler ["--check",file] = compiler >>= \c -> Host.check c file >> putStrLn "ok"
       run compiler ["--build",file,out] = compiler >>= \c -> build c file out
       run _ _ = single args
-      seed = Host.fromCore . cStep <$> loadStep "self-host/BuildMain.surface"
+      seed = Host.fromCore . cStep <$> loadStep "self-host/BuildMain.tel"
   case args of
     "--compiler":path:rest -> run (Host.load (Host.Selection path Nothing)) rest
     ["--ir",file] -> do
       input <- sources bundle file
-      compiler <- loadStep "self-host/FrontMain.surface"
+      compiler <- loadStep "self-host/FrontMain.tel"
       output <- either die pure (interp (cErased compiler) (boundary zeroV input))
       if isZero output || not (isZero (fstV output))
         then die "invalid compiler state"
@@ -50,9 +50,9 @@ build compiler file out = do
 single :: [String] -> IO ()
 single args = do
   (path,decode,render) <- case args of
-    [] -> pure ("self-host/CoreMain.surface",decodeStep,printTerm "step")
-    ["--digits"] -> pure ("self-host/ReportMain.surface",decodeDigits,renderedText . digitsFile)
-    _ -> die "usage: Bootstrap.hs [--digits | --ir FILE | [--compiler PATH] (--check FILE | --build FILE DIR)]"
+    [] -> pure ("self-host/CoreMain.tel",decodeStep,printTerm "step")
+    ["--digits"] -> pure ("self-host/ReportMain.tel",decodeDigits,renderedText . digitsFile)
+    _ -> die "usage: telomare-bootstrap [--digits | --ir FILE | [--compiler PATH] (--check FILE | --build FILE DIR)]"
   compiler <- loadStep path
   src <- getContents
   let result = evalWith True (cStep compiler) (boundary zeroV (request src))

@@ -1,14 +1,14 @@
 # Running and hosting programs
 
-[newlang](../README.md) · [Resource bounds](optimization.md) · [Tests and reuse](store.md) · [Compiler internals](compiler.md)
+[Telomare](../README.md) · [Resource bounds](optimization.md) · [Tests and reuse](store.md) · [Compiler internals](compiler.md)
 
-Run commands from the repository root after [building newlang](../README.md#run-a-terminal-app).
+Run commands from the repository root after [building Telomare](../README.md#run-a-terminal-app).
 The host keeps the state and supplies exact node counts on each step
 ([specification](../spec.txt) §8).
 
 | I want to… | Use |
 | --- | --- |
-| Launch a terminal application | [`run FILE.surface`](#terminal-applications) |
+| Launch a terminal application | [`run FILE.tel`](#terminal-applications) |
 | Run with fixed storage and instruction limits | [`stream` (arena by default)](#arena-backend) |
 | Refuse a record before executing it | [`stream --checked`](#checking-arena-budgets-from-the-cli) |
 | Process independent records in parallel | [`stream --jobs N`](#multicore-record-processing) |
@@ -21,15 +21,15 @@ The host keeps the state and supplies exact node counts on each step
 ## Terminal applications
 
 ```sh
-newlang run examples/tictactoe.surface
+telomare run examples/tictactoe.tel
 ```
 
 The board and first prompt appear immediately. Enter a square number,
 0 for a new game or q to quit. The host uses a single arena session
 with the default limits and state initially zero.
 
-To write a [text application](../examples/hello.surface), import the
-bundled [Terminal module](../lib/Terminal.surface).
+To write a [text application](../examples/hello.tel), import the
+bundled [Terminal module](../lib/Terminal.tel).
 
 ```haskell
 import Terminal
@@ -62,7 +62,7 @@ determines the wire tags.
 
 ## Raw value streams
 
-Use `newlang stream FILE [options]` for scripts, Core files and resource
+Use `telomare stream FILE [options]` for scripts, Core files and resource
 analysis. This command takes the former raw `run` arguments. Both backends
 read one value per line and print one value per successful step.
 
@@ -72,7 +72,7 @@ Use `--backend arena` to select the default explicitly. Both backends accept
 `--state VALUE`. The arena parses the seed under the input and storage
 limits and computes its exact size before reading stdin.
 
-    $ printf '1\n2\n3\n' | newlang stream examples/counter.surface --state 5
+    $ printf '1\n2\n3\n' | telomare stream examples/counter.tel --state 5
     6
     8
     11
@@ -114,7 +114,7 @@ and the third applies when opening the session.
 
 ```sh
 printf '1\n18446744073709551616\n2\n' |
-  newlang stream examples/counter.surface --backend arena --checked \
+  telomare stream examples/counter.tel --backend arena --checked \
     --max-work 11 --max-space 370 --array-bytes 16777216 --show-demand
 ```
 
@@ -149,7 +149,7 @@ Pass a program, previous state and input to the experimental native
 forecaster. It accepts both source and saved step files.
 
 ```sh
-newlang arena-cost examples/gcd.surface 0 '(55,34)'
+telomare arena-cost examples/gcd.tel 0 '(55,34)'
 ```
 
 For this example the step takes 129 flat instructions including halt.
@@ -174,7 +174,7 @@ Use `--jobs N` to request up to N arena workers, capped at the number
 of processors available to the runtime. The default is one.
 
 ```sh
-printf '(12,18)\n(1000,35)\n' | newlang stream examples/gcd.surface --jobs 4
+printf '(12,18)\n(1000,35)\n' | telomare stream examples/gcd.tel --jobs 4
 ```
 
 The compiler checks whether the step always returns the original state,
@@ -207,7 +207,7 @@ or [compare equivalent steps](optimization.md#proof-directed-optimization).
 The host prints predictions and measurements to stderr and outputs to stdout.
 
 ```sh
-printf '(12, 18)\n(1000, 35)\n' | newlang stream examples/gcd.surface \
+printf '(12, 18)\n(1000, 35)\n' | telomare stream examples/gcd.tel \
   --backend interpreter --cost --measure --model digits
 ```
 
@@ -228,17 +228,17 @@ Values include `12`, `(a, b)`, `[a, b, c]` and `"text"`.
 
 ## Native compilation
 
-On x86-64 Linux, compile the [counter](../examples/counter.surface) to a
+On x86-64 Linux, compile the [counter](../examples/counter.tel) to a
 standalone executable. It reads the same three records and prints
 `2`, `5` and `10` on successive lines.
 
 ```sh
 work=$(mktemp -d)
-newlang compile examples/counter.surface -o "$work/counter"
+telomare compile examples/counter.tel -o "$work/counter"
 printf '2\n3\n5\n' | "$work/counter"
 ```
 
-For `.surface` input the default compiler is the bundled BuildMain.
+For `.tel` input the default compiler is the bundled BuildMain.
 It emits an executable by default, an object with `--emit obj` or a
 forecast with `--emit native-cost` or `--emit native-span`. Use
 [`--compiler PATH`](../self-host/README.md#using-the-cli) to pin a
@@ -247,7 +247,7 @@ to reproduce the previous executable or object build. Diagnostics can
 differ between compilers. Recalculate instruction and cell budgets
 when switching backends.
 
-The self-hosted [x86-64 emitter](../self-host/X86.surface) shares named machine
+The self-hosted [x86-64 emitter](../self-host/X86.tel) shares named machine
 definitions, including recursive groups. After verification, recursive
 calls jump directly to the group header. The host still supplies the
 boundary sizes. There is no rank calculation or fuel countdown in the
@@ -288,22 +288,22 @@ generated executable with `--jobs P` to let idle workers take the second
 call while the current worker evaluates the first. The default is one.
 The limit is 64 including the caller. No source annotations are needed.
 The host processes records in order, so this also works for stateful
-steps. The separate `newlang stream --jobs` option distributes whole
+steps. The separate `telomare stream --jobs` option distributes whole
 records and has its own independence requirements.
 
 The compiler also recognizes ordered list maps whose element function
 calls another routine. A full group of four elements can use up to
 three additional workers. For example, compile
-[`MapCalls.surface`](../bench/native/MapCalls.surface) and run it on
+[`MapCalls.tel`](../bench/native/MapCalls.tel) and run it on
 `100000` with `--jobs 4 --parallel-stats`. The eight results stay in
 source order regardless of which worker finishes first. Short groups
 run locally. The compiler needs no special name for the map function.
 
 ```sh
 work=$(mktemp -d)
-newlang compile bench/native/Fib.surface -o "$work/fib"
+telomare compile bench/native/Fib.tel -o "$work/fib"
 printf '25\n' | "$work/fib" --jobs 4 --cells 1000000 --parallel-stats
-newlang compile bench/native/Fib.surface --emit native-span -o "$work/span"
+telomare compile bench/native/Fib.tel --emit native-span -o "$work/span"
 printf '8\n' | "$work/span" --jobs 4 --cells 2000000 --instructions 100000000
 ```
 
@@ -353,9 +353,9 @@ Linux, try this from the repository root.
 
 ```sh
 work=$(mktemp -d)
-source=examples/surface/SumList.surface
-newlang compile "$source" -o "$work/sum"
-newlang compile "$source" --emit native-cost -o "$work/cost"
+source=examples/surface/SumList.tel
+telomare compile "$source" -o "$work/sum"
+telomare compile "$source" --emit native-cost -o "$work/cost"
 printf '[1,2,3]\n' | "$work/cost"
 printf '[1,2,3]\n' | "$work/sum" --instructions 6 --cells 6
 ```
@@ -444,22 +444,22 @@ limits and atomic rollback.
 
 ## Host bindings (Haskell and C)
 
-An ordinary `.surface` module can double as its own host interface schema by
+An ordinary `.tel` module can double as its own host interface schema by
 defining `Input` and `Output` as data declarations or wire aliases such as
 `wire Output = List Action`. Bindings support `Nat`, `Bool`, `Char`, `Text`,
 `Fix List` for arbitrary host trees, lists, pairs and monomorphic data. Only types reachable from
 `Input` and `Output` appear in the generated API. The host validates
 Unicode scalar values and marshals text as UTF-8.
 
-The [game](../examples/tictactoe.surface) implements `decodeInput` and
+The [game](../examples/tictactoe.tel) implements `decodeInput` and
 `encodeAction` at its raw boundary. Generated bindings use the stable
 tag-and-field-list format described in section 9.3 of the spec. Internal
 data uses the structural representation, so keep these adapters explicit.
 
 ```sh
 work=$(mktemp -d)
-newlang bindgen examples/tictactoe.surface --lang haskell -o "$work" --name TicTacToe
-newlang bindgen examples/tictactoe.surface --lang c -o "$work" --name tictactoe
+telomare bindgen examples/tictactoe.tel --lang haskell -o "$work" --name TicTacToe
+telomare bindgen examples/tictactoe.tel --lang c -o "$work" --name tictactoe
 ```
 
 [Bindgen.Haskell](../src/Bindgen/Haskell.hs) generates native data types,
@@ -467,7 +467,8 @@ newlang bindgen examples/tictactoe.surface --lang c -o "$work" --name tictactoe
 Run the [Haskell host](../examples/tictactoe-hs/Main.hs) from a Cabal build.
 
 ```sh
-cabal exec --offline -- runghc -package=newlang -i"$work" examples/tictactoe-hs/Main.hs
+cabal build lib:telomare
+cabal exec --offline -- runghc -package=telomare -i"$work" examples/tictactoe-hs/Main.hs
 ```
 
 [Bindgen.C](../src/Bindgen/C.hs) generates a header and C99 source with
@@ -540,7 +541,7 @@ for rollback and concurrency tests.
 ### Scalar map specialization and fusion
 
 The unchecked arena specializes whole steps that preserve state and
-return a map or a chain of maps over the input. This [test case](../test/cases/ok_map_five.surface)
+return a map or a chain of maps over the input. This [test case](../test/cases/ok_map_five.tel)
 applies the same function five times.
 
 ```haskell
@@ -550,7 +551,7 @@ step (_, (s, xs)) = (s, map f (map f (map f (map f (map f (forest xs))))))
 
 The [matcher](../src/Backend/Arena/ScalarMap.hs) combines the arithmetic
 into one sequence per element, avoiding intermediate lists. It also
-recognizes [operations inside a single lambda](../test/cases/ok_map_composed.surface).
+recognizes [operations inside a single lambda](../test/cases/ok_map_composed.tel).
 Each operation must use the
 current value to add a literal, compare against a literal with `<`, or
 square the value. Literals must lower to zero and successive pairs.
@@ -567,8 +568,8 @@ arena allocations and zero active loop fuel slots.
 
 ### Sharing recursive calls
 
-When running a `.surface` file, the unchecked arena can combine repeated
-calls within one record. In this [Fibonacci example](../test/cases/ok_fib.surface),
+When running a `.tel` file, the unchecked arena can combine repeated
+calls within one record. In this [Fibonacci example](../test/cases/ok_fib.tel),
 several branches need the same smaller Fibonacci numbers.
 
 ```haskell
@@ -603,10 +604,10 @@ tape.
 
 | Command | Purpose |
 | --- | --- |
-| `newlang types FILE.surface` | Inspect [public types and contracts](../surface-language.md) |
-| `newlang check FILE` | Check a program and its proofs |
-| `newlang test FILE.surface` | Run [module tests](store.md#content-addressed-tests) |
-| `newlang build FILE -o DIR` | Generate the step and its [cost program](optimization.md#cost-reports) |
-| `newlang eval FILE.core VALUE` | Apply any Core term to a value |
-| `newlang hash FILE` and `newlang show ID` | [Store and recover a Core term](store.md#inspecting-stored-terms) |
-| `newlang ir FILE` | Inspect the [first-order intermediate form](compiler.md) |
+| `telomare types FILE.tel` | Inspect [public types and contracts](../surface-language.md) |
+| `telomare check FILE` | Check a program and its proofs |
+| `telomare test FILE.tel` | Run [module tests](store.md#content-addressed-tests) |
+| `telomare build FILE -o DIR` | Generate the step and its [cost program](optimization.md#cost-reports) |
+| `telomare eval FILE.core VALUE` | Apply any Core term to a value |
+| `telomare hash FILE` and `telomare show ID` | [Store and recover a Core term](store.md#inspecting-stored-terms) |
+| `telomare ir FILE` | Inspect the [first-order intermediate form](compiler.md) |

@@ -19,7 +19,7 @@ import System.FilePath ((</>), (<.>))
 -- rows, exhausting the 512-row limit before we get to x.
 checkProjectionOrder :: IO ()
 checkProjectionOrder = do
-  client <- loadClient "self-host/Linear.surface"
+  client <- loadClient "self-host/Linear.tel"
     [ "import Linear"
     , "step _ ="
     , "  let x = variable 3"
@@ -37,7 +37,7 @@ checkProjectionOrder = do
 -- a safe use of a signed function can't tell us if its own proof ran.
 checkRequests :: IO ()
 checkRequests = do
-  client <- loadClient "self-host/FrontMain.surface"
+  client <- loadClient "self-host/FrontMain.tel"
     [ "import Bindings", "import CheckModules", "import Link", "import ProofRoots", "import Work"
     , "import SourceRequest", "import Tokens"
     , "label (CheckLaw BooleanTest) = \"boolean\""
@@ -96,7 +96,7 @@ checkRequests = do
 main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
-  compiler <- loadStep "self-host/FrontMain.surface"
+  compiler <- loadStep "self-host/FrontMain.tel"
   options <- getArgs
   -- Importing the shipped Recursion module brings Layer into scope.
   -- The small interface tests supply their own methods and laws.
@@ -482,7 +482,7 @@ main = do
       files <- readSources dir
       forM_ names $ \name -> do
         putStrLn name
-        expected <- compileFile (dir </> name <.> "surface") >>= either fail pure
+        expected <- compileFile (dir </> name <.> "tel") >>= either fail pure
         program <- runWith (cErased compiler) (bundle name files libraryFiles) >>= checked
         forM_ samples $ \value -> do
           let x = boundary (N 2) value

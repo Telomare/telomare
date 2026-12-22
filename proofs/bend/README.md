@@ -1,4 +1,4 @@
-# Machine-checked laws for newlang
+# Machine-checked laws for Telomare
 
 The [17 laws](LAWS.bend) cover the seven-form core, structural lowering,
 early exit, fuel tests, Reference time and cumulative allocation. [PROOF.bend](PROOF.bend)
@@ -14,7 +14,7 @@ proof checks, or just the proof check:
     nix build .#checks.x86_64-linux.proofs --no-link -L
 
 The [root flake](../../flake.nix) pins Bend 2.0.39 at the
-[Telomare revision](https://github.com/hhefesto/stand-in-language/blob/5eed6ad657b25d448cc71d935ddfb0852f964a65/flake.nix).
+[Classic Telomare revision](https://github.com/hhefesto/stand-in-language/blob/5eed6ad657b25d448cc71d935ddfb0852f964a65/flake.nix).
 It builds the bundled BendTT kernel using Lean 4.35.0 from Bend's locked
 nixpkgs, keeping the compiler's nixpkgs revision unchanged. The wrapper
 sets BENDTT to that kernel. The default compiler build and Cabal tests
@@ -48,7 +48,7 @@ compiler's Haskell dependencies.
 To check a single file or inspect the translated laws directly:
 
     bend proofs/bend/PROOF.bend --verdict
-    bend proofs/bend/PROOF.bend -o /tmp/newlang.bendtt
+    bend proofs/bend/PROOF.bend -o /tmp/telomare.bendtt
 
 Use `--check-only` for quick feedback. It can print the same headline
 without the kernel check. Bend's bundled guide identifies translation to

@@ -75,7 +75,7 @@ checkProgram compiler examples src = do
   let file = printTerm "step" emitted
   unless (parseTerm file == Right emitted) (fail ("bad Core round trip for " ++ src))
   seed <- either fail pure $ do
-    m <- parseTyped "Input.surface" src
+    m <- parseTyped "Input.tel" src
     (loaded,_) <- fromSources (M.singleton "Input" m) "Input"
     compileLoaded loaded
   let exact = numericPrimitives : divisionPrimitives : largeLiteral : mixedLiterals : stagedArithmetic : guardedLambda : shadowedProjections ++ projectedTails ++ guardedTails
@@ -177,7 +177,7 @@ checkProductDivisor compiler = do
 -- Supplying the character as a boundary size avoids any text decoder.
 checkCharacters :: Compiled -> IO ()
 checkCharacters compiler = do
-  prelude <- lines <$> readFile "lib/Prelude.surface"
+  prelude <- lines <$> readFile "lib/Prelude.tel"
   let wanted line = any (`isPrefixOf` line) ["isChar ", "isDigit ", "isSpace "]
       src = unlines ("step ((_,c),_) = (isChar c,isDigit c,isSpace c)" : filter wanted prelude)
       bit b = if b then N 1 else zeroV
@@ -190,12 +190,12 @@ checkCharacters compiler = do
     unless (evalWith True emitted (boundary zeroV (N c)) == expected)
       (fail ("wrong character classification at " ++ show c))
 
--- Split the first four runs of Classes.surface into small groups so
+-- Split the first four runs of Classes.tel into small groups so
 -- the test crosses both kinds of boundary and exhausts the table.
 checkClassifier :: Compiled -> IO ()
 checkClassifier compiler = do
-  scanner <- lines <$> readFile "self-host/Scanner.surface"
-  prelude <- lines <$> readFile "lib/Prelude.surface"
+  scanner <- lines <$> readFile "self-host/Scanner.tel"
+  prelude <- lines <$> readFile "lib/Prelude.tel"
   let helpers = takeWhile (not . isPrefixOf "data Point ") (dropWhile (not . isPrefixOf "findClass ") scanner)
       predicates = filter (\line -> any (`isPrefixOf` line) ["isDigit ", "isSpace "]) prelude
       src = unlines (["step ((_,c),_) = ((),classify c)",
@@ -213,7 +213,7 @@ checkClassifier compiler = do
 
 checkEscapes :: Compiled -> IO ()
 checkEscapes compiler = do
-  scanner <- lines <$> readFile "self-host/Scanner.surface"
+  scanner <- lines <$> readFile "self-host/Scanner.tel"
   let src = unlines ("step ((_,c),_) = ((),escape c)" : filter (isPrefixOf "escape ") scanner)
   emitted <- runBoth compiler src (request src) >>= either fail pure . decodeStep
   forM_ ([0..127] ++ [955,1114111]) $ \c -> do
@@ -229,8 +229,8 @@ checkEscapes compiler = do
 -- encode its value, so the step can read a word from the tree boundary.
 checkKeywords :: Compiled -> IO ()
 checkKeywords compiler = do
-  tokens <- lines <$> readFile "self-host/Tokens.surface"
-  scanner <- lines <$> readFile "self-host/Scanner.surface"
+  tokens <- lines <$> readFile "self-host/Tokens.tel"
+  scanner <- lines <$> readFile "self-host/Scanner.tel"
   let definition name = takeWhile (not . null) . dropWhile (not . isPrefixOf name)
       src = unlines (["step (_,(_,i)) = ((),keyword (map (\\x -> length (forest x)) (forest i)))"]
                      ++ definition "sameText " tokens ++ definition "keyword " scanner)
@@ -261,7 +261,7 @@ checkReader = do
 -- other nodes, and check the exact indices and first-occurrence order.
 checkIndex :: IO ()
 checkIndex = do
-  client <- loadClient "self-host/Core.surface"
+  client <- loadClient "self-host/Core.tel"
     [ "import Core"
     , "add (ids,t) node = case intern node t of (i,u) -> (i:ids,u)"
     , "step _ ="
@@ -277,7 +277,7 @@ checkIndex = do
 -- The literal expands to multiple arithmetic operations in one visit.
 checkBudget :: IO ()
 checkBudget = do
-  client <- loadClient "self-host/Lower.surface"
+  client <- loadClient "self-host/Lower.tel"
     [ "import Lower", "import TypeCheck", "import Syntax", "import Resolve", "import Tokens"
     , "step (_,(_,i)) ="
     , "  let p = Pos 1 1"
@@ -316,7 +316,7 @@ main = do
   checkReader
   checkIndex
   checkBudget
-  compiler <- loadStep "self-host/CoreMain.surface"
+  compiler <- loadStep "self-host/CoreMain.tel"
   checkProofPrograms compiler
   checkProductDivisor compiler
   checkCharacters compiler

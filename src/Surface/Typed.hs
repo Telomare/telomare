@@ -1,4 +1,4 @@
--- | Module checking and erasure for .surface sources. Each provider is
+-- | Module checking and erasure for .tel sources. Each provider is
 -- checked once. Its clients receive only the published interface.
 module Surface.Typed (checkModules, checkWithRewrites, checkTests, typedPrelude, Interface
                      , checkWithRewritesUsing, checkTestsUsing, checkForCompilation) where
@@ -49,7 +49,7 @@ library :: Either String (Env,Module,Store,[Opt.Rule])
 library = run $ do
   initial <- standard
   primitives <- lift kernel
-  src <- lift (parseTyped "<lib/Prelude.surface>" preludeSource)
+  src <- lift (parseTyped "<lib/Prelude.tel>" preludeSource)
   result <- checkModule Proof.verify "Prelude" False initial [primitives] src
   lift (verifyInterfaces Proof.verify primitives (obligations result) (M.singleton "Prelude" (erasedModule result)))
   let runtime = modDefs (executable "Prelude" (erasedModule result))

@@ -1,12 +1,12 @@
 #!/bin/sh
-# From the repository root. Optionally set NEWLANG, COMPILER, CC and CPU.
+# From the repository root. Optionally set TELOMARE, COMPILER, CC and CPU.
 set -eu
 dir=bench/native
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-if [ -z "${NEWLANG:-}" ]; then
-    cabal build exe:newlang >&2
-    NEWLANG=$(cabal list-bin exe:newlang)
+if [ -z "${TELOMARE:-}" ]; then
+    cabal build exe:telomare >&2
+    TELOMARE=$(cabal list-bin exe:telomare)
 fi
 if [ -z "${CC:-}" ]; then
     CC=$(command -v cc || ghc --info | sed -n 's/.*("C compiler command","\([^"]*\)").*/\1/p')
@@ -14,11 +14,11 @@ fi
 "$CC" --version | head -1 >&2
 set --
 if [ -n "${COMPILER:-}" ]; then set -- --compiler "$COMPILER"; fi
-for src in examples/surface/SumList.surface examples/surface/Length.surface \
-           examples/surface/Gcd.surface examples/surface/CheckedCounter.surface \
-           "$dir"/Mix.surface "$dir"/Split.surface "$dir"/Fib.surface "$dir"/Tree.surface "$dir"/TailLength.surface; do
-    name=$(basename "$src" .surface)
-    "$NEWLANG" compile "$src" "$@" --emit obj --name "$name" -o "$tmp/$name.o" >&2
+for src in examples/surface/SumList.tel examples/surface/Length.tel \
+           examples/surface/Gcd.tel examples/surface/CheckedCounter.tel \
+           "$dir"/Mix.tel "$dir"/Split.tel "$dir"/Fib.tel "$dir"/Tree.tel "$dir"/TailLength.tel; do
+    name=$(basename "$src" .tel)
+    "$TELOMARE" compile "$src" "$@" --emit obj --name "$name" -o "$tmp/$name.o" >&2
 done
 compile() {
     "$CC" -std=c99 -Wall -Wextra -Werror -Iruntime/c -O3 -c "$@"

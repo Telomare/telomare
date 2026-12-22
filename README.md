@@ -1,10 +1,10 @@
-# newlang
+# Telomare
 
-newlang is a statically typed functional language for programs that process
-one input at a time. The compiler checks that each step terminates for
-every state and input.
+Telomare is a statically typed functional language for programs that process
+one input at a time. A program can keep running indefinitely. The compiler
+checks that each step terminates for every state and input.
 
-**`newlang build` produces two programs.** One computes the next state
+**`telomare build` produces two programs.** One computes the next state
 and output. The other takes the same arguments and gives upper bounds
 on the time and space needed to compute that result.
 
@@ -12,7 +12,7 @@ The compiler can also use laws you prove to find equivalent ways to run
 a step. Each version has its own cost program, so you can choose one that
 fits a particular budget.
 
-By default, `newlang compile App.surface` uses the bundled
+By default, `telomare compile App.tel` uses the bundled
 [self-hosted compiler](docs/self-hosting.md) for executables, objects
 and [native resource forecasts](docs/execution.md#forecasting-a-native-step).
 Use `--seed` for the previous native backend. The Haskell seed still handles
@@ -21,7 +21,8 @@ Use `--seed` for the previous native backend. The Haskell seed still handles
 Expect breaking changes as work continues on the language, standard library and tools.
 
 [Language guide](surface-language.md) · [Examples](examples/surface) ·
-[Specification](spec.txt) · [Compiler internals](docs/compiler.md)
+[Specification](spec.txt) · [Compiler internals](docs/compiler.md) ·
+[Migrating from newlang](#migrating-from-newlang)
 
 ## Run a terminal app
 
@@ -31,22 +32,22 @@ and put it on your shell's path. [GHC and Cabal](#development) also work.
 ```sh
 nix build
 export PATH="$PWD/result/bin:$PATH"
-newlang run examples/tictactoe.surface
+telomare run examples/tictactoe.tel
 ```
 
 Choose squares with 1–9, enter 0 to restart, or type q to quit.
-For a smaller example, try `newlang run examples/hello.surface`.
+For a smaller example, try `telomare run examples/hello.tel`.
 The [terminal interface](docs/execution.md#terminal-applications) handles
 prompts, text input and exit codes.
 
 ## Run a counter
 
-Use `newlang stream` for raw input and output. Existing scripts that
+Use `telomare stream` for raw input and output. Existing scripts that
 passed values or backend options to `run` can switch to `stream` and
 keep their arguments.
 
-This [running total](examples/surface/CheckedCounter.surface) accepts numbers.
-The [boundary adapter](lib/Boundary.surface) starts at zero and treats a
+This [running total](examples/surface/CheckedCounter.tel) accepts numbers.
+The [boundary adapter](lib/Boundary.tel) starts at zero and treats a
 malformed state or input as zero.
 
 ```haskell
@@ -59,11 +60,11 @@ step = numbers transition
 ```
 
 The host saves the first copy of the sum as the next state and prints the
-second. See [Stats](examples/surface/Stats.surface) for a pair of saved
+second. See [Stats](examples/surface/Stats.tel) for a pair of saved
 values and a different policy for malformed inputs.
 
 ```sh
-printf '2\n3\n5\n' | newlang stream examples/surface/CheckedCounter.surface
+printf '2\n3\n5\n' | telomare stream examples/surface/CheckedCounter.tel
 ```
 
 ```text
@@ -79,9 +80,9 @@ of programs and run the cost program first.
 
 ```sh
 out=$(mktemp -d)
-newlang build examples/surface/CheckedCounter.surface --model digits -o "$out"
-newlang eval "$out/CheckedCounter.cost.core" '((2,3),(2,3))'  # (295, 24)
-newlang eval "$out/CheckedCounter.core"      '((2,3),(2,3))'  # (5, 5)
+telomare build examples/surface/CheckedCounter.tel --model digits -o "$out"
+telomare eval "$out/CheckedCounter.cost.core" '((2,3),(2,3))'  # (295, 24)
+telomare eval "$out/CheckedCounter.core"      '((2,3),(2,3))'  # (5, 5)
 ```
 
 Why two copies of `(2,3)`? The argument is `((stateSize,inputSize),(state,input))`.
@@ -95,7 +96,7 @@ print `5`. To compare the prediction with the measured cost, resume the
 counter at state `2`.
 
 ```sh
-printf '3\n' | newlang stream examples/surface/CheckedCounter.surface --state 2 \
+printf '3\n' | telomare stream examples/surface/CheckedCounter.tel --state 2 \
   --backend interpreter --model digits --cost --measure
 ```
 
@@ -107,7 +108,7 @@ memory guarantee.
 
 ## Let a proof change the program
 
-In [Fusion.surface](examples/surface/Fusion.surface), `nested` maps a
+In [Fusion.tel](examples/surface/Fusion.tel), `nested` maps a
 function over values inside two layers of structure. The fusion law says
 that two passes, first applying `p` and then `q`, give the same result
 as one pass applying their composition.
@@ -126,7 +127,7 @@ in `[Just 2, Nothing, Just 3]`. Summing the present values gives
 `3² + 4² = 25`.
 
 ```sh
-printf '2\n' | newlang stream examples/surface/Fusion.surface \
+printf '2\n' | telomare stream examples/surface/Fusion.tel \
   --backend interpreter --model digits --proof-opt --cost
 ```
 
@@ -140,13 +141,13 @@ cost bounds to choose a plan. Here both bounds improve. When time and
 space pull in different directions, you can [set resource ceilings](docs/optimization.md#resource-ceilings)
 or [certify a single plan for a whole stream](docs/optimization.md#inductive-stream-contracts).
 
-For example, [Window](examples/surface/Window.surface) saves the latest
+For example, [Window](examples/surface/Window.tel) saves the latest
 input and returns the last two. If each input has at most 1,024 logical
 nodes, the saved state stays within that limit for any number of steps.
 This build proves that invariant and checks fixed per-step ceilings.
 
 ```sh
-newlang build examples/surface/Window.surface --model digits \
+telomare build examples/surface/Window.tel --model digits \
   --max-state-nodes 1024 --max-input-nodes 1024 \
   --max-time 56 --max-space 2125 -o /tmp/window
 ```
@@ -158,22 +159,22 @@ also satisfy that predicate.
 
 ## Explore
 
-The [prelude](lib/Prelude.surface) lets callers choose operations explicitly.
+The [prelude](lib/Prelude.tel) lets callers choose operations explicitly.
 For example, `foldWith listOps addition [2,3,4]` gives `9`. Substitute
 `multiplication` to get `24`, or use [`productMonoid`](surface-construction.md)
 to get both results in one fold.
 
-* Evaluate a [polynomial](examples/surface/Polynomial.surface) over two
-  number systems or compute [Fibonacci numbers](examples/surface/Fibonacci.surface)
+* Evaluate a [polynomial](examples/surface/Polynomial.tel) over two
+  number systems or compute [Fibonacci numbers](examples/surface/Fibonacci.tel)
   with matrix powers.
-* Use [one traversal](examples/surface/Traverse.surface) for validation
-  and enumeration, then [compose traversals](examples/surface/Composed.surface)
-  with the [composition library](lib/Composition.surface).
-* Fold an [expression tree](examples/surface/Expressions.surface) with
+* Use [one traversal](examples/surface/Traverse.tel) for validation
+  and enumeration, then [compose traversals](examples/surface/Composed.tel)
+  with the [composition library](lib/Composition.tel).
+* Fold an [expression tree](examples/surface/Expressions.tel) with
   a list of children using [fixed points](surface-language.md#fixed-points-and-folds).
 * [Derive a layer](surface-language.md#deriving-a-layer-for-a-named-tree)
-  to [share one algebra](examples/surface/TreeFolds.surface) across two tree types.
-* See how [the same algorithm](examples/surface/Lawful.surface) works
+  to [share one algebra](examples/surface/TreeFolds.tel) across two tree types.
+* See how [the same algorithm](examples/surface/Lawful.tel) works
   with two orders on naturals and which [laws it requires](surface-language.md#law-constrained-abstraction).
 
 | Goal | Start here |
@@ -189,15 +190,35 @@ to get both results in one fold.
 The [specification](spec.txt) follows a pair of list traversals through
 proof and plan selection, then defines the seven forms of Core and their costs.
 
+## Migrating from newlang
+
+Rename each `.surface` file to `.tel`, including imported modules. Keep
+the module names and `import` declarations unchanged. For example,
+`import Edits` now looks for `Edits.tel` beside the importing file.
+
+Use `telomare` in place of `newlang` in shell commands, Cabal dependencies
+and Nix package selections. The [native benchmarks](bench/native/README.md)
+use `TELOMARE` to select a compiler. Update source paths in scripts and
+regenerate [Haskell bindings](docs/execution.md#host-bindings-haskell-and-c)
+so they recognize `.tel` files.
+
+The [local store](docs/store.md) now defaults to `.telomare/store`.
+Pass `--store .newlang/store` to reuse an existing store. Saved `.core`
+files and their content IDs are unchanged.
+
+This language succeeds [Classic Telomare](https://github.com/Stand-in-Language/stand-in-language).
+Both use `.tel`. Programs written for Classic Telomare need to be ported
+to the [current language](surface-language.md).
+
 ## Development
 
-The Haskell seed checks and embeds the compiler written in newlang when
+The Haskell seed checks and embeds the compiler written in Telomare when
 you build the CLI. Run `nix develop` for a shell with GHC,
 Cabal and Haskell Language Server, or use an existing Haskell toolchain.
 
 ```sh
-cabal build exe:newlang
-export PATH="$(dirname "$(cabal list-bin exe:newlang)"):$PATH"
+cabal build lib:telomare exe:telomare
+export PATH="$(dirname "$(cabal list-bin exe:telomare)"):$PATH"
 cabal test
 ```
 

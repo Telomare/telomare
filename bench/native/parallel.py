@@ -50,10 +50,10 @@ def compare(exe, text, expected, cells=1000000):
 
 
 def main():
-    cli = os.getenv("NEWLANG")
+    cli = os.getenv("TELOMARE")
     if not cli:
-        subprocess.run(["cabal", "build", "exe:newlang"], check=True)
-        cli = subprocess.check_output(["cabal", "list-bin", "exe:newlang"], text=True).strip()
+        subprocess.run(["cabal", "build", "exe:telomare"], check=True)
+        cli = subprocess.check_output(["cabal", "list-bin", "exe:telomare"], text=True).strip()
     compiler = ["--compiler", os.environ["COMPILER"]] if "COMPILER" in os.environ else []
     balanced = "0"
     for _ in range(14):
@@ -61,7 +61,7 @@ def main():
     with TemporaryDirectory() as tmp:
         for name in ("Tree", "Fib", "FibBatches", "MapCalls"):
             exe = Path(tmp) / name
-            subprocess.run([cli, "compile", f"bench/native/{name}.surface",
+            subprocess.run([cli, "compile", f"bench/native/{name}.tel",
                             *compiler, "-o", exe], check=True)
             if name == "Tree":
                 compare(exe, balanced, 16383)

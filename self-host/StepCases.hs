@@ -150,7 +150,7 @@ valid = naturalPrograms ++ consPrograms ++ rightFolds ++ staticCallbacks ++ fold
   where names = ["ns","ni","s","i"]
 
 -- The seed usually blames the clause. Check the more precise positions
--- from the newlang checker independently, including implicit tuple tails.
+-- from the Telomare checker independently, including implicit tuple tails.
 invalid :: [(String,String,Pos,Natural,Val)]
 invalid =
   [ ("other x = x","does not define step",p 1,15,text "other")

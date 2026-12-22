@@ -448,7 +448,7 @@ calls embed finite defining terms. This also gives termination.
   ordinary Core evaluation before projecting report fields. It also
   executes with an outer frame retaining the input. The run covered
   123,165 cases per model. Run
-  `cabal test --offline newlang-test` for the compiler and whole-report checks.
+  `cabal test --offline telomare-test` for the compiler and whole-report checks.
 
 These finite checks can expose a broken implementation premise. They
 cannot establish universal correspondence between Haskell and the rules.

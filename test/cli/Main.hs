@@ -18,7 +18,7 @@ withScratch = bracket make removeDirectoryRecursive
   where
     make = do
       tmp <- getTemporaryDirectory
-      (path,h) <- openTempFile tmp "newlang-cli"
+      (path,h) <- openTempFile tmp "telomare-cli"
       hClose h
       removeFile path
       createDirectory path
@@ -26,7 +26,7 @@ withScratch = bracket make removeDirectoryRecursive
 
 check :: [String] -> String -> ExitCode -> String -> [String] -> IO ()
 check args input status output messages = do
-  actual@(code,out,err) <- readProcessWithExitCode "newlang" args input
+  actual@(code,out,err) <- readProcessWithExitCode "telomare" args input
   let diagnostics = if null messages then null err else all (`isInfixOf` err) messages
   unless (code == status && out == output && diagnostics) $
     fail (show args ++ " expected " ++ show (status,output,messages) ++ " got " ++ show actual)
@@ -38,7 +38,7 @@ streaming = exchangeLines "3"
 
 exchangeLines :: String -> [String] -> IO ()
 exchangeLines second args = do
-  let command = (proc "newlang" args) {std_in=CreatePipe, std_out=CreatePipe}
+  let command = (proc "telomare" args) {std_in=CreatePipe, std_out=CreatePipe}
   withCreateProcess command $ \input output _ child -> case (input,output) of
     (Just src,Just dst) -> do
       hSetNewlineMode src noNewlineTranslation
@@ -57,7 +57,7 @@ exchangeLines second args = do
 -- A fatal record must cancel a reader blocked on the next line.
 fatalOpenPipe :: [String] -> IO ()
 fatalOpenPipe args = do
-  let command = (proc "newlang" args) {std_in=CreatePipe, std_err=CreatePipe}
+  let command = (proc "telomare" args) {std_in=CreatePipe, std_err=CreatePipe}
   withCreateProcess command $ \input _ errors child -> case (input,errors) of
     (Just src,Just err) -> do
       hPutStrLn src "["
@@ -114,10 +114,10 @@ timeAdmission saved = do
   -- The reference model cannot certify this traversal. A different
   -- model's proof must never stand in for a missing certificate.
   check (run saved ++ fits) "1\n" ExitSuccess "1\n" ["time 89, space 14"]
-  check (run "examples/surface/Window.surface" ++ cap 19 ++ ["--state","1"])
+  check (run "examples/surface/Window.tel" ++ cap 19 ++ ["--state","1"])
     "1\n2\n" ExitSuccess "(1, 1)\n(1, 2)\n" ["certified time <= 19","time 8, space"]
   -- Both rejection paths leave the previous record as state.
-  let stream = run "examples/surface/DualCount.surface" ++
+  let stream = run "examples/surface/DualCount.tel" ++
                ["--model","digits","--state","1","--max-time","2272"]
   forM_ [([], "certified time >= 4718"), (["--cost"], "time 5807")] $ \(flags,msg) ->
     check (stream ++ flags) "0\n1\n64\n2\n0\n0\n" ExitSuccess "(1, 0)\n2\n(1, 2)\n(2, 0)\n1\n"
@@ -126,12 +126,12 @@ timeAdmission saved = do
 streamContracts :: FilePath -> IO ()
 streamContracts dir = do
   let build file = ["build",file,"--model","digits","-o",dir]
-      window = build "examples/surface/Window.surface"
+      window = build "examples/surface/Window.tel"
       nodes s i = ["--max-state-nodes",s,"--max-input-nodes",i]
       limits = nodes "1024" "1024"
       reject args reason = check args "" (ExitFailure 1) "" [reason]
       accept args messages = do
-        (status,_,trace) <- readProcessWithExitCode "newlang" args ""
+        (status,_,trace) <- readProcessWithExitCode "telomare" args ""
         unless (status == ExitSuccess && all (\msg -> isInfixOf msg trace) messages) (fail (show (args,trace)))
   forM_ ["--max-state-nodes","--max-input-nodes"] $ \flag ->
     reject (window ++ [flag,"1"]) "requires both"
@@ -139,7 +139,7 @@ streamContracts dir = do
     reject (window ++ limits ++ other) "mutually exclusive"
   reject (window ++ nodes "-1" "3") "nonnegative"
   reject (window ++ nodes "1" "2") "successor bound 2 exceeds state limit 1"
-  let history = dir </> "History.surface"
+  let history = dir </> "History.tel"
   writeFile history "step (_, (s,i)) = ((i,s),0)\n"
   reject (build history ++ limits) "successor bound 2049 exceeds state limit 1024"
   forM_ [("time","55"),("space","2124"),("allocation","51")] $ \(field,n) ->
@@ -153,12 +153,12 @@ streamContracts dir = do
   check ["stream",saved,"--state","2"] "3\n4\n" ExitSuccess "(2, 3)\n(3, 4)\n" []
   check ["eval",dir </> "Window.cost.core","((2,3),(2,3))"] "" ExitSuccess "(8, 13, 2)\n" []
   accept (window ++ nodes "0" "0") ["successor nodes <= 0"]
-  accept (build "examples/surface/Relay.surface" ++ limits ++ ["--proof-opt","--max-time","29"])
+  accept (build "examples/surface/Relay.tel" ++ limits ++ ["--proof-opt","--max-time","29"])
     ["plan 0: inconclusive","plan 1: successor nodes <= 1024, time <= 29","chose rewrite 1"]
   let invariant name = ["--state-invariant",name]
-      counter = build "examples/surface/WrappingCounter.surface"
+      counter = build "examples/surface/WrappingCounter.tel"
       wrap = counter ++ nodes "15" "5" ++ invariant "valid"
-      fixture = dir </> "State.surface"
+      fixture = dir </> "State.tel"
       putSource = writeFile fixture . unlines
       verify name = build fixture ++ invariant name
   reject (counter ++ invariant "valid") "requires both"
@@ -190,10 +190,10 @@ streamContracts dir = do
 
 proofOptimization :: FilePath -> IO ()
 proofOptimization dir = do
-  let demo = "examples/surface/Fusion.surface"
+  let demo = "examples/surface/Fusion.tel"
       optimized file = ["stream",file,"--backend","interpreter","--proof-opt","--model","digits"]
       fixture name body = do
-        let file = dir </> (name ++ ".surface")
+        let file = dir </> (name ++ ".tel")
         writeFile file (unlines body)
         pure file
       unchanged name body expected = do
@@ -201,8 +201,8 @@ proofOptimization dir = do
         check (optimized file) "2\n" ExitSuccess expected ["no applicable law"]
   -- No predictor, one predictor, both predictors and a certified
   -- rejection, with the original candidate indices in the trace.
-  let relayRun = optimized "examples/surface/Relay.surface" ++ ["--max-time","14"]
-      pairRun = optimized "examples/surface/Projections.surface"
+  let relayRun = optimized "examples/surface/Relay.tel" ++ ["--max-time","14"]
+      pairRun = optimized "examples/surface/Projections.tel"
   check relayRun "8\n" ExitSuccess "8\n"
     ["certified time <= 13, skipped prediction, chose rewrite 1"]
   check (relayRun ++ ["--cost"]) "8\n" ExitSuccess "8\n"
@@ -218,7 +218,7 @@ proofOptimization dir = do
     ["evaluated predictors [1], chose rewrite 1"]
   check (pairRun ++ ["--max-time","10000","--max-space","1000","--cost"]) "8\n" ExitSuccess "8\n"
     ["0 (time 1047","1 (time 548","frontier [1], chose rewrite 1"]
-  check (optimized "examples/surface/Relay.surface" ++ ["--max-space","100","--max-allocation","100"])
+  check (optimized "examples/surface/Relay.tel" ++ ["--max-space","100","--max-allocation","100"])
     "8\n" ExitSuccess "8\n" ["certified time <= 13, skipped prediction, chose rewrite 1"]
   check (pairRun ++ ["--max-space","12"]) "8\n" ExitSuccess ""
     ["certified exclusions 0 space >= 13, 1 space >= 13, skipped prediction"]
@@ -229,13 +229,13 @@ proofOptimization dir = do
     "bound:    time 1499, space 141, allocation 680","measured: time 1326, space 53"]
   check ["stream",demo,"--backend","interpreter","--model","digits","--budget","1500"]
     "2\n" ExitSuccess "" ["exceeds the budget"]
-  (code,_,err) <- readProcessWithExitCode "newlang"
+  (code,_,err) <- readProcessWithExitCode "telomare"
     ["build","--proof-opt",demo,"-o",dir,"--model","digits"] ""
   unless (code == ExitSuccess && "chose rewrite" `isInfixOf` err) (fail err)
   check ["stream",dir </> "Fusion.core"] "0\n2\n3\n" ExitSuccess "17\n25\n32\n" []
   check ["eval",dir </> "Fusion.cost.core","((0,2),(0,2))"] "" ExitSuccess "(1499, 141)\n" []
   check ["stream",dir </> "Fusion.core","--backend","interpreter","--proof-opt"] ""
-    (ExitFailure 1) "" ["requires a .surface"]
+    (ExitFailure 1) "" ["requires a .tel"]
   check ["stream",demo,"--proof-opt"] "" (ExitFailure 1) "" ["requires --backend interpreter"]
 
   -- The middle record has a faster alternative but its space bound rises.
@@ -261,7 +261,7 @@ proofOptimization dir = do
   check (optimized demo ++ ["--max-time","-1"]) "" (ExitFailure 1) "" ["nonnegative"]
   check (optimized demo ++ ["--rewrite-limit","0"]) "" (ExitFailure 1) "" ["--rewrite-limit"]
   check ["build",demo,"--max-time","100"] "" (ExitFailure 1) "" ["require --domain"]
-  let trade = "examples/surface/Tradeoffs.surface"
+  let trade = "examples/surface/Tradeoffs.tel"
       domain = "examples/surface/Tradeoffs.domain"
       constrained = ["build",trade,"--domain",domain,"--model","digits","--proof-opt","-o",dir]
       bounds time = ["--max-time",time,"--max-space","71"]
@@ -282,13 +282,13 @@ proofOptimization dir = do
   check (constrained ++ bounds "873") "" (ExitFailure 1) "" ["no single checked plan"]
   exists <- doesFileExist artifact
   unless (not exists) (fail "failed certification wrote a program")
-  (built,_,message) <- readProcessWithExitCode "newlang" (constrained ++ bounds "874") ""
+  (built,_,message) <- readProcessWithExitCode "telomare" (constrained ++ bounds "874") ""
   unless (built == ExitSuccess && "chose rewrite 2" `isInfixOf` message &&
           "2 boundaries" `isInfixOf` message) (fail message)
   check ["stream",artifact] "[]\n[1,2]\n" ExitSuccess "[0, 1, 0, 1]\n[[2, 3], 1, 0, 1]\n" []
   check ["eval",dir </> "Tradeoffs.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(874, 71)\n" []
   check ["build",stream,"--domain",domain,"-o",dir] "" (ExitFailure 1) "" ["successor outside domain"]
-  let relay = "examples/surface/Relay.surface"
+  let relay = "examples/surface/Relay.tel"
       universal = ["build",relay,"--all-inputs","--model","digits","-o",dir]
       symbolic = "--proof-opt"
       refuse flags msg = check (universal ++ flags) "" (ExitFailure 1) "" [msg]
@@ -303,49 +303,49 @@ proofOptimization dir = do
   refuse ["--domain",domain] "mutually exclusive"
   check ["build",demo,"--all-inputs","--model","digits",symbolic,"-o",dir] ""
     (ExitFailure 1) "" ["plan 0: inconclusive","plan 1: inconclusive","could not certify"]
-  (ok,_,details) <- readProcessWithExitCode "newlang"
+  (ok,_,details) <- readProcessWithExitCode "telomare"
     (universal ++ [symbolic,"--max-time","4+2D","--max-space","H0+1+2D","--max-allocation","1+2D"]) ""
   unless (ok == ExitSuccess && all (`isInfixOf` details)
           ["plan 0: time <=","time <= 4+2D","space <= H0+1+2D","chose rewrite 1"]) (fail details)
   check ["stream",dir </> "Relay.core","--state","[3,4]"] "0\n2\n[1,2]\n" ExitSuccess "0\n2\n[1, 2]\n" []
   check ["eval",dir </> "Relay.cost.core","((0,2),(0,2))"] "" ExitSuccess "(9, 9, 6)\n" []
-  let project = ["build","examples/surface/Projections.surface","--model","digits","--all-inputs","-o",dir]
+  let project = ["build","examples/surface/Projections.tel","--model","digits","--all-inputs","-o",dir]
       limits = ["--max-time","120LD","--max-space","H0+100LD","--max-allocation","100LD"]
   check (project ++ limits) "" (ExitFailure 1) "" ["could not certify"]
   check (project ++ [symbolic,"--max-time","149+25D+121L+18LD"])
     "" (ExitFailure 1) "" ["could not certify"]
   check (project ++ [symbolic,"--max-time","1000000+1000000L"])
     "" (ExitFailure 1) "" ["could not certify"]
-  (passed,_,trace) <- readProcessWithExitCode "newlang" (project ++ (symbolic:limits)) ""
+  (passed,_,trace) <- readProcessWithExitCode "telomare" (project ++ (symbolic:limits)) ""
   unless (passed == ExitSuccess && all (`isInfixOf` trace)
           ["Functor.composition","149+25D+121L+19LD","chose rewrite 1"]) (fail trace)
   check ["stream",dir </> "Projections.core","--state","[1,2]"]
     "[]\n3\n[(1,2,3),(4,5,6)]\n" ExitSuccess "0\n3\n[2, 5]\n" []
   check ["eval",dir </> "Projections.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(137, 17, 65)\n" []
-  let count = ["build","examples/surface/Length.surface","--all-inputs","-o",dir] ++ limits
+  let count = ["build","examples/surface/Length.tel","--all-inputs","-o",dir] ++ limits
   check (count ++ ["--model","reference"]) "" (ExitFailure 1) "" ["inconclusive","could not certify"]
-  (counted,_,info) <- readProcessWithExitCode "newlang" (count ++ ["--model","digits"]) ""
+  (counted,_,info) <- readProcessWithExitCode "telomare" (count ++ ["--model","digits"]) ""
   unless (counted == ExitSuccess && "kept original" `isInfixOf` info) (fail info)
   check ["stream",dir </> "Length.core"] "[]\n3\n[(1,2),0,7]\n" ExitSuccess "0\n3\n3\n" []
   check ["eval",dir </> "Length.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(137, 18, 67)\n" []
   timeAdmission (dir </> "Length.core")
-  let dual = ["build","examples/surface/DualCount.surface","--contracts","--model","digits","-o",dir]
+  let dual = ["build","examples/surface/DualCount.tel","--contracts","--model","digits","-o",dir]
       ceilings = ["--all-inputs","--max-time","230LD","--max-space","H0+200LD","--max-allocation","200LD"]
   check dual "" (ExitFailure 1) "" ["--contracts requires --all-inputs"]
   check (dual ++ ["--all-inputs","--max-time","120LD"]) "" (ExitFailure 1) ""
     ["applied @Counts.tally#1, @Counts.tally#1","could not certify"]
-  (builtDual,_,logDual) <- readProcessWithExitCode "newlang" (dual ++ ceilings) ""
+  (builtDual,_,logDual) <- readProcessWithExitCode "telomare" (dual ++ ceilings) ""
   unless (builtDual == ExitSuccess && all (`isInfixOf` logDual)
           ["contract @Counts.tally#1: time <= 111+18D+126L+20LD",
            "applied @Counts.tally#1, @Counts.tally#1","time <= 274+46D+252L+40LD"]) (fail logDual)
   check ["stream",dir </> "DualCount.core","--state","[7]"] "[1,2]\n4\n[(1,2),0,7]\n"
     ExitSuccess "(1, 2)\n(2, 4)\n(4, 3)\n" []
   check ["eval",dir </> "DualCount.cost.core","((0,5),(0,[1,2]))"] "" ExitSuccess "(174, 18, 85)\n" []
-  (fused,_,fusedLog) <- readProcessWithExitCode "newlang" (project ++ [symbolic,"--contracts"] ++ limits) ""
+  (fused,_,fusedLog) <- readProcessWithExitCode "telomare" (project ++ [symbolic,"--contracts"] ++ limits) ""
   unless (fused == ExitSuccess && all (`isInfixOf` fusedLog)
           ["applied @Prelude.map#1, @Prelude.map#2","applied @Prelude.map#3","chose rewrite 1"]) (fail fusedLog)
-  (backwards,_,stats) <- readProcessWithExitCode "newlang"
-    ["build","examples/surface/ReverseProject.surface","--model","digits","--all-inputs","-o",dir,
+  (backwards,_,stats) <- readProcessWithExitCode "telomare"
+    ["build","examples/surface/ReverseProject.tel","--model","digits","--all-inputs","-o",dir,
      "--max-time","190LD","--max-space","H0+165LD","--max-allocation","165LD"] ""
   unless (backwards == ExitSuccess && "kept original" `isInfixOf` stats) (fail stats)
   check ["stream",dir </> "ReverseProject.core"] "[]\n4\n[(1,2),(3,4),(5,6)]\n"
@@ -389,21 +389,21 @@ proofOptimization dir = do
 contentStore :: FilePath -> IO ()
 contentStore dir = do
   let root = dir </> "store"
-      file = dir </> "Tests.surface"
-      helper = dir </> "Counts.surface"
+      file = dir </> "Tests.tel"
+      helper = dir </> "Counts.tel"
       flags = ["--store",root]
       runTests more status messages = do
-        (code,out,err) <- readProcessWithExitCode "newlang" (["test",file] ++ flags ++ more) ""
+        (code,out,err) <- readProcessWithExitCode "telomare" (["test",file] ++ flags ++ more) ""
         unless (code == status && null err && all (`isInfixOf` out) messages &&
                 not ("proof @Counts.tally " `isInfixOf` out))
           (fail (show (code,out,err,messages)))
       failed = ExitFailure 1
-      old = copyFile "examples/surface/Counts.surface" helper
+      old = copyFile "examples/surface/Counts.tel" helper
       warm = runTests [] ExitSuccess ["prelude [cached]","infer Counts.tally [cached]",
                                       "specialize testSum [cached]","proof testSum [cached]",
                                       "0 ran, 3 cached, 0 failed"]
   old
-  copyFile "examples/surface/CountTests.surface" file
+  copyFile "examples/surface/CountTests.tel" file
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   exists <- doesDirectoryExist root
   when exists (fail "--no-cache populated the store")
@@ -431,7 +431,7 @@ contentStore dir = do
   writeFile file "x = True\n"
   check (["test",file] ++ flags) "" failed "" ["no tests found"]
   -- A checksum failure must cause evaluation, even on an otherwise warm run.
-  copyFile "examples/surface/CountTests.surface" file
+  copyFile "examples/surface/CountTests.tel" file
   let results = root </> "artifacts"
   shards <- listDirectory results
   forM_ shards $ \shard -> do
@@ -443,10 +443,10 @@ contentStore dir = do
   let src = dir </> "Canonical.core"
       address body = do
         writeFile src body
-        (code,out,err) <- readProcessWithExitCode "newlang" (["hash",src] ++ flags) ""
+        (code,out,err) <- readProcessWithExitCode "telomare" (["hash",src] ++ flags) ""
         unless (code == ExitSuccess && length out == 65 && null err) (fail (show (out,err)))
         pure (take 64 out)
-      lookupTerm key = readProcessWithExitCode "newlang" (["show",key] ++ flags) ""
+      lookupTerm key = readProcessWithExitCode "telomare" (["show",key] ++ flags) ""
   first <- address "root = <(fst ; id) ; snd, iter(zero)>\n"
   second <- address "-- renamed\npart = fst ; snd\nrenamed = <part, iter(zero)>\n"
   unless (first == second) (fail "names or identity affect term IDs")
@@ -462,32 +462,32 @@ contentStore dir = do
 
 proofStore :: FilePath -> IO ()
 proofStore dir = do
-  let file = dir </> "Incremental.surface"
-      helper = dir </> "Counts.surface"
+  let file = dir </> "Incremental.tel"
+      helper = dir </> "Counts.tel"
       store = ["--store",dir </> "proofs"]
       verify = ["check",file] ++ store
       run = ["stream",file,"--backend","interpreter"] ++ store
       names = ["@Incremental.nextIndex","@Incremental.double","step"]
       hits = ["proof " ++ name ++ " [cached]" | name <- names]
       misses = ["proof " ++ name ++ " [miss]" | name <- names]
-      restore = copyFile "examples/surface/Counts.surface" helper
-  original <- readFile' "examples/surface/Incremental.surface"
+      restore = copyFile "examples/surface/Counts.tel" helper
+  original <- readFile' "examples/surface/Incremental.tel"
   writeFile file original
   restore
   check verify "" ExitSuccess "ok\n"
     (["prelude [miss]","infer Incremental.nextIndex [miss]","specialize step [miss]"] ++ misses)
   check verify "" ExitSuccess "ok\n"
     (["prelude [cached]","infer Incremental.nextIndex [cached]","specialize step [cached]"] ++ hits)
-  let expressions = ["stream","examples/surface/Expressions.surface","--backend","interpreter"] ++ store
+  let expressions = ["stream","examples/surface/Expressions.tel","--backend","interpreter"] ++ store
   forM_ ["[miss]","[cached]"] $ \status ->
     check expressions "[2,3,4]\n" ExitSuccess "9\n"
       [stage ++ " " ++ status | stage <- ["infer Recursion.project","infer Recursion.embed",
                                          "specialize @Expressions.total","proof step"]]
-  let trees = dir </> "LayeredTree.surface"
-      client = dir </> "TreeFolds.surface"
+  let trees = dir </> "LayeredTree.tel"
+      client = dir </> "TreeFolds.tel"
       runTrees = ["stream",client,"--backend","interpreter"] ++ store
-  copyFile "examples/surface/LayeredTree.surface" trees
-  copyFile "examples/surface/TreeFolds.surface" client
+  copyFile "examples/surface/LayeredTree.tel" trees
+  copyFile "examples/surface/TreeFolds.tel" client
   forM_ ["[miss]","[cached]"] $ \status ->
     check runTrees "[1,2,3]\n" ExitSuccess "(6, 6)\n"
       [stage ++ " " ++ status | stage <- ["infer LayeredTree.Tree.project",
@@ -495,9 +495,9 @@ proofStore dir = do
   appendFile trees "\nexport (Tree, Leaf, Node, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node, Tree.Layer.functor)\n"
   check runTrees "0\n" (ExitFailure 1) "" ["private name Tree.recursive"]
   -- A helper can change the proof without changing the methods' types.
-  let mirror = dir </> "Mirror.surface"
+  let mirror = dir </> "Mirror.tel"
       checkMirror = ["check",mirror] ++ store
-  pairSource <- readFile' "test/cases/ok_layer_iso.surface"
+  pairSource <- readFile' "test/cases/ok_layer_iso.tel"
   writeFile mirror pairSource
   check checkMirror "" ExitSuccess "ok\n" ["infer Mirror.into [miss]"]
   check checkMirror "" ExitSuccess "ok\n" ["infer Mirror.into [cached]"]
@@ -515,7 +515,7 @@ proofStore dir = do
   check verify "" ExitSuccess "ok\n"
     ["infer Counts.countItems [cached]","infer Incremental.nextIndex [cached]",
      "specialize @Incremental.nextIndex [cached]","specialize step [cached]"]
-  let moved = dir </> "App.surface"
+  let moved = dir </> "App.tel"
   copyFile file moved
   check (["check",moved] ++ store) "" ExitSuccess "ok\n"
     ["infer App.nextIndex [cached]","specialize @App.nextIndex [cached]","specialize step [cached]"]
@@ -561,7 +561,7 @@ proofStore dir = do
   check verify "" (ExitFailure 1) "" [":3:1: cannot prove: the postcondition of @Incremental.renamed"]
   writeFile file original
   check verify "" ExitSuccess "ok\n" hits
-  let scope = dir </> "Scope.surface"
+  let scope = dir </> "Scope.tel"
       scoped = ["stream",scope,"--backend","interpreter"] ++ store
   writeFile scope "step (_, (s, i)) = (s, (\\x -> x) i)\n"
   check scoped "3\n" ExitSuccess "3\n" ["infer Scope.step [miss]"]
@@ -582,13 +582,13 @@ proofStore dir = do
   writeFile scope (pairs "(PackFix (x:_))" "treeCons y y")
   check scoped "[0]\n" (ExitFailure 1) "" ["the argument does not match the lambda's pattern"]
   -- Reuse the typed match and its specialization with a pending argument.
-  copyFile "examples/surface/History.surface" scope
+  copyFile "examples/surface/History.tel" scope
   forM_ ["[miss]","[cached]"] $ \status ->
     check scoped "[5]\n[3,1,4]\n" ExitSuccess "1\n(5, 1)\n"
       ["infer Scope.step " ++ status,"specialize step " ++ status]
   -- The TotalOrder argument needs a generated adapter for le. Give the
   -- adapter a different fresh ID and rename both type and term variables.
-  let adapters = dir </> "Adapters.surface"
+  let adapters = dir </> "Adapters.tel"
       adapt = ["stream",adapters,"--backend","interpreter"] ++ store
       program a parameter = unlines
         ["import OrderInstances","pick :: TotalOrder " ++ a ++ " -> " ++ a ++ " -> " ++ a ++ " -> " ++ a,
@@ -601,10 +601,10 @@ proofStore dir = do
     ["infer Adapters.longer [miss]","infer Adapters.pick [cached]",
      "specialize @Adapters.pick [cached]","specialize step [cached]"]
   -- A mutually recursive component must be checked and recovered as a unit.
-  let mutual = dir </> "Mutual.surface"
+  let mutual = dir </> "Mutual.tel"
       verifyMutual = ["check",mutual] ++ store
       group = "infer Mutual.even,odd "
-  copyFile "test/cases/ok_mutual.surface" mutual
+  copyFile "test/cases/ok_mutual.tel" mutual
   check verifyMutual "" ExitSuccess "ok\n" [group ++ "[miss]"]
   check verifyMutual "" ExitSuccess "ok\n" [group ++ "[cached]","specialize step [cached]"]
   src <- readFile' mutual
@@ -613,18 +613,18 @@ proofStore dir = do
   check verifyMutual "" ExitSuccess "ok\n"
     [group ++ "[miss]","specialize step [miss]","proof step [miss]"]
   check (["stream",mutual,"--backend","interpreter"] ++ store) "1\n" ExitSuccess "2\n" [group ++ "[cached]"]
-  let retry = dir </> "Retry.surface"
+  let retry = dir </> "Retry.tel"
       runRetry = ["stream",retry,"--backend","interpreter"] ++ store
-  copyFile "test/cases/ok_match_retry.surface" retry
+  copyFile "test/cases/ok_match_retry.tel" retry
   forM_ ["[miss]","[cached]"] $ \status ->
     check runRetry "(2, 1)\n" ExitSuccess "(2, 3)\n"
       ["specialize step " ++ status,"proof step " ++ status]
-  copyFile "test/cases/bad_match_parent.surface" retry
+  copyFile "test/cases/bad_match_parent.tel" retry
   check runRetry "" (ExitFailure 1) "" ["no argument gets structurally smaller"]
-  let optimized = ["build","examples/surface/Projections.surface","-o",dir,
+  let optimized = ["build","examples/surface/Projections.tel","-o",dir,
                    "--proof-opt","--rewrite-limit","1"] ++ store
   forM_ ["[miss]","[cached]"] $ \status -> do
-    (code,_,err) <- readProcessWithExitCode "newlang" optimized ""
+    (code,_,err) <- readProcessWithExitCode "telomare" optimized ""
     unless (code == ExitSuccess && all (`isInfixOf` err)
             ["specialize step " ++ status,"specialize proposal 1 " ++ status,
              "proof step " ++ status,"proof proposal 1 " ++ status,"chose rewrite 1"])
@@ -635,8 +635,8 @@ analysisStore dir = do
   let root = dir </> "analysis"
       output = dir </> "programs"
       store = ["--store",root]
-      dual = "examples/surface/DualCount.surface"
-      len = "examples/surface/Length.surface"
+      dual = "examples/surface/DualCount.tel"
+      len = "examples/surface/Length.tel"
       build file = ["build",file,"-o",output] ++ store
       contracts file = build file ++ ["--all-inputs","--contracts"]
       digits = ["--model","digits"]
@@ -645,7 +645,7 @@ analysisStore dir = do
       hit = "store: predictor digits/standard [cached]"
       miss = "store: predictor digits/standard [miss]"
       compiled args messages = do
-        (code,_,err) <- readProcessWithExitCode "newlang" args ""
+        (code,_,err) <- readProcessWithExitCode "telomare" args ""
         unless (code == ExitSuccess && all (\msg -> isInfixOf msg err) messages)
           (fail (show (args,err,messages)))
       failed = ExitFailure 1
@@ -676,7 +676,7 @@ analysisStore dir = do
   check (["stream",dual] ++ store) "" failed "" ["requires --backend interpreter"]
   -- Damage the target of a valid predictor reference. Rebuild only that predictor.
   writeFile cost cold
-  key <- take 64 <$> readProcess "newlang" (["hash",cost] ++ store) ""
+  key <- take 64 <$> readProcess "telomare" (["hash",cost] ++ store) ""
   writeFile (root </> "objects" </> take 2 key </> drop 2 key) "damaged"
   compiled tally [cached,miss]
   compiled tally [cached,hit]
@@ -690,14 +690,14 @@ equivalenceGraph dir = do
       build file = ["build",file,"-o",output] ++ common
       optimized file = build file ++ ["--proof-opt"]
       successful args messages = do
-        (code,_,err) <- readProcessWithExitCode "newlang" args ""
+        (code,_,err) <- readProcessWithExitCode "telomare" args ""
         unless (code == ExitSuccess && all (\msg -> isInfixOf msg err) messages)
           (fail (show (args,err,messages)))
         pure err
       failed = ExitFailure 1
       frontierHit = "frontier digits [cached]"
       frontierMiss = "frontier digits [miss]"
-      stepKey name = take 64 <$> readProcess "newlang" (["hash",output </> name] ++ store) ""
+      stepKey name = take 64 <$> readProcess "telomare" (["hash",output </> name] ++ store) ""
       damageIncoming key = do
         let links = root </> "links"
         shards <- listDirectory links
@@ -707,7 +707,7 @@ equivalenceGraph dir = do
             let edge = links </> shard </> source </> key
             found <- doesFileExist edge
             if found then writeFile edge "damaged" else pure ()
-      direct = dir </> "Direct.surface"
+      direct = dir </> "Direct.tel"
       same = "step (_, (s,i)) = (s, map id (forest i))\n"
       limits = ["--all-inputs","--contracts","--max-time","4+2D"]
       tight = optimized direct ++ limits
@@ -715,11 +715,11 @@ equivalenceGraph dir = do
   check tight "" failed "" ["no applicable law","could not certify"]
   -- Knowing that mapping id over a singleton is harmless doesn't
   -- establish a traversal equality on every argument.
-  let singleton = dir </> "Singleton.surface"
+  let singleton = dir </> "Singleton.tel"
   writeFile singleton "step (_, (s,i)) = (s, fmap listOps id [i])\n"
   _ <- successful (optimized singleton) ["stored 1 checked step equivalence"]
   check tight "" failed "" ["no applicable law","could not certify"]
-  _ <- successful (optimized "examples/surface/Relay.surface" ++ limits)
+  _ <- successful (optimized "examples/surface/Relay.tel" ++ limits)
     ["stored 1 checked step equivalence","Functor.identity"]
   check (build direct ++ limits) "" failed "" ["could not certify"]
   _ <- successful tight ["stored equivalence from plan 0 (forward)","Functor.identity",
@@ -737,12 +737,12 @@ equivalenceGraph dir = do
   writeFile direct same
   _ <- successful tight ["stored equivalence from plan 0 (forward)"]
 
-  let pair = "examples/surface/ProjectPair.surface"
+  let pair = "examples/surface/ProjectPair.tel"
       composed = optimized pair ++ ["--all-inputs","--contracts","--max-time","272+45D+242L+38LD"]
       rows = "[(1,2,3),(4,5,6)]\n[]\n"
       projected = "[0, 2, 5]\n([2, 5], 0)\n"
   check composed "" failed "" ["could not certify"]
-  let both = "examples/surface/Combined.surface"
+  let both = "examples/surface/Combined.tel"
       combine = optimized both ++ ["--all-inputs","--contracts","--max-time","154+26D+121L+19LD"]
       combinedRows = "[0, 2, 5]\n([(1, 2, 3), (4, 5, 6)], 0)\n"
   check combine "" failed "" [frontierMiss,"Functor.identity","could not certify"]
@@ -750,7 +750,7 @@ equivalenceGraph dir = do
   -- Previously empty lookups must be invalidated by a new fusion proof.
   -- Keep the checked source rewrite as Projections.core so the damage
   -- test below targets the proof endpoint, not another extracted plan.
-  _ <- successful (optimized "examples/surface/Projections.surface" ++
+  _ <- successful (optimized "examples/surface/Projections.tel" ++
                    ["--all-inputs","--contracts","--rewrite-limit","1"])
     ["Functor.composition","stored 1 checked step equivalence","chose rewrite 1"]
   _ <- successful combine [frontierMiss,"e-graph used 2 traversal proofs","Functor.identity","Functor.composition",
@@ -762,7 +762,7 @@ equivalenceGraph dir = do
     rows ExitSuccess combinedRows ["time 309, space 39","time 139, space 34","time 40, space 33"]
   -- The identity separates the two calls in the source. A second round
   -- must find the fusion by matching through the merged argument class.
-  let hidden = optimized "examples/surface/HiddenFusion.surface" ++
+  let hidden = optimized "examples/surface/HiddenFusion.tel" ++
                ["--all-inputs","--contracts","--max-time","143+24D+121L+19LD"]
   check (hidden ++ ["--rewrite-limit","1"]) "" failed "" ["Functor.identity","could not certify"]
   hiddenLog <- successful (hidden ++ ["--rewrite-limit","2"])
@@ -773,7 +773,7 @@ equivalenceGraph dir = do
   check ["stream",output </> "HiddenFusion.core"] rows ExitSuccess "[2, 5]\n0\n" []
   -- Equal arguments must make the two projections congruent. Sharing
   -- their result is required to meet the single-traversal ceiling.
-  let congruent = "examples/surface/Congruent.surface"
+  let congruent = "examples/surface/Congruent.tel"
       oneSlot = optimized congruent ++ ["--rewrite-limit","1"]
       priced = oneSlot ++ ["--all-inputs","--contracts"]
       cap = ["--max-time","151+25D+116L+18LD"]
@@ -806,7 +806,7 @@ equivalenceGraph dir = do
   check (["stream",pair,"--backend","interpreter","--cost","--proof-opt"] ++ common)
     rows ExitSuccess projected ["time 347, space 39","time 171, space 34","chose rewrite 1"]
   -- A separate consumer still needs the inner traversal's result.
-  let shared = dir </> "Shared.surface"
+  let shared = dir </> "Shared.tel"
   writeFile shared "step (_, (s,i)) = let tails = map restTree (forest i) in (s,(tails, map firstTree tails))\n"
   _ <- successful (optimized shared ++ ["--contracts","--all-inputs","--max-time","281+47D+241L+38LD"])
     ["stored traversal","calls 1","chose rewrite 1"]
@@ -814,7 +814,7 @@ equivalenceGraph dir = do
 
   -- Ordering partial combinations by time growth alone loses the fused
   -- plan. Keep both under the same limit, then price the actual record.
-  let frontier = "examples/surface/Frontier.surface"
+  let frontier = "examples/surface/Frontier.tel"
       comparePlans = ["stream",frontier,"--backend","interpreter","--proof-opt","--cost",
                       "--rewrite-limit","2"] ++ common
       record = "[1,2,3,4,5]\n"
@@ -849,10 +849,10 @@ equivalenceGraph dir = do
     ["frontier reference [miss]"]
 
   -- Fully fused -> original -> partially fused. Only the last fits.
-  let fused = "examples/surface/Fused.surface"
+  let fused = "examples/surface/Fused.tel"
       domain = ["--domain","examples/surface/Tradeoffs.domain","--max-space","71","--max-time","874"]
       certify = optimized fused ++ domain
-      learn = optimized "examples/surface/Tradeoffs.surface"
+      learn = optimized "examples/surface/Tradeoffs.tel"
   check certify "" failed "" ["no applicable law","no single checked plan"]
   _ <- successful learn ["stored 3 checked step equivalences","chose rewrite 1"]
   check (certify ++ ["--rewrite-limit","1"]) "" failed ""
@@ -881,11 +881,11 @@ equivalenceGraph dir = do
 
 terminalTests :: FilePath -> IO ()
 terminalTests dir = do
-  let hello = ["run","examples/hello.surface"]
-      game = ["run","examples/tictactoe.surface"]
+  let hello = ["run","examples/hello.tel"]
+      game = ["run","examples/tictactoe.tel"]
       failure = ExitFailure 1
       prompt = "Your name? "
-      command = (proc "newlang" hello) {std_in=CreatePipe, std_out=CreatePipe}
+      command = (proc "telomare" hello) {std_in=CreatePipe, std_out=CreatePipe}
   -- A prompt has no newline. It must arrive before the first line of input,
   -- and Exit must terminate even when the input pipe is still open.
   withCreateProcess command $ \input output _ child -> case (input,output) of
@@ -909,7 +909,7 @@ terminalTests dir = do
     (initial ++ center ++ turn "O" ++ center ++ "Square taken! " ++ turn "O" ++
      center ++ "Enter 1-9 (0=new, q=quit). " ++ turn "O" ++ initial ++ "Goodbye!\n") []
   check game "" ExitSuccess (initial ++ "Goodbye!\n") []
-  let app = dir </> "Conversation.surface"
+  let app = dir </> "Conversation.tel"
   writeFile app (unlines ["import Terminal","wire Output = List Action",
     "respond s Start = (s, [])", "respond s (Line t) = (s, [Print t])",
     "respond s Quit = (s, [Print \"!\", Exit 7, Print \"ignored\"])", "step = terminal respond"])
@@ -917,15 +917,15 @@ terminalTests dir = do
   writeFile app (unlines ["import Terminal","wire Output = List Action",
     "step (_, (s, _)) = (s, [natTree 0])"])
   check ["run",app] "" failure "" ["invalid action"]
-  check ["run","examples/counter.surface"] "1\n" failure "" ["terminal interface","newlang stream"]
-  check ["run","example.core"] "" failure "" ["newlang run FILE.surface","newlang stream"]
-  check (hello ++ ["--backend","arena"]) "" failure "" ["newlang stream"]
+  check ["run","examples/counter.tel"] "1\n" failure "" ["terminal interface","telomare stream"]
+  check ["run","example.core"] "" failure "" ["telomare run FILE.tel","telomare stream"]
+  check (hello ++ ["--backend","arena"]) "" failure "" ["telomare stream"]
 
 -- Tiny Core compilers exercise the explicit compiler protocol.
 -- The source is deliberately invalid so a seed fallback cannot pass.
 compilerTests :: FilePath -> IO ()
 compilerTests dir = do
-  let source = dir </> "Client.surface"
+  let source = dir </> "Client.tel"
       saved = dir </> "Compiler.core"
       flag = ["--compiler",saved]
       exe = dir </> "native compiler"
@@ -939,7 +939,7 @@ compilerTests dir = do
       version = "snd ; snd ; fst"
       writeStep reply = writeFile saved ("step = " ++ pair zero reply ++ "\n")
       success args = do
-        result@(status,_,err) <- readProcessWithExitCode "newlang" args ""
+        result@(status,_,err) <- readProcessWithExitCode "telomare" args ""
         unless (status == ExitSuccess && null err) (fail (show (args,result)))
       withNative test = when (arch == "x86_64" && os == "linux") $ do
         success ["compile",saved,"-o",exe]
@@ -954,7 +954,7 @@ compilerTests dir = do
   bad (["check",source] ++ native ++ ["--compiler-cells","268435456"]) "requires an integer"
   withNative $ do
     withCurrentDirectory dir $
-      check ["check","Client.surface","--compiler","native compiler"] "" ExitSuccess "ok\n" []
+      check ["check","Client.tel","--compiler","native compiler"] "" ExitSuccess "ok\n" []
     bad (["check",source] ++ native ++ ["--compiler-cells","1"]) "arena refused"
     -- An executable .core is still read as Core.
     perms <- getPermissions saved
@@ -962,7 +962,7 @@ compilerTests dir = do
     check (["check",source] ++ flag) "" ExitSuccess "ok\n" []
   bad (["check",source] ++ flag ++ flag) "duplicate option"
   bad ["build",source,"--compiler"] "missing value"
-  bad (["stream",saved] ++ flag) "requires a .surface input"
+  bad (["stream",saved] ++ flag) "requires a .tel input"
   bad (["check",source,"--store",dir] ++ flag) "requires the seed compiler"
   bad (["stream",source,"--backend","interpreter","--proof-opt"] ++ flag) "requires the seed compiler"
   bad (["build",source,"--all-inputs","--contracts"] ++ flag) "requires the seed compiler"
@@ -982,7 +982,7 @@ compilerTests dir = do
     success (["build",source,"--model","digits","-o",dir </> "native"] ++ native)
     check ["stream",dir </> "native" </> "Client.core"] "7\n" ExitSuccess "7\n" []
   bad ["compile",source,"--emit","core","--name","named"] "--name is only supported"
-  let seed = dir </> "Seed.surface"
+  let seed = dir </> "Seed.tel"
       savedStep = dir </> "steps" </> "Seed.core"
   writeFile seed "step = snd\n"
   check ["compile",seed,"--emit","core","-o",savedStep] "" ExitSuccess (savedStep ++ "\n") []
@@ -1011,14 +1011,14 @@ compilerTests dir = do
   bad obj "Rebuild BuildMain.core"
   let forecast = ["compile",source,"--emit","native-cost","-o",dir </> "forecast"]
   bad (forecast ++ ["--seed"]) "requires the self-hosted backend"
-  bad ["compile",saved,"--emit","native-cost"] "requires a .surface input"
+  bad ["compile",saved,"--emit","native-cost"] "requires a .tel input"
   bad (["compile",source,"--seed"] ++ flag) "cannot be combined"
   bad ["compile",source,"--seed","--seed"] "duplicate option"
   bad ["compile",source,"--compiler-cells","1"] "requires --compiler"
   bad (forecast ++ flag) "native forecast request 5"
   let profile = ["compile",source,"--emit","native-span"]
   bad (profile ++ ["--seed"]) "requires the self-hosted backend"
-  bad ["compile",saved,"--emit","native-span"] "requires a .surface input"
+  bad ["compile",saved,"--emit","native-span"] "requires a .tel input"
   bad (profile ++ flag) "native span request 6"
   -- The default compiler is part of the CLI, independent of the
   -- checkout and of executables or saved compilers in a project.
@@ -1029,14 +1029,14 @@ compilerTests dir = do
     writeFile "BuildMain" "#!/bin/sh\nexit 77\n"
     perms <- getPermissions "BuildMain"
     setPermissions "BuildMain" (perms {executable = True})
-    writeFile "Invalid.surface" "law broken = False\n"
-    bad ["compile","Invalid.surface","--emit","obj"] "Invalid:1:5 (99) unproved law"
-    writeFile "Identity.surface" "step (_, (s,i)) = (s,i)\n"
+    writeFile "Invalid.tel" "law broken = False\n"
+    bad ["compile","Invalid.tel","--emit","obj"] "Invalid:1:5 (99) unproved law"
+    writeFile "Identity.tel" "step (_, (s,i)) = (s,i)\n"
     when (arch == "x86_64" && os == "linux") $ do
-      success ["compile","Identity.surface","--emit","native-cost"]
+      success ["compile","Identity.tel","--emit","native-cost"]
       result <- readProcessWithExitCode "./Identity.native-cost" [] "0\n3\n"
       unless (result == (ExitSuccess,"[1, 1]\n[1, 1]\n","")) (fail (show result))
-      success ["compile","Identity.surface","--emit","native-span"]
+      success ["compile","Identity.tel","--emit","native-span"]
       spanResult <- readProcessWithExitCode "./Identity.native-span" ["--jobs","2"] "0\n3\n"
       unless (spanResult == (ExitSuccess,"[1, 1, 0, 0, 0, 1]\n[1, 1, 0, 0, 0, 1]\n",""))
         (fail (show spanResult))
@@ -1071,7 +1071,7 @@ main = withScratch $ \dir -> do
   equivalenceGraph dir
   proofOptimization dir
   typedTests dir
-  let counter = "examples/counter.surface"
+  let counter = "examples/counter.tel"
       run = ["stream",counter]
       arena = ["--backend","arena"]
       host = run ++ arena
@@ -1080,7 +1080,7 @@ main = withScratch $ \dir -> do
       refuse flags input reason result =
         check (host ++ flags) input failure result ["line 2 (" ++ reason ++ ")"]
       saved = dir </> "counter.core"
-      echo = dir </> "echo.surface"
+      echo = dir </> "echo.tel"
       sizes = dir </> "sizes.core"
       spin = dir </> "spin.core"
       bad = dir </> "bad.core"
@@ -1089,7 +1089,7 @@ main = withScratch $ \dir -> do
     check args "" failure "" [bad ++ ":3:11: unexpected character '|'"]
   -- Exercise the real build artifact, the default arena and both
   -- placements of backend selection.
-  (code,_,err) <- readProcessWithExitCode "newlang"
+  (code,_,err) <- readProcessWithExitCode "telomare"
     ["build",counter,"-o",dir,"--model","digits","--schema","allocation"] ""
   unless (code == ExitSuccess && null err) (fail (show (code,err)))
   cost <- readFile (dir </> "counter.cost.core")
@@ -1118,7 +1118,7 @@ main = withScratch $ \dir -> do
   check (run ++ ["--backend","interpreter","--budget","0"]) "1\n" ExitSuccess "" ["exceeds the budget"]
   forM_ [("gcd","(12, 18)","6"),("sumlist","[1, 2, 3]","6"),
          ("tree","2","1"),("shapes","0","0")] $ \(name,input,output) ->
-    check (["stream","examples/" ++ name ++ ".surface"] ++ arena) input ExitSuccess (output ++ "\n") []
+    check (["stream","examples/" ++ name ++ ".tel"] ++ arena) input ExitSuccess (output ++ "\n") []
 
   writeFile echo "step (_, (s, i)) = let unused = 3 in (s, i)\n"
   check (["stream",echo] ++ arena ++ ["--input-bytes","4"]) "\"é\"\n\"漢\"\n9"
@@ -1128,19 +1128,19 @@ main = withScratch $ \dir -> do
       ordered = concat (replicate 12 "14\n1\n2\n0\n")
   reject ["--jobs","0"] "--jobs"
   streaming (host ++ jobs)
-  check (["stream","test/cases/ok_map_chain.surface"] ++ jobs ++ ["--state","[2,3]"])
+  check (["stream","test/cases/ok_map_chain.tel"] ++ jobs ++ ["--state","[2,3]"])
     (concat (replicate 16 "[0,1,2,3]\n2\n")) ExitSuccess
     (concat (replicate 16 "(1, 1, 2)\n[1, 1]\n")) []
-  check (["stream","test/cases/ok_map_square.surface"] ++ jobs)
+  check (["stream","test/cases/ok_map_square.tel"] ++ jobs)
     (concat (replicate 16 "[1,2,3]\n2\n")) ExitSuccess
     (concat (replicate 16 "[4, 7, 12]\n[3, 3]\n")) []
   check (run ++ jobs ++ ["--state","5"]) "1\n2\n3" ExitSuccess "6\n8\n11\n" []
-  check (["stream","test/cases/ok_fib.surface"] ++ jobs) ordered ExitSuccess
+  check (["stream","test/cases/ok_fib.tel"] ++ jobs) ordered ExitSuccess
     (concat (replicate 12 "377\n1\n1\n0\n")) ["warning:"]
   -- Sharing must preserve the tape's refusal and the next record,
   -- including when records are dispatched across independent sessions.
-  let fib = "test/cases/ok_fib.surface"
-  (built,_,_) <- readProcessWithExitCode "newlang" ["build",fib,"-o",dir] ""
+  let fib = "test/cases/ok_fib.tel"
+  (built,_,_) <- readProcessWithExitCode "telomare" ["build",fib,"-o",dir] ""
   unless (built == ExitSuccess) (fail "build Fibonacci")
   forM_ [fib,dir </> "ok_fib.core"] $ \file ->
     check (["stream",file,"--instructions","149"] ++ jobs) "2\n3\n2\n"
@@ -1213,7 +1213,7 @@ main = withScratch $ \dir -> do
       series = "1\r\n \t\r\n20\n2"
   streaming checkedHost
   streaming (checkedHost ++ ["--jobs","3"])
-  check (["stream","test/cases/ok_map_add.surface"] ++ ample ++ ["--show-demand"])
+  check (["stream","test/cases/ok_map_add.tel"] ++ ample ++ ["--show-demand"])
     "[1,2]\n" ExitSuccess "[8, 9]\n" ["arena line 1 " ++ model,"instructions=79 "]
   forM_ [counter,saved] $ \file -> do
     check (["stream"] ++ ample ++ [file,"--state","5"]) "1\r\n2\n3" ExitSuccess "6\n8\n11\n" []

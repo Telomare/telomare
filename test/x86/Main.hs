@@ -31,7 +31,7 @@ withScratch = bracket make removeDirectoryRecursive
   where
     make = do
       tmp <- getTemporaryDirectory
-      (path, h) <- openTempFile tmp "newlang-x86-test"
+      (path, h) <- openTempFile tmp "telomare-x86-test"
       hClose h
       removeFile path
       createDirectory path
@@ -140,10 +140,10 @@ encodingAndElfTests dir = do
         (fail ("unexpected readelf output:\n" ++ out))
   putStrLn "x86-64 encoder and ELF64 object checks passed"
 
--- 2. Differential parity across ALL passing test/cases/*.surface fixtures.
+-- 2. Differential parity across ALL passing test/cases/*.tel fixtures.
 fixtureTests :: LinkEnv -> FilePath -> IO ()
 fixtureTests env dir = do
-  files <- sort . filter (\s -> take 1 s >= "a" && ".surface" `isSuffixOf` s) <$> listDirectory "test/cases"
+  files <- sort . filter (\s -> take 1 s >= "a" && ".tel" `isSuffixOf` s) <$> listDirectory "test/cases"
   let checkOne file = do
         let path = "test/cases" </> file
         src <- readFile path
@@ -249,7 +249,7 @@ edgeCaseTests env dir = do
     (fail "expected one function per repeated body and an inline private loop")
   let sharedCore = dir </> "shared.core"
   writeFile sharedCore (printTerm "step" twins)
-  (code,asm,err) <- readProcessWithExitCode "newlang"
+  (code,asm,err) <- readProcessWithExitCode "telomare"
     ["compile",sharedCore,"--emit","asm","--name","shared"] ""
   let symbols = filter ("shared_" `isPrefixOf`) (lines asm)
   unless (code == ExitSuccess && null err && "call nl_x86_call" `isInfixOf` asm &&
@@ -294,8 +294,8 @@ edgeCaseTests env dir = do
 -- 4. Tight-arena GC stress, instruction limit, refusal rollback, and --state seeding.
 gcAndRollbackTests :: LinkEnv -> FilePath -> IO ()
 gcAndRollbackTests env dir = do
-  -- Tight GC stress on examples/counter.surface, examples/sumlist.surface, examples/tree.surface, test/cases/ok_fib.surface
-  counterTerm <- cStep <$> (compileFile "examples/counter.surface" >>= either fail pure)
+  -- Tight GC stress on examples/counter.tel, examples/sumlist.tel, examples/tree.tel, test/cases/ok_fib.tel
+  counterTerm <- cStep <$> (compileFile "examples/counter.tel" >>= either fail pure)
   counterArt  <- either (fail . show) pure (X86.compileTerm "nl_main" counterTerm)
   counterExe  <- linkFast env dir "counter_gc" counterArt
 
@@ -318,7 +318,7 @@ gcAndRollbackTests env dir = do
   expect [] "1\n[\n2\n" (ExitFailure 1) "1\n" ["line 2 (InvalidSyntax)"]
 
   -- Tight GC stress on map_square (allocates pairs inside loops repeatedly!) with tiny --cells 64.
-  mapTerm <- cStep <$> (compileFile "test/cases/ok_map_square.surface" >>= either fail pure)
+  mapTerm <- cStep <$> (compileFile "test/cases/ok_map_square.tel" >>= either fail pure)
   mapArt  <- either (fail . show) pure (X86.compileTerm "nl_main" mapTerm)
   mapExe  <- linkFast env dir "map_gc" mapArt
   let mapInput = unlines (replicate 40 "[1, 2, 3, 4, 5, 6]")
@@ -327,16 +327,16 @@ gcAndRollbackTests env dir = do
   unless (mc == ExitSuccess && mo == mapWant && null me) $
     fail ("tight GC map_square failed: " ++ show (mc, take 200 mo, me))
 
-  -- Tight GC stress on examples/tictactoe.surface (complex state machine, text, lists, deep branches).
-  tttTerm <- cStep <$> (compileFile "examples/tictactoe.surface" >>= either fail pure)
+  -- Tight GC stress on examples/tictactoe.tel (complex state machine, text, lists, deep branches).
+  tttTerm <- cStep <$> (compileFile "examples/tictactoe.tel" >>= either fail pure)
   tttArt  <- either (fail . show) pure (X86.compileTerm "nl_main" tttTerm)
   tttExe  <- linkFast env dir "ttt_gc" tttArt
   let tttInputs = "(0, 0)\n(1, [5])\n(1, [1])\n(1, [5])\n(1, [3])\n(1, [7])\n(1, [9])\n(1, [4])\n(1, [0])\n(2, 0)\n"
   (tc, to, te) <- readProcessWithExitCode tttExe ["--cells", "512"] tttInputs
   unless (tc == ExitSuccess && null te && length (lines to) == 10) $
     fail ("tight GC tictactoe failed: " ++ show (tc, to, te))
-  -- Compare exact output against `newlang stream --backend arena`!
-  (ac, ao, ae) <- readProcessWithExitCode "newlang" ["stream", "examples/tictactoe.surface", "--backend", "arena"] tttInputs
+  -- Compare exact output against `telomare stream --backend arena`!
+  (ac, ao, ae) <- readProcessWithExitCode "telomare" ["stream", "examples/tictactoe.tel", "--backend", "arena"] tttInputs
   unless (ac == ExitSuccess && null ae && to == ao) $
     fail ("tictactoe x86 vs arena mismatch!")
 
@@ -354,7 +354,7 @@ gcAndRollbackTests env dir = do
     (fail ("shared instruction accounting: " ++ show (bc,bo,be)))
 
   -- InstructionLimit refusal mid-loop preserves state.
-  gcdTerm <- cStep <$> (compileFile "examples/gcd.surface" >>= either fail pure)
+  gcdTerm <- cStep <$> (compileFile "examples/gcd.tel" >>= either fail pure)
   gcdArt  <- either (fail . show) pure (X86.compileTerm "nl_main" gcdTerm)
   gcdExe  <- linkFast env dir "gcd_lim" gcdArt
   -- Consecutive Fibonacci numbers (F40, F39) take 39 Euclid steps (> 30 instructions).
@@ -364,44 +364,44 @@ gcAndRollbackTests env dir = do
 
   putStrLn "x86-64 tight GC stress, rollback, and limit parity checks passed"
 
--- 5. CLI integration (`newlang compile` for exe, obj, asm, and .core input) + C library .o linking.
+-- 5. CLI integration (`telomare compile` for exe, obj, asm, and .core input) + C library .o linking.
 cliAndCLinkTests :: FilePath -> IO ()
 cliAndCLinkTests dir = do
-  -- Test `newlang compile --emit exe` end-to-end (using embedded C runtime via TH!).
+  -- Test `telomare compile --emit exe` end-to-end (using embedded C runtime via TH!).
   let gcdBin = dir </> "gcd_cli"
-  (c1, o1, e1) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.surface", "-o", gcdBin] ""
+  (c1, o1, e1) <- readProcessWithExitCode "telomare" ["compile", "examples/gcd.tel", "-o", gcdBin] ""
   unless (c1 == ExitSuccess && null e1 && "self-hosted functions" `isInfixOf` o1) $
-    fail ("newlang compile exe failed: " ++ show (c1, o1, e1))
+    fail ("telomare compile exe failed: " ++ show (c1, o1, e1))
   (c2, o2, e2) <- readProcessWithExitCode gcdBin [] "(48, 18)\n(1071, 462)\n"
   unless (c2 == ExitSuccess && o2 == "6\n21\n" && null e2) $
     fail ("compiled gcd binary failed: " ++ show (c2, o2, e2))
   let seedBin = dir </> "gcd_seed"
-  (cs, os, es) <- readProcessWithExitCode "newlang" ["compile","--seed","examples/gcd.surface","-o",seedBin] ""
+  (cs, os, es) <- readProcessWithExitCode "telomare" ["compile","--seed","examples/gcd.tel","-o",seedBin] ""
   unless (cs == ExitSuccess && null es && "slots in registers" `isInfixOf` os) $
     fail ("selecting the seed failed: " ++ show (cs,os,es))
   seedRun <- readProcessWithExitCode seedBin [] "(48, 18)\n(1071, 462)\n"
   unless (seedRun == (c2,o2,e2)) (fail ("seed and default disagree: " ++ show seedRun))
 
-  -- Test `newlang compile` on a `.core` file!
+  -- Test `telomare compile` on a `.core` file!
   let coreFile = dir </> "counter.core"
       coreBin  = dir </> "counter_core"
-  counterTerm <- cStep <$> (compileFile "examples/counter.surface" >>= either fail pure)
+  counterTerm <- cStep <$> (compileFile "examples/counter.tel" >>= either fail pure)
   writeFile coreFile (printTerm "step" counterTerm)
-  (c3, _, e3) <- readProcessWithExitCode "newlang" ["compile", coreFile, "-o", coreBin] ""
+  (c3, _, e3) <- readProcessWithExitCode "telomare" ["compile", coreFile, "-o", coreBin] ""
   unless (c3 == ExitSuccess && null e3) (fail ("compile .core failed: " ++ e3))
   (c4, o4, e4) <- readProcessWithExitCode coreBin ["--state", "10"] "5\n7\n"
   unless (c4 == ExitSuccess && o4 == "15\n22\n" && null e4) (fail ("core bin failed: " ++ show (c4, o4, e4)))
 
-  -- Test `newlang compile --emit asm`.
-  (c5, o5, e5) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.surface", "--emit", "asm", "--name", "my_gcd"] ""
+  -- Test `telomare compile --emit asm`.
+  (c5, o5, e5) <- readProcessWithExitCode "telomare" ["compile", "examples/gcd.tel", "--emit", "asm", "--name", "my_gcd"] ""
   unless (c5 == ExitSuccess && null e5 && "my_gcd_dispatch:" `isInfixOf` o5 && "div rcx" `isInfixOf` o5) $
     fail ("compile --emit asm failed: " ++ show (c5, take 200 o5, e5))
 
-  -- Test `newlang compile --emit obj` linked directly into a custom C host program!
+  -- Test `telomare compile --emit obj` linked directly into a custom C host program!
   let objPath = dir </> "my_sum.o"
       drvC    = dir </> "c_driver.c"
       drvBin  = dir </> "c_driver"
-  (c6, o6, e6) <- readProcessWithExitCode "newlang" ["compile", "examples/sumlist.surface", "--emit", "obj", "--name", "my_sum", "-o", objPath] ""
+  (c6, o6, e6) <- readProcessWithExitCode "telomare" ["compile", "examples/sumlist.tel", "--emit", "obj", "--name", "my_sum", "-o", objPath] ""
   unless (c6 == ExitSuccess && null e6 && "self-hosted functions" `isInfixOf` o6)
     (fail ("compile --emit obj failed: " ++ show (c6,o6,e6)))
   writeFile drvC $ unlines
@@ -438,7 +438,7 @@ cliAndCLinkTests dir = do
     fail ("C driver run failed: " ++ show (c8, o8, e8))
 
   -- Test CLI error handling.
-  (cBad, _, eBad) <- readProcessWithExitCode "newlang" ["compile", "examples/gcd.surface", "--emit", "bogus"] ""
+  (cBad, _, eBad) <- readProcessWithExitCode "telomare" ["compile", "examples/gcd.tel", "--emit", "bogus"] ""
   unless (cBad == ExitFailure 1 && "unknown --emit target" `isInfixOf` eBad) $
     fail ("expected unknown --emit error, got: " ++ show (cBad, eBad))
 

@@ -23,7 +23,7 @@ numeric = ["+","-","*","/","%","<","<=",">",">=","==","/="]
 
 seed :: String -> IO ([Def], Resolved)
 seed src = do
-  m <- typedBody <$> either fail pure (parseTyped "Input.surface" src)
+  m <- typedBody <$> either fail pure (parseTyped "Input.tel" src)
   -- Supply the builtins that typed elaboration would normally introduce.
   let pre = Module [] [DataDecl noPos "Builtin" [(x,[]) | x <- ["Unit","True","False","PackFix","Cons","Nil"]]]
                       [Def x noPos [] Nothing Nothing | x <- numeric ++
@@ -217,12 +217,12 @@ invalid =
   , ("step x = M.x",p 1 10,"M.x",Nothing)
   , ("step x = (x,\n   ι)",p 2 4,"ι",Nothing)
   ]
-  where p = Pos "Input.surface"
+  where p = Pos "Input.tel"
 
 -- Three pattern nodes and three expression nodes share a single budget.
 checkBudget :: IO ()
 checkBudget = do
-  client <- loadClient "self-host/Resolve.surface"
+  client <- loadClient "self-host/Resolve.tel"
       [ "import Resolve", "import Syntax", "import Tokens"
       , "step (_,(_,i)) ="
       , "  let p = Pos 1 1"
@@ -262,7 +262,7 @@ probeArena term = do
 
 main :: IO ()
 main = do
-  compiled <- loadStep "self-host/ResolveMain.surface"
+  compiled <- loadStep "self-host/ResolveMain.tel"
   examples <- exampleSources
   let check = verify compiled
       programs = map snd examples ++ naturalPrograms ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++ mapCallbacks ++

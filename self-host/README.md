@@ -1,15 +1,15 @@
-# The self-hosted compiler
+# The self-hosted Telomare compiler
 
-The [module compiler](BuildMain.surface) checks a bundle of modules and
+The [module compiler](BuildMain.tel) checks a bundle of modules and
 emits a Core step and its standard digits predictor, a native x86-64
 step or a [native forecast](../docs/execution.md#forecasting-a-native-step).
-[FrontMain.surface](FrontMain.surface)
+[FrontMain.tel](FrontMain.tel)
 exposes the verified first-order program for inspection. The older
 [single-file bootstrap](#single-file-bootstrap) compiles a smaller language.
 
 ## Using the CLI
 
-`newlang compile App.surface` uses the bundled BuildMain for `exe`, `obj`,
+`telomare compile App.tel` uses the bundled BuildMain for `exe`, `obj`,
 `native-cost` and [`native-span`](../docs/execution.md#reading-the-parallel-forecast).
 No separate compiler installation is needed. Use
 `--seed` for the previous executable and object backend. Saved Core
@@ -23,7 +23,7 @@ on x86-64 Linux, run these commands from the repository root.
 ```sh
 work=$(mktemp -d)
 compiler="$work/BuildMain-stage1"
-newlang compile self-host/BuildMain.surface --seed -o "$compiler" +RTS -A384m -M23G -K1G
+telomare compile self-host/BuildMain.tel --seed -o "$compiler" +RTS -A384m -M23G -K1G
 ```
 
 If you already have a [native BuildMain](../docs/self-hosting.md#reproducing-the-native-self-build),
@@ -31,15 +31,15 @@ set `compiler` to its path and use a fresh output directory for `work`.
 The following commands work with either executable.
 
 ```sh
-source=examples/surface/CheckedCounter.surface
-newlang check "$source" --compiler "$compiler"
-newlang build "$source" --compiler "$compiler" --model digits -o "$work"
-printf '2\n3\n5\n' | newlang stream "$work/CheckedCounter.core"
-printf '3\n' | newlang stream "$source" --compiler "$compiler" --state 2
-newlang compile "$source" --compiler "$compiler" --emit obj -o "$work/counter.o"
-newlang compile "$source" --compiler "$compiler" -o "$work/counter"
+source=examples/surface/CheckedCounter.tel
+telomare check "$source" --compiler "$compiler"
+telomare build "$source" --compiler "$compiler" --model digits -o "$work"
+printf '2\n3\n5\n' | telomare stream "$work/CheckedCounter.core"
+printf '3\n' | telomare stream "$source" --compiler "$compiler" --state 2
+telomare compile "$source" --compiler "$compiler" --emit obj -o "$work/counter.o"
+telomare compile "$source" --compiler "$compiler" -o "$work/counter"
 printf '2\n3\n5\n' | "$work/counter"
-newlang compile "$source" --compiler "$compiler" --emit native-cost -o "$work/cost"
+telomare compile "$source" --compiler "$compiler" --emit native-cost -o "$work/cost"
 printf '2\n3\n5\n' | "$work/cost"
 ```
 
@@ -52,8 +52,8 @@ For a portable bootstrap, the seed can also save the compiler as Core.
 
 ```sh
 work=$(mktemp -d)
-newlang compile self-host/BuildMain.surface --emit core -o "$work/BuildMain.core" +RTS -A64m
-newlang check examples/surface/CheckedCounter.surface --compiler "$work/BuildMain.core"
+telomare compile self-host/BuildMain.tel --emit core -o "$work/BuildMain.core" +RTS -A64m
+telomare check examples/surface/CheckedCounter.tel --compiler "$work/BuildMain.core"
 ```
 
 With `--compiler` the CLI reads the exact path supplied. A `.core` file always runs in the
@@ -71,7 +71,7 @@ The child gets a trillion instructions and up to 256 MiB of output.
 The bundled compiler uses the CLI heap and has no child arena.
 Options such as `stream --cells` and `--state` apply to the application.
 
-* For executable and object output, [X86.surface](X86.surface) writes
+* For executable and object output, [X86.tel](X86.tel) writes
   the machine instructions and branch displacements. The host packages
   the bytes and relocations into ELF and links executables with the C
   runtime. Treat the compiler file as executable code. The host checks
@@ -90,14 +90,14 @@ Options such as `stream --cells` and `--state` apply to the application.
 
 ## Building a source bundle
 
-From the repository root, compile the driver once and run it on a file.
+From the repository root, build the private bootstrap driver and run it on a file.
 
 ```sh
-cabal build lib:newlang
+cabal build exe:telomare-bootstrap
+bootstrap=$(cabal list-bin exe:telomare-bootstrap)
 work=$(mktemp -d)
-cabal exec -- ghc -O2 -iself-host -package=newlang -outputdir "$work" self-host/Bootstrap.hs -o "$work/bootstrap"
-"$work/bootstrap" --build examples/surface/Tree.surface "$work"
-"$work/bootstrap" --check examples/surface/Transform.surface
+"$bootstrap" --build examples/surface/Tree.tel "$work"
+"$bootstrap" --check examples/surface/Transform.tel
 ```
 
 The build writes `Tree.core` and `Tree.cost.core` and prints their canonical
@@ -105,9 +105,9 @@ IDs. The check prints `ok` and writes no artifacts. To use a compiler
 produced by a previous build, pass its Core file or executable.
 
 ```sh
-"$work/bootstrap" --build self-host/BuildMain.surface "$work"
-"$work/bootstrap" --compiler "$work/BuildMain.core" --build examples/surface/Tree.surface "$work/rebuilt"
-"$work/bootstrap" --compiler "$work/BuildMain.core" --check examples/surface/Transform.surface
+"$bootstrap" --build self-host/BuildMain.tel "$work"
+"$bootstrap" --compiler "$work/BuildMain.core" --build examples/surface/Tree.tel "$work/rebuilt"
+"$bootstrap" --compiler "$work/BuildMain.core" --check examples/surface/Transform.tel
 ```
 
 Without `--compiler` the driver loads a seed-built compiler. It uses
@@ -123,8 +123,7 @@ accepts libraries and prints `ok` on success. If the source defines a
 Run the seed-built front end on a file with imports from the repository root.
 
 ```sh
-cabal build exe:newlang
-cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs --ir examples/surface/Tree.surface
+cabal run -v0 exe:telomare-bootstrap -- --ir examples/surface/Tree.tel
 ```
 
 The driver supplies sibling files and the shipped library. For `--ir`
@@ -134,10 +133,10 @@ checks the entry module and emits first-order instructions. The adapter
 validates and prints the resulting program. Use `--build` to lower it
 while the verified measures are still available.
 
-[InferMain.surface](InferMain.surface) exposes the intermediate module
+[InferMain.tel](InferMain.tel) exposes the intermediate module
 interfaces. An inferred interface can still have pending obligations.
-[FrontMain.surface](FrontMain.surface) checks declarations and the
-specialized program before [Output.surface](Output.surface) erases the
+[FrontMain.tel](FrontMain.tel) checks declarations and the
+specialized program before [Output.tel](Output.tel) erases the
 proof expressions. See the [pass boundaries](../docs/self-hosting.md#the-module-front-end).
 
 ### Bundle checks
@@ -156,7 +155,7 @@ cabal test build-test --test-options=--cases --test-show-details=direct
 cabal test build-test --test-options="--rebuild $work/stages" --test-show-details=direct
 cabal test build-test --test-options="--compiler $work/stages/two.core --cases" --test-show-details=direct
 cabal test build-test --test-options="--cost $work/stages/two" --test-show-details=direct
-newlang compile "$work/stages/two.core" -o "$work/build-main" +RTS -M7G -A128m
+telomare compile "$work/stages/two.core" -o "$work/build-main" +RTS -M7G -A128m
 cabal test build-test --test-options="--native-examples $work/build-main CheckedCounter Tree"
 ```
 
@@ -368,7 +367,7 @@ The supported fixed point is `Fix List`. Programs
 using `import Boundary` need the module compiler.
 The first [cost generator](#generating-a-digits-report) handles
 straight-line steps, conditionals, list cases and list traversals such
-as [SumList](../examples/surface/SumList.surface).
+as [SumList](../examples/surface/SumList.tel).
 
 The [module front end](../docs/self-hosting.md#the-module-front-end)
 handles imports and compiles the compiler itself.
@@ -378,38 +377,37 @@ handles imports and compiles the compiler itself.
 From the repository root, compile swap and run two inputs through it.
 
 ```sh
-cabal build exe:newlang
 out=$(mktemp -d)
 printf 'step (_, (s, i)) = (i, s)\n' |
-  cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs > "$out/Swap.core"
+  cabal run -v0 exe:telomare-bootstrap > "$out/Swap.core"
 cat "$out/Swap.core"
-printf '2\n3\n' | cabal run -v0 newlang -- stream "$out/Swap.core"
+printf '2\n3\n' | cabal run -v0 telomare -- stream "$out/Swap.core"
 ```
 
 The file contains `step = <snd ; snd, snd ; fst>`. The first output
 is the initial state `0`. The second is the previous input `2`.
 [Bootstrap.hs](Bootstrap.hs) uses the Haskell seed to build
-[CoreMain.surface](CoreMain.surface). That newlang program compiles the
+[CoreMain.tel](CoreMain.tel). That Telomare program compiles the
 source on stdin. The host validates its reply and prints the Core file.
 
 ## Lexer protocol
 
-[Lexer.surface](Lexer.surface) exposes
+[Lexer.tel](Lexer.tel) exposes
 `lexSource :: List Nat -> Either Diagnostic (List Token)` for a parser to
 call directly. Pass Unicode scalar values for one file and keep the file
-name with the caller. [Scanner.surface](Scanner.surface) produces located
-tokens including EOF. [Layout.surface](Layout.surface) inserts virtual
+name with the caller. [Scanner.tel](Scanner.tel) produces located
+tokens including EOF. [Layout.tel](Layout.tel) inserts virtual
 braces and semicolons. Positions start at line 1, column 1. Only LF starts
 a new line and a tab occupies one column.
 
 ```sh
 printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"{-")' |
-  cabal run -v0 newlang -- stream self-host/Main.surface
+  cabal run -v0 telomare -- stream self-host/Main.tel
 cabal test lexer-test --test-show-details=direct
 cabal test lexer-test --test-show-details=direct --test-options=--arena
 ```
 
-[Main.surface](Main.surface) provides a temporary single-file protocol.
+[Main.tel](Main.tel) provides a temporary single-file protocol.
 It takes `(1, source)`, ignores the saved state and returns state zero.
 The output is `(status, records)`. Each record is
 `(line, column, tag, payload)` with a list payload. The CLI can display
@@ -441,12 +439,12 @@ recurses on the token list and closes blocks by descending the stack.
 
 ## Parsing a module
 
-[ReadModule.surface](ReadModule.surface) groups the located tokens
+[ReadModule.tel](ReadModule.tel) groups the located tokens
 into imports, exports, data declarations, wire aliases, interfaces,
 implementations, builders, laws and value declarations. It uses
-[Domains.surface](Domains.surface) for types and [Parser.surface](Parser.surface)
-for expressions, patterns and declaration groups. [Source.surface](Source.surface)
-and [Syntax.surface](Syntax.surface) define the trees.
+[Domains.tel](Domains.tel) for types and [Parser.tel](Parser.tel)
+for expressions, patterns and declaration groups. [Source.tel](Source.tel)
+and [Syntax.tel](Syntax.tel) define the trees.
 Definitions are separated by layout or semicolons. A top-level definition
 can omit its parameters. Patterns allow unqualified binders, wildcards, naturals,
 unit, grouping, tuples, constructors, strings, list literals and cons. Expressions
@@ -483,11 +481,11 @@ and unbound references still parse.
 
 ```sh
 printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step x = (x,)")' |
-  cabal run -v0 newlang -- stream self-host/Parse.surface
+  cabal run -v0 telomare -- stream self-host/Parse.tel
 cabal test parser-test --test-show-details=direct
 ```
 
-The [test adapter](Parse.surface) shares the lexer request and record
+The [test adapter](Parse.tel) shares the lexer request and record
 format. For each definition in source order it emits a definition record,
 then the pattern and expression in preorder. The definition payload
 starts with the arity followed by the name's code points. The parser
@@ -540,7 +538,7 @@ indicate that the adapter exhausted its tree traversal bound.
 
 ## Resolving names
 
-[Resolve.surface](Resolve.surface) collects all top-level names before
+[Resolve.tel](Resolve.tel) collects all top-level names before
 resolving any bodies. Each local use carries
 the position of its binder and a path from the root of the argument.
 For `step (_, (s, i)) = (i, s)`, the path to `i` is second then second.
@@ -567,11 +565,11 @@ no imports or implicit prelude names.
 
 ```sh
 printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step (x,x) = x")' |
-  cabal run -v0 newlang -- stream self-host/ResolveMain.surface
+  cabal run -v0 telomare -- stream self-host/ResolveMain.tel
 cabal test resolver-test --test-show-details=direct --test-options=--arena
 ```
 
-The [adapter](ResolveMain.surface) emits each definition record followed
+The [adapter](ResolveMain.tel) emits each definition record followed
 by its resolved body in preorder. It omits the pattern from this test
 encoding. Pair and unit records keep tags 6 and 7. Tag 5 carries the
 binder line and column followed by the path, with 0 for first and 1 for
@@ -611,27 +609,27 @@ string character. A short budget returns status 4 and no partial records.
 
 ## Checking a step
 
-[TypeCheck.surface](TypeCheck.surface) publishes a `CheckedStep` only after
+[TypeCheck.tel](TypeCheck.tel) publishes a `CheckedStep` only after
 both elaboration and verification succeed. The type, error and operand
-constructors live in [FirstOrder.surface](FirstOrder.surface). Internal
+constructors live in [FirstOrder.tel](FirstOrder.tel). Internal
 clients inspecting them should import `FirstOrder` alongside `TypeCheck`.
 The request and reply formats are unchanged.
 
-1. [Elaborate](Elaborate.surface) specializes helpers and callbacks, checks
+1. [Elaborate](Elaborate.tel) specializes helpers and callbacks, checks
    argument types, and turns patterns and conditionals into decisions.
    It emits saturated operations and a separate trace of the obligations
    they incurred. An unused binding, an empty traversal or a discarded
    branch still contributes its checks.
-2. [Obligations](Obligations.surface) translates the first-order operands
+2. [Obligations](Obligations.tel) translates the first-order operands
    of tests, partial operations and recursive calls to spine measures.
    It can see through a helper without inspecting the helper's syntax.
-3. [ProofCore](ProofCore.surface) verifies the trace. It tracks the
+3. [ProofCore](ProofCore.tel) verifies the trace. It tracks the
    lower and upper bounds of each input field and keeps inequalities
    local to their branch. Each new assumption replays earlier comparisons
    once. This handles either order of `n > 0` and `length xs >= n`.
    It is a bounded analysis and can miss consequences requiring more
    propagation.
-4. [Lower](Lower.surface) uses the verified choice of rank for each loop
+4. [Lower](Lower.tel) uses the verified choice of rank for each loop
    and erases proof identities and shape annotations when generating Core.
 
 Elaboration starts at `step`, which takes
@@ -693,11 +691,11 @@ is reported as unsupported. This avoids accepting an unchecked body.
 
 ```sh
 printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step (_,a,b,c) = (a,b)")' |
-  cabal run -v0 newlang -- stream self-host/TypeMain.surface
+  cabal run -v0 telomare -- stream self-host/TypeMain.tel
 cabal test typecheck-test --test-show-details=direct
 ```
 
-The [adapter](TypeMain.surface) returns one record at the definition
+The [adapter](TypeMain.tel) returns one record at the definition
 with tag 0 and the result type in preorder. Codes 0–5 denote
 `Nat`, `Fix List`, `Unit`, pair, `Bool` and list. A list has one child, its
 element type. Code 6 marks a free type variable and is followed by
@@ -747,14 +745,14 @@ status 4 with no partial output.
 
 ## Generating Core
 
-[Lower.surface](Lower.surface) takes a `CheckedStep`. An empty binding
+[Lower.tel](Lower.tel) takes a `CheckedStep`. An empty binding
 path emits `id`. Longer paths compose `fst` and `snd` in order from the
 root, so reading the input size emits `fst ; snd`. Unit, `emptyTree` and
 `False` emit `zero`. `True` emits `<zero, zero>` and tuples emit pairs.
-The [fold](TreeFold.surface) threads the node table through children
+The [fold](TreeFold.tel) threads the node table through children
 in source order before adding their parent.
 
-[Arithmetic.surface](Arithmetic.surface) builds the Core definition of
+[Arithmetic.tel](Arithmetic.tel) builds the Core definition of
 `add` from Appendix A. `extendTree s i` prefixes one zero to `s` for each
 pair on the right spine of `i`. This gives addition on numerals and
 preserves the original tail on other trees. `trimTree s i` drops that many
@@ -771,14 +769,14 @@ One source literal still costs one expression visit regardless of size.
 The conditional builder passes the `else` arm to Core's zero branch
 and the `then` arm to its nonzero branch. Only the selected arm runs.
 
-[Core.surface](Core.surface) stores each distinct node once, in first-use
+[Core.tel](Core.tel) stores each distinct node once, in first-use
 order. Steps and reports use the same index. The four nullary nodes fit
 in a short list. A sparse binary tree indexes the other nodes by nine
 bits of a hash of their arguments. Each bucket compares whole nodes,
 so a collision cannot change row numbers. The predictor can extend
 the step's table directly to recognize library definitions.
 
-The [adapter](CoreMain.surface) returns status 0 with a header
+The [adapter](CoreMain.tel) returns status 0 with a header
 `(line,column,7,[root])` at the definition, followed by zero-based rows
 `(0,0,tag,children)`. Every child index must refer to an earlier row.
 
@@ -798,14 +796,14 @@ Status 4 indicates the generator exhausted its expression traversal bound.
 
 ```sh
 printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' |
-  cabal run -v0 newlang -- stream self-host/CoreMain.surface
+  cabal run -v0 telomare -- stream self-host/CoreMain.tel
 cabal test coregen-test --test-show-details=direct --test-options=--arena
 ```
 
 ## Generating a digits report
 
-[ReportMain.surface](ReportMain.surface) runs the same front end and
-lowering as the step adapter. [Predict.surface](Predict.surface) walks
+[ReportMain.tel](ReportMain.tel) runs the same front end and
+lowering as the step adapter. [Predict.tel](Predict.tel) walks
 the emitted Core table backwards to select instructions, then translates
 each selected row once in forward order. Reusing a report still charges
 both calls when two children share a row.
@@ -818,11 +816,11 @@ predictor with its model and schema.
 ```sh
 out=$(mktemp -d)
 printf 'step (_, (s, i)) = (i, s)\n' |
-  cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs --digits > "$out/Swap.cost.core"
-cabal run -v0 newlang -- eval "$out/Swap.cost.core" '((2,3),(2,3))'
-cabal exec -- runghc -package=newlang -iself-host self-host/Bootstrap.hs --digits \
-  < examples/surface/LetCounter.surface > "$out/LetCounter.cost.core"
-cabal run -v0 newlang -- eval "$out/LetCounter.cost.core" '((2,3),(2,3))'
+  cabal run -v0 exe:telomare-bootstrap -- --digits > "$out/Swap.cost.core"
+cabal run -v0 telomare -- eval "$out/Swap.cost.core" '((2,3),(2,3))'
+cabal run -v0 exe:telomare-bootstrap -- --digits \
+  < examples/surface/LetCounter.tel > "$out/LetCounter.cost.core"
+cabal run -v0 telomare -- eval "$out/LetCounter.cost.core" '((2,3),(2,3))'
 cabal test report-test --test-show-details=direct
 ```
 

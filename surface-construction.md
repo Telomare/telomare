@@ -1,6 +1,6 @@
 # Constructing lawful implementations
 
-The [prelude](lib/Prelude.surface) can compute a sum, a product and a
+The [prelude](lib/Prelude.tel) can compute a sum, a product and a
 count in a single pass. On `[2,3,4]` the result is `((9,24),3)`. On
 the empty list it is `((0,1),0)`.
 
@@ -122,28 +122,28 @@ predicate obligations in open constructions. Closed implementations
 retain their existing checks.
 
 [Constructor interfaces](surface-language.md#interfaces-over-type-constructors)
-have separate mapping proofs. The [composition library](lib/Composition.surface)
+have separate mapping proofs. The [composition library](lib/Composition.tel)
 builds a functor for `data Compose f g a = Compose (f (g a))` from the
 two input functors.
 
 ## Specialization and cost
 
-The [prelude](lib/Prelude.surface) defines the product operation as
+The [prelude](lib/Prelude.tel) defines the product operation as
 `combine = zipPairWith (combine m) (combine n)`. This selects just the
 binary operations. Likewise, `foldMapWith` forms its callback from
 `combine m` and the mapping function, keeping `empty m` outside the loop.
 Two implementations can satisfy the same laws and have different costs.
 
 To inspect the specialized fold, add this step to the opening example
-and save the program as `Summary.surface`.
+and save the program as `Summary.tel`.
 
 ```haskell
 step (_, (s,i)) = (s, summarize (map (readNat 0) (forest i)))
 ```
 
 ```sh
-newlang ir Summary.surface
-printf '[2,3,4]\n' | newlang stream Summary.surface --backend interpreter --cost --measure
+telomare ir Summary.tel
+printf '[2,3,4]\n' | telomare stream Summary.tel --backend interpreter --cost --measure
 ```
 
 The output is `((9, 24), 3)`. The interpreter reports the bound and

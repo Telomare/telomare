@@ -1,15 +1,15 @@
 # Compiler internals, testing and limits
 
-[newlang](../README.md) · [Running and hosting](execution.md) · [Resource bounds](optimization.md) · [Tests and reuse](store.md)
+[Telomare](../README.md) · [Running and hosting](execution.md) · [Resource bounds](optimization.md) · [Tests and reuse](store.md)
 
 Use [the counter](../README.md#run-a-counter) to inspect the stages of a build.
-Run these commands from the repository root with `newlang` on your path.
+Run these commands from the repository root with `telomare` on your path.
 
 ```sh
-newlang types examples/counter.surface
-newlang ir examples/counter.surface
+telomare types examples/counter.tel
+telomare ir examples/counter.tel
 out=$(mktemp -d)
-newlang build examples/counter.surface --model digits -o "$out"
+telomare build examples/counter.tel --model digits -o "$out"
 ```
 
 The first command shows the public interface. The second shows what
@@ -354,7 +354,7 @@ suffix. A length bound alone cannot justify this structural rule.
 
 ### Recursive descent parsers
 
-The [prefix parser](../examples/surface/PrefixTree.surface) reads two
+The [prefix parser](../examples/surface/PrefixTree.tel) reads two
 subtrees after a zero token.
 
 ```haskell
@@ -628,7 +628,7 @@ helpers all use this path.
 
 ### Native loop bodies
 
-Native compilation of `.surface` files defaults to the
+Native compilation of `.tel` files defaults to the
 [self-hosted emitter](self-hosting.md#native-loop-sharing).
 Saved Core, `--seed` and assembly listings use the Haskell x86-64
 backend, which calls `lowerModule` in the same module. Each loop
@@ -703,7 +703,7 @@ body runs only when the fuel test succeeds. The interpreter also
 recognizes complete conditional expansions and computes digit thresholds
 directly from the right-spine length.
 
-`newlang eval` uses this path for saved predictors with valid metadata.
+`telomare eval` uses this path for saved predictors with valid metadata.
 In Haskell, apply `preparePredictor` to the result of `parsePredictor` or
 `predictor` and reuse the resulting function across input boundaries.
 Ordinary step evaluation and measurement are unchanged. When the helper
@@ -794,11 +794,11 @@ modules check the source and lower it to [Core](../src/Core). The
 Select suites by name for routine changes, for example
 `cabal test arena-test checked-test`. The full `cabal test` run includes
 the slow `report-test`. The [module test runner](store.md) checks tests
-written in newlang itself.
+written in Telomare itself.
 
 | Cabal suite | What it checks |
 | --- | --- |
-| [newlang-test](../test/Main.hs) | Core evaluation, simplification, intrinsic definitions, serialization, cost bounds and [surface cases](../test/cases) |
+| [telomare-test](../test/Main.hs) | Core evaluation, simplification, intrinsic definitions, serialization, cost bounds and [surface cases](../test/cases) |
 | [lexer-test](../self-host/Check.hs) | Token and layout agreement with the seed, Unicode classes and raw requests |
 | [parser-test](../self-host/ParserCheck.hs) | Bootstrap modules, list patterns, applications, nested cases and conditionals, positions and diagnostics |
 | [resolver-test](../self-host/ResolverCheck.hs) | Forward references, case arm scope, argument paths, duplicate and unbound names |
@@ -838,9 +838,9 @@ the model with the Haskell compiler and arena.
   `assert p e` to prove a local condition and return `e`.
 * **Equality** uses `==` for naturals and `same` for raw trees. For
   declared data, `deriveEq` takes a description and explicit field
-  comparisons. See [Change](../examples/surface/Change.surface).
+  comparisons. See [Change](../examples/surface/Change.tel).
 * **Constructor layout** at the host boundary uses `(tag, [fields])`
-  for tagged sums. The [game](../examples/tictactoe.surface) decodes host
+  for tagged sums. The [game](../examples/tictactoe.tel) decodes host
   inputs and encodes outputs explicitly.
 * **The step's parameter** is taken to have the shape `((ns, ni), (s, i))`
   with `ns` and `ni` numerals, since the host guarantees it (8.2, 8.4).

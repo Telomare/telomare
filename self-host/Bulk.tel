@@ -94,8 +94,8 @@ batched key n index slots =
       call i cont =
         let input = fields (args (saved+i) (ReadSlot ((headAt i)+i)))
         in Local (Seq input (Test Ready Taken (Use key))) (Notify Joined cont)
-      out = foldr Fan (ReadSlot (n+saved+width)) (map ReadSlot (indices width))
-      finish = advance (saved+width) (ReadSlot width) out unit
+      batchResults = foldr Fan (ReadSlot (n+saved+width)) (map ReadSlot (indices width))
+      finish = advance (saved+width) (ReadSlot width) batchResults unit
       calls = Local (run saved (ReadSlot (headAt 0))) (foldr call finish workers)
       lanes = foldr offer calls (reverse workers)
       pop i cont = Local (fs (ReadSlot i)) (Local (sn (ReadSlot (i+1))) cont)

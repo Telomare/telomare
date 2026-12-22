@@ -1,4 +1,4 @@
-/* Standalone C99 arena runtime for executing compiled newlang flat tapes. */
+/* Standalone C99 arena runtime for executing compiled Telomare flat tapes. */
 #ifndef NEWLANG_ARENA_H
 #define NEWLANG_ARENA_H
 

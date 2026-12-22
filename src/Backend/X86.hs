@@ -1,4 +1,4 @@
--- | Optimizing AOT x86-64 machine code backend for newlang.
+-- | Optimizing AOT x86-64 machine code backend for Telomare.
 --
 -- Pipeline:
 --   Core.Term -> Backend.Arena.Graph.lowerModule
@@ -149,7 +149,7 @@ formatBody symbol (plan,st) =
       showFuel (FuelInReg r) = show r
       showFuel (FuelInMem n) = "fuels[" ++ show n ++ "]"
   in unlines $
-       [ "; newlang x86-64 AOT compilation"
+       [ "; Telomare x86-64 AOT compilation"
        , "; symbol: " ++ symbol ++ " (" ++ show (stCodeBytes st) ++ " bytes, "
          ++ show (stInsts st) ++ " asm items)"
        , "; SSA IR: simple=" ++ show (stSimpleOps st) ++ " cons=" ++ show (stConsOps st)
@@ -175,7 +175,7 @@ withTempDir = bracket make removeDirectoryRecursive
   where
     make = do
       tmp <- getTemporaryDirectory
-      (path, h) <- openTempFile tmp "newlang-x86"
+      (path, h) <- openTempFile tmp "telomare-x86"
       hClose h
       removeFile path
       createDirectory path

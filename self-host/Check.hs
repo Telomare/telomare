@@ -100,7 +100,7 @@ errors =
 
 main :: IO ()
 main = do
-  compiled <- compileFile "self-host/Main.surface" >>= either fail pure
+  compiled <- compileFile "self-host/Main.tel" >>= either fail pure
   checkLexer compiled
   checkClients compiled
   args <- getArgs
@@ -108,9 +108,9 @@ main = do
 
 checkClients :: Compiled -> IO ()
 checkClients lexer = do
-  (modules,_) <- loadTyped "self-host/Main.surface" >>= either fail pure
+  (modules,_) <- loadTyped "self-host/Main.tel" >>= either fail pure
   let client src = either fail pure $ do
-        m <- parseTyped "Client.surface" src
+        m <- parseTyped "Client.tel" src
         (loaded,_) <- fromSources (M.insert "Client" m (ldSources modules)) "Client"
         c <- compileLoaded loaded
         pure (evalWith True (cStep c) . boundary)
@@ -126,7 +126,7 @@ checkClients lexer = do
 
   -- Derive endpoints from the pinned runs, ignoring both levels of
   -- skip widths. This also exercises classes that cannot start a token.
-  table <- readFile "self-host/Classes.surface"
+  table <- readFile "self-host/Classes.tel"
   let blocks = read (dropWhile (/= '[') table) :: [(Natural,[(Natural,[Natural])])]
       runs = concatMap snd (concatMap snd blocks)
       starts = scanl (\n r -> n + div r 5) 128 runs
@@ -173,7 +173,7 @@ checkLexer compiled = do
   files <- fmap concat $ forM ["examples","examples/surface","lib","test/cases",
                                "test/bindgen","test/prelude","self-host"] $ \dir -> do
     names <- listDirectory dir
-    pure [dir </> name | name <- sort names, takeExtension name == ".surface"]
+    pure [dir </> name | name <- sort names, takeExtension name == ".tel"]
   counts <- forM files $ \file -> do
     src <- readFile file
     (input,reply,n) <- success file src
@@ -196,7 +196,7 @@ probeArena program = do
   let defaults = Arena.defaultLimits
   forM_ [Arena.instructions defaults,7000000] $ \limit -> do
     session <- Arena.open defaults{Arena.instructions = limit} program >>= either (fail . show) pure
-    forM_ ["examples/counter.surface","examples/tictactoe.surface","lib/Prelude.surface"] $ \file -> do
+    forM_ ["examples/counter.tel","examples/tictactoe.tel","lib/Prelude.tel"] $ \file -> do
       src <- readFile file
       let label = file ++ " at " ++ show limit ++ " instructions"
       result <- Arena.advanceVal session (request src)

@@ -1,6 +1,6 @@
 # Weighted input paths
 
-[Core.Growth](../src/Core/Growth.hs) adapts Telomare's
+[Core.Growth](../src/Core/Growth.hs) adapts Classic Telomare's
 [weighted masks](https://github.com/hhefesto/stand-in-language/blob/5eed6ad657b25d448cc71d935ddfb0852f964a65/impl/Telomare.bend#L165)
 to the seven-constructor grammar. It counts logical pair occurrences.
 A compressed numeral n has n such occurrences. Physical sharing, peak
@@ -127,10 +127,10 @@ weights. The certificate argument above and the translation from surface
 IR remain paper arguments.
 
 The Cabal tests check successful certificates against evaluated named and
-generated terms. On the [branch fixture](../test/cases/ok_weighted_paths.surface)
+generated terms. On the [branch fixture](../test/cases/ok_weighted_paths.tel)
 the compiler at 5907e11 used exponential fuel and generated 688 term nodes.
 Weighted paths give linear fuel and 576 nodes. On the [reconstructed
-pair](../test/cases/ok_weighted_pair.surface) the term shrank from 567 nodes
-to 515. The [overlap fixture](../test/cases/ok_weighted_overlap.surface)
+pair](../test/cases/ok_weighted_pair.tel) the term shrank from 567 nodes
+to 515. The [overlap fixture](../test/cases/ok_weighted_overlap.tel)
 exercises both the fallback and unequal disjoint depths. These are term
 sizes for specific fixtures, with no general runtime guarantee.

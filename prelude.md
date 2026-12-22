@@ -1,9 +1,9 @@
 # The prelude
 
-Every `.surface` module starts with the exports of
-[Prelude.surface](lib/Prelude.surface). The compiler embeds the library
-and checks it once per process. Run `newlang types lib/Prelude.surface`
-to see its inferred types and contracts, or `newlang check lib/Prelude.surface`
+Every `.tel` module starts with the exports of
+[Prelude.tel](lib/Prelude.tel). The compiler embeds the library
+and checks it once per process. Run `telomare types lib/Prelude.tel`
+to see its inferred types and contracts, or `telomare check lib/Prelude.tel`
 to verify a local edit. Rebuild the compiler to embed that edit.
 
 ## Choose an operation once
@@ -56,7 +56,7 @@ collection. `minimumWith` and `maximumWith` return `Nothing` on an empty
 input. `sortOnWith` preserves the input order of equal keys.
 
 Use `let` to give an explicit choice a short local name. Importing a
-module never selects an implementation. The [order example](examples/surface/Lawful.surface)
+module never selects an implementation. The [order example](examples/surface/Lawful.tel)
 imports `OrderInstances` for `descending`. It uses that order alongside
 `ascending` in the same expression.
 
@@ -131,16 +131,16 @@ Updates produce a new value and leave the original available to callers.
 
 | Module | Representation and operations |
 | --- | --- |
-| [Map](lib/Map.surface) | AVL tree with cached height and size. Search, insertion and deletion visit a logarithmic number of nodes. `mapEntries` returns pairs in key order. |
-| [Set](lib/Set.surface) | Map with unit values. Includes union, intersection, difference, subset and disjointness. `keysSet` extracts the keys of a map and `restrictKeys` selects entries. |
-| [Queue](lib/Queue.surface) | Two lists for FIFO work queues. `enqueue` pushes at the back and `dequeue` returns `Maybe (a, Queue a)`. Reversing the back list costs one pass when the front runs out. |
-| [Array](lib/Array.surface) | Dense zero-based indices in a natural-keyed map. `pushArray` extends the array. Both `indexArray` and `updateArray` return `Nothing` out of bounds. |
-| [Bytes](lib/Bytes.surface) | List of checked byte values. `packBytes` rejects values above 255. The builder appends bytes, chunks and fixed-width little-endian naturals, rejecting overflow. |
-| [Graph](lib/Graph.surface) | Adjacency lists indexed by key. Supports transposition and strongly connected components in dependency order. |
+| [Map](lib/Map.tel) | AVL tree with cached height and size. Search, insertion and deletion visit a logarithmic number of nodes. `mapEntries` returns pairs in key order. |
+| [Set](lib/Set.tel) | Map with unit values. Includes union, intersection, difference, subset and disjointness. `keysSet` extracts the keys of a map and `restrictKeys` selects entries. |
+| [Queue](lib/Queue.tel) | Two lists for FIFO work queues. `enqueue` pushes at the back and `dequeue` returns `Maybe (a, Queue a)`. Reversing the back list costs one pass when the front runs out. |
+| [Array](lib/Array.tel) | Dense zero-based indices in a natural-keyed map. `pushArray` extends the array. Both `indexArray` and `updateArray` return `Nothing` out of bounds. |
+| [Bytes](lib/Bytes.tel) | List of checked byte values. `packBytes` rejects values above 255. The builder appends bytes, chunks and fixed-width little-endian naturals, rejecting overflow. |
+| [Graph](lib/Graph.tel) | Adjacency lists indexed by key. Supports transposition and strongly connected components in dependency order. |
 
 Maps, sets and graphs take an explicit comparison. Use `compare` for
 natural keys, `compareWith order` for a `TotalOrder`, or import
-[Order](lib/Order.surface) for `compareList` and `comparePair`. Use
+[Order](lib/Order.tel) for `compareList` and `comparePair`. Use
 the same ordering for every operation on a collection and for both
 operands of a union. The type checker cannot enforce this agreement.
 
@@ -177,8 +177,8 @@ The operation counts above describe the data structures. The cost of
 comparing keys, computing recursion bounds and evaluating arithmetic
 also matters. For larger examples use the arena or
 `--backend interpreter --model digits`. See the
-[collection checks](test/prelude/Collections.surface) and
-[graph checks](test/prelude/GraphChecks.surface) for executable examples.
+[collection checks](test/prelude/Collections.tel) and
+[graph checks](test/prelude/GraphChecks.tel) for executable examples.
 
 ## Derive a policy where you use it
 
@@ -202,7 +202,7 @@ law allFields x y = iff (everyChange even (Replace x y)) (even x && even y)
 ```
 
 `byParity (Set 1) (Set 3)` is true and `exact (Set 1) (Set 3)` is false.
-Try [Change.surface](examples/surface/Change.surface) to see both
+Try [Change.tel](examples/surface/Change.tel) to see both
 operations coexist without instance selection. The three derivations
 are ordinary definitions at the end of the prelude. A module may export
 only the chosen operations. See [the language guide](surface-language.md)
@@ -225,19 +225,19 @@ the premise `le order low high === True`.
 
 The verifier uses symbolic values, case splits, arithmetic and limited
 induction. It treats callback answers independently. For example, the
-[properties module](test/prelude/Properties.surface) proves preservation
+[properties module](test/prelude/Properties.tel) proves preservation
 of length by `map`. It also runs list identity, composition, associativity,
 fold, split, traversal and sorting checks on finite inputs. The
-[generic checks](test/prelude/Generic.surface) compare the two columns
+[generic checks](test/prelude/Generic.tel) compare the two columns
 above and exercise a foldable container with no map. The
-[examples module](test/prelude/Examples.surface) exercises error order,
+[examples module](test/prelude/Examples.tel) exercises error order,
 decimal round trips, text and stable sorting. `cabal test cli-test` runs
 these examples on both backends. Finite checks provide evidence only
 for the tested inputs.
 
 ## At the host boundary
 
-Import [Boundary](lib/Boundary.surface) to write a transition of type
+Import [Boundary](lib/Boundary.tel) to write a transition of type
 `s -> i -> (s,o)`. Use `step = numbers transition` for numeric state,
 input and output. The adapter checks each incoming number and defaults
 malformed values to zero. For other protocols, use
@@ -249,7 +249,7 @@ step = machine restore save decode encode transition
 `restore` handles zero at startup and every possible resumed state.
 `save` writes a state that `restore` should recover. The types of these
 functions must agree with the transition. Test the round trip and the
-wire format separately. [Stats](examples/surface/Stats.surface) checks the
+wire format separately. [Stats](examples/surface/Stats.tel) checks the
 entire saved pair and ignores malformed input.
 
 A host tree has type `Fix List`. `emptyTree` is `PackFix []`, and
@@ -265,7 +265,7 @@ nonempty list. `same` compares trees structurally.
 * `spine` counts children, including nonempty ones. `fewerChildren`
   compares counts. `extendTree x y` prepends one empty child to `x`
   per child of `y`. `trimTree x y` drops that many, stopping at zero.
-  The [low-level counter](examples/counter.surface) illustrates this
+  The [low-level counter](examples/counter.tel) illustrates this
   distinction. On input `(1,0)` it adds one. The checked counter adds zero.
 * The underlying list operations are `shorter xs ys`, `shorterThan xs n`,
   `dropLength xs ys`, `lengthProduct xs ys` and `tailOrEmpty xs`.

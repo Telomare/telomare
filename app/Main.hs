@@ -37,15 +37,15 @@ import Surface.IR (ppProgram)
 
 usage :: String
 usage = unlines
-  [ "newlang: compiler for a total language with a point-free core"
+  [ "Telomare compiler"
   , ""
-  , "  Source files use .surface"
-  , "  newlang run FILE.surface         start an interactive terminal application"
+  , "  Source files use .tel"
+  , "  telomare run FILE.tel             start an interactive terminal application"
   , "    Compiler selection for check, build, compile and stream"
-  , "      --compiler PATH        use a trusted executable or saved Core for .surface input"
+  , "      --compiler PATH        use a trusted executable or saved Core for .tel input"
   , "      --compiler-cells N     external compiler arena capacity (default 3000000)"
-  , "  newlang types FILE.surface       print the public interface"
-  , "  newlang build FILE [-o DIR] [--schema S] [--model M] [--proof-opt]   compile to FILE.core and FILE.cost.core"
+  , "  telomare types FILE.tel           print the public interface"
+  , "  telomare build FILE [-o DIR] [--schema S] [--model M] [--proof-opt]   compile to FILE.core and FILE.cost.core"
   , "      --domain FILE      certify one plan for all declared states and inputs"
   , "      --max-state-nodes S --max-input-nodes I"
   , "                         prove state closure and fixed per-step bounds for a stream"
@@ -55,26 +55,26 @@ usage = unlines
   , "      --contracts        infer, reuse and show traversal contracts with --all-inputs"
   , "    Build and stream interpreter options"
   , "      --store DIR        reuse predictors, contracts and checked rewrites in a trusted store"
-  , "      --proof-opt        search checked mapping rewrites (.surface)"
+  , "      --proof-opt        search checked mapping rewrites (.tel)"
   , "      --rewrite-limit N  cap source attempts and total alternatives (default 7)"
   , "      --max-time N       model time ceiling (build requires a certification scope)"
   , "      --max-space N      model space ceiling (build requires a certification scope)"
   , "      --max-allocation N allocation ceiling, implies --schema allocation"
-  , "  newlang compile FILE [-o PATH] [--emit exe|obj|asm|core|native-cost|native-span] [--name N] [--seed]"
-  , "                         .surface exe, obj, native-cost and native-span use bundled BuildMain"
+  , "  telomare compile FILE [-o PATH] [--emit exe|obj|asm|core|native-cost|native-span] [--name N] [--seed]"
+  , "                         .tel exe, obj, native-cost and native-span use bundled BuildMain"
   , "                         --seed selects the original native backend for exe and obj"
   , "                         native-span reports work, span, forks, depth and cells"
   , "                         native-cost links a forecast for the self-hosted step"
   , "                         asm lists the Core backend. Other commands default to the seed"
-  , "  newlang bindgen FILE.surface --lang haskell|c [-o DIR] [--name N]  generate host bindings"
-  , "  newlang check FILE [--store DIR]  check source and optionally reuse proofs"
-  , "  newlang hash FILE [--store DIR]  store canonical Core and print its SHA-256 ID"
-  , "  newlang show ID [--store DIR]    print a stored Core term"
-  , "  newlang test FILE.surface [--store DIR] [--no-cache]"
+  , "  telomare bindgen FILE.tel --lang haskell|c [-o DIR] [--name N]  generate host bindings"
+  , "  telomare check FILE [--store DIR]  check source and optionally reuse proofs"
+  , "  telomare hash FILE [--store DIR]  store canonical Core and print its SHA-256 ID"
+  , "  telomare show ID [--store DIR]    print a stored Core term"
+  , "  telomare test FILE.tel [--store DIR] [--no-cache]"
   , "                                   run closed Bool tests (testName or test_name)"
-  , "                                   default store is .newlang/store"
-  , "  newlang arena-cost FILE STATE INPUT    forecast one arena step (experimental)"
-  , "  newlang stream FILE [options]    process raw values (.surface or .core)"
+  , "                                   default store is .telomare/store"
+  , "  telomare arena-cost FILE STATE INPUT    forecast one arena step (experimental)"
+  , "  telomare stream FILE [options]    process raw values (.tel or .core)"
   , "                                   one input value per line on stdin,"
   , "                                   one output per line on stdout"
   , "      --backend NAME     arena (default) or interpreter"
@@ -102,8 +102,8 @@ usage = unlines
   , "      --prediction-cells N scratch cells (defaults to --cells)"
   , "      --prediction-words N scratch bank width (defaults to --bank-words)"
   , "      --show-demand        report successful steps on stderr"
-  , "  newlang eval FILE.core VALUE     apply a core term to a value"
-  , "  newlang ir FILE                  show the first-order intermediate form"
+  , "  telomare eval FILE.core VALUE     apply a core term to a value"
+  , "  telomare ir FILE                  show the first-order intermediate form"
   , ""
   , "Values: 12, (a, b), [a, b, c], \"text\"."
   ]
@@ -212,7 +212,7 @@ main = do
           putStrLn hdrPath
           putStrLn srcPath
     ["run",file] | sourceFile file -> terminalHost file
-    "run" : _ -> die "usage: newlang run FILE.surface (interactive terminal apps only)\nFor raw values and backend options use newlang stream FILE [options]."
+    "run" : _ -> die "usage: telomare run FILE.tel (interactive terminal apps only)\nFor raw values and backend options use telomare stream FILE [options]."
     "stream" : rest -> do
       (input, opts) <- orDie (streamOptions rest)
       case opts of
@@ -239,7 +239,7 @@ main = do
         , ("entry-cells",A.entryCells f), ("fresh-cells",A.freshCells f)
         , ("capacity-cells",A.capacityCells f), ("bank-words",A.scratchWords f)
         , ("output-bytes",A.resultBytes f) ]
-    "arena-cost" : _ -> die "usage: newlang arena-cost FILE STATE INPUT"
+    "arena-cost" : _ -> die "usage: telomare arena-cost FILE STATE INPUT"
     "check" : rest -> do
       (Program file selected,store) <- orDie (checkOptions rest)
       case selected of
@@ -296,7 +296,7 @@ loadChoices policy extraction file = case rewriteSearch policy of
     pure (original,stepPlan original :| map fst others)
 
 sourceFile :: FilePath -> Bool
-sourceFile file = ".surface" `isSuffixOf` file
+sourceFile file = ".tel" `isSuffixOf` file
 
 seedProgram :: FilePath -> Program
 seedProgram file = Program file Nothing

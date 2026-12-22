@@ -546,15 +546,15 @@ guardedMatches = booleanGuards ++
 -- Run the same files through every pass, including the cost translator.
 exampleSources :: IO [(String,String)]
 exampleSources = mapM (\(label,path) -> (label,) <$> readFile path)
-  [ ("counter","examples/counter.surface")
-  , ("helper","examples/surface/HelperCounter.surface")
-  , ("reset","examples/surface/ResetCounter.surface")
-  , ("local","examples/surface/LetCounter.surface")
-  , ("uncons","examples/surface/Uncons.surface")
-  , ("sum","examples/surface/SumList.surface")
-  , ("lastPair","examples/surface/LastPair.surface")
-  , ("history","examples/surface/History.surface")
-  , ("nestedLet","test/cases/ok_nested_let.surface")
+  [ ("counter","examples/counter.tel")
+  , ("helper","examples/surface/HelperCounter.tel")
+  , ("reset","examples/surface/ResetCounter.tel")
+  , ("local","examples/surface/LetCounter.tel")
+  , ("uncons","examples/surface/Uncons.tel")
+  , ("sum","examples/surface/SumList.tel")
+  , ("lastPair","examples/surface/LastPair.tel")
+  , ("history","examples/surface/History.tel")
+  , ("nestedLet","test/cases/ok_nested_let.tel")
   ]
 
 loadStep :: FilePath -> IO Compiled
@@ -568,7 +568,7 @@ loadClient :: FilePath -> [String] -> IO Compiled
 loadClient file source = do
   (modules,_) <- loadTyped file >>= either fail pure
   either fail pure $ do
-    m <- parseTyped "Client.surface" (unlines source)
+    m <- parseTyped "Client.tel" (unlines source)
     (loaded,_) <- fromSources (M.insert "Client" m (ldSources modules)) "Client"
     compileLoaded loaded
 

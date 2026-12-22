@@ -1,17 +1,17 @@
 # Direct recursion and native resource bounds
 
 This is an informal argument for the plans produced by the self-hosted
-[compiler](../self-host/BuildMain.surface). It assumes the source verifier,
+[compiler](../self-host/BuildMain.tel). It assumes the source verifier,
 the lowering rules below and the x86-64 runtime implement their contracts.
 An arbitrary native reply from a compiler supplied by the user still
 requires trust.
 
 ## Where termination comes from
 
-[Verify](../self-host/Verify.surface) constructs a `Certified` value only
+[Verify](../self-host/Verify.tel) constructs a `Certified` value only
 after checking the specialized program. If specialization retries, the
 result contains the new program and its own order assignment.
-[Machine](../self-host/Machine.surface) groups the instances before
+[Machine](../self-host/Machine.tel) groups the instances before
 discarding proof-only code. Erasure can remove edges and cannot add
 recursive calls. No consumer needs to reconstruct a measure from the
 inspection stream. This is an internal interface, without a separately
@@ -49,7 +49,7 @@ The same transfers have a bounded interpretation for Core.
 
 ### Shared conditional expressions
 
-[Sharing](../self-host/Sharing.surface) operates on framed value
+[Sharing](../self-host/Sharing.tel) operates on framed value
 expressions after verification. It visits bindings and decisions in
 preorder. Each candidate spans a contiguous interval. Removing nested
 intervals leaves disjoint replacements, so scanning and rewriting
@@ -78,7 +78,7 @@ additional entry debit.
 
 ### Fixed frames and parallel assignment
 
-[RuntimeBlock](../self-host/RuntimeBlock.surface) records the two operands
+[RuntimeBlock](../self-host/RuntimeBlock.tel) records the two operands
 of a known pair under its unique register. Replacing a projection by the
 corresponding operand preserves its value, including when the pair
 compresses into a numeral. Copies point directly to the resolved operand.
@@ -129,7 +129,7 @@ permutations and repeated sources.
 
 ### Roots in an active frame
 
-The [emitter](../self-host/X86.surface) keeps each frame access symbolic
+The [emitter](../self-host/X86.tel) keeps each frame access symbolic
 until it knows the slots that can be read before their next write. Walk
 the fragments backwards. A read adds its slot, a write removes it and
 taking an address leaves the set unchanged. For a branch, start both
@@ -209,8 +209,8 @@ huge numeral still takes one visit per head.
 
 ## The native recurrence
 
-[NativeCost](../self-host/NativeCost.surface) translates the same
-[plan](../self-host/MachineCode.surface) that goes to the emitter. A
+[NativeCost](../self-host/NativeCost.tel) translates the same
+[plan](../self-host/MachineCode.tel) that goes to the emitter. A
 described computation yields `(value, (debits, fresh))`. Composition
 passes on the value and adds both counters. Branches add the predicate
 and the selected arm. A call invokes the translated definition.
@@ -244,7 +244,7 @@ The fresh-cell rules follow the [arena representation](../runtime/c/newlang_aren
   pair. A single-result division pays only the selected result's limbs.
   A call with an actual argument tuple also pays to construct that tuple.
 
-After verification, the [native translator](../self-host/Machine.surface)
+After verification, the [native translator](../self-host/Machine.tel)
 can replace a division and the adjacent projection of its result with
 `DivPart`. The projection must read that very register and its live set
 must exclude the register. Thus no later use observes the pair, including
@@ -314,7 +314,7 @@ termination justify this permutation. Recompute live sets for the changed
 bindings from the unchanged suffix. No choice, previously paired call or
 discarded invocation moves across the cut.
 
-The [machine](../self-host/Machine.surface) evaluates the first call
+The [machine](../self-host/Machine.tel) evaluates the first call
 locally. By the slice property, the offered arguments equal the arguments
 the second call sees on the serial path. A worker starts with that vector
 in fixed slots and a private continuation stack. Induct on the finite
@@ -327,7 +327,7 @@ including on an error path that drains outstanding children.
 
 ### Ordered maps
 
-[Bulk](../self-host/Bulk.surface) takes only a singleton component with
+[Bulk](../self-host/Bulk.tel) takes only a singleton component with
 an empty base case and one recursive edge. That edge passes the tail in
 place of the input list and every other parameter unchanged. Its live
 set permits only the head and invariant parameters as captures. The
@@ -377,7 +377,7 @@ the extra worker entry are unmetered.
 The forecast takes the serial edge. Its trace nests an opening marker,
 the local stretch, a switch, the second stretch and a close. Both calls
 reach the common suffix once, including after group resumes. The
-[trace interpreter](../self-host/NativeSpan.surface) adds every debit
+[trace interpreter](../self-host/NativeSpan.tel) adds every debit
 to work. For span it saves the prefix and then the first stretch's span.
 Closing replaces both child spans with their maximum added to the saved
 prefix. This gives the critical path of the marked decomposition with

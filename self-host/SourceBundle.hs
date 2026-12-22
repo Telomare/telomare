@@ -1,5 +1,5 @@
 -- Host framing only. Sibling selection and traversal of the import graph
--- happen in the compiled newlang step.
+-- happen in the compiled Telomare step.
 module SourceBundle (bundle, checkBundle, nativeBundle, forecastBundle, spanBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
 
 import Control.Monad (forM)
@@ -29,7 +29,7 @@ libraryFiles = ("Prelude",preludeSource) : filter ((/= "Prelude") . fst) bundled
 
 readSources :: FilePath -> IO [(String,String)]
 readSources dir = do
-  files <- sort . filter ((== ".surface") . takeExtension) <$> listDirectory dir
+  files <- sort . filter ((== ".tel") . takeExtension) <$> listDirectory dir
   forM files $ \file -> (takeBaseName file,) <$> readFile (dir </> file)
 
 row :: Val -> (Int,Val)

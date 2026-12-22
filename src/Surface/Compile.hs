@@ -51,7 +51,7 @@ loadSources path = go M.empty [(takeBaseName path,path)]
           ok <- doesFileExist file
           source <- if ok then Just . (file,) <$> readFile file
                     else pure $ if M.null mods then Nothing else
-                           ("<lib/" ++ name ++ ".surface>",) <$> lookup name bundledSources
+                           ("<lib/" ++ name ++ ".tel>",) <$> lookup name bundledSources
           case source of
             Nothing -> pure (Left ("cannot find " ++ file))
             Just (origin,src) -> case parseTyped origin src of
@@ -61,7 +61,7 @@ loadSources path = go M.empty [(takeBaseName path,path)]
                 -- A sibling never opts in by choosing the same name.
                 let shipped = M.null mods && lookup name bundledSources == Just src
                 go (M.insert name (m {bundled = not ok || shipped}) mods)
-                  (rest ++ [(i,takeDirectory path </> i <.> "surface") | (_,i) <- modImports (typedBody m)])
+                  (rest ++ [(i,takeDirectory path </> i <.> "tel") | (_,i) <- modImports (typedBody m)])
 
 loadTyped :: FilePath -> IO (Either String (Loaded,Interface))
 loadTyped path = do
@@ -179,7 +179,7 @@ checkStateInvariant name s i original = do
   proveInvariant s i (erasedIR predicate) (cErased original)
 
 surfaceSources :: FilePath -> IO (Either String (M.Map String TypedModule))
-surfaceSources path | takeExtension path /= ".surface" = pure (Left "expected a .surface source file")
+surfaceSources path | takeExtension path /= ".tel" = pure (Left "expected a .tel source file")
 surfaceSources path = loadSources path
 
 compileFileWith :: Maybe FilePath -> FilePath -> IO (Either String (Compiled,[String]))
@@ -210,7 +210,7 @@ compilePlans = compilePlansWith Nothing
 compilePlansWith :: Maybe FilePath -> Int -> FilePath -> IO (Either String (Compiled,[(Compiled,[String])],[String]))
 compilePlansWith store limit path
   | limit < 1 = pure (Left "expected a positive rewrite search limit")
-  | takeExtension path /= ".surface" = pure (Left "proof optimization requires a .surface source file")
+  | takeExtension path /= ".tel" = pure (Left "proof optimization requires a .tel source file")
   | otherwise = do
       result <- Proof.runChecks $ do
         sources <- liftIO (loadSources path) >>= liftEither

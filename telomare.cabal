@@ -1,23 +1,22 @@
 cabal-version:      3.0
-name:               newlang
+name:               telomare
 version:            0.1.0.0
-synopsis:           Compiler for a total, cost-aware language with a point-free core
+synopsis:           Compiler for Telomare, a total, cost-aware functional language
 build-type:         Simple
-extra-source-files: lib/*.surface
-                    self-host/*.surface
+extra-source-files: lib/*.tel
+                    self-host/*.tel
                     self-host/GenerateClasses.hs
-                    self-host/Bootstrap.hs
                     self-host/MeasureNative.c
                     self-host/README.md
                     runtime/c/*.h
                     runtime/c/*.c
-                    test/cases/*.surface
+                    test/cases/*.tel
                     test/proofs/DescriptionChecks.hs
                     test/proofs/run-description-checks.sh
-                    test/bindgen/*.surface
-                    test/prelude/*.surface
-                    examples/*.surface
-                    examples/surface/*.surface
+                    test/bindgen/*.tel
+                    test/prelude/*.tel
+                    examples/*.tel
+                    examples/surface/*.tel
                     examples/surface/*.domain
                     examples/tictactoe-hs/*.hs
                     examples/tictactoe-c/*.h
@@ -126,7 +125,7 @@ library internal
 
 library
     default-language: GHC2021
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
     reexported-modules:
                       Backend.Arena
                     , Backend.Arena.Checked
@@ -162,7 +161,7 @@ library
                     , Surface.Prove
                     , Surface.Interp
 
-executable newlang
+executable telomare
     import:           shared
     hs-source-dirs:   app, self-host
     other-modules:    BundledCompiler, CompilerImage, CompilerHost, SourceBundle, CoreReply, NativeReply,
@@ -171,22 +170,30 @@ executable newlang
     -- the memory defaults for small programs and interactive sessions.
     ghc-options:      -threaded -rtsopts
     main-is:          Main.hs
-    build-depends:    newlang:internal, binary, bytestring, directory, filepath, process, text, stm
+    build-depends:    telomare:internal, binary, bytestring, directory, filepath, process, text, stm
 
-test-suite newlang-test
+executable telomare-bootstrap
+    import:           shared
+    scope:            private
+    hs-source-dirs:   self-host
+    main-is:          Bootstrap.hs
+    other-modules:    CompilerHost, SourceBundle, CoreReply, FrontReply, NativeReply, StepChecks
+    build-depends:    telomare:internal, bytestring, process
+
+test-suite telomare-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test
     other-modules:    Literal, ParserDescent, ShapeChecks
     main-is:          Main.hs
-    build-depends:    newlang:internal, bytestring, directory
+    build-depends:    telomare:internal, bytestring, directory
 
 test-suite lexer-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   self-host
     main-is:          Check.hs
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite parser-test
     import:           shared
@@ -194,7 +201,7 @@ test-suite parser-test
     hs-source-dirs:   self-host
     main-is:          ParserCheck.hs
     other-modules:    StepChecks
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite build-test
     import:           shared
@@ -203,8 +210,8 @@ test-suite build-test
     hs-source-dirs:   self-host, test/cli
     main-is:          BuildCheck.hs
     other-modules:    StepChecks, SourceBundle, CoreReply, NativeReply, CompilerHost, Typed, TypedParity
-    build-tool-depends: newlang:newlang
-    build-depends:    newlang:internal, bytestring, process
+    build-tool-depends: telomare:telomare
+    build-depends:    telomare:internal, bytestring, process
 
 test-suite frontend-test
     import:           shared
@@ -213,7 +220,7 @@ test-suite frontend-test
     hs-source-dirs:   self-host
     main-is:          FrontCheck.hs
     other-modules:    StepChecks, SourceBundle, FrontReply
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite inference-test
     import:           shared
@@ -222,7 +229,7 @@ test-suite inference-test
     hs-source-dirs:   self-host
     main-is:          InferenceCheck.hs
     other-modules:    StepChecks, SourceBundle
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite resolver-test
     import:           shared
@@ -230,7 +237,7 @@ test-suite resolver-test
     hs-source-dirs:   self-host
     main-is:          ResolverCheck.hs
     other-modules:    StepChecks
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite typecheck-test
     import:           shared
@@ -240,7 +247,7 @@ test-suite typecheck-test
     hs-source-dirs:   self-host
     main-is:          TypeCheckTest.hs
     other-modules:    StepChecks, StepCases
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite coregen-test
     import:           shared
@@ -250,7 +257,7 @@ test-suite coregen-test
     hs-source-dirs:   self-host
     main-is:          CoreGenTest.hs
     other-modules:    StepChecks, StepCases, CoreReply
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite report-test
     import:           shared
@@ -260,14 +267,14 @@ test-suite report-test
     hs-source-dirs:   self-host
     main-is:          ReportTest.hs
     other-modules:    StepChecks, CoreReply
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite linear-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/linear
     main-is:          LinearChecks.hs
-    build-depends:    newlang:internal
+    build-depends:    telomare:internal
 
 test-suite arena-test
     import:           shared
@@ -288,7 +295,7 @@ test-suite arena-test
                       ReclaimChecks
                       ConformanceChecks
     main-is:          Main.hs
-    build-depends:    newlang:internal, transformers
+    build-depends:    telomare:internal, transformers
 
 test-suite obligation-test
     import:           shared
@@ -296,7 +303,7 @@ test-suite obligation-test
     hs-source-dirs:   test/proofs
     main-is:          Main.hs
     other-modules:    ProverProbe, Completeness
-    build-depends:    newlang
+    build-depends:    telomare
 
 test-suite checked-test
     import:           shared
@@ -304,7 +311,7 @@ test-suite checked-test
     hs-source-dirs:   test/checked
     main-is:          Main.hs
     other-modules:    DispatchFamilies, PredictionCases
-    build-depends:    newlang
+    build-depends:    telomare
     ghc-options:      -threaded
 
 test-suite cli-test
@@ -313,7 +320,7 @@ test-suite cli-test
     hs-source-dirs:   test/cli
     other-modules:    Typed
     main-is:          Main.hs
-    build-tool-depends: newlang:newlang
+    build-tool-depends: telomare:telomare
     build-depends:    process
 
 test-suite bindgen-test
@@ -322,12 +329,12 @@ test-suite bindgen-test
     hs-source-dirs:   test/bindgen, examples/tictactoe-hs
     other-modules:    TicTacToe
     main-is:          Main.hs
-    build-depends:    newlang:internal, text, process
+    build-depends:    telomare:internal, text, process
 
 test-suite x86-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/x86
     main-is:          Main.hs
-    build-tool-depends: newlang:newlang
-    build-depends:    newlang:internal, bytestring, process
+    build-tool-depends: telomare:telomare
+    build-depends:    telomare:internal, bytestring, process

@@ -1,8 +1,9 @@
-# Writing a typed surface program
+# Writing a Telomare program
 
-Write source modules in `.surface` files. Programs compile to a step
-and a predictor for the requested cost model. Saved `.core` terms
-can also run directly.
+Write each Telomare module in a `.tel` file. For example, [Compare.tel](examples/surface/Compare.tel)
+uses `import Edits` to load [Edits.tel](examples/surface/Edits.tel) from
+the same directory. Programs compile to a step and a predictor for the
+requested cost model. Saved `.core` terms can also run directly.
 
 ## Run a program
 
@@ -10,13 +11,13 @@ From the repository root in the development shell, build the executable
 and try the [examples](examples/surface).
 
 ```sh
-cabal build exe:newlang
-compiler=$(cabal list-bin exe:newlang)
-"$compiler" types examples/surface/Compare.surface
-"$compiler" check examples/surface/Main.surface
-printf '(1,3)\n(2,3)\n(3,3)\n' | "$compiler" stream examples/surface/Main.surface
-printf '3\n1\n' | "$compiler" stream examples/surface/Tree.surface --backend interpreter --cost --measure
-"$compiler" build examples/surface/Main.surface -o /tmp/newlang-example
+cabal build exe:telomare
+compiler=$(cabal list-bin exe:telomare)
+"$compiler" types examples/surface/Compare.tel
+"$compiler" check examples/surface/Main.tel
+printf '(1,3)\n(2,3)\n(3,3)\n' | "$compiler" stream examples/surface/Main.tel
+printf '3\n1\n' | "$compiler" stream examples/surface/Tree.tel --backend interpreter --cost --measure
+"$compiler" build examples/surface/Main.tel -o /tmp/telomare-example
 ```
 
 The comparison returns `(False, True)`, `(False, False)` and `(True, True)`.
@@ -32,17 +33,17 @@ omit `step`. With `--store DIR`, `check` can
 [reuse inferred types, specializations and proofs](docs/store.md#incremental-proof-checking)
 for unchanged definitions. Use `ir` to see the executable first-order program after
 erasure. The [prelude](prelude.md) is available in every source module.
-Use `newlang types lib/Prelude.surface` to explore it.
+Use `telomare types lib/Prelude.tel` to explore it.
 
 ## One declaration, several policies
 
-[Edits](examples/surface/Edits.surface) declares the data.
+[Edits](examples/surface/Edits.tel) declares the data.
 
 ```haskell
 data Edit a = Keep | Set a | Replace a a
 ```
 
-[Compare](examples/surface/Compare.surface) chooses a library and gives
+[Compare](examples/surface/Compare.tel) chooses a library and gives
 its partial application a name.
 
 ```haskell
@@ -57,7 +58,7 @@ byParity = equalEdit parity
 
 The compiler infers `equalEdit : (a -> b -> Bool) -> Edit a -> Edit b -> Bool`.
 Different fields can be related across types. The library author supplies
-four handlers in [Equality](examples/surface/Equality.surface).
+four handlers in [Equality](examples/surface/Equality.tel).
 
 ```haskell
 equal = derive unit both choice named
@@ -87,8 +88,8 @@ order. A repeated field reuses the operation. For example, a declaration
 with both `a` and `Nat` fields can be compared with
 `equal (structure Record) compareA (==)`.
 
-[Every](examples/surface/Every.surface), [Some](examples/surface/Some.surface)
-and [Transform](examples/surface/Transform.surface) use the same interface.
+[Every](examples/surface/Every.tel), [Some](examples/surface/Some.tel)
+and [Transform](examples/surface/Transform.tel) use the same interface.
 They decide how to combine fields, short circuit, or rebuild results.
 The compiler has no registry of instances or access to user code that
 rewrites files.
@@ -98,7 +99,7 @@ rewrites files.
 A function that only needs a binary operation can take that operation
 directly. A function that wants to regroup inputs needs a reason to
 trust associativity. A `Semigroup` provides exactly that. A `Monoid`
-also has an identity element. Both come from the [prelude](lib/Prelude.surface)
+also has an identity element. Both come from the [prelude](lib/Prelude.tel)
 and form the basis of the [algebra library](algebra.md).
 
 ```haskell
@@ -119,11 +120,11 @@ interface Monoid a extends Semigroup a, UnitalMagma a
 Inside the interface, `empty` and `combine` refer to the same abstract
 implementation. Outside it, pass the implementation as the first argument
 to each method. Exporting `Monoid` includes `Semigroup`, its methods
-and its equations. The [Monoid module](lib/Monoid.surface) re-exports
+and its equations. The [Monoid module](lib/Monoid.tel) re-exports
 the prelude declaration with `export (Monoid)`. Run
-`newlang types lib/Monoid.surface` to inspect it.
+`telomare types lib/Monoid.tel` to inspect it.
 
-The [client](examples/surface/Chunks.surface) can combine two chunks
+The [client](examples/surface/Chunks.tel) can combine two chunks
 independently, then join their results.
 
 ```haskell
@@ -150,7 +151,7 @@ exchanging inputs.
 ### Adding laws and combining parents
 
 The prelude adds commutativity to an existing operation. The
-[commutativity example](lib/Commutative.surface) uses that law to prove
+[commutativity example](lib/Commutative.tel) uses that law to prove
 `reorder`. A child that only combines parents can omit the `where` block.
 
 ```haskell
@@ -186,7 +187,7 @@ The result keeps the original `combine`. Its type grants no access to
 `empty` or to the commutativity law. This restriction also happens
 implicitly when passing a child to a function expecting a parent.
 
-The [program](examples/surface/Monoids.surface) chooses two ways to
+The [program](examples/surface/Monoids.tel) chooses two ways to
 combine naturals and a third for Booleans.
 
 ```haskell
@@ -366,8 +367,8 @@ type with `Functor`, leave its final ordinary argument open. For example,
 The structural description has one field of type `f (g a)`. The same
 method can be written as
 `fmap h = deriveMap (structure Compose) (fmap outer (fmap inner h))`.
-Use [`Composition`](lib/Composition.surface) for the checked builders or
-try the [composed traversal](examples/surface/Composed.surface).
+Use [`Composition`](lib/Composition.tel) for the checked builders or
+try the [composed traversal](examples/surface/Composed.tel).
 
 The [functional library](functional.md) supplies this declaration,
 its relatives and reusable law predicates. Each implementation must
@@ -378,7 +379,7 @@ for examples and limits.
 
 ## Parsing token lists
 
-Import [`Parsing`](lib/Parsing.surface) to build parsers from ordinary
+Import [`Parsing`](lib/Parsing.tel) to build parsers from ordinary
 functions. A parser takes a `List t` and returns `Parsed value rest` or
 `Rejected error`. For example, this parser recognizes a leading 1
 optionally followed by 2.
@@ -402,12 +403,12 @@ returns `Parsed 1 [3]`.
 For a loop, use `parseLoop advance eof initial tokens`. Each call to
 `advance state token` consumes one token and returns `More nextState`,
 `Done value` or `Stop error`. Exhausting the input first rejects with
-`eof state`. See the [counting example](test/prelude/ParsingChecks.surface)
-and [nested pair parser](self-host/Parser.surface).
+`eof state`. See the [counting example](test/prelude/ParsingChecks.tel)
+and [nested pair parser](self-host/Parser.tel).
 
 ## Public and private names
 
-An import first looks for a sibling `Name.surface` file. If absent, the
+An import first looks for a sibling `Name.tel` file. If absent, the
 compiler can load the bundled `Semigroup`, `Monoid`, `Commutative`,
 `Algebra`, `AlgebraInstances`, `Functional`, `FunctionalInstances`,
 `FunctionalLaws`, `Composition`, `Recursion`, `Order`, `OrderInstances`,
@@ -421,13 +422,13 @@ An explicit export list may also name an imported interface. Its
 methods, laws and ancestors keep their original identities. Replacing
 one of the methods locally makes the re-export invalid.
 
-[Private](examples/surface/Private.surface) exposes just this interface.
+[Private](examples/surface/Private.tel) exposes just this interface.
 
 ```haskell
 export (Edit, keep, set, replace, equalEdit)
 ```
 
-The [client](examples/surface/Client.surface) can build values and choose
+The [client](examples/surface/Client.tel) can build values and choose
 a comparison policy. It cannot match a private constructor or interpret
 `structure Edit`. Add `structure Edit` to the exports to permit structural
 interpretation. Export a constructor by name, or use `constructor Box`
@@ -460,7 +461,7 @@ use xs d = pick (nonempty xs) xs d
 `first` consumes `NonEmpty a`. Calling `pick` needs a proof that `xs`
 is nonempty when `b` is true. The guard in `use` discharges it. Passing
 `first` to `map` requires a list of nonempty lists. The
-[lists example](examples/surface/Lists.surface) also shows `Positive`
+[lists example](examples/surface/Lists.tel) also shows `Positive`
 as the divisor domain of `%`, `/`, `mod` and `div`.
 
 `types` shows `pick : Bool -> List a -> a -> a [checked at use]`.
@@ -518,11 +519,11 @@ even in libraries without a `step`.
 
 Recursive equations can match constructors and call themselves on
 subtrees. If structural descent fails, the checker can try a natural
-argument as a measure. For [GCD](examples/surface/Gcd.surface),
+argument as a measure. For [GCD](examples/surface/Gcd.tel),
 `types` reports `gcd : Nat -> Nat -> Nat [checked at use]`. The
 specialized program proves descent on the second argument.
 A computed measure can be written
-explicitly, as in the [measured driver](examples/surface/Measured.surface).
+explicitly, as in the [measured driver](examples/surface/Measured.tel).
 The compiler verifies decreases and retains the rank for fuel analysis.
 
 A callback can also recurse on a subtree through a short, known fold.
@@ -540,7 +541,7 @@ invocations depends on runtime data, consider passing a shared work
 budget through an explicit work list.
 
 A recursive `structure Tree` describes one layer. Supply the child
-operation last. The [tree example](examples/surface/Tree.surface) uses
+operation last. The [tree example](examples/surface/Tree.tel) uses
 the ordinary comparison and transformation libraries for both comparison
 and folding.
 
@@ -579,7 +580,7 @@ The pattern opens exactly one layer. The two types are distinct and
 share a representation. You can also fix a partially applied constructor
 such as `Fix (Either Nat)`. Its last ordinary argument is the child type.
 
-[Recursion](lib/Recursion.surface) defines `embed = PackFix` and
+[Recursion](lib/Recursion.tel) defines `embed = PackFix` and
 `project (PackFix x) = x`. These operations work without a map.
 With a verified `Functor` implementation for the layer, you can write
 `total = cata (fixed exprOps) add`. The fold replaces each child
@@ -587,8 +588,8 @@ with its answer before calling `add`. Use `para` to receive each
 original child paired with its answer. Each specialization must still
 pass the usual termination check.
 
-Run the [complete fold example](examples/surface/Expressions.surface)
-with `printf '[2,3,4]\n' | newlang stream examples/surface/Expressions.surface`
+Run the [complete fold example](examples/surface/Expressions.tel)
+with `printf '[2,3,4]\n' | telomare stream examples/surface/Expressions.tel`
 to get 9.
 
 ### Deriving a layer for a named tree
@@ -619,10 +620,10 @@ before calling `add`. `Tree.embed` closes one layer back into a tree.
 argument specifies what goes in each child position. A leaf always
 keeps its payload. `Layer (Fix f)` reduces to `f`.
 
-The [tree module](examples/surface/LayeredTree.surface) defines this
-view. Its [client](examples/surface/TreeFolds.surface) uses the same
+The [tree module](examples/surface/LayeredTree.tel) defines this
+view. Its [client](examples/surface/TreeFolds.tel) uses the same
 algebra on a named tree and an explicit fixed point. Run both folds
-with `printf '[2,3,4]\n' | newlang stream examples/surface/TreeFolds.surface`
+with `printf '[2,3,4]\n' | telomare stream examples/surface/TreeFolds.tel`
 to get `(9, 9)`.
 
 Only the declaring module can request a layer. The type must have a
@@ -666,7 +667,7 @@ rebuild :: Recursive t -> Corecursive t -> t -> t
 rebuild reader writer t = build writer (observe reader t)
 ```
 
-The result can differ from `t`. For example, a [custom builder](test/cases/ok_recursive.surface)
+The result can differ from `t`. For example, a [custom builder](test/cases/ok_recursive.tel)
 can discard its input and return `Leaf 42`. Only the map's identity
 and composition laws come with the reader.
 
@@ -685,7 +686,7 @@ must come from the same pair. You can pass `Tree.iso` or `fixed exprOps`
 wherever either parent interface is expected. A module can also publish
 only `Tree.recursive` or only `Tree.corecursive` and keep `Tree.iso` private.
 
-The [mirror example](test/cases/ok_layer_iso.surface) swaps the children
+The [mirror example](test/cases/ok_layer_iso.tel) swaps the children
 of a node in both directions. On `Node (Leaf 7) (Leaf 1)` the two swaps
 restore the original tree. Using the mirror to read and `Tree.iso` to
 build leaves the children swapped. The checker rejects a law claiming
@@ -719,7 +720,7 @@ The sizes come first. The two trees may have any shape. Match
 `PackFix []` for zero or `PackFix (x:xs)` for a pair whose right subtree
 is `PackFix xs`. Use `withNat fallback f x` to pass a valid numeral to
 `f`. A Boolean test never changes the type of a variable. The result is
-a pair of saved state and output. See [Main](examples/surface/Main.surface).
+a pair of saved state and output. See [Main](examples/surface/Main.tel).
 
 To prove a property of states across a stream, define a total function
 of type `Fix List -> Bool` in the main module. A [stream build with
@@ -730,7 +731,7 @@ The ordinary checks on `step` still cover every raw state and input.
 For generated bindings declare `data Input` and `data Output`, or give
 a wire alias such as `wire Output = List Action`. These names describe
 the host protocol. Write the conversions at `step`, as in
-[Tic-Tac-Toe](examples/tictactoe.surface). A nullary enumeration uses
+[Tic-Tac-Toe](examples/tictactoe.tel). A nullary enumeration uses
 bare tags. Other host constructors use `(tag, [fields])` with tags
 numbered from zero. See [binding generation](docs/execution.md#host-bindings-haskell-and-c).
 

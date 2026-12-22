@@ -2,18 +2,18 @@
 
 **A law is an obligation when constructing an implementation and an
 available theorem when consuming that same implementation.** The two
-sides can be checked independently. Try the [runnable example](examples/surface/Lawful.surface)
+sides can be checked independently. Try the [runnable example](examples/surface/Lawful.tel)
 from the repository root.
 
 ```sh
-cabal run newlang -- check examples/surface/Lawful.surface
-cabal run newlang -- types lib/Functional.surface
-cabal run newlang -- types lib/Order.surface
+cabal run telomare -- check examples/surface/Lawful.tel
+cabal run telomare -- types lib/Functional.tel
+cabal run telomare -- types lib/Order.tel
 ```
 
 ## Public contracts
 
-The [prelude](lib/Prelude.surface) declares two laws for `Functor`.
+The [prelude](lib/Prelude.tel) declares two laws for `Functor`.
 
 ```haskell
 interface Functor f where
@@ -78,7 +78,7 @@ only a callback can ask for that callback directly.
 
 ## Mapping over a pair of functors
 
-The [nested map in Lawful.surface](examples/surface/Lawful.surface) needs
+The [nested map in Lawful.tel](examples/surface/Lawful.tel) needs
 no representation of either constructor.
 
 ```haskell
@@ -124,7 +124,7 @@ The root cannot use that hypothesis. The ordinary compiler separately
 checks that the implementation terminates.
 
 The same procedure checks `List`, `Maybe` and `Either e` in the prelude
-and `Identity` in [FunctionalInstances](lib/FunctionalInstances.surface).
+and `Identity` in [FunctionalInstances](lib/FunctionalInstances.tel).
 It checks the inherited method even if the implementation is unused. The
 `Mirror` test exchanges the branches of a tree and `InheritedMap`
 discards every element of a list. Both fail the identity obligation.
@@ -161,11 +161,11 @@ law symmetric order x y = least order x y === least order y x
 ```
 
 The `symmetric` law expresses commutativity. Together with associativity
-and idempotence it gives the three [semilattice](lib/Algebra.surface)
+and idempotence it gives the three [semilattice](lib/Algebra.tel)
 equations. An arbitrary Boolean callback would provide no basis for
 commutativity or associativity.
 
-For `ascending` and the [alternative orders](lib/OrderInstances.surface) the
+For `ascending` and the [alternative orders](lib/OrderInstances.tel) the
 [interface checker](src/Surface/Typed/Interface.hs) generates ordinary
 Boolean proof obligations for arbitrary arguments. It compares the
 results of `le` as Booleans. Antisymmetry compares the original values
@@ -193,7 +193,7 @@ chooses which order is conventional.
 ## Running the regression checks
 
 Run `cabal test cli-test` from the repository root. The
-[typed CLI suite](test/cli/Typed.hs) runs [Lawful.surface](examples/surface/Lawful.surface)
+[typed CLI suite](test/cli/Typed.hs) runs [Lawful.tel](examples/surface/Lawful.tel)
 on four inputs with both natural orders. It also checks the diagnostics
 for invalid implementations and client claims.
 

@@ -94,8 +94,8 @@ equation (Equation p name xs cs result) =
 
 reference :: String -> IO Val
 reference src = do
-  m <- either fail pure (parseTyped "Input.surface" src)
-  ts <- either fail pure (L.lexSource "Input.surface" src)
+  m <- either fail pure (parseTyped "Input.tel" src)
+  ts <- either fail pure (L.lexSource "Input.tel" src)
   -- The seed groups clauses by name and drops the signature locations.
   -- Restore the item order using tokens, independently of the new parser.
   let positions t = [p | L.Token p u <- ts,t == u]
@@ -260,7 +260,7 @@ errors =
 
 main :: IO ()
 main = do
-  compiled <- loadStep "self-host/Parse.surface"
+  compiled <- loadStep "self-host/Parse.tel"
   options <- getArgs
   examples <- exampleSources
   let check = verify compiled
@@ -269,7 +269,7 @@ main = do
       programs = map snd examples ++ naturalPrograms ++ guardedMatches ++ staticCallbacks ++ foldCallbacks ++ mapCallbacks ++
                  consPrograms ++ rightFolds ++ reversePrograms ++ deep:wide:valid
   unless (null options) $ do
-    corpus <- concat <$> mapM (\dir -> map (dir </>) . filter ((== ".surface") . takeExtension)
+    corpus <- concat <$> mapM (\dir -> map (dir </>) . filter ((== ".tel") . takeExtension)
                                          <$> listDirectory dir) ["self-host","lib"]
     let files = if "--modules" `elem` options then corpus else options
     forM_ files $ \file -> do
@@ -284,8 +284,8 @@ main = do
     putStrLn ("Matched " ++ show (length files) ++ " complete modules")
   forM_ programs $ \src -> reference src >>= check src (request src) 0
   forM_ errors $ \(src,status,l,c,k,payload) -> do
-    case parseTyped "Input.surface" src of
-      Left e | status == 2 && (show (Pos "Input.surface" l c) ++ ":") `isPrefixOf` e -> pure ()
+    case parseTyped "Input.tel" src of
+      Left e | status == 2 && (show (Pos "Input.tel" l c) ++ ":") `isPrefixOf` e -> pure ()
       Left e -> fail ("unexpected seed diagnostic for " ++ show src ++ " " ++ e)
       Right _ -> fail ("unexpected seed acceptance of " ++ show src)
     check src (request src) status (listV [record (Pos "" l c) k (listV (map N payload))])

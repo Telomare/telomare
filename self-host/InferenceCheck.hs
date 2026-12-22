@@ -28,7 +28,7 @@ interface = walk "" . map row . fromListV . sndV
 
 main :: IO ()
 main = do
-  compiled <- loadStep "self-host/InferMain.surface"
+  compiled <- loadStep "self-host/InferMain.tel"
   options <- getArgs
   let run label input = do
         result <- either fail pure (interp (cIR compiled) (boundary zeroV input))

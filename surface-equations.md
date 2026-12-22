@@ -6,8 +6,8 @@ equations while keeping two implementations of the same type distinct.
 
 The [compiler](src/Surface/Typed/Calculus.hs) checks unconditional
 client equalities using the [proof checker](src/Surface/Typed/Proof.hs)
-in [spec section 9.16](spec.txt). Try the [monoid](examples/surface/Monoids.surface)
-and [nested mapping](examples/surface/Lawful.surface) examples.
+in [spec section 9.16](spec.txt). Try the [monoid](examples/surface/Monoids.tel)
+and [nested mapping](examples/surface/Lawful.tel) examples.
 
 ## Two monoids, one assumption
 
@@ -70,7 +70,7 @@ source lambdas as rewrite rules.
 ## How composition falls out
 
 The [composition argument](surface-composition.md) uses equations
-between functions. The [prelude](lib/Prelude.surface) states the
+between functions. The [prelude](lib/Prelude.tel) states the
 original laws pointwise.
 
 ```haskell
@@ -96,7 +96,7 @@ F (G q) (F (G p) xs) = F (G (compose q p)) xs
 Identity takes the opposite order. To apply outer identity to
 `F (G id) xs`, first justify `G id = id` by checking inner identity at a
 fresh argument. Both orders work without a special rule for nested maps.
-The [Lawful example](examples/surface/Lawful.surface) checks both
+The [Lawful example](examples/surface/Lawful.tel) checks both
 pointwise and function forms of these equations.
 
 ## First fix the claim, then expand the methods
@@ -149,8 +149,8 @@ nodes.
 ## Check the examples
 
 ```sh
-newlang check examples/surface/Monoids.surface
-newlang check examples/surface/Lawful.surface
+telomare check examples/surface/Monoids.tel
+telomare check examples/surface/Lawful.tel
 cabal test cli-test
 ```
 

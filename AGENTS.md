@@ -1,10 +1,10 @@
-# Working on newlang
+# Working on Telomare
 
 - Be ambitious. Make breaking changes when they lead to a better design.
   Explain what breaks, who bears the cost, and what migration would involve.
 - Look for a simpler model that eliminates special cases. Count complexity
   across the whole system, including what it would take to implement the
-  compiler in newlang itself.
+  compiler in Telomare itself.
 - **Make the important properties structural.** When bugs cluster around
   an analysis, reconsider its semantic domain. Look for a representation
   in which the properties the analysis needs are explicit, irrelevant

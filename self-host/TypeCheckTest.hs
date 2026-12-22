@@ -17,7 +17,7 @@ import Surface.Syntax (Pos(..), defName, defPos, modDefs)
 -- and compare the entire inferred signature with the seed's public API.
 seed :: String -> Either String (Pos,[String])
 seed src = do
-  m <- parseTyped "Input.surface" src
+  m <- parseTyped "Input.tel" src
   (loaded,api) <- fromSources (M.singleton "Input" m) "Input"
   _ <- compileLoaded loaded
   case filter ((== "step") . defName) (modDefs (typedBody m)) of
@@ -45,7 +45,7 @@ signature = string "step : ((Nat, Nat), (Fix List, Fix List)) -> " *> ty <* eof
 -- expression nodes plus one job to combine the two expression leaves.
 checkBudget :: IO ()
 checkBudget = do
-  client <- loadClient "self-host/TypeCheck.surface"
+  client <- loadClient "self-host/TypeCheck.tel"
       [ "import TypeCheck", "import FirstOrder", "import Resolve", "import Syntax", "import Tokens"
       , "probe fuel path ="
       , "  let p = Pos 1 1"
@@ -67,7 +67,7 @@ checkBudget = do
 
 main :: IO ()
 main = do
-  compiled <- loadStep "self-host/TypeMain.surface"
+  compiled <- loadStep "self-host/TypeMain.tel"
   examples <- exampleSources
   let check = verify compiled
       programs = map snd examples ++ guardedMatches ++ valid ++ shadowedProjections ++ projectedTails ++ guardedTails

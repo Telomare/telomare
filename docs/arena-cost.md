@@ -6,7 +6,7 @@ share its dispatch work rules. Their separate `arena-requirements-draft1`
 model uses different staging and arithmetic bank allowances.
 
 ~~~sh
-newlang arena-cost examples/gcd.surface 0 '(55,34)'
+telomare arena-cost examples/gcd.tel 0 '(55,34)'
 ~~~
 
 ~~~text
@@ -27,7 +27,7 @@ adds a newline outside the output byte count. The same step can be
 tried with the forecast limits.
 
 ~~~sh
-printf '%s\n' '(55,34)' | newlang stream examples/gcd.surface --backend arena \
+printf '%s\n' '(55,34)' | telomare stream examples/gcd.tel --backend arena \
   --cells 36 --bank-words 1 --instructions 129 --output-bytes 1
 ~~~
 

@@ -1,4 +1,4 @@
-/* Standalone native host driver linked with compiled x86-64 newlang objects. */
+/* Standalone native host driver linked with compiled x86-64 Telomare objects. */
 #include "newlang_arena.h"
 
 #include <errno.h>

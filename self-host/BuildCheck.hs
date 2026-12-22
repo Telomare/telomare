@@ -194,7 +194,7 @@ compilerCost (code,clock) = do
 -- Both early stop and fuel exhaustion must charge the final split.
 machineCosts :: IO ()
 machineCosts = do
-  client <- loadClient "self-host/Assemble.surface"
+  client <- loadClient "self-host/Assemble.tel"
     [ "import Assemble", "import Core", "import MachineCode"
     , "step _ ="
     , "  let ops = map Use (indices 6)"
@@ -212,7 +212,7 @@ machineCosts = do
   check artifacts [(boundary a b,answer a b) | a <- values,b <- values]
 
   -- Shared prefixes must charge every projection on every read.
-  slots <- loadClient "self-host/Assemble.surface"
+  slots <- loadClient "self-host/Assemble.tel"
     [ "import Assemble", "import Core", "import MachineCode"
     , "step _ ="
     , "  let root = Seq (Seq Second Second) (fields [pick 64,pick 63,pick 64,pick 0])"
@@ -226,7 +226,7 @@ temporaryFile :: (FilePath -> IO a) -> IO a
 temporaryFile use = do
   tmp <- getTemporaryDirectory
   let reserve = do
-        (path,h) <- openTempFile tmp "newlang-build-test"
+        (path,h) <- openTempFile tmp "telomare-build-test"
         hClose h
         pure path
   bracket reserve removeFile use
@@ -399,7 +399,7 @@ nativeChecks run = do
   parallelChecks run
   -- Two references must share one definition. Dead definitions need no
   -- code. Exercise zero fuel, exhaustion, wide fuel and an early return.
-  client <- loadClient "self-host/X86.surface"
+  client <- loadClient "self-host/X86.tel"
     [ "import MachineCode", "import X86"
     , "step _ ="
     , "  let body = Repeat (Test Pass (stop Pass) (go unit))"
@@ -412,7 +412,7 @@ nativeChecks run = do
     unless (result == (ExitSuccess,"1\n(1, 1)\n(1, 1)\n(8, 8)\n",""))
       (fail ("native loop: " ++ show result))
   let emit label body = do
-        program <- loadClient "self-host/X86.surface"
+        program <- loadClient "self-host/X86.tel"
           (["import MachineCode", "import X86", "step _ ="] ++ body)
         runBoth program label zeroV >>= either fail pure . decode
   -- List matches must test the value directly. Scanning the spine of
@@ -489,7 +489,7 @@ nativeChecks run = do
     (status,out,err) <- execute ["--instructions","2"] "5\n"
     unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && null out)
       (fail ("missing projection charge: " ++ show (status,out,err)))
-  tooFar <- loadClient "self-host/X86.surface"
+  tooFar <- loadClient "self-host/X86.tel"
     [ "import MachineCode", "import X86"
     , "step _ = (0,native (Object [] (Skip 2147483648)))" ]
   refused <- runBoth tooFar "unencodable projection charge" zeroV
@@ -869,7 +869,7 @@ forecastChecks run = do
 small :: IO ()
 small = do
   machineCosts
-  compiler <- loadStep "self-host/BuildMain.surface"
+  compiler <- loadStep "self-host/BuildMain.tel"
   let run = Host.fromCore (cStep compiler)
       swap = "step (_, (s,i)) = (i,s)"
       verifyOnly src = run (checkBundle "Root" [("Root",src)] [("Prelude","")])
@@ -950,7 +950,7 @@ forExamples names test = do
   let available = [n | (n,src) <- files,any ("step " `isPrefixOf`) (lines src)]
   forM_ (if null names then available else names) $ \name -> do
     putStrLn name
-    ref <- compileFile (dir </> name <.> "surface") >>= either fail pure
+    ref <- compileFile (dir </> name <.> "tel") >>= either fail pure
     test name files (evalWith True (cStep ref))
 
 examples :: Runner -> [String] -> IO ()
@@ -1012,7 +1012,7 @@ cases run names = do
         inputs = directive "-- input: "
         outputs = directive "-- output: "
         problem msg = fail (name ++ " " ++ msg)
-    seed <- compileFile (dir </> name <.> "surface")
+    seed <- compileFile (dir </> name <.> "tel")
     reply <- run (bundle name files libraryFiles)
     let accepted = isZero (fstV reply)
         rejected = case (lookup name negativeTags, map row (fromListV (sndV reply))) of
@@ -1053,7 +1053,7 @@ stage dir label = do
       out = file label
   (files,libs) <- read <$> readFile (file "snapshot") :: IO Snapshot
   if label == "one" then do
-    compiler <- loadStep (file "src" </> "BuildMain.surface")
+    compiler <- loadStep (file "src" </> "BuildMain.tel")
     writeFile (out ++ ".core") (printTerm "step" (cStep compiler))
   else do
     source <- readCore (if label == "two" then "one" else "two")
@@ -1080,7 +1080,7 @@ rebuild dir = do
   createDirectory dir
   createDirectory (dir </> "src")
   files <- readSources "self-host"
-  forM_ files $ \(name,src) -> writeFile (dir </> "src" </> name <.> "surface") src
+  forM_ files $ \(name,src) -> writeFile (dir </> "src" </> name <.> "tel") src
   writeFile (dir </> "snapshot") (show (files,libraryFiles))
   forM_ ["one","two","three","changed"] $ \label -> callProcess exe ["--stage",dir,label]
   expected <- readFile (dir </> "two.ids")
@@ -1093,7 +1093,7 @@ main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
   args <- getArgs
-  let withCompiler Nothing f = loadStep "self-host/BuildMain.surface" >>= f . Host.fromCore . cStep
+  let withCompiler Nothing f = loadStep "self-host/BuildMain.tel" >>= f . Host.fromCore . cStep
       withCompiler (Just path) f = Host.load (Host.Selection path Nothing) >>= f
       options path ["--native"] = withCompiler path nativeChecks
       options path ("--cases":names) = withCompiler path (\run -> cases run names)
@@ -1107,7 +1107,7 @@ main = do
     "--typed":_ -> options Nothing args
     "--native-examples":exe:names -> nativeExamples exe names
     "--examples":names -> do
-      seed <- loadStep "self-host/BuildMain.surface"
+      seed <- loadStep "self-host/BuildMain.tel"
       examples (Host.fromCore (cStep seed)) names
     ["--cost",base] -> do
       code <- readFile (base ++ ".core") >>= either fail pure . parseTerm

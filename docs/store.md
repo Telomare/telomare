@@ -1,8 +1,8 @@
 # Testing and incremental compilation
 
-[newlang](../README.md) · [Running and hosting](execution.md) · [Resource bounds](optimization.md) · [Compiler internals](compiler.md)
+[Telomare](../README.md) · [Running and hosting](execution.md) · [Resource bounds](optimization.md) · [Compiler internals](compiler.md)
 
-Use `newlang test` to run a module's Boolean examples. The compiler also
+Use `telomare test` to run a module's Boolean examples. The compiler also
 checks the module's laws, even those that no test calls. It can reuse
 three different results across invocations.
 
@@ -14,21 +14,21 @@ three different results across invocations.
 
 **Choose a trusted local store.** Checksums detect accidental damage.
 Anyone with write access can influence proof acceptance and execution.
-`test`, `hash` and `show` default to `.newlang/store`. Give `check`, `build`
+`test`, `hash` and `show` default to `.telomare/store`. Give `check`, `build`
 or `stream --backend interpreter` an explicit `--store DIR` to enable reuse.
 
-Run the examples from the repository root after [building newlang](../README.md#run-a-terminal-app).
+Run the examples from the repository root after [building Telomare](../README.md#run-a-terminal-app).
 
 ## Content-addressed tests
 
-Run [CountTests.surface](../examples/surface/CountTests.surface) twice with a
+Run [CountTests.tel](../examples/surface/CountTests.tel) twice with a
 fresh store. Copy the files so you can edit them without changing the checkout.
 
 ```sh
 work=$(mktemp -d)
-cp examples/surface/CountTests.surface examples/surface/Counts.surface "$work/"
-newlang test "$work/CountTests.surface" --store "$work/store"  # 3 ran, 0 cached
-newlang test "$work/CountTests.surface" --store "$work/store"  # 0 ran, 3 cached
+cp examples/surface/CountTests.tel examples/surface/Counts.tel "$work/"
+telomare test "$work/CountTests.tel" --store "$work/store"  # 3 ran, 0 cached
+telomare test "$work/CountTests.tel" --store "$work/store"  # 0 ran, 3 cached
 ```
 
 Each top-level definition named `test` followed by an uppercase letter or
@@ -40,7 +40,7 @@ Each run checks the source and imports and compiles each test to a
 closed Core term. The runner caches [compiler work](#incremental-proof-checking)
 and evaluation results separately. The summary counts evaluations.
 Change `1 + tally xs` to `2 + tally xs` in the copy of
-[Counts.surface](../examples/surface/Counts.surface) under `$work`. Run the same
+[Counts.tel](../examples/surface/Counts.tel) under `$work`. Run the same
 test command again. The two tests that call `tally` rerun. `testThree` fails and `testSum` stays cached.
 Reverting the edit recovers the original results. Even two different
 tests that compile to the same constant can share one result.
@@ -52,17 +52,17 @@ the store.
 
 ## Incremental proof checking
 
-In [Incremental.surface](../examples/surface/Incremental.surface), `nextIndex`
+In [Incremental.tel](../examples/surface/Incremental.tel), `nextIndex`
 uses the imported `Counts.tally` and `double` is independent of it. Try
 changing the imported implementation in a temporary copy.
 
 ```sh
 work=$(mktemp -d)
-cp examples/surface/Incremental.surface examples/surface/Counts.surface "$work/"
-newlang check "$work/Incremental.surface" --store "$work/store"
-newlang check "$work/Incremental.surface" --store "$work/store"
-sed 's/1 + tally xs/2 + tally xs/' examples/surface/Counts.surface > "$work/Counts.surface"
-newlang check "$work/Incremental.surface" --store "$work/store"
+cp examples/surface/Incremental.tel examples/surface/Counts.tel "$work/"
+telomare check "$work/Incremental.tel" --store "$work/store"
+telomare check "$work/Incremental.tel" --store "$work/store"
+sed 's/1 + tally xs/2 + tally xs/' examples/surface/Counts.tel > "$work/Counts.tel"
+telomare check "$work/Incremental.tel" --store "$work/store"
 ```
 
 The second check reuses the prelude and all four definitions. The last
@@ -133,9 +133,9 @@ and the program that runs.
 
 ```sh
 work=$(mktemp -d)
-id=$(newlang hash examples/surface/DualCount.surface --store "$work/store")
-newlang show "$id" --store "$work/store" > "$work/recovered.core"
-newlang hash "$work/recovered.core" --store "$work/store"  # prints the same ID
+id=$(telomare hash examples/surface/DualCount.tel --store "$work/store")
+telomare show "$id" --store "$work/store" > "$work/recovered.core"
+telomare hash "$work/recovered.core" --store "$work/store"  # prints the same ID
 ```
 
 `hash` accepts a Core file or the step of a surface program. You can also
@@ -162,10 +162,10 @@ writers you trust.
 ```sh
 work=$(mktemp -d)
 for program in DualCount Length DualCount; do
-  newlang build "examples/surface/$program.surface" --model digits \
+  telomare build "examples/surface/$program.tel" --model digits \
     --all-inputs --contracts --store "$work/store" -o "$work"
 done
-printf '[1,2]\n' | newlang stream "$work/DualCount.core" --state '[7]' \
+printf '[1,2]\n' | telomare stream "$work/DualCount.core" --state '[7]' \
   --backend interpreter --model digits --cost --store "$work/store"
 ```
 

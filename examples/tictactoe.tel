@@ -2,9 +2,9 @@ import Boundary
 
 -- Two-player Tic-Tac-Toe with ASCII text graphics.
 --
--- Boundary types for host binding generation (`newlang bindgen`):
---   newlang bindgen examples/tictactoe.surface --lang haskell -o examples/tictactoe-hs --name TicTacToe
---   newlang bindgen examples/tictactoe.surface --lang c       -o examples/tictactoe-c  --name tictactoe
+-- Boundary types for host binding generation (`telomare bindgen`):
+--   telomare bindgen examples/tictactoe.tel --lang haskell -o examples/tictactoe-hs --name TicTacToe
+--   telomare bindgen examples/tictactoe.tel --lang c       -o examples/tictactoe-c  --name tictactoe
 
 data Input = Start | Play Nat | Quit | BadInput
 data Action = Print Text | Prompt Text | Exit Nat

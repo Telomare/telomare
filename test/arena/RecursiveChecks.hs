@@ -43,15 +43,15 @@ boundary c n cells = do
 
 compileBody :: String -> IO Compiled
 compileBody body = either fail pure $ do
-  m <- parseTyped "test.surface" (unlines ["work n decreasing n","work n = " ++ body,
+  m <- parseTyped "test.tel" (unlines ["work n decreasing n","work n = " ++ body,
                                       "step (_, (s, i)) = (s, work (spine i))"])
   (loaded,_) <- fromSources (Map.singleton "test" m) "test"
   compileLoaded loaded
 
 checks :: IO ()
 checks = do
-  fib <- compileFile "test/cases/ok_fib.surface" >>= either fail pure
-  spread <- compileFile "test/cases/ok_split.surface" >>= either fail pure
+  fib <- compileFile "test/cases/ok_fib.tel" >>= either fail pure
+  spread <- compileFile "test/cases/ok_split.tel" >>= either fail pure
   compareRuns fib limits "0" ([(show n,n>=2) | n <- [0..18::Int]] ++
     [("(1,0)",False),("22",False),("20",True)])
   compareRuns fib limits "3" [("10",False)]

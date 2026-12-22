@@ -29,7 +29,7 @@ withScratch = bracket make removeDirectoryRecursive
   where
     make = do
       tmp <- getTemporaryDirectory
-      (path, h) <- openTempFile tmp "newlang-bindgen"
+      (path, h) <- openTempFile tmp "telomare-bindgen"
       hClose h
       removeFile path
       createDirectory path
@@ -53,7 +53,7 @@ findCC = do
 
 parseLoaded :: String -> String -> IO Loaded
 parseLoaded name src = do
-  m <- either fail pure (parseTyped (name ++ ".surface") src)
+  m <- either fail pure (parseTyped (name ++ ".tel") src)
   fst <$> either fail pure (fromSources (Map.singleton name m) name)
 
 schemaTests :: IO ()
@@ -66,7 +66,7 @@ schemaTests = do
     fail ("unexpected tree schema: " ++ show trees)
 
   -- Tic-Tac-Toe schema excludes internal state types (Cell, Board, Game).
-  loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure
+  loaded <- loadProgram "examples/tictactoe.tel" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)
   unless (map tdName (scDefs sc) == ["Input", "Action"]) $
     fail ("unexpected TicTacToe defs: " ++ show (map tdName (scDefs sc)))
@@ -92,8 +92,8 @@ schemaTests = do
     _ -> fail "missing Color or Tree"
 
   -- The wire format must not reveal another module's private constructors.
-  provider <- either fail pure (parseTyped "Secret.surface" "export (Box)\ndata Box = Box Nat")
-  client <- either fail pure (parseTyped "Client.surface"
+  provider <- either fail pure (parseTyped "Secret.tel" "export (Box)\ndata Box = Box Nat")
+  client <- either fail pure (parseTyped "Client.tel"
               "import Secret\nwire Input = Box\nwire Output = Nat")
   (hidden,_) <- either fail pure (fromSources (Map.fromList [("Secret",provider),("Client",client)]) "Client")
   case extractSchema hidden of
@@ -134,7 +134,7 @@ schemaTests = do
 directArenaAndHaskellTests :: IO ()
 directArenaAndHaskellTests = do
   -- Direct advanceVal rollback on InstructionLimit.
-  c <- compileFile "examples/counter.surface" >>= either fail pure
+  c <- compileFile "examples/counter.tel" >>= either fail pure
   let prog = A.prepareCompiled c
   s <- A.open A.defaultLimits{A.instructions = 200} prog >>= either (fail . show) pure
   Right (N 5, _) <- A.advanceVal s (N 5)
@@ -143,14 +143,14 @@ directArenaAndHaskellTests = do
   Right (N 12, _) <- A.advanceVal s (N 7)
 
   -- Verify generated TicTacToe.hs matches current generator output.
-  loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure
+  loaded <- loadProgram "examples/tictactoe.tel" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)
   checkedIn <- readFile "examples/tictactoe-hs/TicTacToe.hs"
   unless (checkedIn == generateHaskell "TicTacToe" sc) $
     fail "examples/tictactoe-hs/TicTacToe.hs is out of sync with bindgen"
 
   -- Play a full game (X win + invalid + taken + reset + draw + quit) via generated Haskell API.
-  tProg <- TTT.loadProgram "examples/tictactoe.surface" >>= either fail pure
+  tProg <- TTT.loadProgram "examples/tictactoe.tel" >>= either fail pure
   sess <- TTT.open A.defaultLimits tProg >>= either (fail . show) pure
   let run inp = TTT.step sess inp >>= either (fail . show) pure
       hasText needle acts = any (\a -> case a of
@@ -191,7 +191,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   let ccFlags = ["-std=c99", "-pthread", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2"]
 
   -- 1. Verify checked-in C bindings match generator output and compile/run identically to Haskell.
-  loaded <- loadProgram "examples/tictactoe.surface" >>= either fail pure
+  loaded <- loadProgram "examples/tictactoe.tel" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)
   comp <- either fail pure (compileLoaded loaded)
   plan <- either (fail . show) pure (M.prepare (G.lowerTerm (cStep comp)))
@@ -213,7 +213,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   unless (code2 == ExitSuccess && null err2) (fail ("C TicTacToe run failed: " ++ show (code2, err2)))
 
   -- Compare C host stdout against running the exact same transcript through the Haskell bindings.
-  tProg <- TTT.loadProgram "examples/tictactoe.surface" >>= either fail pure
+  tProg <- TTT.loadProgram "examples/tictactoe.tel" >>= either fail pure
   sess <- TTT.open A.defaultLimits tProg >>= either (fail . show) pure
   let parseLine raw = case reverse (dropWhile isSpace (reverse (dropWhile isSpace raw))) of
         "q" -> TTT.Quit
@@ -228,7 +228,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   unless (outC == outHs) (fail ("C vs Haskell TicTacToe output mismatch"))
 
   -- 2. Rich schema test in C: enums, Bool, Char, UTF-8 Text, Pair, List, recursive Tree, wide arithmetic, GC & rollback.
-  richLoaded <- loadProgram "test/bindgen/Rich.surface" >>= either fail pure
+  richLoaded <- loadProgram "test/bindgen/Rich.tel" >>= either fail pure
   richSc <- either fail pure (extractSchema richLoaded)
   richComp <- either fail pure (compileLoaded richLoaded)
   richPlan <- either (fail . show) pure (M.prepare (G.lowerTerm (cStep richComp)))

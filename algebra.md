@@ -1,13 +1,13 @@
-# Algebra in the surface language
+# Algebra in Telomare
 
-Use `import Algebra` for the [interfaces and algorithms](lib/Algebra.surface).
-Add `import AlgebraInstances` to choose from the [checked implementations](lib/AlgebraInstances.surface).
+Use `import Algebra` for the [interfaces and algorithms](lib/Algebra.tel).
+Add `import AlgebraInstances` to choose from the [checked implementations](lib/AlgebraInstances.tel).
 These modules ship with the compiler. A
 sibling source file takes precedence over a bundled module of the same name.
 
 ## One polynomial, two meanings
 
-The [polynomial example](examples/surface/Polynomial.surface) evaluates
+The [polynomial example](examples/surface/Polynomial.tel) evaluates
 `1 + 2x + 3x²`. The coefficients start with the constant term.
 
 ```haskell
@@ -23,13 +23,13 @@ elements, the coefficients become `[True,False,True]` and 3 becomes
 `True`. The same code gives `False` because 1 + 1 is 0 in that field.
 
 ```sh
-newlang types lib/Algebra.surface
-newlang check lib/AlgebraInstances.surface
-printf '0\n1\n2\n3\n' | newlang stream examples/surface/Polynomial.surface
-printf '0\n1\n2\n5\n10\n' | newlang stream examples/surface/Fibonacci.surface
+telomare types lib/Algebra.tel
+telomare check lib/AlgebraInstances.tel
+printf '0\n1\n2\n3\n' | telomare stream examples/surface/Polynomial.tel
+printf '0\n1\n2\n5\n10\n' | telomare stream examples/surface/Fibonacci.tel
 ```
 
-The [Fibonacci example](examples/surface/Fibonacci.surface) uses `pow`
+The [Fibonacci example](examples/surface/Fibonacci.tel) uses `pow`
 with two-by-two matrices. It prints 0, 1, 1, 5 and 55. Its multiplication
 depends on factor order. The same exponentiation algorithm works for
 numbers because it requires only a multiplicative monoid.

@@ -1,4 +1,4 @@
--- | Target-independent binding schema extracted from an ordinary @.surface@ module.
+-- | Target-independent binding schema extracted from an ordinary @.tel@ module.
 --
 -- A module designates its host boundary with @Input@ and @Output@ (either as
 -- @data@ declarations or wire aliases such as @wire Output = List Action@). Only the types transitively reachable from

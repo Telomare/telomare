@@ -1,4 +1,4 @@
--- The same running total as counter.surface, with a two-argument helper.
+-- The same running total as counter.tel, with a two-argument helper.
 step (_, (s, i)) = (total s i, total s i)
 
 total state input = extendTree state input

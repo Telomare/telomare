@@ -34,10 +34,10 @@ reference input = case tree input of
 
 parserChecks :: (String -> Bool -> String -> IO ()) -> IO ()
 parserChecks check = do
-  example <- loadProgram "examples/surface/PrefixTree.surface" >>= either fail pure
+  example <- loadProgram "examples/surface/PrefixTree.tel" >>= either fail pure
   parser <- either fail pure (compileLoaded example)
   let compile defs = do
-        m <- parseTyped "Trial.surface" (unlines ("import Parsing":defs))
+        m <- parseTyped "Trial.tel" (unlines ("import Parsing":defs))
         (loaded,_) <- fromSources (M.insert "Trial" m (ldSources example)) "Trial"
         compileLoaded loaded
       accept = either fail pure . compile

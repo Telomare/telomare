@@ -12,7 +12,7 @@ import System.Directory (listDirectory)
 cases :: (String -> Term -> [Val] -> IO ()) -> IO ()
 cases checkCase = do
   let input = Snd >>> Snd
-  names <- sort . filter (\s -> take 1 s >= "a" && ".surface" `isSuffixOf` s) <$> listDirectory "test/cases"
+  names <- sort . filter (\s -> take 1 s >= "a" && ".tel" `isSuffixOf` s) <$> listDirectory "test/cases"
   forM_ names $ \name -> do
     let file = "test/cases/" ++ name
         prefix = "-- input: "

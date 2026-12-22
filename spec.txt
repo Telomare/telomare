@@ -1,8 +1,8 @@
-NEWLANG LANGUAGE AND RESOURCE SPECIFICATION
+TELOMARE LANGUAGE AND RESOURCE SPECIFICATION
 Working draft, 2026-12-16
 
 
-A newlang program is a total function from a previous state and an input to
+A Telomare program is a total function from a previous state and an input to
 a next state and an output. A build produces two programs. One computes
 that transition. The other bounds the work and storage needed to do it.
 
@@ -11,7 +11,7 @@ choose which implementation to use, and the compiler prove what follows
 from that choice. An equation can justify a different way of computing the
 same answer. A resource bound must cover the implementation that will run.
 
-For example, here is the complete program in examples/surface/Projections.surface.
+For example, here is the complete program in examples/surface/Projections.tel.
 
     step (_, (s,i)) = (s, fmap listOps firstTree (fmap listOps restTree (forest i)))
 
@@ -251,7 +251,7 @@ explicit promises independently of current callers.
      layer private. Publishing Tree.recursive grants access to its map
      through layerOps even if Tree.Layer.functor remains private.
 
-13.5 An import selects the named sibling .surface file, falling back to
+13.5 An import selects the named sibling .tel file, falling back to
      a bundled module if absent. Resolve each file in its own scope.
      Reject import cycles and ambiguous imported names. The same checks
      apply to bundled and local definitions.
@@ -442,7 +442,7 @@ explicit promises independently of current callers.
          foldWith listOps multiplication [2,3,4]     -- 24
 
     The choice is a static argument. Once made, it can be shared by
-    ordinary lexical binding. See lib/Prelude.surface.
+    ordinary lexical binding. See lib/Prelude.tel.
 
     Fix and PackFix belong to the primitive environment. Import Recursion
     for embed, project and the folds cata and para. Each fold takes
@@ -636,7 +636,7 @@ explicit promises independently of current callers.
      at fresh arbitrary inputs. Only the parameters supply assumptions.
 
      For a constructor builder such as composeFunctor in
-     lib/Composition.surface, use 9.13 independently at each layer.
+     lib/Composition.tel, use 9.13 independently at each layer.
      For an unconditional product equality, compare fields separately.
      A visible nonrecursive type with one constructor allows the same
      comparison on its payload. Use independent arbitrary field values.
@@ -1087,7 +1087,7 @@ III. CHOOSING AN IMPLEMENTATION
      worst allocation when present. Break exact ties by candidate order.
      A finite build with no eligible plan fails.
 
-     In examples/surface/Tradeoffs.surface two traversals can be fused
+     In examples/surface/Tradeoffs.tel two traversals can be fused
      independently. For state 0 and inputs [] and [1,2], the digits
      model gives these maxima over the two records.
 

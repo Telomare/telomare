@@ -1,4 +1,4 @@
--- | x86-64 machine code generator for scheduled, register-allocated newlang plans.
+-- | x86-64 machine code generator for scheduled, register-allocated Telomare plans.
 module Backend.X86.Codegen (generateCode) where
 
 import Backend.X86.Encode

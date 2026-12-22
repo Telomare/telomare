@@ -31,7 +31,7 @@ typedParity run dir options = do
               Stream _ _ -> ("stream",bundle)
               Accept -> ("accept",checkBundle)
               Reject _ -> ("reject",checkBundle)
-        when (takeExtension file == ".surface" && selected) $ do
+        when (takeExtension file == ".tel" && selected) $ do
           putStrLn (label ++ " " ++ file)
           sources <- readSources (takeDirectory file)
           reply <- run (request name sources libraryFiles)

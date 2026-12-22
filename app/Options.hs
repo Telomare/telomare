@@ -69,7 +69,7 @@ programOptions switches params args = do
             | otherwise -> pure Nothing
     Just "" -> Left "empty compiler path"
     Just path
-      | takeExtension file /= ".surface" -> Left "--compiler requires a .surface input"
+      | takeExtension file /= ".tel" -> Left "--compiler requires a .tel input"
       | key:_ <- filter (\k -> lookup k opts /= Nothing) ["--proof-opt","--contracts","--state-invariant"]
         -> Left (key ++ " requires the seed compiler")
       | otherwise -> do
@@ -88,7 +88,7 @@ checkOptions args = do
 storeOptions :: Bool -> [String] -> Either String (String,FilePath,Bool)
 storeOptions testing args = do
   (file,opts) <- options ["--no-cache" | testing] ["--store"] args
-  let dir = fromMaybe ".newlang/store" (lookup "--store" opts)
+  let dir = fromMaybe ".telomare/store" (lookup "--store" opts)
   if null dir then Left "empty store directory"
     else pure (file,dir,lookup "--no-cache" opts == Nothing)
 
@@ -184,7 +184,7 @@ compileOptions :: [String] -> Either String (Program, EmitKind, Maybe FilePath, 
 compileOptions args = do
   (file, opts) <- programOptions ["--seed"] ["--emit", "-o", "--name"] args
   let seed = lookup "--seed" opts /= Nothing
-      surface = takeExtension (programFile file) == ".surface"
+      surface = takeExtension (programFile file) == ".tel"
       backend = if surface && not seed then SelfHosted else SeedNative
   case compiler file of
     Just _ | seed -> Left "--seed and --compiler cannot be combined"
@@ -196,11 +196,11 @@ compileOptions args = do
     Just "asm" -> Right EmitAsm
     Just "core" -> Right EmitCore
     Just "native-span"
-      | not surface -> Left "--emit native-span requires a .surface input"
+      | not surface -> Left "--emit native-span requires a .tel input"
       | seed -> Left "--emit native-span requires the self-hosted backend"
       | otherwise -> Right EmitNativeSpan
     Just "native-cost"
-      | not surface -> Left "--emit native-cost requires a .surface input"
+      | not surface -> Left "--emit native-cost requires a .tel input"
       | seed -> Left "--emit native-cost requires the self-hosted backend"
       | otherwise -> Right EmitNativeCost
     Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, asm, core, native-cost, or native-span)")

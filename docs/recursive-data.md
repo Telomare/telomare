@@ -1,10 +1,10 @@
 # Recursive data and recursion schemes
 
 The compiler provides `Fix`,
-`PackFix` and named layer derivation. The bundled [Recursion](../lib/Recursion.surface)
+`PackFix` and named layer derivation. The bundled [Recursion](../lib/Recursion.tel)
 module enables `Layer t` and supplies `Recursive`, `Corecursive`, `LayerIso`,
-the generic `fixed` pair, and folds. See the [expression example](../examples/surface/Expressions.surface)
-and [shared tree fold](../examples/surface/TreeFolds.surface).
+the generic `fixed` pair, and folds. See the [expression example](../examples/surface/Expressions.tel)
+and [shared tree fold](../examples/surface/TreeFolds.tel).
 The production language is described in the
 [language guide](../surface-language.md#recursion-and-representations)
 and [specification](../spec.txt).
@@ -18,7 +18,7 @@ to satisfy the termination and resource rules.
 
 ### Give a named tree a fold
 
-The [working version](../examples/surface/TreeFolds.surface) uses
+The [working version](../examples/surface/TreeFolds.tel) uses
 `Tree.recursive` to pass both `Tree.Layer.functor` and `Tree.project`
 to the fold.
 
@@ -282,7 +282,7 @@ budgets reject the claim.
 A caller may use a round-trip equation only for the same implementation
 and the same ordered implementation arguments, including through
 parent views. Two independent parent parameters grant no such equation.
-A [mirrored pair](../test/cases/ok_layer_iso.surface) that swaps children in both directions passes both
+A [mirrored pair](../test/cases/ok_layer_iso.tel) that swaps children in both directions passes both
 laws. Mixing its reader with the ordinary builder swaps the tree.
 
 The compiler can erase generated operations that preserve layout.
@@ -333,7 +333,7 @@ private layer internally and publish only a specialized operation.
 
 ## Traversal, termination and costs
 
-[Recursion](../lib/Recursion.surface) defines the folds in surface code.
+[Recursion](../lib/Recursion.tel) defines the folds in surface code.
 
 ```haskell
 cata :: Recursive t -> (Layer t a -> a) -> t -> a
