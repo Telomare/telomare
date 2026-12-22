@@ -1,8 +1,0 @@
-import Schemes
-
-interface Recursive t where
-  observe :: t -> Layer t t
-  layerOps :: Functor (Layer t)
-
-cata :: Recursive t -> (Layer t a -> a) -> t -> a
-cata reader = cataWith (layerOps reader) (observe reader)

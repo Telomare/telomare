@@ -1,4 +1,4 @@
-module DecimalChecks (checks, main) where
+module DecimalChecks (checks) where
 
 import Backend.Arena.Boundary
 import Backend.Arena.Machine
@@ -7,15 +7,8 @@ import Control.Monad (forM_, unless)
 import Core.Term (Term(Id))
 import Data.IORef
 
--- The study also compares complete reports across builds.
-main :: IO ()
-main = runChecks print
-
 checks :: IO ()
-checks = runChecks (const (pure ()))
-
-runChecks :: ((Either Failure Report,Int,String) -> IO ()) -> IO ()
-runChecks record = do
+checks = do
   let flat = prepareTerm Id
       capture w inputLimit outputLimit raw readCount expected = do
         source <- newIORef raw
@@ -34,7 +27,6 @@ runChecks record = do
           Right report -> unless (length text == emitted report) (fail "length")
         unless (fmap (const text) result == expected && remaining == drop readCount raw)
           (fail (show (limits,raw,expected,readCount,result,remaining,text)))
-        record (result,length remaining,text)
       exact w raw expected = do
         let n = length expected
             len = length raw

@@ -1,9 +1,0 @@
-data Bin a r = Leaf a | Node r r
-tip n = PackFix (Leaf n)
-join x y = PackFix (Node x y)
-
-total :: Fix (Bin Nat) -> Nat
-total t = descendFix visit t Unit
-visit _ _ (Leaf n) _ = n
-visit _ recur (Node l r) p = recur (PackFix (Leaf 0)) p + recur r p
-step (_, (s,i)) = (s, total (join (tip (readNat 0 i)) (tip 1)))

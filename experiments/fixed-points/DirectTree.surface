@@ -1,7 +1,0 @@
-data Tree = Leaf Nat | Node Tree Tree
-leaf x = Leaf (readNat 0 x)
-tree [] = Leaf 0
-tree (x:xs) = Node (leaf x) (tree xs)
-total (Leaf n) = n
-total (Node x y) = total x + total y
-step (_, (s,i)) = (s,total (tree (rawList i)))

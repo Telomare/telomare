@@ -1,8 +1,0 @@
-import Syntax
-import Scope
-
-walkWith visitNode env t = visitNode (walkWith visitNode) env (readNode id t)
-step (_, (s,i)) =
-  let predicates = isPair (firstTree i)
-      d = readDef id (restTree i)
-  in (s, free predicates (walkWith (visit predicates)) d)

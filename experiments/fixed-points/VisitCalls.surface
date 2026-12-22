@@ -1,8 +1,0 @@
-import Fixed
-import CallLayer
-
-leaf x = embed (Lit (readNat 0 x))
-tree xs = embed (Call (map leaf xs))
-combineLayer _ (Lit n) = n
-combineLayer recur (Call xs) = sum (map recur xs)
-step (_, (s,i)) = (s,walk combineLayer (tree (rawList i)))

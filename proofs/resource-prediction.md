@@ -440,7 +440,7 @@ calls embed finite defining terms. This also gives termination.
   [Report](../src/Core/Report.hs)
   selects the published fields from the wrapper. These implementation
   details, host arithmetic and the interpreter remain trusted.
-* Run `sh experiments/run-description-checks.sh` from the repository
+* Run `sh test/proofs/run-description-checks.sh` from the repository
   root. The harness exposes private definitions in temporary module copies.
   It compares generated descriptions with independently collected identity
   sets for shared and distinct graphs, varying the inheritance cut and
@@ -448,7 +448,7 @@ calls embed finite defining terms. This also gives termination.
   ordinary Core evaluation before projecting report fields. It also
   executes with an outer frame retaining the input. The run covered
   123,165 cases per model. Run
-  `cabal test --offline` for the compiler and whole-report checks.
+  `cabal test --offline newlang-test` for the compiler and whole-report checks.
 
 These finite checks can expose a broken implementation premise. They
 cannot establish universal correspondence between Haskell and the rules.

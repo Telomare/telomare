@@ -1,8 +1,0 @@
--- Reconstructing the whole input does not justify recursion.
-data View = Done | More (Fix List)
-view (PackFix []) = Done
-view (PackFix (l:r)) = More (treeCons l (PackFix r))
-size t = case view t of
-  Done -> 0
-  More x -> 1 + size x
-step (_, (s,i)) = (s, size i)

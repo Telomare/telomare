@@ -1,3 +1,0 @@
-import Fixed
-size xs = 1 + sum xs
-step (_, (s,i)) = (s,cata listOps size (embed [embed [],embed []]))

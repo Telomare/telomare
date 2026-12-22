@@ -48,9 +48,8 @@ any sharing graph. It keeps the logical size for fuel and arithmetic widths.
 
 Without `--store`, the interpreter prepares the generated cost program
 directly. Builds and [stored predictors](store.md) use its simplified
-form. Both produce the same report fields. The difference affects
-[setup time](../experiments/PlanSelection.md#how-much-time-goes-into-preparation)
-and leaves the step's modeled costs unchanged.
+form. Simplification affects setup time. Both forms produce the same
+report fields and modeled step costs.
 
 ## Proof-directed optimization
 
@@ -201,8 +200,6 @@ The setup timing includes the proof attempt. The first fallback can include
 one-time predictor preparation in its selection timing. With a positive
 prediction timeout, the host prepares the predictor up front and times
 the bound checks and any prediction together. Zero still declines immediately.
-The [benchmark](../experiments/TimeAdmission.md) compares decisions,
-outputs and timings against the same streams with `--cost`.
 
 ### Skipping predictors for competing plans
 
@@ -242,7 +239,7 @@ Pareto frontier. Equal times require comparison of the other fields.
 Without any explicit ceilings, the original predictor runs first. Only a plan that
 also preserves the original space and any published allocation bound can
 set a faster time to beat. A post-selection `--budget` leaves this rule
-unchanged. See the [plan selection measurements](../experiments/PlanSelection.md).
+unchanged.
 
 ### Space and allocation limits
 

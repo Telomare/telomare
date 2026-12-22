@@ -441,8 +441,10 @@ attempt and check the entry block with the final set of duties.
 Only the initial independent pass can establish a linear bound. Remove
 all instances requiring caller facts from that evidence. In particular,
 the measure of a helper checked inside another invocation cannot pay for
-the enclosing invocation's children. See the
-[measure counterexample](../experiments/caller-facts/README.md#why-safety-and-fuel-need-separate-passes).
+the enclosing invocation's children. In the [regression test](../test/Main.hs),
+`f 5` calls `helper 100` and two copies of `f 4`. The child measures sum
+to 8, exceeding the parent's 5. Letting the helper replace the parent
+measure with 100 would grant an unsound linear fuel bound.
 
 ## Rule 5
 
@@ -641,11 +643,10 @@ Run `cabal test --offline` for the surface regressions. The cases
 reproduce false acceptances found in the audit. `bad_proof_cycle` and
 `bad_branch_fact` check proof-only recursion and branch isolation.
 
-Run `cabal exec --offline -- runghc -iexperiments experiments/ObligationChecks.hs`.
+Run `cabal test --offline obligation-test`.
 The generator combines eight guards, ten expressions and eight goals,
 plus 24 map cases. It runs accepted programs with obligations intact on
-all pairs of trees through three nodes and numerals 4, 7 and 8. In this
-run 131 of 664 compiled and all 18,864 executions passed. A rejection
+all pairs of trees through three nodes and numerals 4, 7 and 8. A rejection
 may be conservative. These checks do not measure completeness.
 
 The acceptance floor of §12.2 is a separate question. Bounded search,

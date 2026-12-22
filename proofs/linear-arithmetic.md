@@ -108,8 +108,8 @@ constraints are jointly satisfiable in every surviving world.
 
 Run `cabal test --offline linear-test` for a deterministic comparison
 against exhaustive enumeration in boxes of dimension one through four,
-large integer cases and lists exceeding the old cutoff. The
-[completeness experiment](../experiments/Completeness.md) compares
-surface results with the earlier solvers. These checks support the
+large integer cases and lists exceeding the old cutoff. Run
+`cabal test --offline obligation-test` for [surface checks](../test/proofs/Completeness.hs)
+against exact arithmetic and affine induction results. These checks support the
 implementation audit. The mathematical argument is independent of the
 finite test ranges.

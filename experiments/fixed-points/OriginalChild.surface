@@ -1,9 +1,0 @@
-import Fixed
-import BinaryLayer
-tip x = case project x of
-  Leaf n -> n
-  Node _ _ -> 0
-score (Leaf n) = n
-score (Node (l,x) (_,y)) = tip l + x + y
-sample n = embed (Node (embed (Leaf n)) (embed (Leaf 2)))
-step (_, (s,i)) = (s,para binOps score (sample (readNat 0 i)))

@@ -1,6 +1,0 @@
-import Trees
-inspect :: f a -> Nat
-inspect _ = 1
-step (_, (s,i)) =
-  let t = fork (tip (readNat 0 i)) (tip 1)
-  in (s,inspect t + total t)

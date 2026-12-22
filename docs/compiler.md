@@ -53,8 +53,6 @@ cases. If the row is exhaustive, a failed match represents an impossible
 encoding and produces no proof obligation. Otherwise the prover must
 still rule out failure. The same rule applies when more arguments await
 the result of the lambda. Only successful matches receive those arguments.
-The [bootstrap resolver](self-hosting.md#what-did-lambda-patterns-expose)
-exposed this distinction when passing tuple patterns to `foldr`.
 
 ### Applying a match result
 
@@ -67,15 +65,13 @@ during specialization whenever the compiler could not see the pair.
 For a data result, the specializer emits zero on the impossible path.
 For a function result, an impossible path leaves just one static
 function. The specializer retains its projections and checks, so a
-later call can use the captured fields. For a [partial lambda pattern](self-hosting.md#saving-the-result-of-a-guarded-lambda)
-or a [partial helper](self-hosting.md#saving-a-function-returned-by-an-empty-list-helper),
-the unmatched path emits a failure and supplies no result. The prover
+later call can use the captured fields. For a partial lambda pattern
+or a partial helper, the unmatched path emits a failure and supplies
+no result. The prover
 must rule it out at the original application, even if the function is
 never used. Further arguments cannot be applied on a failed path.
-The [bootstrap example](self-hosting.md#applying-the-result-of-a-match)
-exercises a helper with one argument left to supply.
 
-When an `if`, a `case` or a [helper's clauses](self-hosting.md#passing-the-result-of-a-multi-clause-helper)
+When an `if`, a `case` or a helper's clauses
 select between functions at runtime, the
 specializer keeps the statements from both arms under the original
 test. This checks match coverage, assertions and calls at the point
@@ -87,8 +83,7 @@ the definition and the evaluated arguments, including any supplied
 beyond the definition's arity. Each subsequent application
 adds its arguments after the saved ones. Recursive callbacks carry
 these arguments through the same specialization machinery as other
-partial applications. See the [eager match](self-hosting.md#eager-matches-that-return-functions)
-and [partial application](self-hosting.md#partially-applying-a-conditional) examples.
+partial applications.
 
 ### Matching numeric literals
 
@@ -107,8 +102,7 @@ in their original order. The rest of a row can still fail.
 This works only for columns whose refutable patterns are all checked
 numeric literals. Core equality compares right-spine lengths, so it would
 accept the raw tree `(1,1)` as the numeral `2`. Tree patterns and constructor
-encodings still use structural tests. See the
-[lexer measurements](../self-host/README.md#numeric-patterns).
+encodings still use structural tests.
 
 ### Sharing the remaining clauses
 
@@ -125,7 +119,7 @@ of a pair and look further inside one of them. A later row must accept
 the whole column, and each later pattern in that column must have a
 way to miss the first. Otherwise the ordinary matcher can discard
 shadowed clauses or specialize known fields. Simple list prefixes
-retain their direct tests. See the [comparison](../experiments/constructor-matches/README.md).
+retain their direct tests.
 
 An explicit clause of just variables and wildcards makes the implicit
 coverage condition trivial. The impossible fallback added by the type
@@ -176,14 +170,13 @@ The same rule applies to the synthetic entry for an explicit signature.
 A symbolic input is retained only if a remaining check or computation
 uses it.
 These optimizations leave the emitted program intact.
-See the [completeness checks](../experiments/Completeness.md)
-for examples and remaining gaps. Projection can generate many constraints
+Projection can generate many constraints
 and large coefficients can require many cases. When a
 function with no contract of its own (say `map`) has obligations that depend
 on its caller, it is verified at each call against the facts known there.
 The prover processes callees first and retries a mutually recursive group
 when another member needs caller facts. This lets a guard justify an
-assertion through several [recursive helpers](../experiments/caller-facts/README.md).
+assertion through several recursive helpers.
 Explicit contracts still require independent proof.
 
 The [size inputs](../proofs/obligations.md#boundary-sizes) to `step`
@@ -199,12 +192,12 @@ forwarded unchanged on every recursive edge, including calls inside
 proofs. They form a fixed environment. For example, in the branch
 `a < b`, a callback in `map` can rely on that comparison throughout
 the traversal if it captures both values. The same rule preserves a
-[captured singleton](self-hosting.md#matching-a-captured-singleton)
+captured singleton
 even if the initial accumulator happens to be the very same list.
 
 For changing state, induction tracks spine bounds, linear relationships
 between arguments and the shape of folded results such as
-[`map forest xs`](self-hosting.md#capturing-a-list-tested-through-map).
+`map forest xs`.
 For example, if a loop tests `x < y`, the prover can try `y - x >= 1`
 over the integers. The caller must establish it. An update to
 `(x+1,y+1)` preserves the difference. An update to `(x+1,y)` can
@@ -218,7 +211,7 @@ safety from the calls it makes ([rule 6](../proofs/obligations.md#rule-6), §9.5
 When a folded result is zero, the prover uses
 [shape summaries](../proofs/obligations.md#zero-results-of-folded-calls)
 to infer which arguments must also be zero. For example, an empty result
-of the loop behind [`reverse`](self-hosting.md#testing-a-reversed-list-for-emptiness)
+of the loop behind `reverse`
 requires an empty input and initial accumulator. The same reasoning
 works if each update replaces the accumulator with a singleton.
 [Surface.Shape](../src/Surface/Shape.hs) derives these implications from
@@ -253,7 +246,7 @@ bound on `xs` even when it has no access to `p`.
 The compiler erases obligations after proving them.
 The [obligation soundness argument](../proofs/obligations.md)
 explains the six rules and their assumptions. Run
-`cabal exec --offline -- runghc -package=newlang -iexperiments experiments/ObligationChecks.hs` to test
+`cabal test --offline obligation-test` to test
 generated obligations against the direct interpreter.
 
 Rule 6 can also use an arithmetic annotation as the induction hypothesis.
@@ -282,7 +275,7 @@ Here `ys` is always the second projection of `xs`. Only the true arm
 establishes that `xs` has children. The false arm of `null xs` would
 work too. The first pass checks direct matches without changing their
 control flow. For groups that still lack a bound, the analysis also
-propagates facts through [computed guards](self-hosting.md#boolean-guards-on-list-traversals).
+propagates facts through computed guards.
 
 ```haskell
 f xs = let one = if nonempty xs then null (tailOrEmpty xs) else False
@@ -321,7 +314,7 @@ The same analysis infers that a false `all p xs`, a nonempty
 The guards `length xs >= 1` and `length xs > 0` both reduce to a list
 test. A stronger guard such as `length xs >= 2` permits descent on the
 true branch but must still distinguish a singleton from a longer list.
-A [computed bound](self-hosting.md#descent-under-a-positive-computed-bound)
+A computed bound
 such as `length xs >= n + 1` also guarantees a cell. The comparison
 still runs with its original threshold.
 The analysis uses the specialized bodies, so user-defined helpers work too.
@@ -464,16 +457,15 @@ alternatives falls back to facts true across all of them. See the
 
 ### Specializing matches and callbacks
 
-The elaborator can also try
-[moving an immediate match into its producer](../experiments/match-specialization/README.md).
+The elaborator can also try moving an immediate match into its producer.
 This can separate two child paths into distinct call sites. It can
 also eliminate the temporary view, so groups that needed the full
 analysis remain eligible for this optimization even after all calls
 have a bound.
 
 For groups that still lack a bound, including proof-only calls, the
-elaborator can [unfold a recursive helper](../experiments/recursive-callbacks/README.md)
-at the call site. This lets a callback use a child of the caller's
+elaborator can unfold a recursive helper at the call site.
+This lets a callback use a child of the caller's
 argument directly. The compiler checks each candidate for guarded
 descent again before accepting it.
 
@@ -560,8 +552,8 @@ so the compiler keeps shared work outside the loop. Fuel and initial state
 are evaluated once.
 
 Recording only whether a use is single or repeated prevents overflow in
-nested loops. Applying substitutions together avoids [repeated scans of
-long binding chains](../experiments/let-optimization/README.md).
+nested loops. Applying substitutions together avoids repeated scans of
+long binding chains.
 
 ### Working on shared Core
 
@@ -663,8 +655,8 @@ resumes with the remaining budget, or unwinds on a refusal.
 The [x86 tests](../test/x86/Main.hs) include nested calls during collection,
 wide fuel, rollback and a chain where each body calls the next twice.
 Eighteen levels in that example compile to 20 functions with 39 loop
-sites. See the [compiler measurement](self-hosting.md#native-loop-sharing)
-for a larger example.
+sites. See [native loop sharing](self-hosting.md#native-loop-sharing)
+for the two paths through the compiler.
 
 The optimizer keeps its IDs through up to three passes. An unchanged
 root ends the pass sequence early. The printer numbers reachable nodes
@@ -689,7 +681,6 @@ report.
 The host prepares either predictor once with `Core.Eval.preparePredictor`.
 It computes initial storage by walking compressed cells directly. The
 portable core definition uses a worklist with logical node count as fuel.
-See [initial storage](../experiments/InitialSpace.md) for measurements.
 The host also recognizes the complete `spineInfo` definition and walks ordinary pairs
 until it reaches the terminal numeral. It then computes the remaining
 length and work directly. Long ordinary lists still require a traversal.
@@ -702,7 +693,7 @@ and recover conditional branches. Template Haskell then generates
 functions over Core values from those graphs. The helper definitions
 in [Core.CostProgram](../src/Core/CostProgram.hs) supply both the portable
 program and these functions. No arena session or runtime compilation is
-required. See [per-record timings](../experiments/PlanSelection.md#what-changed-per-record).
+required.
 
 For a repeat, the interpreter recognizes fixed groups of bindings that
 account for the fuel test, the body result and the next loop state. It
@@ -710,16 +701,14 @@ matches each group independently, so an unfamiliar storage refinement
 can still use the common accounting that follows. The program-specific
 body runs only when the fuel test succeeds. The interpreter also
 recognizes complete conditional expansions and computes digit thresholds
-directly from the right-spine length. See [repeat accounting timings](../experiments/PlanSelection.md#accelerating-repeat-accounting).
+directly from the right-spine length.
 
 `newlang eval` uses this path for saved predictors with valid metadata.
 In Haskell, apply `preparePredictor` to the result of `parsePredictor` or
 `predictor` and reuse the resulting function across input boundaries.
 Ordinary step evaluation and measurement are unchanged. When the helper
 is unrecognized the portable core scan still runs, which can be expensive
-for large numerals. See [the experiment](../experiments/NumeralScans.md).
-See [prediction performance](../experiments/PredictionPerformance.md) for host CPU,
-heap and bound comparisons against direct execution.
+for large numerals.
 
 ### Generating large predictors
 
@@ -732,7 +721,7 @@ code that trims loop descriptions for identical demand masks.
 If a pair uses the same child twice, both operands refer to that report
 and both executions still contribute to the cost. The printer likewise
 counts both edges. The CLI reuses the printer's counts for the logical
-size and number of distinct nodes. See the [bootstrap measurements](../experiments/predictor-sharing/README.md).
+size and number of distinct nodes.
 
 `foldTermPlans` and `compilePlan` start fresh intrinsic-enabled builds
 from the same immutable table of primitive definitions. When a caller
@@ -764,7 +753,7 @@ one-shot branches used to implement conditionals. Those branches still
 contribute to the proof for any enclosing loop. The reference predictor
 also considers one-shot bodies with fewer than 4,096 instruction nodes.
 Beyond that size it skips the optional group proof for those bodies,
-which can also loosen the space bound. See the [policy comparison](../experiments/DigitsGroups.md).
+which can also loosen the space bound.
 
 ## Module guide
 
@@ -802,9 +791,10 @@ modules check the source and lower it to [Core](../src/Core). The
 
 ## Testing
 
-Run `cabal test` for the complete suite or name a suite, for example
-`cabal test arena-test`. The [module test runner](store.md) checks
-tests written in newlang itself.
+Select suites by name for routine changes, for example
+`cabal test arena-test checked-test`. The full `cabal test` run includes
+the slow `report-test`. The [module test runner](store.md) checks tests
+written in newlang itself.
 
 | Cabal suite | What it checks |
 | --- | --- |
@@ -820,7 +810,8 @@ tests written in newlang itself.
 | [report-test](../self-host/ReportTest.hs) | Bootstrap digits reports, step and predictor headers, agreement with seed translation and measured bounds |
 | [linear-test](../test/linear/LinearChecks.hs) | Solver feasibility against exhaustive search in bounded integer boxes |
 | [arena-test](../test/arena/Main.hs) | Collection, slot reuse, resource limits and rollback on read, write and flush failures |
-| [checked-test](../experiments/CheckedStudy.hs) | Admission, prediction and state recovery in checked sessions |
+| [obligation-test](../test/proofs/Main.hs) | Proof obligations against the interpreter and arithmetic checks |
+| [checked-test](../test/checked/Main.hs) | Admission, prediction and state recovery in checked sessions |
 | [cli-test](../test/cli/Main.hs) | Backend selection, record handling, [prelude examples](../test/prelude) and cache invalidation |
 | [bindgen-test](../test/bindgen/Main.hs) | Generated host interfaces and codecs |
 | [x86-test](../test/x86/Main.hs) | Native code generation and execution against the evaluator |
@@ -833,7 +824,7 @@ and separately allocated equal elements.
 
 The [resource prediction proof](../proofs/resource-prediction.md) explains why
 the Reference and Digits rules bound a whole step and lists the assumptions
-behind the implementation. Run `sh experiments/run-description-checks.sh`
+behind the implementation. Run `sh test/proofs/run-description-checks.sh`
 to check intermediate descriptions and peak storage with retained inputs.
 
 On x86-64 Linux, `nix flake check` also runs the [Bend proofs](../proofs/bend/README.md).
@@ -887,26 +878,3 @@ the model with the Haskell compiler and arena.
   cutoff relating prediction work to the step budget remains open (14.6).
 * Physical time and memory guarantees (§15.1) for the arena and native backends.
 * Local `where` bindings, pattern guards and as-patterns.
-
-## Implementation studies
-
-These reports record measurements and design decisions at the time
-of each experiment. For current behavior see the [execution guide](execution.md)
-and the [specification](../spec.txt).
-
-| Topic | Reports |
-| --- | --- |
-| Proving obligations | [Prover performance](../experiments/ProverPerformance.md) · [Branching](../experiments/Branching.md) |
-| Execution | [default backend](../experiments/DefaultStudy.md) · [execution](../experiments/ExecutionStudy.md) · [execution profile](../experiments/ExecutionProfile.md) · [dispatcher](../experiments/DispatcherStudy.md) · [shared dispatch](../experiments/SharedDispatch.md) |
-| Arithmetic and allocation | [division](../experiments/DivisionStudy.md) · [decimal](../experiments/DecimalStudy.md) · [limb](../experiments/LimbStudy.md) · [instruction and allocation](../experiments/CellStudy.md) |
-| Prediction and code generation | [prediction performance](../experiments/PredictionPerformance.md) · [native prediction](../experiments/NativeStudy.md) · [structured graph](../experiments/GraphStudy.md) · [value lifetime](../experiments/LifetimeStudy.md) |
-| Arena storage and control | [root map](../experiments/RootStudy.md) · [fixed-capacity evaluator](../experiments/ArenaStudy.md) · [arithmetic](../experiments/WorkspaceStudy.md) · [scratch bank rotation](../experiments/BufferedRotation.md) · [control](../experiments/ControlStudy.md) |
-| Hosting and collection | [boundary](../experiments/BoundaryStudy.md) · [stateful arena host](../experiments/HostStudy.md) · [reclamation](../experiments/ReclaimStudy.md) · [collection pause](../experiments/PauseStudy.md) · [static collection](../experiments/StaticStudy.md) · [loop field](../experiments/FieldStudy.md) |
-| Arena integration | [arena integration](../experiments/ArenaIntegration.md) · [conformance](../experiments/ArenaConformance.md) · [arena prediction](../experiments/PredictionStudy.md) |
-| Storage across instructions | [survivor](../experiments/SurvivorStudy.md) · [survivor windows](../experiments/WindowStudy.md) · [spaced root-sum](../experiments/SumWindowStudy.md) · [scheduled root-sum](../experiments/SiteWindowStudy.md) · [straight-line block](../experiments/BlockStudy.md) |
-| Subtree descriptions | [compressed subtree](../experiments/SurveyStudy.md) · [child reuse](../experiments/ChildStudy.md) · [tail projection](../experiments/TailStudy.md) · [nested head](../experiments/HeadStudy.md) |
-| Control flow | [conditional predictor](../experiments/BranchStudy.md) · [join](../experiments/JoinStudy.md) · [repeat](../experiments/RepeatStudy.md) · [loop state](../experiments/StateStudy.md) |
-| Traversal costs | [traversal profile](../experiments/ProfileStudy.md) · [suffix count](../experiments/CutStudy.md) · [joint survey](../experiments/JointStudy.md) · [branch demand](../experiments/DemandStudy.md) |
-| Projections | [right-child](../experiments/RightStudy.md) · [left prefix](../experiments/PrefixStudy.md) · [conditional return](../experiments/ReturnStudy.md) · [list head](../experiments/FlatStudy.md) |
-| Loop fuel and numerals | [fuel reuse](../experiments/LinkStudy.md) · [numeric head survey](../experiments/FrontStudy.md) · [numeral width](../experiments/WidthStudy.md) |
-| Collective storage | [Policy comparison](../experiments/DigitsGroups.md) · [Reproduction script](../experiments/run-digits-demand.sh) |

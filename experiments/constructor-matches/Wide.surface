@@ -1,6 +1,0 @@
-data Expr r = Branch r r r r | K0 | K1 | K2 | K3 | K4 | End
-go (PackFix (Branch (PackFix End) x _ _)) = go x
-go (PackFix (Branch _ (PackFix End) x _)) = go x
-go (PackFix (Branch _ _ (PackFix End) x)) = go x
-go (PackFix (Branch x _ _ (PackFix End))) = go x
-go _ = False

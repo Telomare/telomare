@@ -1,6 +1,0 @@
--- Expected rejection. The unchanged input is available at its ordinary type.
-import Fixed
-import BinaryLayer
-
-again recur row = recur (embed row)
-step (_, (s,i)) = (s, walk again (embed (Leaf (readNat 0 i))) :: Nat)

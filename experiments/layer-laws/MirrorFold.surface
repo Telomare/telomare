@@ -1,7 +1,0 @@
-import Trees
-import Views
-first (Tree.Layer.Leaf n) = n
-first (Tree.Layer.Node l _) = l
-step (_, (s,i)) =
-  let t = Node (Leaf (readNat 0 i)) (Leaf 1)
-  in (s,cata mirror first t)

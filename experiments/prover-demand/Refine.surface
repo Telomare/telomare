@@ -1,5 +1,0 @@
-step (_, (s,i)) =
-  let f [] = 7
-      f (x:xs) = if isPair x then 2 else f xs
-      ys = forest i
-  in if f ys == 7 then (s,[]) else (s,assert nonempty ys)

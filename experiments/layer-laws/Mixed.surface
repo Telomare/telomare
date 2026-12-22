@@ -1,8 +1,0 @@
-import Trees
-import Views
-
-first (Leaf n) = n
-first (Node l _) = first l
-step (_, (s,i)) =
-  let t = Node (Leaf (readNat 0 i)) (Leaf 1)
-  in (s, first (build Tree.corecursive (observe mirror t)))

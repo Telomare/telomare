@@ -1,9 +1,0 @@
-data Tree a = Leaf a | Fork (Tree a) (Tree a)
-inspect :: f a -> Nat
-inspect _ = 1
-total :: Tree Nat -> Nat
-total (Leaf n) = n
-total (Fork l r) = total l + total r
-step (_, (s,i)) =
-  let t = Fork (Leaf (readNat 0 i)) (Leaf 1)
-  in (s,inspect t + total t)

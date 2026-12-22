@@ -1,3 +1,0 @@
--- The second projection of zero is zero.
-loop t = loop (restTree t)
-step (_, (s,i)) = (s, loop i)

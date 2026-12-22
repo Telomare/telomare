@@ -1,4 +1,4 @@
-module ReuseChecks (checks, main) where
+module ReuseChecks (checks) where
 
 import Backend.Arena.Machine
 import MachineChecks (build)
@@ -9,14 +9,8 @@ import Core.Term
 import Core.Value
 import Data.Bits (bit)
 
-main :: IO ()
-main = runChecks print
-
 checks :: IO ()
-checks = runChecks (const (pure ()))
-
-runChecks :: (((Either Failure Val,Stats),Int) -> IO ()) -> IO ()
-runChecks record = do
+checks = do
   let -- Keep both the next operands and an alias of the original input.
       advance = Pair Snd (divmodT >>> Snd)
       hold = Pair advance Id
@@ -39,7 +33,7 @@ runChecks record = do
       let expected = evalWith True term x
       forM_ [n-1,n,2*n] $ \width ->
         forM_ [2*n..9*n+5] $ \cells -> do
-          let row@(actual@(result,_),_) = executeFlat OnFull cells width (fuelSlots tape) tape x
+          let (actual@(result,_),_) = executeFlat OnFull cells width (fuelSlots tape) tape x
               -- EveryAllocation invalidates the weak division cache on every
               -- allocation, exercising the full reload path against rotation.
               ((forced,_),_) = executeFlat EveryAllocation cells width (fuelSlots tape) tape x
@@ -48,4 +42,3 @@ runChecks record = do
           case result of
             Right v -> unless (v == expected) (fail (show (x,term,v,expected)))
             Left _ -> pure ()
-          record row

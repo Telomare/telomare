@@ -1,7 +1,0 @@
-import Views
-import Loops
-
-size End = 1
-size (Join l r) = 1 + size l + size r
-step (_, (s,i)) =
-  (s, size (roundTrip flipped End) + size (roundTrip flipped (Join End End)))

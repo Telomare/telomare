@@ -1,8 +1,0 @@
-import Fixed
-import CallLayer
-
-add (Lit n) = n
-add (Call xs) = sum xs
-leaf x = embed (Lit (readNat 0 x))
-tree xs = embed (Call (map leaf xs))
-step (_, (s,i)) = (s,cata exprOps add (tree (rawList i)))

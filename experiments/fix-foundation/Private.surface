@@ -1,3 +1,0 @@
-import Trees
-reveal (Tree t) = t
-step (_, (s,i)) = (s,i)

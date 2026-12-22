@@ -12,6 +12,8 @@ extra-source-files: lib/*.surface
                     runtime/c/*.h
                     runtime/c/*.c
                     test/cases/*.surface
+                    test/proofs/DescriptionChecks.hs
+                    test/proofs/run-description-checks.sh
                     test/bindgen/*.surface
                     test/prelude/*.surface
                     examples/*.surface
@@ -288,11 +290,19 @@ test-suite arena-test
     main-is:          Main.hs
     build-depends:    newlang:internal, transformers
 
+test-suite obligation-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/proofs
+    main-is:          Main.hs
+    other-modules:    ProverProbe, Completeness
+    build-depends:    newlang
+
 test-suite checked-test
     import:           shared
     type:             exitcode-stdio-1.0
-    hs-source-dirs:   experiments
-    main-is:          CheckedStudy.hs
+    hs-source-dirs:   test/checked
+    main-is:          Main.hs
     other-modules:    DispatchFamilies, PredictionCases
     build-depends:    newlang
     ghc-options:      -threaded

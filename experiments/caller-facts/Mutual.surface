@@ -1,6 +1,0 @@
-step (_, (s,i)) =
-  let odd [] = 0
-      odd (x:xs) = assert (\n -> n < 4) x + even xs
-      even [] = 0
-      even (_:xs) = odd xs
-  in (s,even [9,3,8,2])

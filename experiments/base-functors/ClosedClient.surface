@@ -1,2 +1,0 @@
-import Opaque
-step (_, (s,i)) = (s,total (sample (readNat 0 i)))

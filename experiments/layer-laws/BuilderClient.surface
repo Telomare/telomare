@@ -1,7 +1,0 @@
-import Builder
-import Views
-
-tip n = build Tree.corecursive (Tree.Layer.Leaf n)
-tree [] = tip 0
-tree (x:xs) = build Tree.corecursive (Tree.Layer.Node (tip (readNat 0 x)) (tree xs))
-step (_, (s,i)) = (s,total (tree (rawList i)))

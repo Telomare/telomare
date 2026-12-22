@@ -1,4 +1,0 @@
-counter :: Nat -> Nat -> (Nat, Nat)
-counter s i = let n = s + i in (n,n)
-
-step (_, (s,i)) = counter (readNat 0 s) (readNat 0 i)

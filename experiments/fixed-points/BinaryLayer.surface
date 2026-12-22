@@ -1,6 +1,0 @@
-data Bin r = Leaf Nat | Node r r
-implementation binOps :: Functor Bin where
-  fmap = mapBin
-
-mapBin h (Leaf n) = Leaf n
-mapBin h (Node x y) = Node (h x) (h y)

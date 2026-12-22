@@ -1,4 +1,0 @@
--- Choose a value, then consume it alongside state retained across the join.
-step (_, (s, i)) =
-  let x = if isPair i then restTree s else treeCons s i
-  in (s, (firstTree x, restTree x))

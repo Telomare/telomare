@@ -1,9 +1,0 @@
--- The same field position has different origins under different tags.
-data View = Done | GoLeft (Fix List) | GoRight (Fix List)
-view (PackFix []) = Done
-view (PackFix (l:r)) = if isPair l then GoLeft l else GoRight (PackFix r)
-size t = case view t of
-  Done -> 0
-  GoLeft x -> 1 + size x
-  GoRight x -> 1 + size x
-step (_, (s,i)) = (s, size i)

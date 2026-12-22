@@ -1,6 +1,0 @@
-export (Tree, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node, Tree.corecursive, total)
-import Views
-
-data Tree a = Leaf a | Node (Tree a) (Tree a)
-total (Leaf n) = n
-total (Node l r) = total l + total r

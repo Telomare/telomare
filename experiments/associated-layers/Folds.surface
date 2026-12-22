@@ -1,7 +1,0 @@
-import Schemes
-
-fold :: Functor (Layer t) -> (t -> Layer t t) -> (Layer t a -> a) -> t -> a
-fold ops out alg = cataWith ops out alg
-
-project :: Fix f -> Layer (Fix f) (Fix f)
-project (PackFix x) = x

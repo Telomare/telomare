@@ -1,7 +1,0 @@
-import Fixed
-
-depth Nothing = 0
-depth (Just x) = 1 + x
-number [] = embed Nothing
-number (_:xs) = embed (Just (number xs))
-step (_, (s,i)) = (s,cata maybeOps depth (number (rawList i)))

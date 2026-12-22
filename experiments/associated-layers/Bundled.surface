@@ -1,7 +1,0 @@
-import Bundle
-import Reader
-
-add (Tree.Layer.Leaf n) = n
-add (Tree.Layer.Node l r) = l + r
-total = cata Tree.recursive add
-step (_, (s,i)) = (s,total (tree (rawList i)))

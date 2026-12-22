@@ -1,7 +1,0 @@
-step (_, (s,i)) =
-  let bounded [] = 0
-      bounded (x:xs) = assert (\n -> n < 4) x + bounded xs
-      outer [] = 0
-      outer (x:xs) = bounded x + outer xs
-      ns = map (readNat 0) (forest i)
-  in (s,if all (\x -> x < 4) ns then outer [ns] else 0)

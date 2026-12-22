@@ -1,7 +1,0 @@
-program,inputs,wide_positive,quotient_one,certified
-gcdWide,1,1,0,0
-gcdMixed,1,12,4,4
-gcdFib,1,99,99,90
-sample128,1000,38112,15733,15071
-sample256,1000,113290,46993,45005
-sample512,1000,262419,108826,104148

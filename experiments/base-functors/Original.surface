@@ -1,9 +1,0 @@
-import Schemes
-import Trees
-
-tip (Leaf n) = n
-tip (Node _ _) = 0
-score (LeafF n) = n
-score (NodeF (l,x) (_,y)) = tip l + x + y
-sample n = Node (Leaf n) (Leaf 2)
-step (_, (s,i)) = (s,paraWith treeFOps projectTree score (sample (readNat 0 i)))

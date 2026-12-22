@@ -534,7 +534,7 @@ walk [] n = n + 1
 walk (_:ys) n = foldl (\r _ -> walk ys r) n [()]
 ```
 
-This [bounded retry](docs/compiler.md#recovering-structural-descent-through-callbacks)
+This [bounded retry](docs/compiler.md#specializing-matches-and-callbacks)
 requires a statically known list spine. If the number of callback
 invocations depends on runtime data, consider passing a shared work
 budget through an explicit work list.
@@ -720,8 +720,6 @@ The sizes come first. The two trees may have any shape. Match
 is `PackFix xs`. Use `withNat fallback f x` to pass a valid numeral to
 `f`. A Boolean test never changes the type of a variable. The result is
 a pair of saved state and output. See [Main](examples/surface/Main.surface).
-The [migration guide](experiments/typed-boundary/README.md#source-changes)
-lists replacements for the former `Raw` type and its operations.
 
 To prove a property of states across a stream, define a total function
 of type `Fix List -> Bool` in the main module. A [stream build with

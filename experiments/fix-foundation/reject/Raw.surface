@@ -1,2 +1,0 @@
-project (PackFix x) = x
-step (_, (s,i)) = (s,project i)

@@ -1,4 +1,0 @@
-data Tree a = Leaf a | Node (Tree a) (Tree a)
-
--- Existing names remain ordinary, unrelated declarations.
-data TreeF a = LeafF a | NodeF a a

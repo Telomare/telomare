@@ -1,6 +1,6 @@
 # Recursive data and recursion schemes
 
-**Status** — All five stages implemented and tested. The compiler provides `Fix`,
+The compiler provides `Fix`,
 `PackFix` and named layer derivation. The bundled [Recursion](../lib/Recursion.surface)
 module enables `Layer t` and supplies `Recursive`, `Corecursive`, `LayerIso`,
 the generic `fixed` pair, and folds. See the [expression example](../examples/surface/Expressions.surface)
@@ -9,23 +9,10 @@ The production language is described in the
 [language guide](../surface-language.md#recursion-and-representations)
 and [specification](../spec.txt).
 
-[Self-hosting plan](self-hosting.md) · [Experimental results](#evidence)
-· [Implementation and acceptance](#implementation-and-acceptance)
-· [Deferred work on nested fields](nested-recursive-fields.md)
-
-## Decision
-
-Keep named recursive declarations. Add a public fixed point `Fix` and
-a type operation `Layer t` for one node of a recursive type. Let the
-owner of a named type generate its layer and publish observation and
-construction independently. Users can also implement either direction.
-Require proof for a pair that claims to be mutually inverse.
-
-This lets the compiler author choose how to represent syntax. A binary
-tree can keep its existing constructors and acquire a fold. A node with
-a list of children can use an explicit fixed point. The same library
-handles both forms, and every recursive specialization still has to
-satisfy newlang's termination and resource rules.
+Use a named tree when clients need its constructors. Use an explicit
+fixed point for a node with a variable number of children. Both forms
+support the same folds, and every recursive specialization still has
+to satisfy the termination and resource rules.
 
 ## Using the feature
 
@@ -296,17 +283,12 @@ A caller may use a round-trip equation only for the same implementation
 and the same ordered implementation arguments, including through
 parent views. Two independent parent parameters grant no such equation.
 A [mirrored pair](../test/cases/ok_layer_iso.surface) that swaps children in both directions passes both
-laws. Mixing its reader with the ordinary builder swaps the tree. A
-[one-sided stack example](../experiments/layer-laws/Half.input) passes
-one equation and fails the other.
+laws. Mixing its reader with the ordinary builder swaps the tree.
 
-Keep the stronger layout guarantee internal. The prototype calls it
-`Canonical`. The compiler establishes it for generated operations
-by validating the layout and proving that each direction independently
-preserves the erased value. A user-supplied inverse pair receives only
-the laws it proves. The first release introduces no cancellation or
-fusion rewrite. A future optimizer must preserve the evidence identity,
-proof obligations, evaluation semantics and applicable cost constraints.
+The compiler can erase generated operations that preserve layout.
+A user-supplied inverse pair receives only the laws it proves. An
+optimizer must preserve evidence identity, proof obligations,
+evaluation semantics and applicable cost constraints.
 
 ## Names and module boundaries
 
@@ -351,8 +333,7 @@ private layer internally and publish only a specialized operation.
 
 ## Traversal, termination and costs
 
-The library defines recursion schemes in surface code using the
-[shared fold](../experiments/base-functors/Schemes.surface).
+[Recursion](../lib/Recursion.surface) defines the folds in surface code.
 
 ```haskell
 cata :: Recursive t -> (Layer t a -> a) -> t -> a
@@ -361,7 +342,7 @@ cata reader = cataWith (layerOps reader) (observe reader)
 
 Use `para` for algebras that need original children alongside their
 answers. Both `cataWith` and `paraWith` take an explicit map and
-projection. The latter uses the [paired worker](../experiments/fixed-points/proof-search.md).
+projection. The latter pairs each child with its answer.
 Keep visitors with a changing environment, unfolds
 and fused folds as library functions subject to the same checks. An
 unfold that maps over seeds needs a map even though `build` alone
@@ -374,8 +355,7 @@ authorizes a recursive call. Keep the fresh child type and escape
 checks of existing `descend`. A child recovered at the original type
 or a reconstructed parent gains no special permission to recurse.
 
-The decisive [counterexample](../experiments/layer-laws/Loops.input)
-uses `data Bit = End | Join Bit Bit`. Exchange `End` with
+A counterexample to termination uses `data Bit = End | Join Bit Bit`. Exchange `End` with
 `Join End End` and leave all other trees alone. The exchange is its
 own inverse. Observing `End` now supplies two copies of `End` to the
 fold. Either recursive call repeats the original input. Accept the
@@ -383,104 +363,24 @@ inverse proof and reject the fold. Conversely, some productive folds
 and unfolds also fail today's conservative check. Preserve that limit
 until a sound descent and fuel rule covers them.
 
-## Evidence
+## Nested recursive fields
 
-The [compiler tests](../test/Main.hs) compile four separate clients of
-[TreeFolds](../examples/surface/TreeFolds.surface) and compare their
-Core steps for exact equality. Each client applies one of these
-expressions to the same raw input list `xs`.
+A single-constructor wrapper can represent a variable number of children.
+It contributes no tag or pair to the internal representation.
 
 ```haskell
-total (tree xs)
-cata Tree.iso add (tree xs)
-explicit (fixedTree xs)
-cataWith Tree.Layer.functor Tree.project add (tree xs)
+data Expr = Var Nat | Call Args
+data Args = Args (List Expr)
+
+total (Var n) = n
+total (Call (Args xs)) = sum (map total xs)
 ```
 
-All four produced identical resource reports on
-`0`, `[2,3,4]`, `[1,2,3,4,5,6,7,8]` and `[(1,2),5]` with initial state
-`(1,2)`. For example, the eight-element case returned 36. The digits
-interpreter measured 10,651 time and 142 peak-space units. The checked
-arena predicted 3,008 work units and 13,173 logical bytes. These figures
-describe the separate clients. The example's own step runs two folds.
-
-The [saved-state test](../test/cases/ok_layer_state.surface) uses one
-codec to save a fixed point and read it back as a named tree. The
-[CLI tests](../test/cli/Typed.hs) resume the stream at `[3,2]` and check
-the remaining output against the uninterrupted run on both backends.
-The [cache test](../test/cli/Main.hs) changes one helper in a mirrored
-pair after a warm build. The method types stay the same and the
-compiler rejects the broken round trip.
-
-The earlier results below come from temporary builds based on `df15c06`. They
-establish feasibility for the tested fragments. The module packaging,
-the directive, the public name `Tree.iso` and the typed interface law
-syntax above are design choices. The experiments invoke a generator,
-use several library modules, expose a stronger experimental
-`Tree.canonical` and attach the law checks through a compiler hook.
-
-| Question | Result |
-| --- | --- |
-| Can a named tree and a fixed point share a fold? | [Six variants](../experiments/associated-layers/README.md) produced the same 1,363-node Core term. |
-| Why keep nominal types? | [Direct substitution](../experiments/fix-foundation/README.md) broke a caller expecting `f a`. The nominal wrapper restored the original Core across a module boundary. |
-| Does a conversion pass matter? | [Summing 16 elements](../experiments/base-functors/README.md) took 18,910 time and 225 peak-space units with either direct fold. Converting the whole tree before folding took 30,589 and 499 in the same digits model. |
-| When should packs erase? | [Early erasure](../experiments/fix-foundation/README.md) restored the original Core for a scoped traversal and reduced measured peak space from 521 to 488. |
-| Do the laws reject bad implementations? | [Provider checks](../experiments/layer-laws/README.md) rejected four false claims, preserved all 11 positive step IDs and left the 73 existing compiler cases unchanged. |
-
-From the repository root with GHC, Git, `tar` and `patch`, run the studies
-independently. They extract the original compiler and test cases from
-the Git tree shared by `df15c06` and `8b51cfa`. This keeps the library
-encoding and the primitive comparable after the introduction of `Fix`.
-
-```sh
-sh experiments/fixed-points/run.sh
-sh experiments/fix-foundation/run.sh
-sh experiments/base-functors/run.sh
-sh experiments/associated-layers/run.sh
-sh experiments/layer-laws/run.sh
-```
-
-## Implementation and acceptance
-
-The [specification](../spec.txt) defines the language rules. Run
-`cabal test all` to exercise the implementation.
-
-| Stage | Work and acceptance criteria |
-| --- | --- |
-| 1. Fixed points (implemented) | §§9.3, 9.9 and 9.12 specify the public primitive and checked conversions. Tests cover both round trips, kinds, pattern coverage, storage, `Fix List` boundaries, early erasure and explicit folds. |
-| 2. Named layers (implemented) | §§9.3 and 13 specify derivation, qualified names and visibility. Tests cover parameterless and polymorphic trees, constructor parameters, repeated children, fixed fields, read-only and opaque modules, collisions, cycles, reordered declarations and cache invalidation. The two [tree folds](../examples/surface/TreeFolds.surface) compile to identical Core when run separately. |
-| 3. Associated types and evidence (implemented) | §§9.6 and 9.10–9.15 cover delayed equality checking, static map evidence and the two open interfaces. Tests cover abstract and concrete layers, nested lets, ambiguous partial applications, mismatched maps, independent readers and builders, and the generic `Fix` providers. The named, fixed-point and explicit folds compile to identical Core. |
-| 4. Verified pairs and library (implemented) | §§9 and 12 specify the two typed laws and bounded provider checks. Tests cover inherited and unused implementations, one-sided and mismatched claims, parent projections, ordered arguments, restricted exports and invalidation. The looping inverse passes both laws and fails termination checking. |
-| 5. Integration (tested) | The suite compares IR and Core execution, checks both resource predictors, and exercises saved-state round trips on both backends. CLI tests cover published names, diagnostics, proof identity, cold and warm caches and invalidation. |
-
-Inference cache keys include the visible domains, descriptions and
-interface methods. The compiler checks layer laws on the resolved
-methods on every build, including when inference hits the cache.
-Client proofs use public evidence. Core content addressing and the
-host ABI are unchanged.
-
-### Scope limits and self-hosting
-
-The first implementation does not relax nested recursive fields,
-generate layers for mutual groups, support arbitrary associated type
-families, infer structural progress from custom readers or replace
-all recursive declarations internally. Existing mutual declarations
-remain legal. [Nested fixed points](../experiments/fix-foundation/Double.surface)
-express several distinct sorts in the prototype. The
-[separate investigation](nested-recursive-fields.md) records the
-field, mapping and fuel questions to revisit.
-
-The [scoped traversal study](../experiments/scoped-traversal/README.md)
-tested free-name collection on parsed and linked compiler syntax.
-With `Fix Expr` and `Fix Pattern`, a visitor that chooses the environment
-for each child compiled to the same Core as direct recursion. The study
-records peak space, time and entry proof costs. For
-[self-hosting](self-hosting.md), build the typed tree directly when possible.
-
-Two equivalent decoder variants exceeded the old structural descent
-search limit. Both pass with [backward propagation of parameter
-choices](../proofs/termination-and-fuel.md). A reader that reconstructs
-one layer at a time still loses the evidence that recursive calls use
-children of the input. The separate [proof-search issue with inline
-`para`](../experiments/fixed-points/proof-search.md) was resolved by
-restricting symbolic execution to computations needed by the proof.
+Use a [handwritten layer](#write-a-layer-for-variable-numbers-of-children)
+with `Fix` when clients need a generic fold. Generating layers for mutual
+groups or nested fields would require a map for each enclosing constructor
+and a proof that the traversal reaches actual children. For example, in
+`data Rose = Rose (List Rose)`, the wrapper erases, so projecting the
+list alone makes no progress. The traversal needs a bound that accounts
+for taking a list cell before recurring on a child. See the
+[descent and fuel rules](../proofs/termination-and-fuel.md).

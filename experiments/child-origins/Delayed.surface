@@ -1,9 +1,0 @@
-import Wire
-import Scope
-import RawWalk
-
-walkWith visitNode env t = visitNode (walkWith visitNode) env (withView id t)
-step (_, (s,i)) =
-  let predicates = isPair (firstTree i)
-      rec = walkWith (scan predicates)
-  in (s, foldr insertFree [] (definition predicates rec [] (restTree i)))

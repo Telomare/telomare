@@ -1,5 +1,0 @@
--- Keep the decoded tree alive as the result, without running a visitor.
-import Fixed
-import Syntax
-
-step (_, (s,i)) = (s, readDef decode (restTree i))

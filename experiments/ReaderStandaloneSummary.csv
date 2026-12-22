@@ -1,8 +1,0 @@
-program,backend,layout,char_us,chunk_us,memory_us,chunk_saving_pct,chunk_wins
-discard,base,default,411.705,282.553,,31.37,6
-sum256,base,default,120.894,87.31,,27.78,6
-sum1024,base,default,474.9,344.205,,27.52,6
-gcd256,base,default,49.574,47.282,,4.62,6
-gcd1024,base,default,393.883,383.971,,2.52,5
-counter,base,default,1.189,1.116,,6.14,6
-utf8,base,default,41.716,33.675,,19.27,6

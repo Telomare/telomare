@@ -1,6 +1,0 @@
-data Flag = A | B | C | D | E | Hit
-value Hit = 1
-value _ = 0
-count (a:b:c:d:xs) = assert (\n -> n <= 1) (value a) + value b + value c + value d + count xs
-count _ = 0
-step (_, (s,i)) = (s,count (map (\x -> if isPair x then Hit else A) (forest i)))

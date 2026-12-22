@@ -1,9 +1,0 @@
-import Syntax
-import Scope
-import Fixed
-
-scan predicates d = free predicates (walkWith (visit predicates)) d
-step (_, (s,i)) =
-  let predicates = isPair (firstTree i)
-      d = readDef decode (restTree i)
-  in (s, (scan predicates d, scan (not predicates) d))

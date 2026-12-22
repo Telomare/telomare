@@ -184,7 +184,7 @@ to get both results in one fold.
 | Compare implementations | [Proof-directed optimization](docs/optimization.md) · [Bounds for all inputs](docs/optimization.md#certifying-all-inputs) |
 | Test a module or reuse compiler work | [Tests, content IDs and the local store](docs/store.md) |
 | Embed a program | [Running and hosting](docs/execution.md) · [Haskell and C bindings](docs/execution.md#host-bindings-haskell-and-c) |
-| Work on the compiler | [Architecture, tests and current limits](docs/compiler.md) · [Self-hosting plan](docs/self-hosting.md) · [Recursive data proposal](docs/recursive-data.md) · [Bend proofs](proofs/bend/README.md) |
+| Work on the compiler | [Architecture, tests and current limits](docs/compiler.md) · [Self-hosting and compiler rebuilds](docs/self-hosting.md) · [Recursive data and folds](docs/recursive-data.md) · [Bend proofs](proofs/bend/README.md) |
 
 The [specification](spec.txt) follows a pair of list traversals through
 proof and plan selection, then defines the seven forms of Core and their costs.

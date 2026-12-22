@@ -1,5 +1,5 @@
 -- Independent oracle for the single-file lexer step.
-module Main (main, checkLexer, request, boundary) where
+module Main (main) where
 
 import Control.Monad (forM, forM_, unless, when)
 import Data.Char (ord)
@@ -138,7 +138,6 @@ checkClients lexer = do
   unless (result == pairV zeroV (listV (map N expected))) (fail "wrong Unicode classification")
   putStrLn ("Checked " ++ show (length probes) ++ " Unicode range endpoints")
 
--- Reuse the same oracle for experimental front ends.
 checkLexer :: Compiled -> IO ()
 checkLexer compiled = do
   let run = evalWith True (cStep compiled)

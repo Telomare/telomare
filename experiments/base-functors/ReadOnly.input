@@ -1,3 +1,0 @@
-export (Tree, sample, TreeF, LeafF, NodeF, treeFOps, projectTree)
-data Tree a = Leaf a | Node (Tree a) (Tree a)
-sample n = Node (Leaf n) (Leaf 1)

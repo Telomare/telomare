@@ -1,6 +1,0 @@
--- A known constructor can be opened during specialization.
-data Box = Box (Fix List)
-size (PackFix []) = 0
-size (PackFix (_:t)) = case Box (PackFix t) of
-  Box child -> 1 + size child
-step (_, (s,i)) = (s, size i)

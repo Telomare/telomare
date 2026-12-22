@@ -1,7 +1,0 @@
-reader,rejected_mib,allocated_bytes,max_residency_bytes
-Original,1,271615744,2334560
-Buffered,1,121848696,2336736
-Original,8,2151760640,2334560
-Buffered,8,953630584,2336736
-Original,32,8597971712,2334560
-Buffered,32,3805454200,2336736

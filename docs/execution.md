@@ -87,7 +87,7 @@ limits and computes its exact size before reading stdin.
 The arena streams UTF-8 records, accepts LF, CRLF and a final line without
 a newline, and skips empty or space/tab-only lines. Delimiters are outside
 the byte limits. Leading spaces and tabs on a nonblank line count.
-The [CLI reader](../experiments/Reader.md) decodes input in chunks and
+The CLI reader decodes input in chunks and
 can return a result while the input stream is still open.
 Each session reserves its parser stack once at startup and reuses it
 across records. The two arrays hold nine bytes per slot, 576 KiB at
@@ -139,7 +139,7 @@ A completed [requirements report](#checked-arena-sessions) uses
 `arena-requirements-draft1`. If prediction runs out of fuel or scratch
 storage, the host skips that record without a budget decision. Output
 limits can still fail after admission. Both cases preserve the previous
-state. See [CLI checks and timings](../experiments/CheckedCLI.md).
+state.
 
 ### Forecasting one arena step
 
@@ -155,13 +155,13 @@ The forecast allows 36 value cells and one 64-bit word per arithmetic
 bank. It follows the full logical computation without session limits,
 so forecasting itself can be expensive. It never commits a step.
 
-[Arena dispatch v1](../experiments/ArenaCost.md) defines the structural
+[Arena dispatch v1](arena-cost.md) defines the structural
 work score and the separate storage and host fields. This draft does
 not provide a portable core cost program, physical guarantees or a
 budget decision.
 
 The forecast and checked session predictor share the
-[arithmetic charge rules](../experiments/ArithmeticStudy.md) for all six
+[arithmetic charge rules](../src/Backend/Arena/ArithmeticRule.hs) for all six
 intrinsics. Each computes operand sizes from its own value representation.
 The [checked session API](#checked-arena-sessions) uses native staging
 bounds directly without a separate portable arena planner.
@@ -416,13 +416,13 @@ bytes for the plan, live session, prediction workspace and temporary arrays.
 Opening checks that allowance before reading a seed.
 
 The experimental model `C.requirementsModel` is `arena-requirements-draft1`.
-Its [staging and bank allowances](../experiments/ReservationStudy.md) can
+Its staging and bank allowances can
 differ from the `arena-dispatch-v1` forecast. Each completed prediction
 reports six fields for the step's current state and input.
 
 | Demand field | Unit and meaning | Inclusive limit |
 |---|---|---|
-| `C.work` | [Dispatch work units](../experiments/ArenaCost.md#plan-and-rules) including instruction, allocation and arithmetic charges | `C.maxWork` |
+| `C.work` | [Dispatch work units](arena-cost.md#plan-and-rules) including instruction, allocation and arithmetic charges | `C.maxWork` |
 | `C.space` | Logical arena payload bytes, including fixed arrays, 25 bytes per required cell and 32 bytes per word of bank width | `C.maxSpace` |
 | `C.instructions` | Flat instructions including halt | `A.instructions` |
 | `C.fresh` | Cumulative dispatch allocation allowance in value cells | Included in work and capacity |
@@ -439,7 +439,7 @@ can still fail, for example at the output byte limit. `C.Declined demand limits`
 lists every exceeded bound. `C.Incomplete reason` means prediction stopped
 before reaching a decision. `C.StagingFailed err` precedes prediction, and
 `C.InvalidBudget` rejects negative fuel before reading input. Resupply the
-record on retry. See the [checked session study](../experiments/CheckedStudy.md)
+record on retry. See the [checked session suite](../test/checked/Main.hs)
 for rollback and concurrency tests.
 
 ## Arena optimizations
@@ -471,9 +471,6 @@ arithmetic or insufficient headroom for the original tape trigger
 fallback before any output cells are built. Checked sessions and forecasts
 continue to use the original tape. A specialized step reports actual
 arena allocations and zero active loop fuel slots.
-
-The [scalar map study](../experiments/ScalarMapStudy.md) documents the
-resource checks and compares session times and pair counts.
 
 ### Sharing recursive calls
 
@@ -507,8 +504,7 @@ the outcome. As with scalar maps, counters reflect actual execution.
 Library clients can use `Backend.Arena.prepareCompiled` with the result
 of `Surface.Compile.compileFile`. Saved core terms lack the compiler
 metadata. Checked sessions and forecasts continue to use the original
-tape. The [recursive sharing study](../experiments/RecursiveStudy.md)
-describes the resource checks and session measurements.
+tape.
 
 ## Other commands
 

@@ -1,8 +1,0 @@
-data Tree = Leaf | Branch Tree
-
-repeatN 0 f x = x
-repeatN n f x = repeatN (n - 1) f (f x)
-
-walk :: Tree -> Nat -> Nat
-walk Leaf x = x + 1
-walk (Branch body) x = repeatN x (walk body) x

@@ -1,8 +1,0 @@
-export (Tree, sample, total)
-import Schemes
-data Tree a = Leaf a | Node (Tree a) (Tree a)
-sample n = Node (Leaf n) (Leaf 1)
-add (LeafF n) = n
-add (NodeF x y) = x + y
-total :: Tree Nat -> Nat
-total = cataWith treeFOps projectTree add

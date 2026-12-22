@@ -23,10 +23,6 @@
           ./lib
           ./runtime
           ./examples
-          # The checked-test suite shares these modules with the arena studies.
-          ./experiments/CheckedStudy.hs
-          ./experiments/DispatchFamilies.hs
-          ./experiments/PredictionCases.hs
         ];
       };
       newlangFor = pkgs: pkgs.haskellPackages.callCabal2nix "newlang" src { };

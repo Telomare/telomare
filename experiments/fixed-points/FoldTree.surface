@@ -1,9 +1,0 @@
-import Fixed
-import BinaryLayer
-
-leaf x = embed (Leaf (readNat 0 x))
-tree [] = embed (Leaf 0)
-tree (x:xs) = embed (Node (leaf x) (tree xs))
-add (Leaf n) = n
-add (Node x y) = x + y
-step (_, (s,i)) = (s,cata binOps add (tree (rawList i)))
