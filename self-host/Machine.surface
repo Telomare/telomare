@@ -5,19 +5,21 @@ import Bundle
 import CallBound
 import IR
 import MachineCode
+import Map
 import Ranks
 import RuntimeBlock
 import Verify
 
 -- This intermediate form still distinguishes a tail call from a return.
 -- Only the portable interpretation constructs a flag or computes a rank.
-data Tail = Return Code | Call Nat (List Code) Code | BindTail Code Tail
-          | ChooseTail Code Tail Tail | Replace Code Tail
+data Tail = Return Code | Call Nat (List Code) | BindTail Code Tail
+          | ChooseTail Code Tail Tail
+          | Suspend Nat (List Code) Tail | Restore Nat Tail
 data Parts = Value Code | Transfer Tail
 data Labels = Labels Nat (List (Nat,Parts))
 data Member = Member Instance Body
 
--- State at a label is (environment,stack), with the newest slot first.
+-- Both layouts number local bindings from the newest slot.
 offset _ [] _ = Nothing
 offset v (x:xs) n = if v == x then Just n else offset v xs (n+1)
 get layout _ (Constant n) = regBounded layout (literal n) (literal n)
@@ -58,34 +60,42 @@ final _ _ = False
 bindCode True x _ = Value x
 bindCode False x (Value y) = Value (LetSlot x y)
 bindCode False x (Transfer y) = Transfer (BindTail x y)
-save True _ labels = (Second,labels)
-save False suffix (Labels n entries) =
-  (Fan (Fan (literal n) First) Second,Labels (n+1) ((n,suffix):entries))
-
-branch tailCall test (Value a) (Value b) suffix labels =
-  (bindCode tailCall (Test test a b) suffix,labels)
-branch tailCall test a b suffix labels = case save tailCall suffix labels of
-  (stack,next) ->
-    let arms = ChooseTail test (tick a) (tick b)
-    in (Transfer (if tailCall then arms else Replace (Fan First stack) arms),next)
+save True _ _ body labels = (Transfer body,labels)
+save False captured suffix body (Labels n entries) =
+  let resume = Transfer (Restore (length captured) (tick suffix))
+  in (Transfer (Suspend n captured body),Labels (n+1) ((n,resume):entries))
 
 jump group (Invoke _ j args) = fmapMaybe (\i -> (i,args)) (lookup j group)
 jump _ _ = Nothing
 
+-- The portable machine shares its environment list. The native stack
+-- holds just the suffix's free variables. Popping each into a fresh
+-- local reverses their order above the returned value.
+capture Sized env i _ = (i:env,[])
+capture Plain env i live =
+  let names = mapKeys live
+  in (append (reverse names) [i],map (\v -> get Plain env (Register v)) names)
+
 translate layout _ env (Yield a) labels = (Value (get layout env a),labels)
-translate layout group env (Bind i op rest) labels =
+translate layout group env (Bind (SiteOf i live) op rest) labels =
   let tailCall = final i rest
-  in case translate layout group (i:env) rest labels of
-    (suffix,more) -> case jump group op of
-      Nothing -> (bindCode tailCall (effect layout env op) suffix,more)
-      Just (label,args) -> case save tailCall suffix more of
-        (stack,next) ->
-          (Transfer (Call label (map (get layout env) args) stack),next)
-translate layout group env (Decide i test yes no rest) labels =
-  case translate layout group env yes labels of
+  in case jump group op of
+    Nothing -> case translate layout group (i:env) rest labels of
+      (suffix,more) -> (bindCode tailCall (effect layout env op) suffix,more)
+    Just (label,args) -> case capture layout env i live of
+      (names,captured) -> case translate layout group names rest labels of
+        (suffix,more) -> save tailCall captured suffix (Call label (map (get layout env) args)) more
+translate layout group env (Decide (SiteOf i live) test yes no rest) labels =
+  let p = valueOf layout (get layout env test)
+      tailCall = final i rest
+  in case translate layout group env yes labels of
     (a,l) -> case translate layout group env no l of
-      (b,m) -> case translate layout group (i:env) rest m of
-        (suffix,n) -> branch (final i rest) (valueOf layout (get layout env test)) a b suffix n
+      (b,m) -> case (a,b) of
+        (Value x,Value y) -> case translate layout group (i:env) rest m of
+          (suffix,n) -> (bindCode tailCall (Test p x y) suffix,n)
+        _ -> case capture layout env i live of
+          (names,captured) -> case translate layout group names rest m of
+            (suffix,n) -> save tailCall captured suffix (ChooseTail p (tick a) (tick b)) n
 
 straight layout params body = asValue (fst (translate layout [] params body (Labels 0 [])))
 slice Sized = runtimeBlock
@@ -99,16 +109,22 @@ pieces layout group (Labels n entries) (Member inst body) =
       let label = fromMaybe 0 (lookup i group)
       in Labels m ((label,result):updated)
 
+boundedCall label args stack = go (Fan (literal label) (Fan (fields args) stack))
 bounded (Return x) = Seq (Fan x Second) (Use 9)
-bounded (Call label args stack) = go (Fan (literal label) (Fan (fields args) stack))
+bounded (Call label args) = boundedCall label args Second
 bounded (BindTail x y) = LetSlot x (bounded y)
 bounded (ChooseTail p a b) = Test p (bounded a) (bounded b)
-bounded (Replace x y) = Seq x (bounded y)
+bounded (Restore _ body) = bounded body
+bounded (Suspend n _ body) =
+  let stack = Fan (Fan (literal n) First) Second
+  in case body of
+    Call label args -> boundedCall label args stack
+    _ -> Seq (Fan First stack) (bounded body)
 
-dispatch [] = Return BadCode
-dispatch [(_,body)] = Replace Second (tick body)
+dispatch [] = BadCode
+dispatch [(_,body)] = Seq Second (bounded (tick body))
 dispatch ((i,body):rest) =
-  ChooseTail (Seq (Fan First (literal i)) (Use 4)) (Replace Second (tick body)) (dispatch rest)
+  Test (Seq (Fan First (literal i)) (Use 4)) (Seq Second (bounded (tick body))) (dispatch rest)
 
 rankValue fuel inst rank =
   let layout = Sized
@@ -137,34 +153,72 @@ entry fuel orders run bounds factor (label,inst) =
       Left e -> Left e
       Right x -> Right (key,begin (fuelFor Sized bounds factor rank x))
 
--- A single label has no suspended suffixes. Its parameter vector stays
--- in the frame and each back edge supplies just the new arguments.
-direct True _ (Call _ args _) = Recur args
-direct False _ (Call i args stack) = Restart (Fan (literal i) (Fan (fields args) stack))
-direct _ stacked (Return x) =
-  if stacked then Change (Fan x Second) (Branch Second (Restart resumeState) (Finish First))
-  else Finish x
-direct single stacked (BindTail x y) = Local x (direct single stacked y)
-direct single stacked (Replace x y) = Change x (direct single stacked y)
-direct single stacked (ChooseTail p a b) = Branch p (direct single stacked a) (direct single stacked b)
+-- Every label in a component uses the same physical frame. The first
+-- width slots hold arguments (or one returned value), followed by the
+-- label and stack pointer when needed. Clear padding on every transfer.
+data Frame = Frame Nat Nat Bool
+tag count i = literal (count-1-i)
+target (Frame width count stacked) label stack args =
+  let extra = if stacked then [label,stack] else [label]
+  in if count == 1 then args else append args (append (replicate (width-length args) nil) extra)
 
-nativeGroup _ [(_,inst)] _ (Labels _ [(_,body)]) =
-  let input = Arguments (length (parameters inst))
-  in Right [(entryKey (instanceId inst),Framed input (direct True False (tick body)))]
+-- A frame on the value stack is a label followed by exactly the fields
+-- its resume block reads, directly above the previous stack. Numbering
+-- labels backwards gives the last resume tag zero. Repeated pushes of
+-- that tag alone compress into a numeral above the empty stack.
+restore 0 _ body = body
+restore n k body =
+  Local (fs (ReadSlot k))
+    (Store (k+1) (sn (ReadSlot (k+1))) (restore (n-1) (k+1) body))
+
+-- k is the index of the stack slot relative to the newest local.
+-- A return computes its result once before inspecting the stack.
+direct frame k body = case frame of
+  Frame _ count stacked -> case body of
+    Call i args -> Recur (target frame (tag count i) (ReadSlot k) args)
+    Return x -> if stacked then
+      let stack = ReadSlot (k+1)
+          resume = target frame (fs stack) (sn stack) [ReadSlot 0]
+      in Local x (Branch stack (Recur resume) (Finish (ReadSlot 0)))
+      else Finish x
+    BindTail x y -> Local x (direct frame (k+1) y)
+    Restore n y -> restore n k (direct frame (k+n) y)
+    Suspend i captured y ->
+      let stack = Fan (tag count i) (foldr Fan (ReadSlot k) captured)
+      in Store k stack (direct frame k y)
+    ChooseTail p a b -> Branch p (direct frame k a) (direct frame k b)
+
+select _ [] = Finish BadCode
+select frame ((i,body):rest) = case frame of
+  Frame width count _ ->
+    let run = direct frame (width+1) (tick body)
+        test = Seq (Fan (ReadSlot width) (tag count i)) (Use 4)
+    in if null rest then run else Branch test run (select frame rest)
+
 nativeGroup key numbered _ (Labels count blocks) =
-  let run = direct False (count > length numbered) (dispatch blocks)
-      start i = Fan (literal i) (Fan Pass nil)
-      wrapper (i,d) = (entryKey (instanceId d),Straight (Seq (start i) (Use key)))
+  let arity d = length (parameters d)
+      stacked = count > length numbered
+      width = foldl max (if stacked then 1 else 0) (map (compose arity snd) numbered)
+      frame = Frame width count stacked
+      run = select frame blocks
+      wrap (i,d) =
+        let args = map ReadSlot (indices (arity d))
+            start = fields (target frame (tag count i) nil args)
+        in (entryKey (instanceId d),Framed (Arguments (arity d) []) (Finish (Seq start (Use key))))
   in case numbered of
-    [(_,d)] -> Right [(entryKey (instanceId d),Recursive (start 0) run)]
-    _ -> Right ((key,Recursive Pass run):map wrapper numbered)
+    [(_,d)] ->
+      let extra = if stacked then append (replicate (width-arity d) 0) [count-1,0] else []
+      in Right [(entryKey (instanceId d),Framed (Arguments (arity d) extra) run)]
+    _ ->
+      let size = width + (if stacked then 2 else 1)
+      in Right ((key,Framed (Arguments size []) run):map wrap numbered)
 
 portableGroup fuel orders key numbered members (Labels count blocks) =
   let group = map snd numbered
       analyseOne b (Member d body) = mergeBounds b (analyse orders group d body)
       bounds = foldl analyseOne emptyBounds members
       make = entry fuel orders (Use key) bounds (1+count-length numbered)
-  in mapRight (Cons (key,Repeat (bounded (dispatch blocks)))) (traverseEither make numbered)
+  in mapRight (Cons (key,Repeat (dispatch blocks))) (traverseEither make numbered)
 
 component _ _ _ [] = Left Limit
 component emit layout fuel (inst:more) =

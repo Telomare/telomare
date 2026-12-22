@@ -138,34 +138,55 @@ The native path follows projections through known pairs before the
 backward liveness pass. This lets it drop the boundary tuple when
 `step` immediately destructures it. A pair that escapes still gets built.
 
-The step and single-label routines keep their parameters in fixed frame
+The step and all recursive groups keep their parameters in fixed frame
 slots. A call from another function still passes an argument list, which
-the callee unpacks once. A tail call to itself updates the slots in
+the callee unpacks once. A transfer within the group updates the slots in
 parallel. The emitter skips unchanged slots and assigns up to four
 remaining moves to RAX, RCX, RDX and R8. All reads precede all writes,
 so argument permutations require no special handling. Larger transfers
 and operands that can call helpers use temporary frame slots visible to
 the collector. No value held only in a temporary register crosses a call.
 
-Mutual entry points share one body. A non-tail call saves its pending
-work in the arena. On return the body either resumes that work or
-returns to the caller. Walking the plan's
+Mutual entry points share one body. The frame reserves enough argument
+slots for the widest member and clears any unused ones on a jump.
+Multiple labels require a dispatch tag. A group that can suspend also
+has a stack slot. A single-label loop needs neither.
+
+At each suspension the [backward pass](../self-host/RuntimeBlock.surface)
+already knows which registers the suffix reads. Remove the result
+register and save the remainder in register order. A branch with a
+shared suffix saves it once before entering either arm. The stack
+holds the resume tag, those fields and the previous stack in a single
+spine. The resume block knows how many fields to pop into local slots.
+For example, `length` only needs the returned count to add one. Its
+sole resume tag is zero. Thousands of pending additions therefore fit
+in one immediate numeral. See the [liveness argument](../proofs/native-recursion.md#fixed-frames-and-parallel-assignment).
+
+Walking the plan's
 definitions backwards from the entry discards unreachable code and
 gives every caller a smaller index than its callees. Two references to
 one recursive group therefore share its loop without rediscovering
 sharing in a Core tree.
 
-The emitter uses RAX for expression results. A pending computation saves
-its values in consecutive frame slots. At a runtime call, the depth is
-both the first free slot and the index of the live bitmap. A transfer
-replaces the current state and releases all old local slots.
-Each fragment records its byte length and maximum frame requirement.
-This lets the compiler resolve both directions of a branch before
-flattening the fragments into bytes and external call relocations.
+The [emitter](../self-host/X86.surface) uses RAX for expression results.
+It records frame reads, writes, helper calls and control flow in a tree
+of fragments with known byte lengths. A second liveness pass walks this
+tree backwards. It computes which slots the caller still needs when a
+helper can collect. The two arms of a branch have separate root sets.
+Their union determines what must survive the predicate.
+
+When flattening the tree, the emitter keeps the group parameters in
+place and reuses dead local slots. A local takes its slot after its
+right-hand side finishes, so the last use of the previous value can
+occur in that expression. Temporary operands go above the surviving
+values. The same layout determines frame offsets and bits in the
+collector's root maps. Calls with identical maps in one function share
+a site number. All offsets and site numbers have fixed widths, so this
+pass preserves the branch distances computed earlier.
 
 The [host adapter](../self-host/NativeReply.hs) decodes the
-[reply](../self-host/README.md#bundle-protocol), constructs the prefix
-bitmaps and uses the same ELF writer and C runtime as the built-in
+[reply](../self-host/README.md#bundle-protocol), expands each mask to
+the frame width and uses the same ELF writer and C runtime as the built-in
 backend. The emitter places simple operands directly in argument
 registers. Allocation is local to an operation or a transfer. There is
 no global register allocator.
@@ -213,6 +234,59 @@ and all three medians were within 2% of slots alone. We dropped that
 version. Length saves a continuation on every call and saw little change.
 The [dispatch measurements](../proofs/native-recursion.md#where-termination-comes-from)
 show why the instruction meter alone is a poor predictor of elapsed time.
+
+To isolate the remaining cost, we compared `5e8517c`, saving only live
+registers in its existing environment representation, and giving every
+label fixed slots with the compact continuation stack. The same three
+streams ran in rotating order for nine measured runs after a warmup.
+Other tests ran concurrently. Times are medians. Fresh cells count
+allocations during one dispatch from state zero without collection.
+
+| Example | Previous | Live captures alone | Fixed slots and compact stack | Fresh cells in the three versions |
+| --- | ---: | ---: | ---: | ---: |
+| Length | 295.2 ms | 254.4 ms | 99.7 ms | 11,003 / 9,002 / 1 |
+| SumList | 75.0 ms | 75.1 ms | 74.6 ms | 1 / 1 / 1 |
+| Gcd | 70.1 ms | 71.5 ms | 71.9 ms | 21 / 21 / 21 |
+
+The simpler change still rebuilt the machine state on every call and
+return. On `Length` the final change eliminated those allocations while
+all three versions charged 2,003 instruction debits. The split recursion
+fixture `spread 100` needs captured fields. It went from 2,579 to 2,183
+to 596 fresh cells. Its meter fell from 1,191 to 399 debits when the
+shorter captures eliminated long environment reads.
+
+### Active frame size and collection
+
+In the [two-list regression](../self-host/BuildCheck.hs), only the head of
+the first list is needed while building the second. At input 64, tracing
+every slot below the current depth required 131 arena cells. Tracing the
+live slots let the same program finish in 65 cells. The forecast still
+covers all fresh allocations without relying on collection.
+
+When both versions had enough space, their elapsed times were within
+1% of each other. For 2,000 records of input 1,000, the medians were
+71.1 ms and 70.7 ms at 2,050 cells, and 70.4 ms and 70.7 ms at 65,536
+cells. Each pair ran in alternating order for nine measured runs after
+a warmup. Times include process startup and I/O.
+
+Giving each call a live bitmap alone increased the compiler's root
+tables from 23.8 MB to 27.4 MB in an initial experiment. A single local
+at a high index made every bitmap in its function wide. Reusing slots
+addressed this problem. The following comparison uses identical BuildMain
+sources for both builds. Bitmap bytes count the rows used by the runtime,
+excluding alignment and placeholders for empty tables.
+
+| BuildMain | Prefix maps | Live maps and slot reuse |
+| --- | ---: | ---: |
+| Entry frame slots | 11,962 | 38 |
+| Sum of frame slots | 71,722 | 8,586 |
+| Bitmap bytes | 23,727,891 | 76,868 |
+| Instruction bytes | 22,512,376 | 22,512,376 |
+| Executable bytes | 46,402,552 | 22,752,248 |
+
+The analysis costs compiler time. Single local builds of these sources
+took 30.8 s with the previous emitter and 46.9 s with the new one,
+including the CLI and linker. Concurrent work varied between runs.
 
 For `x == 0`, `0 == x` and `0 < x` with a literal zero, the native
 emitter tests the entire value with `TEST`, then produces a Boolean
@@ -435,8 +509,11 @@ linker metadata out of the comparison.
 
 With fixed frames and projection forwarding, the bundled, seed-built
 and self-built compilers produced identical executables with 787
-functions and 27,042,215 instruction bytes. These counts can change as
-compiler sources and generated code evolve.
+functions and 27,042,215 instruction bytes. With compact continuations
+the compiler reproduced its executable with 796 functions and
+22,621,264 instruction bytes. With live root maps and slot reuse it
+reproduced its executable with 803 functions and 22,512,376 instruction
+bytes.
 
 With the new emitter and `+RTS -A384m -M23G -K1G`, a seed build took
 318 s and peaked at 21 GiB. The resulting 249 MiB executable rebuilt

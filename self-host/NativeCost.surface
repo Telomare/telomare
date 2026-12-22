@@ -108,17 +108,28 @@ price d code = case code of
 -- pays for each source evaluated in the old frame, including wide literals.
 vector d xs = foldr (\x rest -> both (price d x) rest (free Pass)) (free nil) xs
 frame = free (Fan Pass nil)
-incoming (Arguments n) = (n,frame)
+incoming (Arguments n []) = (n,frame)
+incoming (Arguments n extra) =
+  let args = foldr Fan (fields (map literal extra)) (map pick (indices n))
+  in (n+length extra,free (Fan args nil))
 incoming Boundary = (length boundaryFields,thenCost (vector 0 boundaryFields) frame)
 
 -- At every edge the accumulator describes the current state. Locals in
 -- the original frame are represented explicitly in the predictor.
 advance x = Seq (Fan (Seq First x) Second) merge
 tick = pay Pass unit nil
+-- Rebuild just the predictor's slot vector. The target writes one
+-- existing root after evaluating x against the old frame.
+store i x =
+  let slots = fs Second
+      suffix = Fan (fs First) (Seq slots (Skip (i+1)))
+      updated = foldr (\k xs -> Fan (Seq slots (pick k)) xs) suffix (indices i)
+  in Seq (Fan x Pass) (Fan (Fan updated (sn Second)) (sn First))
 flow d (Finish x) = Finish (advance (price d x))
 flow d (Restart x) = Restart (advance (thenCost (price d x) tick))
 flow d (Recur args) = Restart (advance (thenCost (vector d args) (pay (Fan Pass nil) unit nil)))
 flow d (Local x y) = Change (advance (extend (price d x))) (flow (d+1) y)
+flow d (Store i x y) = Change (advance (store i (price d x))) (flow d y)
 flow d (Change x y) = Change (advance (price d x)) (flow 0 y)
 flow d (Branch p a b) =
   let restore = Fan (sn First) Second

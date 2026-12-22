@@ -6,6 +6,7 @@ import Backend.X86.ELF (ElfInput(..))
 import Backend.X86.Encode (Reloc(..))
 import Control.Monad (unless)
 import Core.Value
+import Data.Bits (shiftR)
 import qualified Data.ByteString as BS
 import Data.Int (Int32)
 import Data.List.NonEmpty (NonEmpty(..))
@@ -14,46 +15,69 @@ import Data.Word (Word8)
 decodeNative :: String -> Val -> Either String (NonEmpty ElfInput)
 decodeNative prefix reply = case fromListV reply of
   N 0 : header : rows
-    | [N 0,N 0,N 10,N 1,N count] <- fromListV header
-    , count > 0, fromIntegral (length rows) == 2 * count -> do
-        functions <- decodeFunctions rows
+    | [N 0,N 0,N 10,N version,N count] <- fromListV header
+    , version == 1 || version == 2
+    , count > 0, fromIntegral (length rows) == (version + 1) * count -> do
+        functions <- decodeFunctions version rows
         case functions of
           f:fs | sum (map (BS.length . elfText) functions) <= fromIntegral (maxBound :: Int32) ->
             Right (f :| fs)
           _ -> Left "invalid native module size"
   _ -> Left "expected a native x86-64 reply from BuildMain"
   where
-    decodeFunctions [] = Right []
-    decodeFunctions (body:links:rest)
+    decodeFunctions _ [] = Right []
+    decodeFunctions version (body:links:rest)
       | N 0:N 0:N 11:N slots:chunks <- fromListV body
       , N 0:N 0:N 12:fixups <- fromListV links
       , slots > 0, slots <= fromIntegral (maxBound :: Int32) = do
           text <- BS.pack . concat <$> traverse unpack chunks
           unless (fromIntegral (BS.length text) >= slots) (Left "invalid native frame size")
-          relocs <- calls text 0 fixups
           let n = fromIntegral slots
-              f = ElfInput prefix text relocs n n 0 (prefixMaps (fromIntegral n)) Nothing
-          (f:) <$> decodeFunctions rest
-    decodeFunctions _ = Left "invalid native function rows"
+          (sites,bitmap,more) <- case (version,rest) of
+            (1,_) -> Right (n,prefixMaps n,rest)
+            (2,row:rs) | N 0:N 0:N 13:masks <- fromListV row -> do
+              let k = length masks
+              unless (k <= length fixups `div` 2) (Left "too many native root maps")
+              bits <- concat <$> traverse (rootMap n) masks
+              Right (k,bits,rs)
+            _ -> Left "invalid native root maps"
+          relocs <- calls text (if version == 2 then Just sites else Nothing) 0 fixups
+          let f = ElfInput prefix text relocs (fromIntegral n) (fromIntegral sites) 0 bitmap Nothing
+          (f:) <$> decodeFunctions version more
+    decodeFunctions _ _ = Left "invalid native function rows"
     unpack (N n) | n < 2^(57::Int) = digits n
     unpack _ = Left "invalid machine code word"
     digits 1 = Right []
     digits n | n >= 256 = (fromIntegral n :) <$> digits (n `div` 256)
              | otherwise = Left "invalid machine code word"
 
--- Site d spills the d live values below the accumulator. Fuel is an
--- ordinary value on this stack, so the separate fuel register count is zero.
+-- Each bit names one physical slot. The C runtime reads low bytes first.
+rootMap :: Int -> Val -> Either String [Word8]
+rootMap slots (N mask)
+  | shiftR mask slots == 0 =
+      Right [fromIntegral (shiftR mask i) | i <- [0,8..slots-1]]
+rootMap _ _ = Left "native root map outside frame"
+
+-- Version 1 compilers used the prefix length as the site number.
 prefixMaps :: Int -> [Word8]
 prefixMaps n =
   [ fromIntegral (2 ^ max 0 (min 8 (d - 8*j)) - 1 :: Int)
   | d <- [0..n-1], j <- [0..(n-1) `div` 8] ]
 
-calls :: BS.ByteString -> Int -> [Val] -> Either String [Reloc]
-calls _ _ [] = Right []
-calls text prev (N pos:N sym:rest)
+calls :: BS.ByteString -> Maybe Int -> Int -> [Val] -> Either String [Reloc]
+calls _ _ _ [] = Right []
+calls text sites prev (N pos:N sym:rest)
   | pos > fromIntegral prev, pos + 4 <= fromIntegral (BS.length text)
   , let offset = fromIntegral pos
   , BS.take 5 (BS.drop (offset-1) text) == BS.pack [232,0,0,0,0] = do
+      -- Version 2 places MOV ESI,site immediately before CALL rel32.
+      case sites of
+        Nothing -> pure ()
+        Just n -> do
+          let site = BS.foldr (\b a -> fromIntegral b + 256*a) 0
+                       (BS.take 4 (BS.drop (offset-5) text))
+          unless (offset >= 6 && BS.index text (offset-6) == 190 && site < n)
+            (Left "invalid native root map index")
       name <- case sym of
         0 -> Right "nl_x86_tail"
         1 -> Right "nl_x86_cons"
@@ -62,5 +86,5 @@ calls text prev (N pos:N sym:rest)
         4 -> Right "nl_x86_prim2"
         5 -> Right "nl_x86_nodes"
         _ -> Left "invalid native helper"
-      (Reloc (fromIntegral pos) name (-4) :) <$> calls text (offset+4) rest
-calls _ _ _ = Left "invalid native call relocation"
+      (Reloc (fromIntegral pos) name (-4) :) <$> calls text sites (offset+4) rest
+calls _ _ _ _ = Left "invalid native call relocation"

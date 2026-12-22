@@ -250,9 +250,14 @@ definitions, including recursive groups. After verification, recursive
 calls jump directly to the group header. The host still supplies the
 boundary sizes. There is no rank calculation or fuel countdown in the
 loop. The instruction budget charges function entries and each visit
-to a recursive group header, including resumes. A projection that skips two or
-more links debits the whole count before traversing the list. Fixed
-parameters and locals are direct frame reads without a skip charge.
+to a recursive group header, including resumes. Parameters, restored
+captures and locals are direct frame reads without a skip charge.
+Rebuild forecasts alongside steps when upgrading. The compact
+[continuation stack](../proofs/native-recursion.md#fixed-frames-and-parallel-assignment) can change
+both cell counts and instruction debits.
+The collector uses [per-call root maps](self-hosting.md#active-frame-size-and-collection)
+to release dead values in active and suspended frames. Earlier collection
+can let a step fit a smaller arena than its conservative forecast.
 To inspect the generated instructions, run `objdump -dr` on the emitted object.
 
 Saved Core input, `--seed` and `--emit asm` use the Core backend.

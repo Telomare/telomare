@@ -1,28 +1,37 @@
--- System V x86-64. A function maps RAX to RAX. The first d frame
--- slots hold the continuation, so the live set at any call is a prefix.
+-- System V x86-64. A function maps RAX to RAX. The next scratch
+-- slot and the set of roots at a call are independent.
 export (native, emitPlan)
 import MachineCode
 import Map
 
 -- Keep a measured tree until branch distances are known. Each byte
 -- and external relocation is written once in the final traversal.
-data Part = Bytes Nat Nat | External Nat | Together Part Part
-data Fragment = Fragment Nat Nat Part | Invalid
+data Part = Bytes Nat Nat | External Nat Nat | Together Part Part
+          | ReadAt Nat | WriteAt Nat | EitherArm Part Part | BackEdge Nat
+          | LocalScope Nat Nat Part | Address Nat
+data Fragment = Fragment Nat Part | Invalid
 
-size (Fragment n _ _) = n
+size (Fragment n _) = n
 size Invalid = 0
 -- Pack up to seven little-endian bytes per numeral. A leading one
 -- beyond the last byte preserves trailing zeros.
-bytes xs = let n = length xs in Fragment n 0 (Bytes n (foldr (\x p -> x+256*p) 1 xs))
-join (Fragment a i x) (Fragment b j y) = Fragment (a+b) (max i j) (Together x y)
+bytes xs = let n = length xs in Fragment n (Bytes n (foldr (\x p -> x+256*p) 1 xs))
+join (Fragment a x) (Fragment b y) = Fragment (a+b) (Together x y)
 join _ _ = Invalid
+arms (Fragment a x) (Fragment b y) = Fragment (a+b) (EitherArm x y)
+arms _ _ = Invalid
 block = foldr join (bytes [])
 
 wordLimit = 65536 * 65536
-word n = Fragment 4 0 (Bytes 4 (wordLimit+n))
+word n = Fragment 4 (Bytes 4 (wordLimit+n))
 immediate prefix n = join (bytes prefix) (word n)
 back prefix n = immediate prefix (wordLimit-n)
-slot prefix d = join (bytes prefix) (Fragment 4 (d+1) (Bytes 4 (wordLimit+8*d)))
+slotWith part prefix d = join (bytes prefix) (Fragment 4 (part d))
+slot = slotWith ReadAt
+write = slotWith WriteAt
+-- Taking the address of a result slot does not read its old contents.
+output = slotWith Address
+edge n = Fragment 0 (BackEdge n)
 
 -- Save RBX (session), R12 (frame), R13 (result pointer). Three
 -- pushes align RSP for calls. Return the status in EAX on every exit.
@@ -38,9 +47,9 @@ debit n =
             else if n < 2147483648 then immediate [72,129,107,32] n else Invalid
   in block [sub,bytes [115,size leave+5,184,7,0,0,0],leave]
 charge = debit 1
-save d = slot [73,137,132,36] d
+save d = write [73,137,132,36] d
 load d = slot [73,139,132,36] d
-exchange d = block [bytes [72,137,193],load d,slot [73,137,140,36] d]
+exchange d = block [bytes [72,137,193],load d,write [73,137,140,36] d]
 isEmpty d = join (slot [73,131,188,36] d) (bytes [0])
 
 -- Only an ordinary pair (top bits 10) can have a nonzero first child.
@@ -50,12 +59,12 @@ project address fallback =
   in block [bytes [72,137,193,72,193,233,62],bytes [131,249,2,117,size read],read,fallback]
 left = project (bytes [72,139,11]) (bytes [49,192])
 
--- RDI = session, ESI = site d (no separate fuel registers).
--- The result overwrites slot d. Propagate a refused call immediately.
+-- RDI = session. Resolve the ESI site number during the backwards walk.
+-- The call writes slot d on success and exits immediately on refusal.
 invoke d symbol args =
-  block [immediate [72,137,223,190] d,args,Fragment 5 0 (External symbol),
+  block [args,bytes [72,137,223,190],Fragment 9 (External symbol d),
          bytes [133,192,116,size leave],leave,load d]
-unary d symbol = invoke d symbol (slot [72,137,194,73,141,140,36] d)
+unary d symbol = invoke d symbol (output [72,137,194,73,141,140,36] d)
 right d = project (bytes [72,139,75,8]) (unary d 0)
 
 -- Canonical zero spines have immediate or limb tags. Shifting leaves
@@ -74,12 +83,12 @@ rax = move [] [73,139,132,36] [184]
 rdx = move [72,137,194] [73,139,148,36] [186]
 rcx = move [72,137,193] [73,139,140,36] [185]
 r8 = move [73,137,192] [77,139,132,36] [65,184]
-pair d a b = invoke d 1 (block [rdx a,rcx b,slot [77,141,132,36] d])
+pair d a b = invoke d 1 (block [rdx a,rcx b,output [77,141,132,36] d])
 consFrom d i = pair d (InFrame i) Accumulator
-apply d symbol i = invoke d symbol (join (immediate [186] i) (slot [72,137,193,77,141,132,36] d))
+apply d symbol i = invoke d symbol (join (immediate [186] i) (output [72,137,193,77,141,132,36] d))
 
 -- Pass x and y directly in RCX and R8. R9 points to the result slot.
-binary d i args = invoke d 4 (block [immediate [186] i,args,slot [77,141,140,36] d])
+binary d i args = invoke d 4 (block [immediate [186] i,args,output [77,141,140,36] d])
 -- A spine has length zero precisely when the whole value is zero.
 -- TEST RCX,RCX / SETcc AL / MOVZX EAX,AL
 testZero op arg = join (rcx arg) (block [bytes [72,133,201,15,op,192],bytes [15,182,192]])
@@ -103,7 +112,7 @@ constant d n =
 
 choose test yes no =
   block [test,immediate [15,132] (size yes+5),
-         yes,immediate [233] (size no),no]
+         arms (join yes (immediate [233] (size no))) no]
 
 -- Split RAX into frame[d] and RAX. For Repeat these are first
 -- (fuel,state), then (continue,next). Both exits leave the state in RAX.
@@ -113,7 +122,7 @@ loop d body =
       tick = block [charge,body,splitAtSlot (d+1),isEmpty (d+1),
                     immediate [15,132] (size decrease+5),decrease]
       cycleCode = block [isEmpty d,immediate [15,132] (size tick+5),tick]
-  in block [splitAtSlot d,cycleCode,back [233] (size cycleCode+5)]
+  in block [splitAtSlot d,cycleCode,back [233] (size cycleCode+5),edge (d+1)]
 
 applyName env d i =
   if i < 6 then apply d 2 i
@@ -139,8 +148,10 @@ environment _ _ = Invalid
 state _ (Open []) = bytes []
 state d scope = block [save d,environment (d+1) scope,exchange d,right (d+1),consFrom d d]
 
-binding (Open xs) d make = (Open (d:xs),block [save d,make (d+1),exchange d])
-binding (Fixed n xs) d make = (Fixed n (d:xs),join (make d) (save d))
+binding (Open xs) d make = (Open (d:xs),block [save d,make (d+1),exchange d],bytes [])
+binding (Fixed n xs) d make = (Fixed n (d:xs),make d,save d)
+scope (Fixed n _) d (Fragment sizeValue parts) = Fragment sizeValue (LocalScope n d parts)
+scope _ _ body = body
 predicate (Open _) d make = block [save d,make (d+1),bytes [72,133,192],load d]
 predicate (Fixed _ _) d make = join (make d) (bytes [72,133,192])
 
@@ -174,7 +185,7 @@ compile env locals d code = case code of
   NatCode n -> constant d n
   ReadSlot i -> readSlot d locals i
   LetSlot x y -> case binding locals d (\j -> compile env locals j x) of
-    (next,arg) -> join arg (compile env next (d+1) y)
+    (next,arg,store) -> join arg (scope next d (join store (compile env next (d+1) y)))
   Use 17 -> bytes [49,192]
   Use i -> join (state d locals) (applyName env d i)
   Fan a b -> case inputs locals d a b of
@@ -189,12 +200,68 @@ compile env locals d code = case code of
   Repeat body -> join (state d locals) (loop d (compile env noLocals (d+1) body))
   BadCode -> Invalid
 
--- Assemble backwards, tracking the end offset in this function.
-flatten (Bytes n x) end text rels = (end-n,x:text,rels)
-flatten (External i) end text rels =
-  (end-5,(wordLimit*256+232):text,(end-4):i:rels)
-flatten (Together a b) end text rels = case flatten b end text rels of
-  (mid,bs,rs) -> flatten a mid bs rs
+-- Walk the measured tree backwards before assigning homes. Each arm
+-- starts with the same continuation. Only the test sees their union.
+data Plan = Chunk Nat Nat | Offset Nat | Helper Nat (Map Nat ())
+          | Series Plan Plan | Region Nat Nat (Map Nat ()) Plan
+need i live = insertMap compare i () live
+analyse (Bytes n x) live = (live,Chunk n x)
+analyse (ReadAt i) live = (need i live,Offset i)
+analyse (WriteAt i) live = (deleteMap compare i live,Offset i)
+analyse (Address i) live = (live,Offset i)
+analyse (BackEdge n) live = (foldr need live (indices n),Chunk 0 1)
+analyse (External symbol d) live =
+  let roots = deleteMap compare d live
+  in (roots,Helper symbol roots)
+analyse (Together a b) live = case analyse b live of
+  (mid,y) -> case analyse a mid of
+    (before,x) -> (before,Series x y)
+analyse (EitherArm a b) live = case analyse b live of
+  (rightLive,y) -> case analyse a live of
+    (leftLive,x) -> (unionMap compare leftLive rightLive,Series x y)
+analyse (LocalScope n d body) live = case analyse body live of
+  (before,plan) -> (before,Region n d before plan)
+
+-- Slots below n belong to the component header. Locals have lexical
+-- lifetimes and the remaining operands use consecutive scratch slots.
+-- Enter a binding only after its RHS has finished. Keep the homes of
+-- all surviving outer values and reuse the first available slot.
+data Layout = Layout Nat Nat (Map Nat Nat)
+home (Layout base top saved) i =
+  if i < base then fromMaybe i (lookupMap compare i saved) else top+(i-base)
+vacant [] _ i = i
+vacant (_:xs) busy i = if memberMap compare i busy then vacant xs busy (i+1) else i
+extend layout n d live =
+  let saved = mapWithKey (\i _ -> home layout i) live
+      occupied = mapValues saved
+      busy = mapFromList compare (map (\i -> (i,())) occupied)
+      index = vacant occupied busy n
+      top = 1 + foldl max index occupied
+  in Layout (d+1) top (insertMap compare d index saved)
+
+-- Intern physical root sets per function. A call protects the operands
+-- in its ABI, so the bitmap describes only the caller's continuation.
+data Sites = Sites (Map Nat Nat) (List Nat)
+data Assembly = Assembly Nat Nat (List Nat) (List Nat) Sites
+intern layout live (Sites ids masks) =
+  let bits = foldMapEntries (\i _ acc -> power 2 (home layout i) + acc) 0 live
+      n = mapSize ids
+  in case lookupMap compare bits ids of
+    Just i -> (i,Sites ids masks)
+    Nothing -> (n,Sites (insertMap compare bits n ids) (bits:masks))
+
+flatten (Chunk 0 _) _ a = a
+flatten (Chunk n x) _ (Assembly end slots text rels sites) =
+  Assembly (end-n) slots (x:text) rels sites
+flatten (Offset i) layout (Assembly end slots text rels sites) =
+  let d = home layout i
+  in Assembly (end-4) (max (d+1) slots) ((wordLimit+8*d):text) rels sites
+flatten (Helper symbol roots) layout (Assembly end slots text rels sites) =
+  case intern layout roots sites of
+    (i,next) -> Assembly (end-9) slots ((wordLimit+i):(wordLimit*256+232):text)
+                         ((end-4):symbol:rels) next
+flatten (Series a b) layout out = flatten a layout (flatten b layout out)
+flatten (Region n d live body) layout out = flatten body (extend layout n d live) out
 
 -- A parallel assignment reads all sources before overwriting any home.
 -- Omit identities and allocate volatile registers to the remaining moves.
@@ -206,12 +273,12 @@ readMove 1 = rcx
 readMove 2 = rdx
 readMove _ = r8
 writeMove 0 = save
-writeMove 1 = slot [73,137,140,36]
-writeMove 2 = slot [73,137,148,36]
-writeMove _ = slot [77,137,132,36]
+writeMove 1 = write [73,137,140,36]
+writeMove 2 = write [73,137,148,36]
+writeMove _ = write [77,137,132,36]
 
 -- Larger copies and wide literals can use rooted scratch slots. Every
--- completed value joins the live prefix before evaluating the next one.
+-- completed value stays live until the final copies read it.
 staged env scope d ids args =
   let stage i x = join (compile env scope (d+i) x) (save (d+i))
       commit i = join (load (d+i)) (save i)
@@ -240,18 +307,27 @@ transfer env locals d offset (Restart x) =
   in join arg (back [233] (offset+size arg+5))
 transfer env locals d offset (Recur args) =
   let arg = parallel env locals d args
-  in join arg (back [233] (offset+size arg+5))
+  in block [arg,back [233] (offset+size arg+5),edge (length args)]
 transfer env locals d offset (Change x y) =
   let arg = compile env locals d x
   in join arg (transfer env noLocals 0 (offset+size arg) y)
 transfer env locals d offset (Local x y) = case binding locals d (\j -> compile env locals j x) of
-  (next,arg) -> join arg (transfer env next (d+1) (offset+size arg) y)
+  (next,arg,store) ->
+    let rest = transfer env next (d+1) (offset+size arg+size store) y
+    in join arg (scope next d (join store rest))
+transfer env (Open _) _ _ (Store _ _ _) = Invalid
+transfer env (Fixed n slots) d offset (Store i x y) = case atMay i slots of
+  Nothing -> Invalid
+  Just home ->
+    let scope = Fixed n slots
+        arg = join (compile env scope d x) (save home)
+    in join arg (transfer env scope d (offset+size arg) y)
 transfer env locals d offset (Branch p a b) =
   let test = predicate locals d (\j -> compile env locals j p)
       start = offset+size test+6
       yes = transfer env locals d start a
       no = transfer env locals d (start+size yes) b
-  in block [test,immediate [15,132] (size yes),yes,no]
+  in block [test,immediate [15,132] (size yes),arms yes no]
 
 -- The incoming argument spine has exactly n links. If compressed it
 -- is an immediate numeral, so splitting it cannot allocate limbs.
@@ -259,7 +335,10 @@ unpack _ 0 = bytes []
 unpack d 1 = join left (save d)
 unpack d n = block [save d,left,exchange d,right (d+1),unpack (d+1) (n-1)]
 
-prepare _ (Arguments n) = (indices n,unpack 0 n)
+prepare _ (Arguments n extra) =
+  let initSlot i x = if x < wordLimit then join (rax (Immediate x)) (save (n+i)) else Invalid
+      start = block (zipWith initSlot (indices (length extra)) extra)
+  in (indices (n+length extra),join (unpack 0 n) start)
 prepare env Boundary =
   let n = length boundaryFields
       slots = append (map (\i -> i+1) (indices (n-1))) [0]
@@ -279,8 +358,12 @@ routine env (Framed input body) = case prepare env input of
 
 function env code rows = case block [enter,charge,routine env code] of
   Invalid -> Nothing
-  Fragment n slots parts -> case flatten parts n [] [] of
-    (_,text,rels) -> Just ((0,0,11,max 1 slots:text):(0,0,12,rels):rows)
+  Fragment n parts -> case analyse parts emptyMap of
+    (live,plan) -> case flatten plan (Layout 0 0 emptyMap) (Assembly n 1 [] [] (Sites emptyMap [])) of
+      Assembly end slots text rels (Sites _ masks) ->
+        if end == 0 && mapSize live == 0
+        then Just ((0,0,11,slots:text):(0,0,12,rels):(0,0,13,reverse masks):rows)
+        else Nothing
 
 -- Finish one function before starting the next. A suspended traversal
 -- would keep the assembly temporaries in its saved environment.
@@ -302,6 +385,7 @@ flowUses (Finish x) m = uses x m
 flowUses (Restart x) m = uses x m
 flowUses (Recur args) m = foldr uses m args
 flowUses (Local x y) m = uses x (flowUses y m)
+flowUses (Store _ x y) m = uses x (flowUses y m)
 flowUses (Change x y) m = uses x (flowUses y m)
 flowUses (Branch p a b) m = uses p (flowUses a (flowUses b m))
 routineUses (Straight x) m = uses x m
@@ -320,4 +404,4 @@ emitPlan (NativePlan defs root) =
       functions = root:map snd called
   in case emitAll env (reverse functions) [] of
     Nothing -> (4,[])
-    Just rows -> (0,(0,0,10,[1,length functions]):rows)
+    Just rows -> (0,(0,0,10,[2,length functions]):rows)

@@ -12,11 +12,12 @@ data Object = Object (List (Nat,Code)) Code
 -- All paths in a recursive block end with a return or a transfer to the
 -- same component. No back edge can occur in a value expression. A local
 -- binding keeps the current environment, a change replaces it entirely.
-data Flow = Finish Code | Restart Code | Recur (List Code) | Local Code Flow
+data Flow = Finish Code | Restart Code | Recur (List Code) | Local Code Flow | Store Nat Code Flow
           | Branch Code Flow Flow | Change Code Flow
 -- A framed body sees only indexed values. It cannot observe the incoming
 -- tuple or the locals as a tree. Recur assigns all parameters in parallel.
-data Inputs = Arguments Nat | Boundary
+-- Arguments unpacks the incoming spine and appends immediate initializers.
+data Inputs = Arguments Nat (List Nat) | Boundary
 data Routine = Straight Code | Recursive Code Flow | Framed Inputs Flow
 data NativePlan = NativePlan (List (Nat,Routine)) Routine
 

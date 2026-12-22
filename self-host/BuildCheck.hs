@@ -4,7 +4,7 @@ module Main (main) where
 import Control.Exception (bracket)
 import Control.Monad (forM, forM_, unless, when)
 import Backend.X86 (findCCompiler, linkObject)
-import Backend.X86.ELF (ElfInput, buildElfModule, elfRelocs)
+import Backend.X86.ELF (ElfInput, buildElfModule, elfRelocs, elfBitmap, elfSlots)
 import Backend.X86.Encode (relSymbol)
 import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty(..))
@@ -248,10 +248,15 @@ nativeChecks run = do
       bad bytes links = listV [zeroV, listV (map N [0,0,10,1,1]),
         listV (map N ([0,0,11,1] ++ bytes)), listV (map N ([0,0,12] ++ links))]
       call = [256^ (5 :: Int) + 232]
+      mapped site mask = listV [zeroV, listV (map N [0,0,10,2,1]),
+        listV (map N ([0,0,11,9,256+190,256^(4::Int)+site] ++ call)),
+        listV (map N [0,0,12,6,1]),listV (map N [0,0,13,mask])]
   unless (all (isLeft . decode)
     [zeroV, bad [512] [], bad [256+195] [1,0], bad call [1,6],
-     bad call [1,0,1,0], bad (256:call) [1,0]])
+     bad call [1,0,1,0], bad (256:call) [1,0], mapped 1 0, mapped 0 512])
     (fail "accepted malformed native code")
+  table :| _ <- either fail pure (decode (mapped 0 258))
+  unless (elfBitmap table == [2,1]) (fail "wrong slot order in native root map")
   rejected <- run (request loop)
   unless (fstV rejected == N 2) (fail "native build bypassed verification")
   reply <- run (request source)
@@ -327,6 +332,40 @@ nativeChecks run = do
     result <- execute ["--state","9"] "1\n3\n4\n2\n"
     unless (result == (ExitSuccess,"(1, 9)\n(9, 3)\n(9, 4)\n(2, 9)\n",""))
       (fail ("escaping pair across branches: " ++ show result))
+  -- At the second call only the head of the first list remains live.
+  -- Keeping the caller's whole frame rooted requires 131 cells here.
+  let lists = ["make 0 xs = xs","make n xs = make (n-1) (n:xs)",
+               "peek [] = 0","peek (x:_) = x"]
+      release = unlines (lists ++
+        ["step ((s,n),_) =", "  let x = make n []", "      a = peek x",
+         "      y = make (n+1) []", "  in (s,(a,peek y))"])
+  first :| maker <- run (request release) >>= either fail pure . decode
+  linked first maker $ \execute -> do
+    result <- execute ["--cells","65"] "64\n"
+    unless (result == (ExitSuccess,"(1, 1)\n","")) (fail ("dead caller roots: " ++ show result))
+  -- The first list must survive the second call. Only the first arm
+  -- needs it after the predicate. The other arm can build a third list.
+  let arms = unlines
+        [ "make 0 x xs = xs", "make n x xs = make (n-1) x (x:xs)"
+        , "peek [] = 0", "peek (x:_) = x", "step ((s,n),_) ="
+        , "  let xs = make n 7 []", "      ys = make (n+1) 8 []"
+        , "      answer = if n < 50 then (peek ys,peek xs) else (peek ys,peek (make n 9 []))"
+        , "  in (s,answer)" ]
+  branch :| builders <- run (request arms) >>= either fail pure . decode
+  linked branch builders $ \execute -> do
+    result <- execute ["--cells","132"] "45\n64\n45\n"
+    unless (result == (ExitSuccess,"(8, 7)\n(8, 9)\n(8, 7)\n",""))
+      (fail ("branch-specific roots: " ++ show result))
+  -- A long chain of single-use locals needs a single home above the
+  -- four boundary slots, plus one scratch slot for helper results.
+  let chain = unlines (["step ((s,n),_) =", "  let x0 = n+1"] ++
+        ["      x" ++ show i ++ " = x" ++ show (i-1) ++ " * 2" | i <- [1..16::Int]] ++
+        ["  in (s,x16)"])
+  linear :| extra <- run (request chain) >>= either fail pure . decode
+  unless (elfSlots linear <= 6) (fail ("unreused locals: " ++ show (elfSlots linear)))
+  linked linear extra $ \execute -> do
+    result <- execute [] "2\n"
+    unless (result == (ExitSuccess,"196608\n","")) (fail ("slot reuse: " ++ show result))
   forecastChecks run
   -- Two references must share one definition. Dead definitions need no
   -- code. Exercise zero fuel, exhaustion, wide fuel and an early return.
@@ -475,6 +514,47 @@ forecastChecks run = do
     unless (status == ExitSuccess && null err && lines out == ["(3, 6, 3)","(7, 6, 3)","(123, 6, 3)"])
       (fail ("tail transfer incurred allocation: " ++ show (status,out,err)))
     checkDispatch (counter :| loops) "2" inputs out
+  -- Compare results, meter debits and cell bounds across suspensions.
+  -- The measured run has ample space. The ordinary run must also work
+  -- under the tighter limit, including collections while popping frames.
+  let suspended name program cells samples reports = do
+        let inputs = map fst samples
+            expected = unlines (map snd samples)
+            source = unlines program
+        step@(code :| defs) <- compile nativeBundle source >>= decode
+        forecastCode :| helpers <- compile forecastBundle source >>= decode
+        linked code defs $ \execute -> do
+          result <- execute ["--state","2","--cells",cells] (unlines inputs)
+          unless (result == (ExitSuccess,expected,"")) (fail (name ++ show result))
+        linked forecastCode helpers $ \predict -> do
+          (status,out,err) <- predict ["--state","2","--cells","2000000"] (unlines inputs)
+          unless (status == ExitSuccess && null err) (fail (name ++ err))
+          checkDispatch step "2" inputs out
+          forM_ reports $ \want -> unless (lines out == want) (fail (name ++ out))
+  -- Only the result is live. Repeated empty frames compress into a
+  -- numeral, so a thousand pending additions fit in the same five cells.
+  suspended "empty continuation"
+    ["f 0 = 0", "f n = 1 + f (n-1)", "step ((s,n),_) = (s,f n)"]
+    "5" [("1","1"),("1000","1000")]
+    (Just ["(5, 5, 2)","(2003, 5, 2)"])
+  -- x and y survive the choice in that order. The predicate and the
+  -- other operands of the recursive calls must disappear at the jump.
+  suspended "branch captures"
+    [ "go 0 a b = a - b", "go n a b ="
+    , "  let x = a + n", "      y = b + n"
+    , "      child = if n < 3 then go (n-1) x b else go (n-1) a y"
+    , "  in child + x + 2*y", "step ((s,n),_) = (s,go n s 3)" ]
+    "43" [("1","11"),("3","56"),("12","1472")]
+    (Just ["(5, 10, 7)","(9, 16, 13)","(27, 43, 40)"])
+  suspended "different member arities"
+    [ "f n decreasing n", "f 0 = 1", "f n = g (n-1) n + n"
+    , "g n a decreasing n", "g 0 a = a", "g n a = f (n-1) + a"
+    , "step ((s,n),_) = (s,(f n,g n s))" ]
+    "40" [("1","(2, 3)"),("3","(8, 7)"),("12","(85, 74)")] Nothing
+  suspended "wide captures under collection"
+    [ "f 0 x = x", "f n x = let p = x + n in f (n-1) p + p"
+    , "step ((s,n),_) = (s,f n 18446744073709551617)" ]
+    "52" [("12","239807672958224171749")] Nothing
   -- Four simultaneous assignments use the volatile registers. Five
   -- require scratch slots. Both must preserve a cycle and duplicates.
   let rotate = unlines

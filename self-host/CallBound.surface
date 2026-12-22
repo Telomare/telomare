@@ -39,7 +39,7 @@ oneCall group env j args = case lookup j group of
     in Bounds 1 paths
 
 walk _ _ (Yield _) = emptyBounds
-walk group env (Bind v op rest) =
+walk group env (Bind (SiteOf v _) op rest) =
   let more = maybe env (\p -> (v,p):env) (source env op)
       calls = case op of
         Invoke _ j args -> oneCall group env j args

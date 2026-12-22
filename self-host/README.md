@@ -279,9 +279,10 @@ specialization. Its payload names the called function.
 Request 4 compiles the native step. Request 5 compiles its experimental
 forecast. Rebuild BuildMain to enable request 5 and use the same compiler
 and source bundle for both. The success header in either case is
-`(0,0,10,[1,functionCount])`. Version 1 targets System V x86-64.
-Each function has two rows, `(0,0,11,slots:chunks)` and
-`(0,0,12,[offset,helper,...])`. A chunk packs up to seven bytes in
+`(0,0,10,[2,functionCount])`. Version 2 targets System V x86-64.
+Each function has three rows, `(0,0,11,slots:chunks)`,
+`(0,0,12,[offset,helper,...])` and `(0,0,13,[mask,...])`.
+A chunk packs up to seven bytes in
 little-endian order with an extra high byte of 1 to preserve zeros.
 Offsets count bytes from the start of
 the function to the four-byte displacement following a call opcode.
@@ -290,6 +291,17 @@ Helpers 0 through 5 denote `nl_x86_tail`, `nl_x86_cons`,
 The host still accepts helper 5 from older compilers. The direct
 backend erases structural ranks. Function zero is the step. Each
 shared function has a higher number than every caller.
+
+Each call has a `MOV ESI,site` immediately before the call opcode.
+The site is a zero-based index into the function's masks. Bit `i` marks
+physical slot `i` as a root during collection. The host writes each mask
+low byte first, padded to `ceil(slots/8)` bytes. A function without calls
+has an empty mask list. The runtime descriptor is unchanged.
+
+The CLI still accepts version 1 replies from pinned compilers. These
+omit row 13 and use the site number as the length of a rooted prefix.
+Rebuild older CLIs before pointing `--compiler` at a version 2 compiler.
+Existing linked programs and saved Core artifacts need no conversion.
 
 A successful `--build` reply begins with `(1,1,9,[stepRoot,costRoot])`.
 Both indices refer to the same zero-based Core table following the

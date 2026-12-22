@@ -24,16 +24,17 @@ order of components. Each invocation has a finite body. The native
 lowering needs these facts even though it never computes the size of
 the call tree.
 
-At each member label the environment binds its actual arguments. At a
-resume label slot zero contains the result and the remaining slots
-restore the environment saved at that site. The stack represents the
-pending suffixes from innermost to outermost.
+At each member label the frame binds its actual arguments. At a
+resume label slot zero contains the result. The top of the stack
+holds that label's captured values, followed by the pending outer
+continuations. Restoring those values completes the environment
+needed by the suffix.
 
 * A local binding extends the environment. A branch runs its predicate
   once and enters the selected arm. A branch with a shared suffix can
   save that suffix just as a call can.
 * A tail call replaces the arguments and keeps the pending suffixes.
-  A non-tail call saves its suffix and environment first. The callee
+  A non-tail call saves its label and live registers first. The callee
   executes under the same invariant.
 * A return to an empty stack finishes. Otherwise it consumes the top
   frame, installs the result and resumes the saved suffix exactly once.
@@ -57,9 +58,33 @@ cannot reach a sibling or the join. The backward liveness pass retains
 the pair itself whenever another consumer still needs it. This happens
 after verification and before constructing the native plan.
 
-At entry to a single-label group the incoming argument list has length
+For a binding of register `i`, let `L` be the free registers of the
+surviving suffix. A dead binding disappears. Otherwise the capture set
+is `L` minus `i`. The backward pass adds reads of the operation to that
+set to obtain liveness *before* the binding. At a choice it adds the
+predicate and the free registers of both arms. These additions happen
+after recording the capture set. A register used only to enter a child
+is therefore available until the jump and absent from the continuation.
+The result supplies `i` on return. Unique register names and lexical
+scope ensure every other member of `L` is available before suspension.
+
+The same ordered list determines both the pushed fields and the slot
+indices in the suffix. A push prepends the tag and fields to the
+previous stack. The tag selects a block with a static field count.
+Popping fields in order places them in reverse order above the result,
+exactly the order used to translate the suffix. The pop never tests a
+field for emptiness. A zero field is data, and a nonempty frame with
+tag zero still has a nonzero right-spine length. Compression preserves
+both projections. This also handles a stack of repeated empty frames.
+
+At entry to a group the incoming argument list has length
 equal to the arity. Any compressed suffix is therefore an immediate.
-Unpacking it into consecutive frame slots needs no fresh cells. The
+Unpacking it into consecutive frame slots needs no fresh cells.
+Every member shares enough slots for the largest arity and a resumed
+result. Each transfer clears unused payload slots, so a narrower member
+cannot retain old arguments even if the next header demands every slot.
+The stack slot stays rooted until a replacement is complete. Each
+restored field becomes a root before advancing the stack pointer. The
 boundary is different. It contains arbitrary trees and wide sizes, so
 the predictor prices the four projections explicitly.
 
@@ -68,10 +93,48 @@ the next frame. Unchanged slots can stay in place. For up to four
 changed operands already in slots or small immediates, the emitter
 loads all sources into volatile registers before any store. This
 sequence contains no call or collection. Otherwise the emitter stages
-all results above the current frame. Each completed result joins the
-traced prefix before the next operand can allocate. The final copies
+all results above the current frame. Each completed result remains a
+root while the next operands can allocate. The final copies
 make no calls. Both paths implement simultaneous assignment, even for
 permutations and repeated sources.
+
+### Roots in an active frame
+
+The [emitter](../self-host/X86.surface) keeps each frame access symbolic
+until it knows the slots that can be read before their next write. Walk
+the fragments backwards. A read adds its slot, a write removes it and
+taking an address leaves the set unchanged. For a branch, start both
+arms with the demand after the join. Their union is the demand before
+selecting the arm. The full parameter vector suffices at a recursive
+back edge, including unchanged parameters. A restart passes its state
+in RAX. A bounded Core loop also preserves its enclosing slots and fuel.
+These boundary conditions avoid iterating to a fixed point. The emitter
+requires the live set at function entry to be empty.
+
+A successful helper writes its result to slot `d`. Refusal exits the
+function. In either case the old contents of `d` need no protection
+for the suffix. The other slots live across the call form its root map.
+Operand loads precede the call and count as reads. During the call the
+helper protects any operands it still needs through collection. For a
+nested dispatch, the callee takes over the argument and `nl_x86_call`
+saves the caller's map index. The [collector](../runtime/c/newlang_arena.c)
+uses the saved indices to trace all suspended callers.
+
+The fixed header keeps its original indices. A local binding begins
+with the store after its right-hand side. At that point every live
+outer value, including a partially evaluated operand, retains its
+physical slot. Assign the local the first unused slot above the header
+and put fresh temporaries above the highest occupied slot. Thus distinct
+live values still have distinct slots. Only header slots are mutable
+across bindings. The local cannot escape its scope, and any outer value
+needed afterwards has kept its slot throughout. Applying this layout
+to both displacements and root sets makes each marked bit refer to the
+same value the code will read.
+
+These choices change neither the instruction debits nor the number of
+fresh allocations. A smaller root set can let collection recover cells
+earlier. The allocation bound remains conservative. Physical frame
+storage is accounted for separately by the module's slot counts.
 
 Stopping a bounded loop early still requires constructing its initial
 fuel. For example, a function can return immediately above 100 and
@@ -113,11 +176,11 @@ state, including the next header debit on a restart. The induction above
 applies unchanged after projecting away the counters.
 
 The meter charges one per emitted function entry and one per recursive
-header visit. Fixed slots are direct reads. In a group with a dynamic
-environment, an argument read at index `i` with `d` local bindings skips
-`max(0, i-d)` incoming links. Skips of at least two debit their full
-length. The [emitter](../self-host/X86.surface) and recurrence share
-`skipDebit`. The predictor's own instructions and allocations are excluded.
+header visit, including a resume. All source parameters, captures and
+locals are fixed-slot reads. The predictor represents these slots as a
+list. Updating an existing root prices the expression in the old frame,
+replaces one element and leaves the other indices unchanged. The
+predictor's own list operations, instructions and allocations are excluded.
 
 The fresh-cell rules follow the [arena representation](../runtime/c/newlang_arena.c).
 
@@ -126,12 +189,11 @@ The fresh-cell rules follow the [arena representation](../runtime/c/newlang_aren
   A literal pays for each wide doubling and increment of its prefixes.
   The tail of an ordinary pair shares storage. A numeral predecessor
   can allocate the limbs of its result.
-* Local reads and fixed frame transfers allocate nothing beyond the cost
-  of computing their operands. The predictor can construct a list for
-  those transfers without charging the target for it. Escaping environments require at most
-  one pair per local and an extra pair for a rebuilt state. Environment
-  spines have statically bounded length and stacks are empty or contain
-  ordinary frames. Neither can turn into a wide numeral by compression.
+* Local reads, slot updates and fixed frame transfers allocate nothing
+  beyond the cost of computing their operands. A continuation push
+  prices a pair for the tag and one for each captured field using the
+  ordinary pair rule. A pop prices the corresponding projections.
+  This covers compression even when a stack suffix is a numeral.
 * Binary arithmetic receives operands directly. Charge a numeric
   result's limbs, allowing overcounts for reused suffixes. Addition onto
   an ordinary tree allocates one pair per element of the right operand's

@@ -1,12 +1,15 @@
 -- Only statements needed by the result survive. Going backwards makes
 -- a discarded call as cheap to remove as a discarded projection.
-export (Body, Yield, Bind, Decide, runtimeBlock, nativeBlock, rankBlock)
+export (Body, Yield, Bind, Decide, Site, SiteOf, runtimeBlock, nativeBlock, rankBlock)
 import Bundle
 import IR
 import Map
 import TreeFold
 
-data Body = Yield Atom | Bind Nat Operation Body | Decide Nat Atom Body Body Body
+-- The suffix needs its result and these other registers. Operands
+-- used only to produce the result are absent from this set.
+data Site = SiteOf Nat (Map Nat ())
+data Body = Yield Atom | Bind Site Operation Body | Decide Site Atom Body Body Body
 data Frame = Save Nat Operation | Merge Nat Atom
 
 use (Register i) live = insertMap compare i () live
@@ -63,13 +66,14 @@ visit (ctx,Block (PackFix s:xs) r) =
 
 join (Save i op) [(rest,live)] =
   if memberMap compare i live then
-    Right (Bind i op rest,foldr use (deleteMap compare i live) (reads op))
+    let saved = deleteMap compare i live
+    in Right (Bind (SiteOf i saved) op rest,foldr use saved (reads op))
   else Right (rest,live)
 join (Merge i test) [(rest,live),(yes,a),(no,b)] =
   if memberMap compare i live then
-    let inside = unionMap compare a b
-        before = unionMap compare inside (deleteMap compare i live)
-    in Right (Decide i test yes no rest,use test before)
+    let saved = deleteMap compare i live
+        before = unionMap compare (unionMap compare a b) saved
+    in Right (Decide (SiteOf i saved) test yes no rest,use test before)
   else Right (rest,live)
 join _ _ = Left Limit
 
