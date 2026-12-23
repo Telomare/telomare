@@ -143,6 +143,17 @@ serialization, native intrinsics, or memory management. Machine.back
 specifies value selection only. Budget and Charges separately model
 driver tests and the charges of selected events.
 
+## The compiler's own output
+
+[artifact/](artifact/README.md) proves laws about a program the compiler
+wrote, not about the model alone. `telomare compile FILE --emit bend`
+writes a step's Core as a module over Spec.bend. The checked-in
+[Counter.bend](artifact/Counter.bend) is examples/counter.tel, and
+the CLI test fails if the compiler's output stops matching it. Five laws
+say what its `add` and its step compute, for all inputs. check.sh runs
+[artifact/check.sh](artifact/check.sh), which also checks that six
+changes to the program, a law or a proof are rejected.
+
 ## Roadmap
 
 1. **Checker and control flow completed.** Keep the root flake’s proof check

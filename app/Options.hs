@@ -34,7 +34,7 @@ data Checked = Checked C.Scratch Natural C.Budget Bool
 data BindLang = BindHaskell | BindC deriving (Eq, Show)
 
 data NativeBackend = SeedNative | SelfHosted deriving (Eq, Show)
-data EmitKind = EmitExe NativeBackend | EmitObj NativeBackend | EmitAsm | EmitCore | EmitNativeTime | EmitNativeCost | EmitNativeSpan
+data EmitKind = EmitExe NativeBackend | EmitObj NativeBackend | EmitAsm | EmitCore | EmitBend | EmitNativeTime | EmitNativeCost | EmitNativeSpan
   deriving (Eq, Show)
 
 type Options = [(String,String)]
@@ -199,10 +199,11 @@ compileOptions args = do
     Just "obj" -> Right (EmitObj backend)
     Just "asm" -> Right EmitAsm
     Just "core" -> Right EmitCore
+    Just "bend" -> Right EmitBend
     Just "native-time" -> forecast "native-time" EmitNativeTime
     Just "native-span" -> forecast "native-span" EmitNativeSpan
     Just "native-cost" -> forecast "native-cost" EmitNativeCost
-    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, asm, core, native-time, native-cost, or native-span)")
+    Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, asm, core, bend, native-time, native-cost, or native-span)")
   let name = lookup "--name" opts
   if name /= Nothing && emit `notElem` [EmitObj backend,EmitAsm]
     then Left "--name is only supported with --emit obj or --emit asm"

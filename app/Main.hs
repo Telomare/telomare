@@ -60,7 +60,8 @@ usage = unlines
   , "      --max-time N       model time ceiling (build requires a certification scope)"
   , "      --max-space N      model space ceiling (build requires a certification scope)"
   , "      --max-allocation N allocation ceiling, implies --schema allocation"
-  , "  telomare compile FILE [-o PATH] [--emit exe|obj|asm|core|native-time|native-cost|native-span] [--name N] [--seed]"
+  , "  telomare compile FILE [-o PATH] [--emit exe|obj|asm|core|bend|native-time|native-cost|native-span] [--name N] [--seed]"
+  , "                         bend: the step as a module over proofs/bend/Spec.bend"
   , "                         .tel exe, obj and native forecasts use bundled BuildMain"
   , "                         --seed selects the original native backend for exe and obj"
   , "                         native-time predicts exact instruction meter debits"
@@ -175,6 +176,8 @@ main = do
                         ++ show (length fs) ++ " self-hosted functions)")
       case emit of
         EmitCore -> loadStep input >>= emitText . printTerm "step"
+        -- For proofs/bend/artifact, next to proofs/bend/Spec.bend.
+        EmitBend -> loadStep input >>= emitText . printBend "step" "../Spec.bend"
         EmitNativeSpan -> native SelfHosted "nl_main" (maybe (base <.> "native-span") id outOpt) True
         EmitNativeTime -> native SelfHosted "nl_main" (maybe (base <.> "native-time") id outOpt) True
         EmitNativeCost -> native SelfHosted "nl_main" (maybe (base <.> "native-cost") id outOpt) True

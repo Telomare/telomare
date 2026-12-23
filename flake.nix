@@ -23,6 +23,8 @@
           ./lib
           ./runtime
           ./examples
+          # The CLI test compares the compiler's output with this proof artifact.
+          ./proofs/bend/artifact/Counter.bend
         ];
       };
       telomareFor = pkgs: pkgs.haskellPackages.callCabal2nix "telomare" src { };
