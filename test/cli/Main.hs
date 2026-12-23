@@ -1403,6 +1403,9 @@ main = withScratch $ \dir -> do
       sizes = dir </> "sizes.core"
       spin = dir </> "spin.core"
       bad = dir </> "bad.core"
+  -- The Bend proofs in proofs/bend/artifact are about this exact output.
+  artifact <- readFile "proofs/bend/artifact/Counter.bend"
+  check ["compile",counter,"--emit","bend"] "" ExitSuccess artifact []
   writeFile bad "-- comment\n\nstep = id | zero\n"
   forM_ [["stream",bad],["eval",bad,"0"]] $ \args ->
     check args "" failure "" [bad ++ ":3:11: unexpected character '|'"]

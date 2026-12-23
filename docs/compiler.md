@@ -40,6 +40,12 @@ See the [language guide](../surface-language.md) for how signatures,
 patterns and recursion affect checking. The [prelude](../prelude.md)
 distinguishes a proved law from an executable property.
 
+The compiler's output can be proved in Bend as well.
+`telomare compile FILE --emit bend` writes the step as a module over the
+Core semantics in [Spec.bend](../proofs/bend/Spec.bend).
+[proofs/bend/artifact](../proofs/bend/artifact/README.md) proves what
+the compiled counter computes.
+
 ### Matching lambda parameters
 
 The [type checker](../src/Surface/Typed/Check.hs) checks the whole row
