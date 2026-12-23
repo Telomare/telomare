@@ -647,6 +647,14 @@ and zero a trillion times. With the same settings, its span forecast
 prints `(1000000000004, 1000000000004, 0, 0, 2, 6, 2)`. The predictor
 skips the run of zeros even when the sum needs wide arithmetic.
 
+With a [right fold](../bench/native/README.md#predicting-right-folds),
+each link adds a resume. Saving a zero head and a zero resume tag
+keeps the stack compressed until the first nonzero head. For example,
+`foldr (flip extendTree) emptyTree (forest i)` needs a forecast reserve
+of six cells on `1000000000000` with state 42 and four workers.
+On `(7,1000000000000)` that reserve rises to 2,000,000,000,009 cells.
+Both forecasts fit the 300-debit predictor budget.
+
 When an additive loop repeats the same calls, the forecast can reuse
 one iteration's schedule. For example, [FibBatches](../bench/native/FibBatches.tel)
 calls `fib 18` twice per trip and adds both results to its accumulator.

@@ -426,6 +426,16 @@ predictor can price all its additions together. The numeric seed
 guard and operand order matter because `extendTree` can build
 ordinary pairs when its left operand is a tree.
 
+For `foldr (flip extendTree) emptyTree (forest i)`, the recursive
+result takes the left operand position. NativeEquation checks that
+the only register saved across the call is the head. It accepts
+either an immediate base literal or an unchanged seed parameter.
+NativeRange saves the ordinary heads, prices the numeric suffix at
+the seed's width, then processes those heads in reverse order.
+The [stack calculation](../proofs/native-recursion.md#summing-on-return)
+counts the target's two links per frame even though the predictor
+stores just one head per ordinary link.
+
 [NativePeak](../self-host/NativePeak.tel) reuses the countdown equation
 and rolling window for binary sums. The compiler measures each
 continuation before lowering, while the set of saved registers is

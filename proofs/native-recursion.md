@@ -825,6 +825,47 @@ transfer shortens the ordinary spine and each threshold transfer
 strictly increases `L`. No transfer depends on enumerating the
 compressed links.
 
+#### Summing on return
+
+For a right fold the same visit equation has one resumption per link.
+Require the recursive arm to project both children, call itself on the
+tail, then return `extendTree result head`. The sole suspension must
+save exactly the head. The unary form returns an immediate literal at
+the base. The two-argument form returns the other parameter, which must
+pass unchanged through the call and be numeric at entry. For example,
+passing the head as the next seed would preserve the visit count but
+could change both the answer and its representation.
+
+Write `k = p+m` for the full length. Work and span are both `2+2*k`.
+The predictor saves the `p` ordinary heads while descending. The first
+`m` additions on return all add zero to the seed `x`, so charge
+`m*w(x)` and update the last two widths exactly as for a carried sum.
+Then replay the saved heads in reverse order. This order matters even
+for numeric heads. With a zero seed, `[2^63-1,1,1]` produces one wide
+sum and the reversed list produces two. Each replay removes one saved
+head, so this part takes exactly `p` visits.
+
+The target pushes a head, then the sole resume tag zero. Let `z` count
+leading empty heads. Those frames form a compressed stack of height
+`h = 2*z`. The first nonempty head makes an ordinary pair, so its tag
+and both fields of every subsequent frame also allocate. All
+`b = 2*(k-z)` ordinary links coexist at the base and disappear during
+resumption. Charge `b` to both fresh and temporary space. The heads
+themselves remain shared with the input. A numeric suffix contributes
+entirely to `h` if all earlier heads were empty, and entirely to `b`
+otherwise.
+
+Each compressed push increments twice and each pop takes two
+predecessors. At threshold `L` the compressed stack therefore costs
+`S = max(0,h+1-L) + max(0,h-L)` fresh cells, just as for a stack of
+`h` empty frames. At most two consecutive stack numerals coexist.
+While any ordinary frames remain, their bottom link shares the final
+compressed stack. Popping that link exposes the same numeral. Add
+`min(2,S)` to temporary space, independently of the cursor and sum
+allowances. Stop when both `L > h` and `L >= m`. For example, a
+cursor of `2^62` already reaches the first wide stack threshold while
+all cursor predecessors and sums are still immediate.
+
 ### Bounded arithmetic loops
 
 The [visit equation](#countdown-equations) must establish one unit

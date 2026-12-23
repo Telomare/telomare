@@ -934,3 +934,45 @@ Adding zero still incurs the ordinary forecast's limb charge, even
 when the step reuses the value. With input `(9223372036854775808,1000000000000)`
 and one worker, `native-cost` reports a reserve of ten cells and a
 cumulative bound of 1,000,000,000,003.
+
+### Predicting right folds
+
+These two versions of a list sum [add on return](../../proofs/native-recursion.md#summing-on-return).
+The explicit recursion has a literal base. The Prelude version passes
+the seed through every call. Both steps cost `3 + 2*length` debits.
+The table measures the predictors' own debits with state 42 and four
+workers.
+
+| Form | Input | Cost at `8a5ed81` | Cost now | Span at `8a5ed81` | Span now |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Explicit | Numeral 1,000 | 147,091 | 20 | 147,155 | 129 |
+| Explicit | List of 1,000 ones | 144,091 | 4,020 | 144,155 | 4,129 |
+| Explicit | Numeral 1 trillion | unmeasured | 20 | unmeasured | 129 |
+| `foldr` | Numeral 1,000 | 180,099 | 20 | 180,163 | 134 |
+| `foldr` | List of 1,000 ones | 177,099 | 4,020 | 177,163 | 4,134 |
+| `foldr` | Numeral 1 trillion | unmeasured | 20 | unmeasured | 134 |
+
+```sh
+work=$(mktemp -d)
+cat > "$work/Direct.tel" <<'TEL'
+total [] = emptyTree
+total (x:xs) = extendTree (total xs) x
+step (_, (s,i)) = (s,total (forest i))
+TEL
+echo 'step (_, (s,i)) = (s,foldr (flip extendTree) emptyTree (forest i))' > "$work/FoldSum.tel"
+printf '1000\n' > "$work/lists"
+awk 'BEGIN { printf "[1"; for (i=1; i<1000; i++) printf ",1"; print "]" }' >> "$work/lists"
+printf '1000000000000\n(7,1000000000000)\n' >> "$work/lists"
+for src in "$work/Direct.tel" "$work/FoldSum.tel"; do
+  for mode in native-cost native-span; do
+    telomare compile "$src" --emit "$mode" -o "$work/run"
+    "$work/run" --state 42 --jobs 4 --parallel-stats --instructions 4500 < "$work/lists"
+  done
+done
+```
+
+Each ordinary link costs one visit to save the head and one to
+consume it, plus the two visits for inherited storage. On the last
+input, `foldr` takes 24 cost predictor debits and 138 span predictor
+debits. Saving seven first makes all trillion subsequent frames
+ordinary. Those frames alone require two trillion cells in the step.

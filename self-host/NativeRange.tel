@@ -12,6 +12,9 @@ nextLimit limit =
   let radix = literal (2*wide)
   in Test (less limit radix) radix (times limit radix)
 
+-- A compressed stack grows to height h and shrinks back to zero.
+stackCells h limit = plus (minus (inc h) limit) (minus h limit)
+
 -- Each threshold through the final sum contributes one retained limb.
 -- Only the numeric suffix of the cursor pays for decrements. An empty
 -- resume frame increments the compressed stack on descent, then its
@@ -28,7 +31,7 @@ countCells resume stride =
       below = DivPart False (minus (sn limit) seed) (literal stride)
       sums = minus n below
       steps = minus cursor limit
-      frames = if resume then plus (minus (inc n) limit) (minus n limit) else nil
+      frames = if resume then stackCells n limit else nil
       charge f = let pair = plus (f sums) (f steps)
                  in if resume then plus pair (f frames) else pair
       more = Recur [n,seed,value,nextLimit limit,cursor,plus total (charge id),
@@ -38,39 +41,72 @@ countCells resume stride =
       price = Branch (less value limit) done more
   in Framed (Arguments 5 [0,0,0]) (Branch (Seq cursor IsNumeral) price suffix)
 
--- One addition per ordinary link. A numeral stands for a run of
--- zero heads, so the sum stays fixed for every remaining addition.
--- The last two sum widths bound all live sums by monotonicity.
-sumHeads limbs result =
+-- The predictor saves only ordinary heads, in reverse order, when
+-- addition runs on return. Both orders use the same two-width window.
+sumHeads resume limbs result =
   let xs = ReadSlot 0
       acc = ReadSlot 1
-      ticks = ReadSlot 2
+      n = ReadSlot 2
       fresh = ReadSlot 3
       held = ReadSlot 4
       prior = ReadSlot 5
       limit = ReadSlot 6
       scratch = ReadSlot 7
+      -- Only the right fold needs these slots. plain counts the
+      -- uncompressed links on the target's continuation stack.
+      saved = ReadSlot 8
+      plain = ReadSlot 9
+      returning = ReadSlot 10
+      two = literal 2
+      twice x = times two x
+      ticks = plus two (if resume then twice n else n)
+      done = Finish (result acc ticks fresh held (plus prior scratch))
       width = Test (Seq acc IsWide) (Seq acc limbs) nil
       remember next = Store 5 held (Store 4 width next)
-      advance = Recur [sn xs,acc,inc ticks,plus fresh held,held,prior,nil,nil]
-      step = Store 1 (plus acc (fs xs)) (remember advance)
-      done = Finish (result acc ticks fresh held prior)
-      -- Price wide predecessors by threshold. Even adding zero to a
-      -- wide value pays its limb count in the ordinary forecast.
+      add items next = Store 1 (plus acc (fs items)) (remember next)
+      advance = add xs (Recur [sn xs,acc,inc n,plus fresh held,held,prior,nil,nil])
+      -- The target pushes the head and a zero tag. Both links
+      -- allocate from the first nonempty head until descent ends.
+      links = Test (Test plain unit (fs xs)) (plus plain two) nil
+      push = Recur [sn xs,acc,inc n,nil,nil,nil,nil,nil,Fan (fs xs) saved,links,nil]
+      pop = add saved (Recur [nil,acc,n,plus fresh held,held,prior,nil,scratch,sn saved,nil,unit])
+      -- A numeric suffix adds zero repeatedly. Price it before
+      -- replaying saved heads, or after all carried additions.
+      count = plus n xs
+      -- If any ordinary frames exist, every remaining push is
+      -- ordinary too. Otherwise the whole stack is compressed.
+      ordinary = Test plain (plus plain (twice xs)) nil
+      height = Test plain (minus (twice n) plain) (twice count)
       steps = minus xs limit
-      more = Recur [xs,acc,ticks,plus fresh steps,held,prior,
-                    nextLimit limit,plus scratch (live steps)]
-      total = plus fresh (times xs held)
-      extra = plus scratch (Test (less unit xs) held prior)
-      suffix = remember (Finish (result acc (plus ticks xs) total held extra))
-      price = Store 6 (Test limit limit (literal wide)) (Branch (less limit xs) more suffix)
-      numeric = Branch xs price done
-  in Framed (Arguments 2 [2,0,0,0,0,0]) (Branch (Seq xs IsNumeral) numeric step)
+      frames = if resume then stackCells height limit else nil
+      charge f = if resume then plus (f steps) (f frames) else f steps
+      extra = if resume then [saved,plain,nil] else []
+      more = Recur (append [xs,acc,n,plus fresh (charge id),held,prior,
+                            nextLimit limit,plus scratch (charge live)] extra)
+      -- Separate the last two additions even when the run has
+      -- length one. The caller already paid for the original seed.
+      unwind = Recur [nil,acc,count,plus fresh ordinary,held,prior,nil,
+                      plus scratch ordinary,saved,nil,unit]
+      finish = if resume then unwind else Finish (result acc (plus two count) fresh held (plus prior scratch))
+      run = remember (Store 3 (plus fresh (times xs held))
+        (Store 5 (Test (less unit xs) held prior) finish))
+      suffix = if resume then Branch xs run unwind else run
+      needed = if resume then Test (less height limit) (less limit xs) unit else less limit xs
+      price = Store 6 (Test limit limit (literal wide)) (Branch needed more suffix)
+      descent = Branch (Seq xs IsNumeral) price push
+      body = if resume then Branch returning (Branch saved pop done) descent
+             else Branch (Seq xs IsNumeral) (Branch xs price done) advance
+  in Framed (Arguments 2 (replicate (if resume then 9 else 6) 0)) body
 
-foldSummary key limbs (SumHeads rank) result =
-  let seed = ReadSlot (1-rank)
-      run = Seq (fields [ReadSlot rank,seed]) (Use key)
-  in (2,(Nothing,Seq seed IsNumeral,run),sumHeads limbs result)
+foldSummary key limbs (SumHeads mode) result =
+  let build arity cursor seed safe resume =
+        let run = Seq (fields [ReadSlot cursor,seed]) (Use key)
+        in (arity,(Nothing,safe,run),sumHeads resume limbs result)
+      parameter i = build 2 (1-i) (ReadSlot i) (Seq (ReadSlot i) IsNumeral)
+  in case mode of
+    CarriedSum i -> parameter i False
+    SeedArgument i -> parameter i True
+    FixedSeed n -> build 1 0 (literal n) unit True
 foldSummary key _ (Uniform walk mode stride) result =
   countSummary key walk mode stride result
 

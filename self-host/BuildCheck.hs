@@ -958,10 +958,11 @@ forecastChecks run = do
     "18446744073709551608" "40" "15"
     [("2","18446744073709551618","(5, 11, 6)"),("[1,2,2]","18446744073709551623","(6, 15, 8)"),
      ("1000","18446744073709556608","(1003, 12, 2002)")]
-  let sumHeads args = ["extendTree a (PackFix xs) = prependLeaves a xs",
-                       "go (PackFix []) a = a",
-                       "go (PackFix (x:xs)) a = go (PackFix xs) (extendTree " ++ args ++ ")",
-                       "step (_, (s,i)) = (s,go i s)"]
+  let extend = "extendTree a (PackFix xs) = prependLeaves a xs"
+      foldHeads expr = [extend,"go (PackFix []) a = a",
+                        "go (PackFix (x:xs)) a = " ++ expr,"step (_, (s,i)) = (s,go i s)"]
+      sumHeads args = foldHeads ("go (PackFix xs) (extendTree " ++ args ++ ")")
+      rightSum = foldHeads "extendTree (go (PackFix xs) a) x"
   composed "carried sum" (sumHeads "a x") "18446744073709551608" "80" "14"
     [("0","18446744073709551608","(3, 8, 3)"),("[8]","18446744073709551616","(4, 11, 5)"),
      ("[1,2,5]","18446744073709551616","(6, 14, 7)"),
@@ -972,6 +973,21 @@ forecastChecks run = do
     [("[1]","[0, 1]","(4, 9, 4)")]
   composed "head on the left" (sumHeads "x a") "2" "200" "11"
     [("[[1,2]]","[0, 0, 1, 2]","(4, 11, 5)")]
+  -- Equal sums can cross the first limb boundary at different
+  -- resumes. The stack compresses only up to its first saved nonzero.
+  composed "saved heads"
+    [extend,"go (PackFix []) = PackFix []","go (PackFix (x:xs)) = extendTree (go (PackFix xs)) x",
+     "step (_, (s,i)) = (s,go i)"] "42" "80" "17"
+    [("1000","0","(2003, 5, 2)"),("[0,1]","1","(7, 9, 4)"),("[1,0]","1","(7, 10, 6)"),
+     ("[9223372036854775807,1,1]","9223372036854775809","(9, 16, 9)"),
+     ("[1,1,9223372036854775807]","9223372036854775809","(9, 17, 10)")]
+  composed "invariant right seed" rightSum "18446744073709551608" "80" "20"
+    [("0","18446744073709551608","(3, 8, 3)"),("[1,2,5]","18446744073709551616","(9, 20, 13)"),
+     ("[8,0]","18446744073709551616","(7, 16, 10)"),("[0,8]","18446744073709551616","(7, 16, 9)")]
+  composed "right fold tree seed" rightSum "[1]" "300" "11"
+    [("[1]","[0, 1]","(5, 11, 6)")]
+  composed "changing right seed" (foldHeads "extendTree (go (PackFix xs) x) x") "2" "300" "13"
+    [("[[1,2]]","[0, 0, 1, 2]","(5, 13, 7)")]
   -- Crossing 2^64 increases the live bound once for each of two
   -- successive sums. Later trips reuse that same serial reserve.
   composed "wide counter"

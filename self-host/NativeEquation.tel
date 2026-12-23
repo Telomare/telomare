@@ -2,7 +2,7 @@
 -- Resolve calls in dependency order after sharing has chosen its helpers.
 export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
         Schedule, BinarySum, Additive, BothChildren, SpineFold, Arithmetic, guarded,
-        Fold, Uniform, SumHeads,
+        Fold, Uniform, SumHeads, HeadMode, CarriedSum, FixedSeed, SeedArgument,
         Traversal, Countdown, RightSpine, Accumulation, Carry, OnReturn)
 import Bulk
 import Descent
@@ -105,10 +105,12 @@ equation _ _ _ _ = Nothing
 -- A uniform fold adds a fixed amount for each link. Carry records the rank
 -- slot in a two-argument tail call. OnReturn records the base literal
 -- of a unary call whose addition runs when its empty frame resumes.
--- A head contribution requires a list cursor and a carried sum.
+-- A sum either carries the accumulator or saves the head across
+-- the call. The latter starts at a literal or an invariant argument.
 data Traversal = Countdown | RightSpine
 data Accumulation = Carry Nat | OnReturn Nat
-data Fold = Uniform Traversal Accumulation Nat | SumHeads Nat
+data HeadMode = CarriedSum Nat | FixedSeed Nat | SeedArgument Nat
+data Fold = Uniform Traversal Accumulation Nat | SumHeads HeadMode
 data Schedule = BinarySum (Nat,Nat) (Nat,Nat) (Nat,Nat) Bool
               | Additive (List (Nat,Nat)) | BothChildren Bool
               | SpineFold Fold | Arithmetic Nat
@@ -131,10 +133,10 @@ increment _ _ _ _ _ _ = Nothing
 -- Addition on trees prefixes leaves to its left operand. Only a
 -- numeric accumulator on the left guarantees a numeric result for
 -- every head. Check both projections against the original cursor.
-headSum rank cursor acc next (SiteOf item _ _) (Project False (Register v))
+headSum mode cursor acc next (SiteOf item _ _) (Project False (Register v))
     (SiteOf i _ _) (Primitive Add (Register x) (Register y)) =
   if v == cursor && x == acc && y == item && sameAtom (Register i) next
-  then Just (SumHeads rank) else Nothing
+  then Just (SumHeads mode) else Nothing
 headSum _ _ _ _ _ _ _ _ = Nothing
 
 carried rank cursor acc (Bind first x (Bind second y (Bind _ (Invoke _ _ [u,v]) _))) =
@@ -145,13 +147,37 @@ carried rank cursor acc (Bind first x (Bind second y (Bind _ (Invoke _ _ [u,v]) 
     (_,Just walk) -> check walk first x
     _ -> Nothing
 carried rank cursor acc (Bind a x (Bind b y (Bind c z (Bind _ (Invoke _ _ [u,v]) _)))) =
-  let check = headSum rank cursor acc (if rank == 0 then v else u)
+  let check = headSum (CarriedSum (1-rank)) cursor acc (if rank == 0 then v else u)
   in case (x,y,z) of
     (Project True _,_,_) -> check b y c z
     (_,Project True _,_) -> check a x c z
     (_,_,Project True _) -> check a x b y
     _ -> Nothing
 carried _ _ _ _ = Nothing
+
+-- A single suspension has tag zero. Its only saved field must be
+-- the original head. The visit equation checks the tail argument.
+savedSeed [cursor] 0 (Yield (Constant n)) [_] =
+  if n < wide then Just (cursor,FixedSeed n) else Nothing
+savedSeed [a,b] rank base [u,v] =
+  let check cursor seed next = if final seed base && sameAtom (Register seed) next
+        then Just (cursor,SeedArgument (1-rank)) else Nothing
+  in if rank == 0 then check a b v else check b a u
+savedSeed _ _ _ _ = Nothing
+
+savedHeads params rank base (Bind a x (Bind b y
+    (Bind (SiteOf i live Serial) (Invoke _ _ args) (Bind site op (Yield next))))) =
+  case savedSeed params rank base args of
+    Just (cursor,mode) ->
+      let check field projection = case field of
+            SiteOf item _ _ -> if mapSize live == 1 && memberMap compare item live
+              then headSum mode cursor i next field projection site op else Nothing
+      in case (x,y) of
+        (Project True _,_) -> check b y
+        (_,Project True _) -> check a x
+        _ -> Nothing
+    Nothing -> Nothing
+savedHeads _ _ _ _ = Nothing
 
 spineFold [a,b] (Bind _ _ (Decide _ _ base more _))
     (Plan rank (Equation Spine 1 1 1 []) Nothing []) =
@@ -165,6 +191,9 @@ spineFold [_] (Bind _ _ (Decide _ _ (Yield (Constant seed))
     Just walk -> if seed < wide && mapSize live == 0
       then increment walk (OnReturn seed) i site op x else Nothing
     Nothing -> Nothing
+spineFold params (Bind _ _ (Decide _ _ base more _))
+    (Plan rank (Equation Spine 1 2 1 []) Nothing []) =
+  savedHeads params rank base more
 spineFold _ _ _ = Nothing
 
 -- A discarded call needs only the visit equation. Keep the exact

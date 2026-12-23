@@ -1204,6 +1204,34 @@ nativeTimeTests compile = do
     ["total a [] = a","total a (x:xs) = total (extendTree a x) xs",
      "step ((s,_),(_,i)) = (total emptyTree (forest i),spin s 0)"]) "12"
   cheap "SavedSum" "12" "(7,1000000000000)\n[[1,2,3],7]\n0" "1000000000006\n14\n15"
+  -- A right fold saves the head and a zero tag. The first nonzero
+  -- head makes every subsequent push cost two ordinary cells.
+  compileSpine "RightSum" ["total [] = emptyTree","total (x:xs) = extendTree (total xs) x",
+                           "step (_, (s,i)) = (s,total (forest i))"]
+  let runs = ["1000000000000","(7,1000000000000)","4611686018427387904"]
+  forecast "RightSum" "40" "42" "1" runs
+    ["(2000000000003, 5, 2)","(2000000000005, 2000000000008, 2000000000004)",
+     "(9223372036854775811, 6, 3)"]
+  checkSpan "RightSum" "300" runs
+    ["(2000000000003, 2000000000003, 0, 0, 2, 5, 2)",
+     "(2000000000005, 2000000000005, 0, 0, 2000000000004, 2000000000008, 2000000000004)",
+     "(9223372036854775811, 9223372036854775811, 0, 0, 3, 6, 3)"]
+  -- The all-zero stack reaches two limb thresholds. A leading one
+  -- keeps it ordinary even with the same wide numeric suffix.
+  forecast "RightSum" "40" "42" "1" wideLists
+    ["(18446744073709551625, 13, 18446744073709551647)",
+     "(18446744073709551627, 18446744073709551634, 18446744073709551629)"]
+  let foldSum = "foldr (flip extendTree) emptyTree (forest i)"
+  compileSpine "FoldSum" ["step (_, (s,i)) = (s," ++ foldSum ++ ")"]
+  forecast "FoldSum" "40" "42" "1" runs
+    ["(2000000000003, 6, 3)","(2000000000005, 2000000000009, 2000000000005)",
+     "(9223372036854775811, 7, 4)"]
+  checkSpan "FoldSum" "300" runs
+    ["(2000000000003, 2000000000003, 0, 0, 3, 6, 3)",
+     "(2000000000005, 2000000000005, 0, 0, 2000000000005, 2000000000009, 2000000000005)",
+     "(9223372036854775811, 9223372036854775811, 0, 0, 4, 7, 4)"]
+  compareTime "SavedFold" (spinLoop ++ ["step ((s,_),(_,i)) = (" ++ foldSum ++ ",spin s 0)"]) "16"
+  cheap "SavedFold" "16" "(7,1000000000000)\n[[1,2,3],7]\n0" "2000000000007\n16\n15"
   -- Either argument can be the counter. With the accumulator first,
   -- a zero seed still needs two argument links for a positive rank.
   compile ["compile","Count.tel","--emit","native-cost"]
