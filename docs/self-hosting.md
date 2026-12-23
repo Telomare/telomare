@@ -380,7 +380,10 @@ and the digits predictor format require no migration.
 [NativeTime](../self-host/NativeTime.tel) extracts countdown equations
 from the live register body while recursive calls and their continuations
 are still explicit. After sharing, it checks that no extracted helper
-added an unaccounted call. See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
+added an unaccounted call. A backwards pass over the step keeps the
+values needed for state, control and later calls. It can use an equation
+at one call site and the ordinary recurrence at another, even for calls
+to the same function. See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
 and [instruction forecast example](execution.md#predicting-instruction-debits).
 
 The following measurements compare the self-hosted compiler sources

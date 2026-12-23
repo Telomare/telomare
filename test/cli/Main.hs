@@ -1087,6 +1087,9 @@ nativeTimeTests compile = do
         result <- readProcessWithExitCode ("./" ++ name ++ ".native-time")
           ["--instructions",limit] (input ++ "\n")
         unless (result == (ExitSuccess,expected ++ "\n","")) (fail (show (name,result)))
+      fib = ["f n decreasing n", "f n = if n < 2 then n else f (n-1) + f (n-2)"]
+      fibStep name body = compareTime name
+        (fib ++ ["step (_, (s,i)) = let n = readNat 0 i in " ++ body])
   compareTime "Count"
     [ "burn x 0 = x"
     , "burn x n = burn ((x * 48271 + n) % 2147483647) (n-1)"
@@ -1096,11 +1099,25 @@ nativeTimeTests compile = do
   compareTime "Stride"
     [ "f n decreasing n", "f n = if n < 5 then n else 1 + f (n-3)"
     , "step (_, (s,i)) = (s,f (readNat 0 i))" ] "1"
-  compareTime "Two"
-    [ "f n decreasing n", "f n = if n < 2 then n else f (n-1) + f (n-2)"
-    , "step (_, (s,i)) = (s,f (readNat 0 i))" ] "22"
+  fibStep "Two" "(s,f n)" "22"
   cheap "Two" "26" "24" "300099"
   cheap "Two" "102" "100" "2292591376055268336403"
+  -- Output arithmetic and duplicating a value add no visits. Two
+  -- independent calls share one window routine but pay for both runs.
+  fibStep "Wrapped" "(s,1 + f n)" "22"
+  cheap "Wrapped" "14" "12" "931"
+  fibStep "Shared" "let k = f n in (s,(k,k))" "22"
+  fibStep "Both" "(s,f n + f (n+1))" "44"
+  cheap "Both" "28" "12" "2437"
+  -- The first call supplies a real value, the second only its cost.
+  -- Both kinds of call target the same recursive component.
+  fibStep "Branch" "(s,if f (n%5) == 1 then f n else 1 + f (n+1))" "2000"
+  fibStep "Live" "let k = f (readNat 0 s % 5) in (k+n,f (n+k))" "2000"
+  -- A solved call only needs its rank. Its accumulator still costs a
+  -- Fibonacci call, but forcing the Fibonacci value would hit the limit.
+  compareTime "NonRank" (fib ++
+    [ "go 0 a = a", "go n a = go (n-1) (a+1)"
+    , "step (_, (s,i)) = let n = readNat 0 i in (s,go n (f n))" ]) "22"
   compareTime "Repeated"
     [ "f n decreasing n", "f n = if n < 4 then 1 else f (n-2) + f (n-3) + f (n-2)"
     , "step (_, (s,i)) = (s,f (readNat 0 i))" ] "20"

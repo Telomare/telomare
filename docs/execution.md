@@ -369,14 +369,29 @@ the argument instead of visiting every recursive call. See the
 [benchmark instructions](../bench/native/README.md#instruction-prediction)
 to measure both costs.
 
-The shortcut covers a final output call with a single countdown parameter,
-a fixed stopping threshold and positive constant decrements no larger
-than the threshold. The other arguments may change. A single recursive
-call gives a closed formula. Multiple calls
-use a rolling table when every decrement is at most 16. The compiler
-must also establish that it can compute the next state independently.
-Otherwise it follows the ordinary native recurrence and can cost more
-than execution. Both paths advance the predictor's state.
+The predictor works backwards from the next state and the cost of the
+step. It can skip computing a call's value when only the printed output
+needs it. For example, try changing the last line of `Fib.tel` to
+
+```haskell
+step (_, (s,i)) = let n = readNat 0 i in (s, fib n + fib (n+1))
+```
+
+At input 12 the predictor spends 28 debits to predict 2,437. It counts
+each call once, even if a worker runs it. Binding one result and using
+it twice only incurs the cost of one call.
+
+The shortcut applies to calls in the step with a single countdown
+parameter, a fixed stopping threshold and positive constant decrements
+no larger than the threshold. Other arguments may change. One recursive
+call gives a closed formula. Multiple calls use a rolling table when
+every decrement is at most 16.
+
+If a call supplies the next state, controls a branch that affects cost,
+or supplies a later countdown, the predictor may need its actual value.
+For that call, and for calls without a suitable equation, it follows the
+ordinary native recurrence. This can cost more than execution. Other
+calls in the same step can still take the shortcut.
 
 The meter counts function entries and loop visits, including resumes.
 Arithmetic on large numbers can still be expensive. A successful prediction

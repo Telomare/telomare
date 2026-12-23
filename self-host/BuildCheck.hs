@@ -724,6 +724,14 @@ forecastChecks run = do
           unless (status == ExitSuccess && null err) (fail (name ++ err))
           checkDispatch step "2" inputs out
           forM_ reports $ \want -> unless (lines out == want) (fail (name ++ out))
+          -- Compare the sliced predictor with the independently checked
+          -- dispatch count, including shared helpers and mutual recursion.
+          clock :| clocks <- compile timeBundle source >>= decode
+          ticks <- mapM (either fail (pure . show . spineLen . fstV) . parseVal) (lines out)
+          linked clock clocks $ \count -> do
+            result <- count ["--state","2","--cells","2000000"] (unlines inputs)
+            unless (result == (ExitSuccess,unlines ticks,""))
+              (fail (name ++ " instruction forecast " ++ show (result,ticks)))
   -- Same size, different literal. Same code, three inputs. Neither
   -- should introduce a helper. The shared version charges one call.
   forM_ [("+1","n",1),("+2","n",0),("+1","s",0)] $ \(term,arm,countBodies) -> do

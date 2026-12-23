@@ -338,20 +338,54 @@ slots before shifting and inserting the new sum. After
 when the input is below the cutoff. Limit the width to 16 to keep a
 large literal from expanding into a large generated frame.
 
-The step entry and the call into the component cost two more debits.
-The rewrite requires a final output call, a call-free prefix and arguments,
-and a next state taken from a different slot or a literal. It retains the
-prefix and state expression. Check the shared plan for added calls before
-using the equation, since an outlined helper would cost another entry.
-The [parallel schedule](#independent-calls) preserves logical debits.
-If any check fails, the ordinary native recurrence supplies the successor
-state and debit count. Neither path changes the cell or span forecasts.
+Each external call into the component costs `1 + V(n)`, including its
+function entry. Check the shared plan for added calls before using the
+equation, since an outlined helper would cost another entry. The closed
+formula adds no predictor debits. Each call of the rolling table costs
+the predictor two plus the iteration count, including the helper entry
+and its final visit. Arithmetic on growing integers can still take time.
 
-The closed formula itself spends one meter debit. The rolling table
-spends three plus the iteration count. Neither statement bounds the
-physical cost of arithmetic on growing integers. The [CLI tests](../test/cli/Main.hs)
-compare predictions with runtime debits on streams and run the fast
-predictors under tight instruction limits.
+### Composing instruction counts
+
+The step pays one entry debit for the whole record. Charging it in each
+equation would double count it for `fib n + fib (n+1)`. Conversely,
+restricting equations to the final output call lost the shortcut even
+for `1 + fib n`. The [measurements](../bench/native/README.md#instruction-prediction)
+show both cases.
+
+After sharing, the step is a framed expression. Calls occur as bindings
+or results, with operands already evaluated. Fixed slot reads, projections,
+primitives and pair construction have zero debit. For each expression the
+backwards pass requests its whole value, only the state field of the step
+result, or no value. It always requests the debits. Its invariant on a
+successful dispatch is that the requested fields agree with execution
+and the debit is exact.
+
+* A primitive whose result is unused needs no operands. A retained
+  operand marks the slot it reads as live. A state request on the final
+  pair needs only its first operand.
+* For a binding, visit the suffix first. If the new slot is live, request
+  the bound value. Add the binding's cost once regardless of the number
+  of reads. Slots keep their original positions. An expression containing
+  calls returns a pair of value and debits, so reads of its bound value
+  project the first field. A call-free expression returns a plain value.
+* A decision retains the predicate and the union of the outer slots
+  needed by the two arms. Only the selected arm runs. A call-free
+  decision with an unused result can disappear with its binding.
+* For a call with no value demand and a valid equation, request just the
+  countdown argument. Otherwise request every argument and use the
+  [ordinary recurrence](#the-native-recurrence) for the value and debit.
+  Its definition and the rolling table use disjoint keys. This allows
+  both kinds of use of the same function within one step.
+* Ignore scheduler notifications and take the serial call at a worker
+  result check. The [parallel schedule](#independent-calls) preserves
+  logical debits, including the work done by a worker.
+
+Induction over the entry expression gives the exact successor state and
+debit count. Induction over records then gives the stream result for
+matching initial states and inputs. The [CLI tests](../test/cli/Main.hs)
+compare predictions with runtime debits under tight predictor limits.
+The cell and span forecasts still use the full native plan.
 
 ## Independent calls
 

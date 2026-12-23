@@ -505,3 +505,23 @@ These counts measure the native meter. The full forecast also estimates
 cells and follows the recursive call tree. The [instruction predictor](../../docs/execution.md#predicting-instruction-debits)
 uses a closed formula for Mix and a rolling pair of visit counts for Fib.
 As the counts grow, arithmetic can take longer per debit.
+
+### Composing calls
+
+To isolate the cost of predicting expressions around a recursive call,
+keep the definition of `fib` in [Fib.tel](Fib.tel) and replace the step
+with `step (_, (s,i)) = let n = readNat 0 i in (s, EXPR)`. Compile each
+row with `--emit exe` and `--emit native-time`, then run both with input
+`12`, `--parallel-stats` and the default initial state of zero.
+
+| Expression | Step debits | Predictor at `e211ec3` | Predictor with composition |
+| --- | ---: | ---: | ---: |
+| `fib n` | 931 | 14 | 14 |
+| `1 + fib n` | 931 | 64,834 | 14 |
+| `fib n + fib (n+1)` | 2,437 | 169,797 | 28 |
+
+Both predictors printed the exact step debit in every case. At `e211ec3`
+only a final output call could use the equation. The new predictor
+computes the cost of each call and drops the output addition. The two
+calls in the last row use the same generated routine with different
+arguments. They share the step entry debit.

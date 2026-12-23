@@ -57,63 +57,156 @@ equation _ _ _ = Nothing
 summarize enabled self params body =
   if enabled then equation self params body else Nothing
 
--- The closed form counts how many times n can drop by d before n < k.
--- Multiplication by one normalizes a possibly non-numeric spine.
+-- Keep the forecast for one call separate from the step entry debit.
+-- A window and an ordinary recurrence for the same function can both
+-- be live. Allocate window keys above the entire shared plan.
+data Formula = Direct Nat Nat Nat | Table Nat Nat
+
 minus x 0 = x
 minus x n = Seq (Fan x (literal n)) (Use 1)
-solve _ n (Equation k fixed d []) =
+solve (Direct k fixed d) n =
   let top = minus (times unit n) (k-d)
       count = if d == 1 then top else DivPart False top (literal d)
-  in Just (plus (literal 3) (times (literal fixed) count),[])
-solve key n (Equation k fixed d ds) =
-  -- Bound generated frame width before expanding any source literal.
-  let width = foldl max d ds
-  in if width > 16 then Nothing else window key n k fixed (d:ds) width
+  in plus (literal 2) (times (literal fixed) count)
+solve (Table k key) n =
+  let steps = minus (times unit n) (k-1)
+  in plus unit (Seq (fields [steps]) (Use key))
 
 -- At the first iteration, slots 1..width hold V(k-1)..V(k-width).
 -- Recur reads every old slot before replacing any of them.
-window key n k fixed lags width =
-  let steps = minus (times unit n) (k-1)
-      next = foldl plus (literal fixed) (map ReadSlot lags)
+window fixed lags width =
+  let next = foldl plus (literal fixed) (map ReadSlot lags)
       shift = map ReadSlot (range 1 width)
       repeatStep = Recur (sn (ReadSlot 0):next:shift)
       body = Branch (ReadSlot 0) repeatStep (Finish (ReadSlot 1))
-      loop = Framed (Arguments 1 (replicate width 1)) body
-      visits = Seq (fields [steps]) (Use key)
-  in Just (plus (literal 2) visits,[(key,loop)])
+  in Framed (Arguments 1 (replicate width 1)) body
+
+-- An outlined helper adds a function entry absent from the equation.
+-- Check after sharing, and bound the frame before expanding a literal.
+prepare defs equations =
+  let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
+      facts = mapFromList compare equations
+      add (known,helpers) (key,routine) = case lookupMap compare key facts of
+        Nothing -> (known,helpers)
+        Just (index,Equation k fixed d ds) ->
+          let save formula = insertMap compare key (index,formula) known
+              width = foldl max d ds
+              name = base+key
+          in if mapSize (snd (routineUses routine (0,emptyMap))) /= 0 then (known,helpers)
+             else if null ds then (save (Direct k fixed d),helpers)
+             else if width > 16 then (known,helpers)
+             else (save (Table k name),(name,window fixed (d:ds) width):helpers)
+  in foldl add (emptyMap,[]) defs
 
 argument 0 (Fan x _) = Just x
 argument n (Fan _ xs) = argument (n-1) xs
 argument _ _ = Nothing
 
--- Fixed-frame expressions have no charged skips. After sharing, an
--- outlined helper would add a function entry, invalidating the equation.
-localOnly x = mapSize (snd (codeUses x (0,emptyMap))) == 0
-independent (ReadSlot i) = i > 0
-independent (NatCode _) = True
-independent _ = False
+-- A frame expression either produces a plain value for free, or returns
+-- (value,debits). Only the latter needs a projection at a later read.
+-- Keep slot numbers stable even when a value is dead.
+data Result = Free Code | Charged Code
+report (Free x) = Fan x nil
+report (Charged x) = x
+prefix f (Free x) = Free (f x)
+prefix f (Charged x) = Charged (f x)
+choice p (Free a) (Free b) = Free (Test p a b)
+choice p a b = Charged (Test p (report a) (report b))
 
--- Retain the input decoder and next state verbatim. Replace only a
--- final binding whose value is used exclusively as the step output.
-rewrite equations defs (LetSlot (Seq args (Use key)) (Fan state (ReadSlot 0))) =
-  if not (independent state && localOnly args) then Nothing else
-  case (lookup key equations,lookup key defs) of
-    (Just (index,eq),Just routine) ->
-      if mapSize (snd (routineUses routine (0,emptyMap))) /= 0 then Nothing else
-      case argument index args of
-        Just n -> fmapMaybe (\(cost,helpers) ->
-          (LetSlot cost (Fan state (ReadSlot 0)),helpers)) (solve key n eq)
-        _ -> Nothing
-    _ -> Nothing
-rewrite equations defs (LetSlot x body) =
-  if localOnly x then fmapMaybe (\(y,helpers) -> (LetSlot x y,helpers)) (rewrite equations defs body)
-  else Nothing
-rewrite _ _ _ = Nothing
+-- Charge the binding once, however many times the suffix reads it.
+bind (Free x) y = prefix (LetSlot x) y
+bind (Charged x) (Free y) = Charged (LetSlot x (Fan y (sn (ReadSlot 0))))
+bind (Charged x) (Charged y) =
+  let merge = Fan (fs Second) (plus First (sn Second))
+  in Charged (LetSlot x (Seq (Fan (sn (ReadSlot 0)) y) merge))
 
-predictTime equations (NativePlan defs entry) =
-  let fallback _ = meter (NativePlan defs entry)
-  in case entry of
-    Framed Boundary (Finish x) -> case rewrite equations defs x of
-      Just (new,helpers) -> NativePlan helpers (Framed Boundary (Finish new))
-      Nothing -> fallback ()
-    _ -> fallback ()
+-- Absolute levels identify live slots across bindings. A read adds
+-- its producer to the backwards slice. Primitive operands, predicates
+-- and argument tuples in Machine.straight contain no nested calls.
+operand d packed code live =
+  let go = operand d packed
+      both make x y = case go y live of
+        (b,m) -> case go x m of
+          (a,n) -> (make a b,n)
+  in case code of
+    ReadSlot i ->
+      let level = d-i
+          x = if memberMap compare level packed then fs code else code
+      in (x,insertMap compare level () live)
+    Fan x y -> both Fan x y
+    DivPart side x y -> both (DivPart side) x y
+    Seq x y -> case go x live of
+      (a,m) -> (Seq a y,m)
+    _ -> (code,live)
+
+-- A call can supply just its debit, or both value and debit. In the
+-- former case the equation needs only the tested argument. The ordinary
+-- recurrence always supplies both, including for unknown callees.
+data Demand = Discard | Keep | StateOnly
+value Discard _ = nil
+value Keep x = x
+value StateOnly x = fs x
+
+estimate Discard known key args = case lookupMap compare key known of
+  Just (index,formula) -> fmapMaybe (\n -> (formula,n)) (argument index args)
+  Nothing -> Nothing
+estimate _ _ _ _ = Nothing
+
+call known d packed want args key live = case estimate want known key args of
+  Just (formula,n) -> case operand d packed n live of
+    (rank,m) -> (Charged (Fan nil (solve formula rank)),m)
+  Nothing -> case operand d packed args live of
+    (xs,m) ->
+      let extract = Fan (value want First) (fs Second)
+      in (Charged (Seq (Seq xs (Use key)) extract),m)
+
+-- Tests for worker availability select a previously offered result.
+-- Count the corresponding serial call once, regardless of scheduling.
+callee (Use key) = if key >= 32 then Just key else Nothing
+callee (Test Ready Taken (Use key)) = Just key
+callee _ = Nothing
+
+-- The only calls in the straight entry are let bindings or branch
+-- results. Walk suffixes first. Both arms share the same outer slots,
+-- and only the selected arm contributes debits at run time.
+slice known d packed want code live =
+  let go = slice known d packed want
+      plain x = case operand d packed (value want x) live of
+        (y,m) -> (Free y,m)
+  in case code of
+    Before _ x -> go x live
+    LetSlot x y ->
+      let level = d+1
+          paid = mapSize (snd (codeUses x (0,emptyMap))) /= 0
+          slots = if paid then insertMap compare level () packed else packed
+      in case slice known level slots want y live of
+        (suffix,m) ->
+          let needed = memberMap compare level m
+              rest = deleteMap compare level m
+              demand = if needed then Keep else Discard
+          in if not (needed || paid) then (bind (Free nil) suffix,rest)
+             else case slice known d packed demand x rest of
+               (binding,n) -> (bind binding suffix,n)
+    Test p x y -> case go x live of
+      (a,m) -> case go y m of
+        (b,n) -> case operand d packed p n of
+          (test,k) -> (choice test a b,k)
+    Seq args target -> case callee target of
+      Just key -> call known d packed want args key live
+      Nothing -> plain code
+    Fan state _ -> case want of
+      StateOnly -> case operand d packed state live of
+        (x,m) -> (Free x,m)
+      _ -> plain code
+    _ -> plain code
+
+predictTime equations (NativePlan defs entry) = case entry of
+  Framed Boundary (Finish x) -> case prepare defs equations of
+    (known,helpers) ->
+      let root = fst (slice known (length boundaryFields) emptyMap StateOnly x emptyMap)
+          finish = case root of
+            Free state -> Fan state unit
+            Charged y -> Seq y (Fan First (plus unit Second))
+          routines = append helpers (meterDefinitions defs)
+      in NativePlan routines (Framed Boundary (Finish finish))
+  _ -> meter (NativePlan defs entry)
