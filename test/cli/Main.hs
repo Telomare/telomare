@@ -1207,6 +1207,16 @@ nativeTimeTests compile = do
   forecast "Batches" "60" "42" "1" ["1","48","1000000000000"]
     ["(33448, 41, 33444)","(1605363, 41, 1605218)","(33445000000000003, 41, 33442000000000002)"]
   forecast "Batches" "60" "42" "4" ["48"] ["(1605363, 1605221, 1605218)"]
+  -- Repeating a closed pair adds to span and keeps its nesting depth.
+  compile ["compile","Batches.tel","--emit","native-span"]
+  repeated <- readProcessWithExitCode "./Batches.native-span"
+    ["--state","42","--jobs","4","--instructions","1000"] "0\n1\n48\n1000000000000\n"
+  let batches = unlines
+        [ "(3, 3, 0, 0, 1, 4, 1)"
+        , "(33448, 40, 8361, 18, 33952, 33447, 33444)"
+        , "(1605363, 1779, 401328, 18, 1605726, 1605221, 1605218)"
+        , "(33445000000000003, 37000000000003, 8361000000000000, 18, 33442000000000510, 33442000000000005, 33442000000000002)" ]
+  unless (repeated == (ExitSuccess,batches,"")) (fail (show repeated))
   batch <- readProcessWithExitCode "./Batches"
     ["--state","42","--jobs","1","--cells","41","--instructions","1605363"] "48\n"
   unless (batch == (ExitSuccess,"248064\n","")) (fail (show batch))

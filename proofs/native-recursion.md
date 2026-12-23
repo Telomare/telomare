@@ -908,6 +908,56 @@ Keeping the decrements in execution order matters here. With leaves
 returning their rank at input two, swapping decrements one and two
 changes the savings from two links to one.
 
+#### Repeating a closed schedule
+
+Use the [additive tail loop check](#additive-tail-loops) with a numeric
+seed `x` and an immediate counter `k`. Each contribution must come from
+a recognized binary sum with an immediate literal argument. Resolve
+these summaries in dependency order and reject added calls after
+sharing. This proves that all contributions are numerals independent
+of the loop arguments. The existing recurrence handles zero or one
+trip and all guard failures.
+
+Run the private recurrence on `(1,x)`. It uses the actual order and
+pairing chosen by the scheduler, even when the callees have unequal
+spans. The caller already pays for the original argument tuple. The
+sample supplies a result `x + S` and a trace that reduces to work
+`W`, span `P`, fork count `F` and depth `D`. Entry and the first visit
+contribute two serial debits. The remaining work and span include
+the tail transfer. Each iteration closes every fork before that
+transfer. Induction over the trip count gives the result `x + k*S`
+and a single event
+
+```text
+(2 + k*(W-2), 2 + k*(P-2), k*F, D)
+```
+
+Only the outer report applies the worker allowance to cumulative
+allocation. The sample's entry, guard, decrement, tail transfer and
+base return allocate no cells. Every call and its argument tuple cost
+the same on every trip. Each addition either combines invariant terms
+or contains the accumulator exactly once. In a trip starting at `y`,
+every sum of the second kind lies between `y` and `y + S`.
+
+When the final result fits in an immediate numeral or `S = 0`, all
+trips therefore have the sample's allocation charge. Otherwise keep
+the first charge and partition the remaining trips at the successive
+limb thresholds `2^63, 2^64, 2^128, 2^192, ...`. For the first
+threshold `L > y`, at most `floor((L-1-y)/S)` complete trips fit below
+`L`. All changing sums in those trips have the same limb count. Price
+the first trip and multiply by the number taken. If none fit, price
+one crossing trip on its own. Advance the accumulator by the number
+taken times `S` and skip any thresholds already reached. Each group
+consumes at least one trip. There is at most one group below each
+successive threshold and one crossing trip before advancing past it.
+
+For example, take `x = 2^63 - 8` and update by `(x + 2) + 3`.
+The first trip has two immediate sums. The second has one wide sum
+and the third has two. Multiplying the first charge by three misses
+three cells. Reassociating to `x + (2 + 3)` leaves the same final
+value but saves one cell on the third trip. Sampling the existing
+recurrence preserves both cases without reconstructing the additions.
+
 ### Shared arena
 
 The ordinary allocator runs until the first admitted fork or collection.

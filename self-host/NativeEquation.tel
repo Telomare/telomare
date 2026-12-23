@@ -1,7 +1,7 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
 export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
-        Schedule, BinarySum, BothChildren, OneResume, TailStep, guarded)
+        Schedule, BinarySum, Additive, BothChildren, OneResume, TailStep, guarded)
 import Bulk
 import Descent
 import IR
@@ -106,7 +106,7 @@ summarize enabled batch self params body =
 -- A binary sum also needs both leaf values, the largest and total
 -- frame sizes and, for span, a scheduled pair with known captures.
 data Schedule = BinarySum (Nat,Nat) (Nat,Nat) (Nat,Nat) Bool
-              | BothChildren | OneResume | TailStep Nat
+              | Additive (List (Nat,Nat)) | BothChildren | OneResume | TailStep Nat
 
 leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
 leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
@@ -142,11 +142,37 @@ binary [rank] first second (Bind _ _ (Decide _ _ base more _)) =
     _ -> Nothing
 binary _ _ _ _ = Nothing
 
+-- A tail loop can add invariant calls to an accumulator. Each available
+-- register represents a disjoint part of the sum. Consume both operands
+-- of an addition so no contribution can be duplicated or dropped.
+-- The equation already proves one tail transfer on rank minus one.
+loop rank self available calls (Bind (SiteOf i _ _) op more) =
+  let go xs ys = loop rank self xs ys more
+  in case op of
+    Primitive Sub (Register v) (Constant 1) ->
+      if v == rank then go available calls else Nothing
+    Primitive Add (Register a) (Register b) ->
+      if a /= b && elem a available && elem b available then
+        go (i:filter (\v -> v /= a && v /= b) available) calls
+      else Nothing
+    Invoke _ j [Constant n] ->
+      if j /= self && n < wide then go (i:available) ((entryKey j,n):calls) else Nothing
+    Invoke _ j [_,Register x] -> case available of
+      [y] -> if j == self && x == y && final i more then Just (Additive calls) else Nothing
+      _ -> Nothing
+    _ -> Nothing
+loop _ _ _ _ _ = Nothing
+
+additive self [rank,acc] (Bind _ _ (Decide _ _ base more _)) =
+  if final acc base then loop rank self [acc] [] more else Nothing
+additive _ _ _ = Nothing
+
 closedSchedule self params body = case equation Nothing self params body of
   Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> binary params e d body
   Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> Just BothChildren
   Just (Plan 0 (Equation Spine 1 2 1 []) _ []) -> Just OneResume
   Just (Plan i (Equation Spine 1 1 1 []) _ []) -> Just (TailStep i)
+  Just (Plan 0 (Equation Spine 1 1 1 []) _ (_:_)) -> additive self params body
   _ -> Nothing
 
 -- Count non-base invocations. The rolling window starts with zeroes,

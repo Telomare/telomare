@@ -527,10 +527,11 @@ parallelChecks run = do
   let compile make source = run (make "Root" [("Root",source)] [("Prelude","")])
         >>= either fail pure . decodeNative "nl_main"
       profile = profileWithin "100000000"
-      profileWithin limit program inputs expected = do
+      profileWithin = profileAt "7"
+      profileAt seed limit program inputs expected = do
         root :| defs <- compile spanBundle program
         linked root defs $ \execute -> do
-          result <- execute ["--state","7","--jobs","4","--cells","2000000",
+          result <- execute ["--state",seed,"--jobs","4","--cells","2000000",
                              "--instructions",limit] inputs
           unless (result == (ExitSuccess,expected,"")) (fail ("span: " ++ show result))
       binary leaf body result = unlines
@@ -617,6 +618,38 @@ parallelChecks run = do
   -- Identical visit counts, different saved results. Use the full trace.
   profile (binary "n" "f (n-2) * f (n-1)" "(s,f n)") "8\n"
     "(135, 17, 33, 7, 641, 136, 133)\n"
+  -- The two associations have the same increment and schedule. Only
+  -- the first has two additions whose widths depend on the accumulator.
+  let loopWith update result = unlines
+        [ "f n decreasing n", "f n = if n < 2 then n else f (n-1) + f (n-2)"
+        , "go 0 x = x", "go k x = go (k-1) (" ++ update ++ ")"
+        , "step ((s,n),_) = " ++ result ]
+      chain = "x + f 3 + f 4"
+      stable = "(s,go n s)"
+      trips = 4000000000000000000 :: Integer
+      -- Count the results at or above each limb threshold directly.
+      -- In round i, the variable sums are 7 + 5*i + offset.
+      expectedLoop offsets =
+        let limbs = sum [trips - (2^bits - 7 - offset + 4) `div` 5
+                        | bits <- [63,64 :: Int], offset <- offsets]
+            cells = 3 + 26*trips + limbs
+        in "(" ++ intercalate ", " (map show
+             [3+29*trips,3+9*trips,7*trips,4,cells+508,cells+3,cells]) ++ ")\n"
+  forM_ [(chain,[2,5]),("x + (f 3 + f 4)",[5])] $ \(update,offsets) ->
+    profileWithin "1500" (loopWith update stable) (show trips ++ "\n") (expectedLoop offsets)
+  -- The second iteration crosses the immediate boundary between its
+  -- two additions. A constant charge per trip misses that split.
+  profileAt "9223372036854775800" "1000" (loopWith chain stable) "2\n3\n"
+    "(61, 21, 14, 4, 564, 59, 56)\n(90, 30, 21, 4, 592, 87, 84)\n"
+  profileAt "18446744073709551608" "1000" (loopWith "x + f 0 + f 0" stable) "10\n"
+    "(53, 33, 10, 1, 531, 28, 23)\n"
+  -- A surrounding fork uses the loop result as the next record's
+  -- state. Duplicating x invalidates the additive shortcut.
+  let stream = "(go n s,f (s % 7))"
+  profileWithin "1000" (loopWith chain stream) "2\n0\n"
+    "(63, 21, 15, 5, 563, 58, 55)\n(13, 7, 3, 3, 520, 15, 12)\n"
+  profile (loopWith "x + x + f 4" stream) "2\n0\n"
+    "(43, 21, 9, 4, 545, 40, 37)\n(9, 5, 2, 2, 388, 10, 7)\n"
   noFork :| noDefs <- compile nativeBundle dependent
   when ("nl_x86_offer" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
     (fail "fork across a transitive data dependency")

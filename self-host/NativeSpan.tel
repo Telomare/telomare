@@ -16,12 +16,12 @@ concatTime =
 less x y = Seq (Fan x y) (Use 3)
 larger x y = Test (less x y) y x
 
--- Only a scheduled pair may use parallel composition. The shared
--- equation checked the sum, the order of the calls and both frames.
-summarizeSpan Nothing self params body = case closedSchedule self params body of
-  Just (BinarySum lags seeds _ True) -> Just (lags,seeds)
-  _ -> Nothing
+summarizeSpan Nothing self params body = closedSchedule self params body
 summarizeSpan _ _ _ _ = Nothing
+
+event work path forks depth = Fan (literal 5) (Fan work (Fan path (Fan forks depth)))
+minus x y = Seq (Fan x y) (Use 1)
+immediate n = Test (Seq n IsNumeral) (Test (Seq n IsWide) nil unit) nil
 
 -- Each internal visit forks once and adds two transfers with two
 -- resumes. The longest path always takes the smaller decrement.
@@ -38,35 +38,99 @@ binaryTrace table (a,b) zeroLeaf =
       pushes = times (literal 4) forks
       work = plus (literal 2) pushes
       path = plus (literal 2) (times (literal 2) depth)
-      summary = Fan (literal 5) (Fan work (Fan path (Fan forks depth)))
+      summary = event work path forks depth
       compressed = plus (Test (less (literal b) rank) nil (literal 2)) (Test first nil unit)
-      frames = Seq (Fan pushes compressed) (Use 1)
+      frames = minus pushes compressed
       result = Fan (fs row) (Fan summary (plus frames digits))
       leaf = Fan (fs row) (Fan (literal 2) nil)
       count = Test n (Seq (fields [sn n]) (Use table)) (Fan (literal zeroLeaf) nil)
   in LetSlot count (Test forks result leaf)
 
--- The recurrence still constructs and charges the argument tuple.
--- Keep the original translated routine under a private key for trees
--- and wide ranks. Insert helpers before their callers in the plan.
+-- Run the translated loop with one trip. The caller already paid for
+-- the real argument tuple. The probe's tuple belongs to the predictor.
+once slow x = Seq (fields [unit,x]) (Use slow)
+allocation row = sn (sn row)
+
+-- In an additive update every changing sum lies between the incoming
+-- and outgoing accumulator. Price a whole run within one limb width
+-- from its first iteration. An iteration crossing a boundary stands
+-- alone, even if its additions cross different boundaries.
+widthGroups slow =
+  let remaining = ReadSlot 0
+      x = ReadSlot 1
+      stride = ReadSlot 2
+      limit = ReadSlot 3
+      total = ReadSlot 4
+      next = Test (less limit (literal (2*wide))) (literal (2*wide)) (times limit (literal (2*wide)))
+      widen = Recur [remaining,x,stride,next,total]
+      fit = DivPart False (minus (sn limit) x) stride
+      cap = ReadSlot 0
+      left = ReadSlot 1
+      count = LetSlot fit (Test (less cap left) (Test cap cap unit) left)
+      n = ReadSlot 0
+      start = ReadSlot 2
+      cost = times n (allocation (once slow start))
+      advance = Local count (Recur [minus (ReadSlot 1) n,plus start (times n (ReadSlot 3)),
+                                   ReadSlot 3,ReadSlot 4,plus (ReadSlot 5) cost])
+  in Framed (Arguments 4 [0]) (Branch remaining (Branch (less x limit) advance widen) (Finish total))
+
+-- The probe includes two fixed debits for entry and the first visit.
+-- Scale only the rest. A complete iteration closes all of its forks.
+repeated count stats =
+  let field i = Seq stats (pick i)
+      scale x = plus (literal 2) (times count (sn (sn x)))
+  in event (scale (field 0)) (scale (field 1)) (times count (field 2)) (field 3)
+
+repeatTrace slow groups =
+  let k = ReadSlot 0
+      seed = ReadSlot 1
+      -- Zero and one trip are cheaper on the ordinary path.
+      safe = Test (immediate k) (Test (sn k) (Seq seed IsNumeral) nil) nil
+      -- Each binding prepends one slot to (k,seed).
+      probe = once slow seed
+      delta = minus (fs (ReadSlot 0)) (ReadSlot 2)
+      final = plus (ReadSlot 3) (times (ReadSlot 2) (ReadSlot 0))
+      stats = Seq (Fan (fs (sn (ReadSlot 2))) nil) (Use 29)
+      value = ReadSlot 1
+      stride = ReadSlot 2
+      row = ReadSlot 3
+      count = ReadSlot 4
+      uniform = times count (allocation row)
+      rest = fields [sn count,fs row,stride,literal wide]
+      split = plus (allocation row) (Seq rest (Use groups))
+      cells = Test (Seq value IsWide) (Test stride split uniform) uniform
+      result = Fan value (Fan (repeated count (ReadSlot 0)) cells)
+      run = LetSlot probe (LetSlot delta (LetSlot final (LetSlot stats result)))
+  in (Nothing,safe,run)
+
+-- Resolve in dependency order. Only known numeric callees can supply
+-- contributions to an additive update. Keep each ordinary recurrence
+-- available both for failed guards and for one-iteration probes.
 spanDefinitions limbs translate facts defs =
   let candidates = mapFromList compare facts
       base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
-      build (key,target) =
-        let original = translate target
-            skip = [(key,original)]
+      build (known,prior) (key,target) =
+        let slow = base+2*key
+            helper = slow+1
+            original = translate target
+            skip = (known,(key,original):prior)
+            save arity body routine =
+              let entry = guarded slow arity body
+              in (key,entry):(helper,routine):(slow,original):prior
         in case lookupMap compare key candidates of
-          Just (lags,seeds) -> if allowed [] target then
-            let slow = base+2*key
-                table = slow+1
-                n = ReadSlot 0
-                safe = Test (Seq n IsNumeral) (Test (Seq n IsWide) nil unit) nil
-                fast = binaryTrace table lags (fst seeds)
-                entry = guarded slow 1 (Nothing,safe,fast)
-            in [(slow,original),(table,binaryWindow lags seeds (Just limbs)),(key,entry)]
+          Just (BinarySum lags seeds _ True) -> if allowed [] target then
+            let fast = binaryTrace helper lags (fst seeds)
+                body = (Nothing,immediate (ReadSlot 0),fast)
+                table = binaryWindow lags seeds (Just limbs)
+            in (insertMap compare key () known,save 1 body table)
             else skip
-          Nothing -> skip
-  in concatMap build defs
+          Just (Additive calls) ->
+            let keys = map fst calls
+            in if all (\i -> memberMap compare i known) keys && allowed keys target
+               then (known,save 2 (repeatTrace slow helper) (widthGroups slow))
+               else skip
+          _ -> skip
+  in reverse (snd (foldl build (emptyMap,[]) defs))
 
 -- Each participating worker can leave one partial 128-cell region.
 -- This bounds the fresh address range above the staged high-water

@@ -13,27 +13,6 @@ import RuntimeBlock
 data Pattern = Binary (Nat,Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
              | Length Bool | CountTree Bool | Arithmetic Nat
 
--- A tail loop can add invariant calls to an accumulator. Each available
--- register represents a disjoint part of the sum. Consume both operands
--- of an addition so no contribution can be duplicated or dropped.
-loop rank self available calls next (Bind (SiteOf i _ _) op more) =
-  let go xs ys n = loop rank self xs ys n more
-  in case op of
-    Primitive Sub (Register v) (Constant 1) ->
-      if v == rank then go available calls (Just i) else Nothing
-    Primitive Add (Register a) (Register b) ->
-      if a /= b && elem a available && elem b available then
-        go (i:filter (\v -> v /= a && v /= b) available) calls next
-      else Nothing
-    Invoke _ j [Constant n] ->
-      if j /= self && n < wide then go (i:available) ((entryKey j,n):calls) next else Nothing
-    Invoke _ j [Register k,Register x] -> case (next,available) of
-      (Just v,[y]) -> if j == self && v == k && x == y && final i more && not (null calls)
-        then Just (Accumulate calls) else Nothing
-      _ -> Nothing
-    _ -> Nothing
-loop _ _ _ _ _ _ = Nothing
-
 -- A count adds one to exactly the child results. Consume operands
 -- once, allowing either evaluation order and either association.
 sumOf [x] (Yield y) = sameAtom x y
@@ -59,6 +38,7 @@ treeFrames (Bind (SiteOf i _ _) (Project side _)
 treeFrames _ = Nothing
 
 closed _ (BinarySum lags seeds sizes _) _ _ = Just (Binary lags seeds sizes)
+closed _ (Additive calls) _ _ = Just (Accumulate calls)
 closed [_] BothChildren (Yield (Constant 0)) more = treeFrames more
 closed [_] OneResume (Yield (Constant 0))
     (Bind _ (Project True _) (Bind (SiteOf i live _) (Invoke _ _ [_]) rest)) =
@@ -72,14 +52,9 @@ closed [a,b] (TailStep rank) base _ =
 closed _ _ _ _ = Nothing
 
 summarizePeak Nothing self params body = case body of
-  Bind (SiteOf i _ _) op (Decide (SiteOf j _ _) (Register t) base more rest) ->
-    case closedSchedule self params body of
-      Just schedule -> closed params schedule base more
-      Nothing -> case (params,op) of
-        ([rank,acc],Primitive EqNat (Register v) (Constant 0)) ->
-          if i == t && v == rank && final acc base && final j rest
-          then loop rank self [acc] [] Nothing more else Nothing
-        _ -> Nothing
+  Bind _ _ (Decide _ _ base more _) -> case closedSchedule self params body of
+    Just schedule -> closed params schedule base more
+    Nothing -> Nothing
   _ -> Nothing
 summarizePeak _ _ _ _ = Nothing
 

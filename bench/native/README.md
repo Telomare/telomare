@@ -754,7 +754,41 @@ the recursive calls, leaving the map's own scheduling events in the
 trace. Increasing the input by six adds six window advances per lane.
 Wide sums can also require extra work to count their limbs.
 
-The enclosing loop still matters. With the same state and worker count,
-[FibBatches](FibBatches.tel) takes 525 predictor debits for one batch,
-858 for two and 3,522 for ten. The full trace took 41,918,943 for ten.
-Each batch adds another pair of summaries and its own scheduling events.
+### Predicting repeated batches
+
+At `062a967`, [FibBatches](FibBatches.tel) still generated a pair of
+summaries and scheduling events for each batch. The earlier full trace
+took 41,918,943 predictor debits for ten batches. Reusing
+[one iteration's schedule](../../proofs/native-recursion.md#repeating-a-closed-schedule)
+gives the following predictor debits with state 42 and four workers.
+
+| Batches | Previous predictor | Repeated schedule |
+| ---: | ---: | ---: |
+| 0 | 166 | 167 |
+| 1 | 525 | 526 |
+| 2 | 858 | 605 |
+| 10 | 3,522 | 605 |
+| 48 | 16,176 | 605 |
+| 1,000 | 333,192 | 605 |
+| 1,000,000,000,000 | unmeasured | 605 |
+
+```sh
+work=$(mktemp -d)
+telomare compile bench/native/FibBatches.tel --emit native-span -o "$work/span"
+printf '0\n1\n2\n10\n48\n1000\n1000000000000\n' |
+  "$work/span" --state 42 --jobs 4 --parallel-stats --instructions 1000
+```
+
+All seven fields agree for the six inputs tested on both versions.
+To check those rows with the previous compiler, omit the last input
+and raise the limit to 500,000. The guard costs one extra debit for
+zero and one batch.
+For the larger inputs shown here the accumulator stays below `2^63`,
+so the first batch also supplies the allocation cost for every trip.
+Each batch contributes 8,361 forks. A trillion batches still have
+maximum fork depth 18.
+
+With input `9223372036854775807` and an instruction limit of 1,500,
+the predictor uses 1,316 debits. The accumulator now crosses both
+`2^63` and `2^64`. The predictor takes extra samples around those
+crossings to price the two additions in each batch.

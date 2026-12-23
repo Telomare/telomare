@@ -3,7 +3,6 @@
 -- intermediate at the actual initial counter and accumulator bounds.
 export (immediateLoop)
 import MachineCode
-import NativeCost
 
 -- Saturate the compiler's arithmetic at the first wide numeral.
 -- Input bounds are conditional on the runtime guard. Even when a

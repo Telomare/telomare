@@ -594,6 +594,23 @@ For [binary sums](../proofs/native-recursion.md#summarizing-a-complete-fork-tree
 like the one in [Fib.tel](../bench/native/Fib.tel), the forecast can
 compute an entire call tree's contribution in one pass over the ranks
 from zero to the argument. This also works [inside a map](../bench/native/README.md#predicting-parallelism-inside-a-map).
+
+When an additive loop repeats the same calls, the forecast can reuse
+one iteration's schedule. For example, [FibBatches](../bench/native/FibBatches.tel)
+calls `fib 18` twice per trip and adds both results to its accumulator.
+The following command forecasts a trillion trips.
+
+```sh
+work=$(mktemp -d)
+telomare compile bench/native/FibBatches.tel --emit native-span -o "$work/span"
+printf '1000000000000\n' | "$work/span" --state 42 --jobs 4 --instructions 1000
+```
+
+Each batch adds 33,445 to work and 37 to span. Depth stays at 18
+because each pair joins before the next batch starts. If an accumulator
+grows into a wider numeral, the predictor can take extra samples to
+[account for the change in allocation](../proofs/native-recursion.md#repeating-a-closed-schedule).
+
 Other code still builds a trace that can require much more space than
 the step. Give the forecast its own limits. A zero final field can cause
 list printing. See the [resource argument](../proofs/native-recursion.md#independent-calls).

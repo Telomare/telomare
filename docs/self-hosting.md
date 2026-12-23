@@ -422,6 +422,14 @@ with its work, span, fork count and maximum nesting depth. The
 these with the surrounding forks. A map needs no special rule for
 callbacks that use a summary.
 
+For [repeated schedules](../proofs/native-recursion.md#repeating-a-closed-schedule),
+NativeSpan uses the same additive loop check as NativePeak. It runs the
+loop's ordinary forecast with a count of one to capture the schedule
+after lowering. The same call supplies the increment and the first
+iteration's allocation. Further samples cover changes in the width
+of the accumulator. The [FibBatches benchmark](../bench/native/README.md#predicting-repeated-batches)
+shows the effect of increasing the trip count.
+
 For [bounded arithmetic loops](../proofs/native-recursion.md#bounded-arithmetic-loops),
 the step analysis first walks backwards to mark uses that need exact
 values. A call feeding only the output can use a cheaper summary.

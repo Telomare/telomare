@@ -32,6 +32,7 @@ boundaryFields = [fs First,sn First,fs Second,sn Second]
 
 fs x = Seq x First
 sn x = Seq x Second
+wide = 9223372036854775808
 nil = Use 17
 inc x = Fan nil x
 unit = NatCode 1

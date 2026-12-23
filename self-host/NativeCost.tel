@@ -1,7 +1,7 @@
 -- An executable interpretation of the native plan. Only the first
 -- field of a report is visible to the program. Keep the remaining
 -- fields together through control transfers and across routine calls.
-export (forecast, profile, meter, meterDefinitions, reserve, limbs, wide, root,
+export (forecast, profile, meter, meterDefinitions, reserve, limbs, root,
         peakHelpers, peakRoutine, peakPrice, peakPrimitive, tailReport,
         report, time, fresh, held, temp, combine)
 import MachineCode
@@ -50,7 +50,6 @@ addReport = Use 21
 pairReport = Use 22
 divisionReport = Use 23
 tailReport = Use 24
-wide = 9223372036854775808
 inherited = Use 25
 
 -- The wide tag implies a positive numeral. Dividing by 2^64 strictly
