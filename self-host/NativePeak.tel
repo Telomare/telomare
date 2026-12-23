@@ -10,6 +10,7 @@ import Order
 import RuntimeBlock
 
 data Pattern = Binary (List Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
+             | Length Bool | CountTree Bool
 
 -- The countdown equation already checks the guard, the two recursive
 -- arguments and both returns. Additionally require a sum of the two
@@ -49,18 +50,53 @@ loop rank self available calls next (Bind (SiteOf i _ _) op more) =
     _ -> Nothing
 loop _ _ _ _ _ _ = Nothing
 
-summarizePeak Nothing self [rank] body = case binaryLags self rank body of
+-- A count adds one to exactly the child results. Consume operands
+-- once, allowing either evaluation order and either association.
+sumOf [x] (Yield y) = sameAtom x y
+sumOf terms (Bind (SiteOf i _ _) (Primitive Add a b) more) =
+  let other x = not (sameAtom a x || sameAtom b x)
+  in not (sameAtom a b) && any (sameAtom a) terms && any (sameAtom b) terms &&
+     sumOf (Register i:filter other terms) more
+sumOf _ _ = False
+
+-- The schedule has already proved that both immediate children are
+-- visited once. On a numeral, descending right with only the left
+-- child saved pushes two zeroes. The second frame holds the result.
+treeFrames (Bind (SiteOf i _ _) (Project side _)
+    (Bind (SiteOf j _ _) (Project _ _)
+      (Bind (SiteOf a first _) (Invoke _ _ [Register child])
+        (Bind (SiteOf b second _) (Invoke _ _ [_]) rest)))) =
+  let left = if side then j else i
+      right = if side then i else j
+      compact = child == right && memberMap compare left first
+  in if mapSize first == 1 && mapSize second == 1 && memberMap compare a second &&
+        sumOf [Constant 1,Register a,Register b] rest
+     then Just (CountTree compact) else Nothing
+treeFrames _ = Nothing
+
+closed [rank] (TwoCalls lags) base more = case leaves rank base of
+  Just seeds -> fmapMaybe (Binary lags seeds) (frames rank [] more)
   Nothing -> Nothing
-  Just lags -> case body of
-    Bind _ _ (Decide _ _ base more _) -> case leaves rank base of
-      Just seeds -> fmapMaybe (Binary lags seeds) (frames rank [] more)
-      Nothing -> Nothing
-    _ -> Nothing
-summarizePeak Nothing self [rank,acc]
-    (Bind (SiteOf i _ _) (Primitive EqNat (Register v) (Constant 0))
-      (Decide (SiteOf j _ _) (Register t) base more rest)) =
-  if i == t && v == rank && final acc base && final j rest
-  then loop rank self [acc] [] Nothing more else Nothing
+closed [_] BothChildren (Yield (Constant 0)) more = treeFrames more
+closed [_] OneResume (Yield (Constant 0))
+    (Bind _ (Project True _) (Bind (SiteOf i live _) (Invoke _ _ [_]) rest)) =
+  if mapSize live == 0 && sumOf [Constant 1,Register i] rest then Just (Length False) else Nothing
+closed [_,acc] TailStep base
+    (Bind _ (Project True _) (Bind site op (Bind _ (Invoke _ _ [_,x]) _))) =
+  if final acc base && sumOf [Constant 1,Register acc] (Bind site op (Yield x))
+  then Just (Length True) else Nothing
+closed _ _ _ _ = Nothing
+
+summarizePeak Nothing self params body = case body of
+  Bind (SiteOf i _ _) op (Decide (SiteOf j _ _) (Register t) base more rest) ->
+    case closedSchedule self params body of
+      Just schedule -> closed params schedule base more
+      Nothing -> case (params,op) of
+        ([rank,acc],Primitive EqNat (Register v) (Constant 0)) ->
+          if i == t && v == rank && final acc base && final j rest
+          then loop rank self [acc] [] Nothing more else Nothing
+        _ -> Nothing
+  _ -> Nothing
 summarizePeak _ _ _ _ = Nothing
 
 -- Private report (value,time,fresh,retained,temporary). Retain all
@@ -99,7 +135,33 @@ binary table zeroLeaf (largest,total) =
       -- Even an all-zero stack must fit in an immediate numeral.
       tooLarge = Seq (times n (literal largest)) IsWide
       safe = Test (Seq n IsNumeral) (Test tooLarge nil unit) nil
-  in (safe,LetSlot count (LetSlot width result))
+  in (Nothing,safe,LetSlot count (LetSlot width result))
+
+-- A right-spine count either transfers directly or pushes an empty
+-- frame with tag zero. The stack and every suffix stay immediate.
+listCount tailCall =
+  let n = ReadSlot 0
+      seed = ReadSlot 2
+      value = if tailCall then plus seed n else n
+      ticks = plus (literal 2) (if tailCall then n else times (literal 2) n)
+      small = Test (Seq value IsWide) nil unit
+      safe = if tailCall then Test (Seq seed IsNumeral) small nil else small
+  in (Just (times unit (ReadSlot 0)),safe,report value ticks nil nil nil)
+
+-- For arbitrary trees allow two two-link frames per node, only one
+-- per level live. On a compressed right spine the first frame costs
+-- nothing and the second is popped before the next second frame.
+treeCount compact =
+  let n = ReadSlot 0
+      depth = times (literal 2) n
+      pushes = times (literal 4) n
+      ticks = plus (literal 2) pushes
+      general = report n ticks pushes nil depth
+      links = sn depth
+      peak = Test (Seq (Fan links (literal 2)) (Use 3)) links (literal 2)
+      unary = report n ticks links nil peak
+      result = if compact then Test (Seq (ReadSlot 1) IsNumeral) unary general else general
+  in (Just (sizeOf Plain (ReadSlot 0)),Test (Seq depth IsWide) nil unit,result)
 
 -- A suffix of zero arguments compresses into its length. The last
 -- nonzero argument and all links preceding it are ordinary cells.
@@ -108,10 +170,13 @@ withArgs args body =
       cells = foldl link nil (zip args (indices (length args)))
   in thenReport (charge cells) body
 fallback key args = ordinary (Seq (fields args) (Use key))
-guarded key arity (safe,fast) =
-  let args = map ReadSlot (indices arity)
+-- Bind a structural measure once for both the guard and the report.
+-- The original arguments remain available to the fallback.
+guarded key arity (measure,safe,fast) =
+  let offset = if isJust measure then 1 else 0
+      args = map (\i -> ReadSlot (i+offset)) (indices arity)
       body = withArgs args (Test safe fast (fallback key args))
-  in Framed (Arguments arity []) (Finish body)
+  in Framed (Arguments arity []) (Finish (maybe body (\n -> LetSlot n body) measure))
 
 -- Cache identical invariant calls, preserving their multiplicity.
 -- The sum here is predictor arithmetic. The target additions are
@@ -141,10 +206,10 @@ accumulate calls =
       extra = plus additions (plus (held batch) (temp batch))
       result = report value ticks allocated digits extra
       full = LetSlot round (LetSlot total (LetSlot (Seq (ReadSlot 0) limbs) result))
-  in (safe,Test k full (report seed (literal 2) nil nil nil))
+  in (Nothing,safe,Test k full (report seed (literal 2) nil nil nil))
 
 -- Check the shared plan for new calls. A loop may only use previously
--- resolved binary summaries. Helpers follow their dependencies.
+-- resolved single-argument summaries. Helpers follow their dependencies.
 prepare defs facts =
   let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
       candidates = mapFromList compare facts
@@ -162,6 +227,10 @@ prepare defs facts =
             if allowed [] target then
               save 1 (binary (name+1) a sizes) ((name+1,binaryWindow lags a b):helpers)
             else skip
+          Just (Length tailCall) -> if allowed [] target
+            then save (if tailCall then 2 else 1) (listCount tailCall) helpers else skip
+          Just (CountTree compact) -> if allowed [] target
+            then save 1 (treeCount compact) helpers else skip
           Just (Accumulate calls) -> case traverseMaybe resolve calls of
             Just xs -> if allowed (map fst calls) target then save 2 (accumulate xs) helpers else skip
             Nothing -> skip
@@ -171,16 +240,21 @@ prepare defs facts =
 -- One predictor slot per original binding. Only paid bindings need
 -- a projection. Absolute levels keep earlier slots stable across lets.
 data Binding = PlainValue Code | Paid Code
-operand d packed (ReadSlot i) =
+described (PlainValue x) = report x nil nil nil nil
+described (Paid x) = x
+prefix x (PlainValue y) = PlainValue (LetSlot x y)
+prefix x (Paid y) = Paid (LetSlot x y)
+choice p (PlainValue x) (PlainValue y) = PlainValue (Test p x y)
+choice p x y = Paid (Test p (described x) (described y))
+
+slot d packed i =
   let x = ReadSlot i
-  in Just (if memberMap compare (d-i) packed then fs x else x)
+  in if memberMap compare (d-i) packed then fs x else x
+operand d packed (ReadSlot i) =
+  Just (slot d packed i)
 operand _ _ (NatCode n) = if n < wide then Just (literal n) else Nothing
 operand d packed (Seq x IsNumeral) = fmapMaybe (\a -> Seq a IsNumeral) (operand d packed x)
-operand d packed (Test p x y) =
-  let get = operand d packed
-  in case (get p,get x,get y) of
-    (Just a,Just b,Just c) -> Just (Test a b c)
-    _ -> Nothing
+operand d packed (Seq x First) = fmapMaybe fs (operand d packed x)
 operand _ _ _ = Nothing
 
 argsOf _ (Use 17) = Just []
@@ -199,6 +273,7 @@ binding known d packed x =
       then both a b (\l r -> ordinary (Seq (Fan l r) (primitive i)))
       else invoke known get i (Fan a b)
     DivPart side a b -> both a b (\l r -> retain limbs (DivPart side l r))
+    Seq a Second -> fmapMaybe (\v -> Paid (ordinary (Seq v tailReport))) (get a)
     Seq args target -> case callee target of
       Just key -> invoke known get key args
       Nothing -> fmapMaybe PlainValue (get x)
@@ -211,18 +286,31 @@ invoke known get key args = if key < 32 then Nothing else case argsOf get args o
     Nothing -> Just (Paid (withArgs xs (fallback key xs)))
   Nothing -> Nothing
 
-entry known d packed (Before _ x) = entry known d packed x
-entry known d packed (LetSlot x y) = case binding known d packed x of
-  Just (PlainValue a) -> fmapMaybe (LetSlot a) (entry known (d+1) packed y)
-  Just (Paid a) ->
-    let slots = insertMap compare (d+1) () packed
-        bind rest = LetSlot a (thenReport (ReadSlot 0) rest)
-    in fmapMaybe bind (entry known (d+1) slots y)
-  Nothing -> Nothing
-entry _ d packed (Fan state output) = case (operand d packed state,operand d packed output) of
-  (Just a,Just b) -> Just (retain root (Fan a b))
-  _ -> Nothing
-entry _ _ _ _ = Nothing
+-- Rebuild the ordinary predictor's slot vector only for an unsupported
+-- expression, such as an operation with a wide literal. Its siblings
+-- keep their summaries. Slot reads must unwrap any outer reports.
+localPrice d packed code =
+  let slots = fields (map (slot d packed) (indices d))
+  in Paid (ordinary (Seq (Fan slots nil) (price d code)))
+
+-- The predicate is an atom. Both arms start in the same frame. A
+-- mixed decision wraps only the free arm in a zero-cost report.
+entry known d packed code =
+  let go = entry known d packed
+  in case code of
+    Before _ x -> go x
+    LetSlot x y -> case go x of
+      PlainValue a -> prefix a (entry known (d+1) packed y)
+      Paid a ->
+        let slots = insertMap compare (d+1) () packed
+            rest = entry known (d+1) slots y
+        in Paid (LetSlot a (thenReport (ReadSlot 0) (described rest)))
+    Test p x y -> case operand d packed p of
+      Just test -> choice test (go x) (go y)
+      Nothing -> localPrice d packed code
+    _ -> case binding known d packed code of
+      Just value -> value
+      Nothing -> localPrice d packed code
 
 -- Split and inherited charges operate on the original boundary.
 finish =
@@ -241,10 +329,9 @@ predictPeak [] plan = forecast plan
 predictPeak facts plan = case plan of
   NativePlan defs (Framed Boundary (Finish x)) -> case prepare defs facts of
     (known,helpers) ->
-      let result = if mapSize known == 0 then Nothing else entry known 4 emptyMap x
+      let result = described (entry known (length boundaryFields) emptyMap x)
           merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
-      in case result of
-        Just body -> NativePlan (append (meterDefinitions defs) (append merge (reverse helpers)))
-                       (Framed Boundary (Finish (finish body)))
-        Nothing -> forecast plan
+      in if mapSize known == 0 then forecast plan else
+        NativePlan (append (meterDefinitions defs) (append merge (reverse helpers)))
+          (Framed Boundary (Finish (finish result)))
   _ -> forecast plan

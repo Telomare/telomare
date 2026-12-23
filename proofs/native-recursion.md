@@ -570,8 +570,74 @@ An induction over the bindings gives the exact state, including a
 state computed by a summarized call. The final pair uses the ordinary
 pair charge. Add one step debit, the split charges for both boundary
 pairs and the inherited reserve as above. With multiple workers use
-the cumulative allocation in place of `R + P`. Unsupported entry
-expressions use the ordinary forecast throughout.
+the cumulative allocation in place of `R + P`.
+
+### Conditional reports
+
+A decision in the step entry tests an atom. A call or arithmetic
+operation supplying that atom has its own binding. The binding pays
+once and the test reads only its value. Both arms start with the same
+slot layout, including the information about which slots hold reports.
+Local bindings in one arm do not shift indices in the other.
+
+If both arms are free, the decision returns a plain value. Otherwise
+each arm returns a report, with zero charges for a free arm. Emit the
+decision around the two computations. Building a pair of reports and
+then selecting one would execute both, potentially exhausting the
+predictor's budget on a path the step never takes. The selected report
+supplies both the value and the costs to the common suffix, even when
+the suffix reads the value repeatedly or uses it as the next state.
+
+For an unsupported expression, reconstruct the ordinary interpreter's
+slot vector from the values of the current bindings in index order.
+Project the value of each paid slot without adding its charges again.
+The vector exists only in the predictor. Run the ordinary recurrence
+at the same frame depth, taking its fresh bound as retained. This gives
+the same interface to the suffix as a summarized expression. Induction
+over nested bindings and tests therefore preserves the serial composition
+rule on the executed path.
+
+### Space for structural counts
+
+Start with a [structural visit equation](#structural-recursion) for a
+single component with no outside calls, and check the shared routine
+for added helpers. The schedule alone gives no result or space bound.
+For example, replacing an increment of one by two preserves every
+visit. To verify the arithmetic, start with the child results and one
+literal unit. Each addition consumes two distinct available operands
+and replaces them with the result. Require the final operand to be
+the return value. This admits either association of the sum.
+
+For a list of right-spine length `n`, the base returns zero and a
+nonempty list adds one to the tail count. Check that the sole
+suspension saves no registers. Its tag is zero, so its stack is a
+numeral bounded by `n`. The accumulator version instead adds one to
+the incoming count, transfers directly to the tail and returns the
+accumulator at the base. Require a numeric seed and an immediate
+final sum. In either version the spine length, every numeric suffix,
+all intermediate sums and any compressed stack fit in immediate
+numerals. The two routines cost `2 + 2*n` and `2 + n` debits respectively
+and allocate no cells inside the call. The caller still pays for
+arguments and output. When the guard fails, use the ordinary recurrence.
+
+For a tree with `N` nodes, require a zero base and one call on each
+child. The result is `N` and the call costs `2 + 4*N` debits. Each
+suspension saves one register plus its label. Require `2*N < 2^63`
+so every numeric subtree, partial count and compressed stack is
+immediate. Allow four fresh links per node and two live links per
+level, using `N` as an upper bound on depth. These bounds can overcount
+compression and are conservative for shallow trees.
+
+There is a tighter case for a numeral input. Check that the first call
+descends right and saves the left child, and the second saves the first
+result. The first push has tag zero and saves zero. All such pushes
+compress. The second child is empty, so at most one second frame is
+live. Its positive tag costs one cell. Its saved value costs another
+except at the deepest node, where zero compresses onto the remaining
+numeric stack. Thus for `N > 0` the fresh charge is `2*N - 1` and the
+live charge is at most two, capped by the fresh charge. Both charges
+are zero for an empty tree. Reversing the child order can keep many
+second frames live and requires the general bound.
 
 ### Additive tail loops
 

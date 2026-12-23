@@ -565,6 +565,33 @@ batches from 23,325,871 debits to 43. [Serial composition](../../proofs/native-r
 keeps the temporary allowance independent of the number of batches
 while the accumulator is immediate.
 
+### Conditional and structural cell forecasts
+
+Run `--emit native-cost` with `--state 42 --jobs 1 --parallel-stats`.
+For the first row use [Fib](Fib.tel) with the following step.
+
+```haskell
+step (_, (s,i)) = let n = readNat 0 i in (s, if n < 2 then 0 else fib n)
+```
+
+The two debit columns measure the predictor itself. The reserve
+columns bound live cells in the step.
+
+| Step | Input | Debits at `5768d48` | Debits now | Old reserve | New reserve |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Conditional Fib | 18 | 1,166,336 | 41 | 16,725 | 39 |
+| [Length](../../examples/surface/Length.tel) | 1,000 | 104,095 | 19 | 5 | 5 |
+| [TailLength](TailLength.tel) | 1,000 | 35,087 | 19 | 5 | 5 |
+| [Tree](Tree.tel) | 1,000 | 288,095 | 19 | 2,004 | 7 |
+
+The conditional and direct Fibonacci steps both fit in 34 cells.
+The [tree rule](../../proofs/native-recursion.md#space-for-structural-counts)
+uses the compressed continuation stack on this numeral input. Its
+fresh bound remains 2,001. With `--jobs 4` the reserve remains 2,004.
+On ordinary trees the bound allows two full frames per node and
+can overestimate fresh allocation. The meter also omits time spent
+scanning a spine or counting nodes inside a runtime helper.
+
 ### Composing calls
 
 To isolate the cost of predicting expressions around a recursive call,

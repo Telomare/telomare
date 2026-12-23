@@ -509,9 +509,31 @@ This prints `(33448, 41, 33444)` and `(1605363, 41, 1605218)`. Both
 accumulators fit in immediate numerals. Wider sums can increase the
 reserve. The [loop rule](../proofs/native-recursion.md#additive-tail-loops)
 requires constant call arguments and one use of each contribution.
-Other calls in a straight-line step can still use the full recurrence.
-Unsupported entry shapes, such as a branch between calls, use the
-full forecast for the step.
+
+For a [conditional](../proofs/native-recursion.md#conditional-reports),
+the predictor evaluates the predicate once and prices only the selected
+arm. The other arm can contain a call that needs the full recurrence.
+For example, changing the output to `if n < 2 then 0 else fib n` keeps
+the reserve at 39 cells for input 18. At input zero the step pays just
+one instruction debit.
+
+The predictor also recognizes [list length and tree counts](../proofs/native-recursion.md#space-for-structural-counts).
+Try three inputs with eight nodes each.
+
+```sh
+telomare compile examples/surface/Length.tel --emit native-cost -o "$work/length-cost"
+telomare compile bench/native/Tree.tel --emit native-cost -o "$work/tree-cost"
+for run in length-cost tree-cost; do
+  printf '8\n[7]\n[1,2,2]\n' | "$work/$run" --state 42 --jobs 1 --instructions 32
+done
+```
+
+Length follows only the right spine and predicts 19, 5 and 9 debits.
+Tree predicts 35 debits for each input. Its live bounds are 7, 22
+and 24 cells. The numeral `8` lets the runtime compress a chain of
+empty left children. For ordinary trees the predictor allows both
+links of each pending frame. Walking the input and measuring inherited
+values can still take time, even with a small instruction debit.
 
 ### Reading the parallel forecast
 

@@ -405,6 +405,14 @@ cells and reuses temporary space across serial calls. For
 the compiler checks the accumulator update before multiplying one
 iteration's cost by the trip count.
 
+Both arms of a [decision](../proofs/native-recursion.md#conditional-reports)
+see the same outer slots. Only the selected arm supplies a report to
+the shared continuation. The ordinary cost interpreter can handle
+individual expressions inside either arm. For [structural counts](../proofs/native-recursion.md#space-for-structural-counts)
+the compiler checks the returned sum and saved registers in addition
+to the visit schedule. This distinguishes an empty list continuation
+from a tree continuation holding a pending sibling.
+
 The following measurements compare the self-hosted compiler sources
 at `6f9d830` and the direct lowering, both built with the new compiler.
 The executables ran on a Ryzen 9 9950X with the same runtime and 65,536

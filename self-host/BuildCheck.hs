@@ -822,6 +822,39 @@ forecastChecks run = do
       accumulating update = ["go 0 x = x","go k x = " ++ update,"step ((s,n),_) = (go n s,g s)"]
   composed "result becomes state" ["step ((s,n),_) = (g n,g s)"] "2" "50" "29"
     [("6","2","(57, 16, 55)"),("0","377","(1509, 29, 1506)"),("2","1","(9, 8, 7)")]
+  composed "branch selects both fields"
+    ["step ((s,n),_) = if n < 2 then (g s,n) else (g n,s)"] "2" "48" "29"
+    [("6","2","(51, 15, 50)"),("1","1","(1507, 29, 1506)"),
+     ("3","377","(11, 9, 10)"),("0","0","(11, 9, 10)")]
+  -- The wide literal requires local pricing with a paid outer slot.
+  -- Its sibling still has to finish within the small predictor budget.
+  composed "local expression fallback"
+    ["step ((s,n),_) = (s,if n < 10 then g n + 18446744073709551616 else g n)"]
+    "2" "50" "39" [("6","18446744073709551629","(51, 20, 55)"),("18","4181","(16723, 39, 16722)")]
+  let countBody expr = ["walk (PackFix []) = 0","walk (PackFix (x:xs)) = " ++ expr,
+                        "step (_, (s,i)) = (s,walk i)"]
+      tree = countBody "1 + walk x + walk (PackFix xs)"
+      links = countBody "1 + walk (PackFix xs)"
+      tailLinks seed = ["go (PackFix []) a = a","go (PackFix (_:xs)) a = go (PackFix xs) (a+1)",
+                        "step ((s,_),(_,i)) = (s,go i " ++ seed ++ ")"]
+  composed "compressed tree stack" tree "42" "24" "7"
+    [("0","0","(3, 4, 1)"),("1","1","(7, 6, 3)"),("1000","1000","(4003, 7, 2001)")]
+  composed "ordinary tree stack" tree "42" "32" "24"
+    [("[7]","8","(35, 22, 34)"),("[1,2,2]","8","(35, 24, 34)")]
+  composed "opposite child order" (countBody "walk (PackFix xs) + walk x + 1") "42" "24" "21"
+    [("8","8","(35, 21, 34)")]
+  composed "empty frames" links "42" "32" "8"
+    [("1000","1000","(2003, 5, 2)"),("[1,2,2]","3","(9, 8, 2)")]
+  composed "tail spine" (tailLinks "0") "42" "32" "8"
+    [("1000","1000","(1003, 5, 2)"),("[1,2,2]","3","(6, 8, 2)")]
+  composed "tail spine crosses immediate limit" (tailLinks "s") "9223372036854775807" "150" "8"
+    [("2","9223372036854775809","(5, 8, 5)")]
+  -- A repeated child invalidates the schedule. Changing the increment
+  -- preserves the schedule but invalidates the result equation.
+  suspended "overlapping children" (countBody "1 + walk x + walk x") "24"
+    [("[7]","3"),("8","1")] Nothing
+  suspended "different increment" (countBody "2 + walk x + walk (PackFix xs)") "40"
+    [("8","16"),("[7]","16")] Nothing
   composed "two invariant calls" (accumulating "go (k-1) (g 3 + x + g 4)") "2" "60" "25"
     [("1","2","(38, 15, 34)"),("0","89","(357, 25, 356)")]
   composed "wide accumulator"

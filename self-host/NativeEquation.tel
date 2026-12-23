@@ -1,6 +1,7 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
-export (Plan, Summary, summarize, prepare, estimate, binaryLags, binaryWindow, allowed)
+export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
+        Schedule, TwoCalls, BothChildren, OneResume, TailStep)
 import Bulk
 import Descent
 import IR
@@ -102,10 +103,14 @@ equation _ _ _ _ = Nothing
 summarize enabled batch self params body =
   if enabled then equation batch self params body else Nothing
 
--- Two edges and two resumes, with no external calls. The space
--- analysis checks the arithmetic and the contents of each suspension.
-binaryLags self rank body = case equation Nothing self [rank] body of
-  Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> Just [d,e]
+-- The space analysis checks the arithmetic and the contents of each
+-- suspension separately. Require the first parameter and no other calls.
+data Schedule = TwoCalls (List Nat) | BothChildren | OneResume | TailStep
+closedSchedule self params body = case equation Nothing self params body of
+  Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> Just (TwoCalls [d,e])
+  Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> Just BothChildren
+  Just (Plan 0 (Equation Spine 1 2 1 []) _ []) -> Just OneResume
+  Just (Plan 0 (Equation Spine 1 1 1 []) _ []) -> Just TailStep
   _ -> Nothing
 
 -- Count non-base invocations. The rolling window starts with zeroes,

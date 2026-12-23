@@ -1198,6 +1198,25 @@ nativeTimeTests compile = do
   -- The first call supplies a real value, the second only its cost.
   -- Both kinds of call target the same recursive component.
   fibStep "Branch" "(s,if f (n%5) == 1 then f n else 1 + f (n+1))" "2000"
+  -- The predicate is a call. Charge it once, then only the chosen
+  -- arm. The worker count changes the reserve, not the path.
+  compile ["compile","Branch.tel","--emit","native-cost"]
+  forecast "Branch" "80" "42" "1" ["1","18","24"]
+    ["(5, 6, 3)","(27069, 42, 27067)","(485589, 54, 485587)"]
+  forecast "Branch" "80" "42" "4" ["18"] ["(27069, 27070, 27067)"]
+  let branchCost name body = do
+        let file = name ++ ".tel"
+        writeFile file (unlines (fib ++ spinLoop ++
+          ["step (_, (s,i)) = let n = readNat 0 i in " ++ body]))
+        compile ["compile",file,"--emit","native-cost"]
+  branchCost "Guarded" "(s,if n < 2 then 0 else f n)"
+  forecast "Guarded" "48" "42" "1" ["0","18","24"]
+    ["(1, 4, 1)","(16723, 39, 16722)","(300099, 51, 300098)"]
+  branchCost "Skipped" "(s,if n < 2 then f 24 else spin 1000000 n)"
+  forecast "Skipped" "48" "42" "1" ["0"] ["(300099, 51, 300098)"]
+  branchCost "Selected" "let a = if n < 2 then 1 else if n < 6 then f n else f (n-1) in (s,f a + a)"
+  forecast "Selected" "60" "42" "1" ["0","4","7"]
+    ["(3, 5, 2)","(29, 12, 27)","(185, 20, 183)"]
   fibStep "Live" "let k = f (readNat 0 s % 5) in (k+n,f (n+k))" "2000"
   -- A solved call only needs its rank. Its accumulator still costs a
   -- Fibonacci call, but forcing the Fibonacci value would hit the limit.
