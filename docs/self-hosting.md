@@ -405,6 +405,14 @@ cells and reuses temporary space across serial calls. For
 the compiler checks the accumulator update before multiplying one
 iteration's cost by the trip count.
 
+An [exact summary](../proofs/native-recursion.md#summaries-inside-the-recurrence)
+replaces its callee at the original routine key. The ordinary
+recurrence for that routine gets a private key for guard failures.
+This lets a recursive caller or a map callback use the summary
+without requiring a formula for the caller itself. The caller pays
+for the argument tuple on both paths. The recurrence combines
+retained and temporary bounds just as the step entry does.
+
 For [bounded arithmetic loops](../proofs/native-recursion.md#bounded-arithmetic-loops),
 the step analysis first walks backwards to mark uses that need exact
 values. A call feeding only the output can use a cheaper summary.

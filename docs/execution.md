@@ -495,6 +495,23 @@ calls keep both results but can reuse temporary space. At input 18
 and state 42, replacing `fib n` with `1 + fib n` keeps the reserve at
 39 cells. Computing `fib n + fib (n+1)` needs a reserve of 42.
 
+The same shortcut works [inside another function](../proofs/native-recursion.md#summaries-inside-the-recurrence).
+For example, [MapFib](../bench/native/MapFib.tel) maps Fibonacci over
+four consecutive numbers. The predictor follows the map driver and
+uses a separate Fibonacci calculation for each element.
+
+```sh
+telomare compile bench/native/MapFib.tel -o "$work/map"
+telomare compile bench/native/MapFib.tel --emit native-cost -o "$work/map-cost"
+echo 24 | "$work/map-cost" --state 42 --jobs 1 --instructions 600
+echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842593 --cells 77
+```
+
+The forecast prints `(2842593, 77, 2842594)`. The step prints
+`[46368, 75025, 121393, 196418]`. With one worker the four stacks use
+the same space in turn. With `--jobs 4` they can overlap, so the
+forecast reserves 2,842,597 cells.
+
 For a tail loop that adds the same calls to a running sum, the
 predictor can price one iteration and reuse it. For example,
 [FibBatches](../bench/native/FibBatches.tel) adds two calls of `fib 18`

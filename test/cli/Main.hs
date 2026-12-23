@@ -1153,6 +1153,16 @@ nativeTimeTests compile = do
      "(300099, 51, 300098)","(2292591376055268336403, 407, 3438887064082902504602)"]
   checkCost "0" "1" ["0","24"] ["[3, 1]","(300099, 48, 300097)"]
   checkCost "42" "4" ["24"] ["(300099, 300101, 300098)"]
+  -- The map driver and its extracted callback both use the ordinary
+  -- recurrence. Each Fibonacci call releases its stack between lanes.
+  fibStep "MapFib" "(s,map f [n,n+1,n+2,n+3])" "128"
+  compile ["compile","MapFib.tel","--emit","native-cost"]
+  forecast "MapFib" "600" "42" "1" ["0","18","24"]
+    ["(33, 26, 31)","(158417, 65, 158418)","(2842593, 77, 2842594)"]
+  forecast "MapFib" "600" "42" "4" ["24"] ["(2842593, 2842597, 2842594)"]
+  mapped <- readProcessWithExitCode "./MapFib"
+    ["--state","42","--jobs","1","--instructions","2842593","--cells","77"] "24\n"
+  unless (mapped == (ExitSuccess,"[46368, 75025, 121393, 196418]\n","")) (fail (show mapped))
   forM_ [("42","51"),("0","48")] $ \(state,cells) -> do
     result <- readProcessWithExitCode "./Two"
       ["--state",state,"--jobs","1","--cells",cells,"--instructions","300099"] "24\n"

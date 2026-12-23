@@ -693,3 +693,34 @@ Compare each executable's `debits=` count with the number printed by
 its predictor. The predictor's own `debits=` measures its work.
 The [accounting argument](../../proofs/native-recursion.md#nested-calls)
 also covers loops where the inner cost changes on each iteration.
+
+### Predicting space inside a map
+
+[MapFib](MapFib.tel) runs a full batch with four different Fibonacci
+arguments. With state 42 and one worker, the following counts compare
+`native-cost` at `620bc1c` with [nested summaries](../../proofs/native-recursion.md#summaries-inside-the-recurrence).
+The step debits and cumulative fresh bounds agree across versions.
+
+| Input | Step debits | Previous predictor debits | Predictor debits | Previous reserve | Reserve |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 18 | 158,417 | 11,048,672 | 521 | 158,421 | 65 |
+| 24 | 2,842,593 | 198,269,948 | 545 | 2,842,597 | 77 |
+
+```sh
+work=$(mktemp -d)
+for mode in exe native-cost; do
+  telomare compile bench/native/MapFib.tel --emit "$mode" -o "$work/$mode"
+  printf '18\n24\n' | "$work/$mode" --state 42 --jobs 1 --parallel-stats \
+    --instructions 250000000 --cells 2000000
+done
+```
+
+For a smaller example, replace the list with `[n]`. At input 18 the
+predictor went from 1,166,396 to 167 debits and the reserve fell from
+16,730 to 44 cells. Even a single element benefits because the map
+callback uses the same summary as a direct call.
+
+The fresh bound can grow when a summary counts links that happen to
+compress. With the singleton list at input 2, the step allocates ten
+cells. The summary allows eleven. The serial reserve falls from 13
+to 12, while the four-worker reserve grows from 13 to 14.

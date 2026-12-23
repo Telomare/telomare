@@ -1,0 +1,7 @@
+-- Each lane needs a different stack depth. Only the results survive.
+fib n decreasing n
+fib n = if n < 2 then n else fib (n-1) + fib (n-2)
+
+step (_, (s,i)) =
+  let n = readNat 0 i
+  in (s,map fib [n,n+1,n+2,n+3])

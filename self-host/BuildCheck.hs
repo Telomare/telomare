@@ -880,12 +880,30 @@ forecastChecks run = do
     "9223372036854775807" "64" "27"
     [("1","9223372036854775807","(188, 25, 187)"),("2","9223372036854775854","(373, 27, 371)"),
      ("0","9223372036854775948","(3, 8, 3)")]
-  -- These loops require the ordinary recurrence. A separate binary
-  -- call in the same entry can still use its own summary.
+  -- A full batch and a scalar remainder go through the same callback.
+  -- The zero head also checks compression of the argument spine.
+  composed "summaries inside a map"
+    ["work [] = []","work (x:xs) = g x : work xs",
+     "step ((s,n),_) = (s,work [0,1,n,n+1,n+2])"] "42" "600" "53"
+    [("0","[1, 1, 1, 1, 2]","(30, 27, 26)"),
+     ("12","[1, 1, 233, 377, 610]","(4894, 53, 4892)")]
+  -- The count of each child changes on every back edge. Only the
+  -- outer loop needs the ordinary recurrence.
+  composed "changing nested call"
+    ["go 0 a = a","go k a = go (k-1) (a + g k)","step ((s,n),_) = (s,go n s)"]
+    "42" "1200" "58" [("0","42","(3, 6, 3)"),("18","10986","(43761, 58, 43725)")]
+  -- A nested output-only shortcut would corrupt the next iteration
+  -- and the next record. Calls from the recurrence need real values.
+  composed "exact nested state"
+    ["go 0 a = a","go k a = go (k-1) ((a * a + k) % 11)",
+     "walk 0 x = x","walk n x = walk (n-1) (go x n)","step ((s,n),_) = (walk n s,g s)"]
+    "2" "1100" "29"
+    [("1","2","(14, 11, 10)"),("2","89","(379, 29, 360)"),("3","5","(41, 19, 26)")]
+  -- Failing the additive loop check still permits each child summary.
   composed "duplicate contribution" (accumulating "let a = g 3 in go (k-1) (a + x + a)")
-    "2" "800" "21" [("1","2","(20, 18, 17)"),("0","34","(137, 21, 136)")]
+    "2" "120" "21" [("1","2","(20, 12, 17)"),("0","34","(137, 21, 136)")]
   composed "discarded accumulator" (accumulating "go (k-1) (g 4)")
-    "2" "1400" "26" [("1","2","(28, 26, 25)"),("0","8","(33, 15, 32)")]
+    "2" "100" "15" [("1","2","(28, 14, 25)"),("0","8","(33, 15, 32)")]
   -- A visit equation alone cannot bound arbitrary leaf values.
   suspended "unbounded leaf"
     ["g n decreasing n","g n = if n < 2 then 9223372036854775808 else g (n-2) + g (n-1)",

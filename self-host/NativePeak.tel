@@ -102,23 +102,7 @@ summarizePeak Nothing self params body = case body of
   _ -> Nothing
 summarizePeak _ _ _ _ = Nothing
 
--- Private report (value,time,fresh,retained,temporary). Retain all
--- ordinary charges. A summarized call releases its temporary cells
--- before the next call, even when its result is still in use.
-report x t f r p = Fan x (Fan t (Fan f (Fan r p)))
-time x = fs (sn x)
-fresh x = fs (sn (sn x))
-held x = fs (sn (sn (sn x)))
-temp x = sn (sn (sn (sn x)))
-maximumOf a b = Test (Seq (Fan a b) (Use 3)) b a
-combine value =
-  let add f = plus (f First) (f Second)
-  in Straight (report value (add time) (add fresh) (add held)
-       (maximumOf (temp First) (temp Second)))
 thenReport a b = Seq (Fan a b) (Use 30)
-ordinary x =
-  let cells = sn (sn Pass)
-  in Seq x (report First (time Pass) cells cells nil)
 charge cells = report nil nil cells cells nil
 retain price x = Seq x (Seq (Fan Pass price) (report First nil Second Second nil))
 
@@ -172,22 +156,24 @@ withArgs args body =
   let link n (x,i) = Test x (literal (1+i)) n
       cells = foldl link nil (zip args (indices (length args)))
   in thenReport (charge cells) body
-fallback key args = ordinary (Seq (fields args) (Use key))
+-- Callers always pay for the tuple. A guarded callee can therefore
+-- replace the original routine at its key, even inside a recurrence.
+call key args = withArgs args (Seq (fields args) (Use key))
 -- Bind a structural measure once for both the guard and the report.
 -- The original arguments remain available to the fallback.
 guarded key arity (measure,safe,fast) =
   let offset = if isJust measure then 1 else 0
       args = map (\i -> ReadSlot (i+offset)) (indices arity)
-      body = withArgs args (Test safe fast (fallback key args))
+      body = Test safe fast (Seq (fields args) (Use key))
   in Framed (Arguments arity []) (Finish (maybe body (\n -> LetSlot n body) measure))
 
 -- Cache identical invariant calls, preserving their multiplicity.
 -- The sum here is predictor arithmetic. The target additions are
 -- charged below using the final accumulator as a width bound.
 copies ((key,n),count) =
-  let call = Seq (fields [literal n]) (Use key)
+  let result = call key [literal n]
       scale x = times (literal count) x
-  in if count == 1 then call else Seq call
+  in if count == 1 then result else Seq result
        (report (scale First) (scale (time Pass)) (scale (fresh Pass))
                (scale (held Pass)) (temp Pass))
 accumulate calls =
@@ -218,22 +204,24 @@ arithmetic rank safe =
       output = Test n nil (ReadSlot (1-rank))
   in (Nothing,safe,report output (plus (literal 2) n) nil nil nil)
 
-data PeakSummary = Exact Nat Nat | OutputOnly Nat
+data PeakSummary = Exact Nat | OutputOnly Nat
 
--- Check the shared plan for new calls. A loop may only use previously
--- resolved single-argument summaries. Helpers follow their dependencies.
+-- Install each exact summary directly after its private fallback.
+-- Output-only shortcuts have private keys instead, so a nested call
+-- always receives an exact value. Keep definitions in dependency order.
 prepare defs facts =
   let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
       candidates = mapFromList compare facts
       add (known,helpers) (key,target) =
         let name = base+2*key
-            store summary arity body more =
-              let entry = (name,guarded key arity body)
-              in (insertMap compare key summary known,entry:more)
-            save arity = store (Exact arity name) arity
-            skip = (known,helpers)
+            original = peakRoutine target
+            prior = (key,original):helpers
+            save arity body more =
+              let entry = (key,guarded name arity body)
+              in (insertMap compare key (Exact arity) known,entry:(name,original):more)
+            skip = (known,prior)
             resolve (i,n) = case lookupMap compare i known of
-              Just (Exact 1 j) -> Just (j,n)
+              Just (Exact 1) -> Just (i,n)
               _ -> Nothing
         in case lookupMap compare key candidates of
           Just (Binary lags (a,b) sizes) ->
@@ -245,7 +233,9 @@ prepare defs facts =
           Just (CountTree compact) -> if allowed [] target
             then save 1 (treeCount compact) helpers else skip
           Just (Arithmetic rank) -> case immediateLoop rank target of
-            Just safe -> store (OutputOnly name) 2 (arithmetic rank safe) helpers
+            Just safe ->
+              let entry = (name,guarded key 2 (arithmetic rank safe))
+              in (insertMap compare key (OutputOnly name) known,entry:prior)
             Nothing -> skip
           Just (Accumulate calls) -> case traverseMaybe resolve calls of
             Just xs -> if allowed (map fst calls) target then save 2 (accumulate xs) helpers else skip
@@ -286,10 +276,10 @@ binding known d packed output x =
   in case x of
     Fan a b -> both a b (\l r -> retain root (Fan l r))
     Seq (Fan a b) (Use i) -> if i < 6
-      then both a b (\l r -> ordinary (Seq (Fan l r) (primitive i)))
+      then both a b (\l r -> Seq (Fan l r) (peakPrimitive i))
       else invoke known output get i (Fan a b)
     DivPart side a b -> both a b (\l r -> retain limbs (DivPart side l r))
-    Seq a Second -> fmapMaybe (\v -> Paid (ordinary (Seq v tailReport))) (get a)
+    Seq a Second -> fmapMaybe (\v -> Paid (Seq v tailReport)) (get a)
     Seq args target -> case callee target of
       Just key -> invoke known output get key args
       Nothing -> fmapMaybe PlainValue (get x)
@@ -297,13 +287,10 @@ binding known d packed output x =
 
 invoke known output get key args = if key < 32 then Nothing else case argsOf get args of
   Just xs ->
-    let use arity name =
-          if arity == length xs then Just (Paid (Seq (fields xs) (Use name))) else Nothing
-        full = Just (Paid (withArgs xs (fallback key xs)))
-    in case lookupMap compare key known of
-      Just (Exact arity name) -> use arity name
-      Just (OutputOnly name) -> if output then use 2 name else full
-      Nothing -> full
+    let target = case lookupMap compare key known of
+          Just (OutputOnly name) -> if output then name else key
+          _ -> key
+    in Just (Paid (call target xs))
   Nothing -> Nothing
 
 -- Rebuild the ordinary predictor's slot vector only for an unsupported
@@ -311,7 +298,7 @@ invoke known output get key args = if key < 32 then Nothing else case argsOf get
 -- keep their summaries. Slot reads must unwrap any outer reports.
 localPrice d packed code =
   let slots = fields (map (slot d packed) (indices d))
-  in Paid (ordinary (Seq (Fan slots nil) (price d code)))
+  in Paid (Seq (Fan slots nil) (peakPrice d code))
 
 -- Walk backwards before assigning report slots. Only a direct read
 -- in the output position can omit the exact value. A second read in
@@ -383,6 +370,6 @@ predictPeak facts plan = case plan of
           result = described (entry known d emptyMap tree)
           merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
       in if mapSize known == 0 then forecast plan else
-        NativePlan (append (meterDefinitions defs) (append merge (reverse helpers)))
+        NativePlan (append peakHelpers (append merge (reverse helpers)))
           (Framed Boundary (Finish (finish result)))
   _ -> forecast plan

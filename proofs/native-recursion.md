@@ -211,9 +211,11 @@ huge numeral still takes one visit per head.
 
 [NativeCost](../self-host/NativeCost.tel) translates the same
 [plan](../self-host/MachineCode.tel) that goes to the emitter. A
-described computation yields `(value, (debits, fresh))`. Composition
-passes on the value and adds both counters. Branches add the predicate
-and the selected arm. A call invokes the translated definition.
+described computation yields `(value, (debits, fresh))`, extended
+with [retained and temporary bounds](#composing-serial-calls) when
+using peak summaries. Composition passes on the value and adds both
+counters. Branches add the predicate and the selected arm. A call
+invokes the translated definition.
 On a transfer the accumulator describes the work through the current
 state, including the next header debit on a restart. The induction above
 applies unchanged after projecting away the counters.
@@ -553,8 +555,7 @@ P      = D*(M + L) + 2*L
 
 The returned numeral is the only new value that can escape. During the
 call its allowance contributes the third limb budget in the peak proof.
-For ordinary operations and calls without a summary, take `R = F` and
-`P = 0`. This also applies when a runtime guard fails. The argument
+For ordinary primitive operations, take `R = F` and `P = 0`. The argument
 spine has one ordinary link per position through the last nonzero
 argument. The remaining suffix compresses into its length. Charge the
 spine exactly once on either path.
@@ -573,6 +574,44 @@ state computed by a summarized call. The final pair uses the ordinary
 pair charge. Add one step debit, the split charges for both boundary
 pairs and the inherited reserve as above. With multiple workers use
 the cumulative allocation in place of `R + P`.
+
+### Summaries inside the recurrence
+
+Give every routine in the peak predictor the same report layout.
+The caller charges argument construction once, before entering the
+callee. At the step boundary and in a repeated sum it can count the
+links directly. Inside the recurrence it prices the actual tuple
+expression, including any allocations from evaluating its operands.
+Charging the tuple again in a summary would double-count these links.
+
+Process definitions in dependency order. For an exact summary,
+give the translated recurrence a private key and install the guarded
+summary at the original key. A failed guard calls that private
+recurrence on the same arguments. Its calls to earlier routines still
+use their public keys. Recursive transfers within the component are
+local jumps, so no dependency leads back to the guard. By induction
+on the definition order each ordinary call obtains the correct value
+and report on either path. An [output-only shortcut](#bounded-arithmetic-loops)
+gets a private key instead. Only the entry's demand analysis can
+select it. A nested caller may use the value to choose its next jump.
+
+Inside an ordinary routine, maintain the combined charges of the
+executed prefix alongside the current frame. Extend the prefix by
+adding debits, fresh and retained cells and taking the larger temporary
+allowance. This operation is associative with zero as identity.
+The [serial composition rule](#composing-serial-calls) therefore applies
+through a binding, a selected branch, a saved continuation or a loop
+transfer, regardless of how the grouping changes. A temporary allowance
+belongs to a completed subcall. The recurrence retains its own frame
+allocations, including those still live during a subcall.
+
+For an [ordered map](#ordered-maps) the driver still pays for gathering,
+callback arguments, visits and output construction. Every callback
+can reuse exact summaries with its own inputs. In serial execution
+one lane's temporary stack is gone before the next starts, even while
+its result survives. Keeping only cumulative allocation at the callback
+boundary would lose this property. With several workers, the cumulative
+bound covers simultaneous stacks as before.
 
 ### Conditional reports
 
@@ -594,7 +633,7 @@ For an unsupported expression, reconstruct the ordinary interpreter's
 slot vector from the values of the current bindings in index order.
 Project the value of each paid slot without adding its charges again.
 The vector exists only in the predictor. Run the ordinary recurrence
-at the same frame depth, taking its fresh bound as retained. This gives
+at the same frame depth, preserving nested call summaries. This gives
 the same interface to the suffix as a summarized expression. Induction
 over nested bindings and tests therefore preserves the serial composition
 rule on the executed path.
