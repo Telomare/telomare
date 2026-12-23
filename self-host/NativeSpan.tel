@@ -1,8 +1,11 @@
 -- The serial forecast visits a fork in depth-first order, even across
 -- continuation transfers. Keep ordinary stretches as a single numeral.
 -- Tags 1,2,3 delimit the two children. Tag 4 concatenates traces.
-export (traceHelpers, spanReport)
+-- Tag 5 is a complete subcomputation with no open forks.
+export (traceHelpers, spanReport, summarizeSpan, spanDefinitions)
 import MachineCode
+import Map
+import NativeEquation
 
 concatTime =
   let pair = Fan (literal 4) Pass
@@ -12,6 +15,58 @@ concatTime =
 
 less x y = Seq (Fan x y) (Use 3)
 larger x y = Test (less x y) y x
+
+-- Only a scheduled pair may use parallel composition. The shared
+-- equation checked the sum, the order of the calls and both frames.
+summarizeSpan Nothing self params body = case closedSchedule self params body of
+  Just (BinarySum lags seeds _ True) -> Just (lags,seeds)
+  _ -> Nothing
+summarizeSpan _ _ _ _ = Nothing
+
+-- Each internal visit forks once and adds two transfers with two
+-- resumes. The longest path always takes the smaller decrement.
+-- A zero second argument compresses both links of the tag-zero
+-- frame. A zero first result compresses one link under tag one.
+binaryTrace table (a,b) zeroLeaf =
+  let n = ReadSlot 0
+      rank = ReadSlot 1
+      row = ReadSlot 0
+      forks = fs (sn row)
+      digits = fs (sn (sn row))
+      first = sn (sn (sn row))
+      depth = if min a b == 1 then sn rank else DivPart False rank (literal 2)
+      pushes = times (literal 4) forks
+      work = plus (literal 2) pushes
+      path = plus (literal 2) (times (literal 2) depth)
+      summary = Fan (literal 5) (Fan work (Fan path (Fan forks depth)))
+      compressed = plus (Test (less (literal b) rank) nil (literal 2)) (Test first nil unit)
+      frames = Seq (Fan pushes compressed) (Use 1)
+      result = Fan (fs row) (Fan summary (plus frames digits))
+      leaf = Fan (fs row) (Fan (literal 2) nil)
+      count = Test n (Seq (fields [sn n]) (Use table)) (Fan (literal zeroLeaf) nil)
+  in LetSlot count (Test forks result leaf)
+
+-- The recurrence still constructs and charges the argument tuple.
+-- Keep the original translated routine under a private key for trees
+-- and wide ranks. Insert helpers before their callers in the plan.
+spanDefinitions limbs translate facts defs =
+  let candidates = mapFromList compare facts
+      base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
+      build (key,target) =
+        let original = translate target
+            skip = [(key,original)]
+        in case lookupMap compare key candidates of
+          Just (lags,seeds) -> if allowed [] target then
+            let slow = base+2*key
+                table = slow+1
+                n = ReadSlot 0
+                safe = Test (Seq n IsNumeral) (Test (Seq n IsWide) nil unit) nil
+                fast = binaryTrace table lags (fst seeds)
+                entry = guarded slow 1 (Nothing,safe,fast)
+            in [(slow,original),(table,binaryWindow lags seeds (Just limbs)),(key,entry)]
+            else skip
+          Nothing -> skip
+  in concatMap build defs
 
 -- Each participating worker can leave one partial 128-cell region.
 -- This bounds the fresh address range above the staged high-water
@@ -45,9 +100,17 @@ reduceTrace =
       children = Fan (fs (sn x)) (Fan (sn (sn x)) rest)
       expand = Restart (Fan children Second)
       tag = fs x
+      summary = sn x
+      distance = fs (sn summary)
+      count = fs (sn (sn summary))
+      height = sn (sn (sn summary))
+      complete = next (plus work (fs summary)) (plus path distance) saved
+                      (plus forks count) depth (larger peak (plus depth height))
       visit = Branch (Seq x IsNumeral) tick
         (Branch (less tag (literal 2)) enter
-          (Branch (less tag (literal 3)) right (Branch (less tag (literal 4)) leave expand)))
+          (Branch (less tag (literal 3)) right
+            (Branch (less tag (literal 4)) leave
+              (Branch (less tag (literal 5)) expand complete))))
       initial = fields [Fan First nil,nil,nil,nil,nil,nil,nil,Second]
       answer = Fan work (Fan path (Fan forks (Fan peak (Fan (tailSpace forks memory) memory))))
   in Recursive initial (Branch todo visit (Finish answer))

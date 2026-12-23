@@ -526,12 +526,16 @@ parallelChecks :: Runner -> IO ()
 parallelChecks run = do
   let compile make source = run (make "Root" [("Root",source)] [("Prelude","")])
         >>= either fail pure . decodeNative "nl_main"
-      profile program inputs expected = do
+      profile = profileWithin "100000000"
+      profileWithin limit program inputs expected = do
         root :| defs <- compile spanBundle program
         linked root defs $ \execute -> do
           result <- execute ["--state","7","--jobs","4","--cells","2000000",
-                             "--instructions","100000000"] inputs
+                             "--instructions",limit] inputs
           unless (result == (ExitSuccess,expected,"")) (fail ("span: " ++ show result))
+      binary leaf body result = unlines
+        [ "f n decreasing n", "f n = if n < 2 then " ++ leaf ++ " else " ++ body
+        , "step ((s,n),_) = " ++ result ]
       fib = unlines ["fib n decreasing n",
         "fib n = if n < 2 then n else fib (n-1) + fib (n-2)",
         "step ((s,n),_) = (s+1,(s,fib n))"]
@@ -595,6 +599,24 @@ parallelChecks run = do
   profile independent "0\n8\n" "(6, 4, 1, 1, 260, 9, 6)\n(22, 12, 1, 1, 260, 9, 6)\n"
   profile fib "0\n1\n8\n"
     "(3, 3, 0, 0, 2, 5, 2)\n(3, 3, 0, 0, 3, 6, 3)\n(135, 17, 33, 7, 643, 138, 135)\n"
+  -- Reversing the two calls changes which root frame compresses.
+  -- The first result becomes the next record's state and hence its rank.
+  profileWithin "500" (binary "n" "f (n-2) + f (n-1)" "(f n,f s)") "2\n3\n5\n0\n"
+    (unlines ["(89, 15, 22, 7, 593, 88, 85)", "(13, 7, 3, 3, 519, 14, 11)",
+              "(37, 11, 9, 5, 541, 36, 33)", "(33, 11, 8, 5, 537, 32, 29)"])
+  -- Both children skip two ranks. At rank two three links compress.
+  profileWithin "500" (binary "0" "f (n-2) + f (n-2)" "(s,f n)") "2\n3\n8\n"
+    (unlines ["(7, 5, 1, 1, 257, 6, 3)", "(7, 5, 1, 1, 259, 8, 5)",
+              "(63, 11, 15, 4, 569, 64, 61)"])
+  -- Rank 64 produces a one-limb sum. Rank 65 pays twice for that
+  -- subtree and once for a two-limb sum.
+  profileWithin "500" (binary "n" "f (n-1) + f (n-1)" "(s,f n)") "64\n65\n"
+    (unlines
+      [ "(36893488147419103231, 129, 9223372036854775807, 63, 36893488147419103739, 36893488147419103234, 36893488147419103231)"
+      , "(73786976294838206463, 131, 18446744073709551615, 64, 73786976294838206974, 73786976294838206469, 73786976294838206466)" ])
+  -- Identical visit counts, different saved results. Use the full trace.
+  profile (binary "n" "f (n-2) * f (n-1)" "(s,f n)") "8\n"
+    "(135, 17, 33, 7, 641, 136, 133)\n"
   noFork :| noDefs <- compile nativeBundle dependent
   when ("nl_x86_offer" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
     (fail "fork across a transitive data dependency")

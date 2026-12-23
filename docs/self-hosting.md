@@ -413,6 +413,15 @@ without requiring a formula for the caller itself. The caller pays
 for the argument tuple on both paths. The recurrence combines
 retained and temporary bounds just as the step entry does.
 
+[NativeSpan](../self-host/NativeSpan.tel) shares the binary sum check
+and rolling window with NativePeak. For a scheduled
+pair with known captures it also counts the limbs allocated by every
+addition, including repeated subtrees. It replaces the call's trace
+with its work, span, fork count and maximum nesting depth. The
+[trace interpreter](../proofs/native-recursion.md#work-and-span) combines
+these with the surrounding forks. A map needs no special rule for
+callbacks that use a summary.
+
 For [bounded arithmetic loops](../proofs/native-recursion.md#bounded-arithmetic-loops),
 the step analysis first walks backwards to mark uses that need exact
 values. A call feeding only the output can use a cheaper summary.

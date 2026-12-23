@@ -305,11 +305,11 @@ work=$(mktemp -d)
 telomare compile bench/native/Fib.tel -o "$work/fib"
 printf '25\n' | "$work/fib" --jobs 4 --cells 1000000 --parallel-stats
 telomare compile bench/native/Fib.tel --emit native-span -o "$work/span"
-printf '8\n' | "$work/span" --jobs 4 --cells 2000000 --instructions 100000000
+printf '25\n' | "$work/span" --jobs 4 --instructions 500
 ```
 
-The step prints `75025`. The forecast for input 8 prints
-`(135, 17, 33, 7, 641, 134, 133)`.
+The step prints `75025`. The forecast for the same input prints
+`(485571, 51, 121392, 24, 486077, 485570, 485569)`.
 All participants share the configured cell arena. Each has its own
 thread stack, native frames and arithmetic banks outside that limit.
 An offer lends half the remaining instruction credits to the child.
@@ -585,13 +585,18 @@ values can still take time, even with a small instruction debit.
   mark. With `k = min(P, forks + 1)`, it adds `127 * k` cells to **fresh**
   when `k > 1`, for partially used allocation regions. Supply `--jobs P`
   to the forecast executable to select this allowance. The last two
-  fields bound live and cumulative cells using the full recurrence.
+  fields give the same live and cumulative cell bounds as the full
+  recurrence, including savings from compressed stack frames.
   They can differ from `native-cost` when it uses a shortcut. Tail and
   reserve describe different quantities and overlap in fresh cells.
 
-The forecast builds a trace and can require much more space than the
-step. Give it its own limits. A zero final field can cause list printing.
-See the [resource argument](../proofs/native-recursion.md#independent-calls).
+For [binary sums](../proofs/native-recursion.md#summarizing-a-complete-fork-tree)
+like the one in [Fib.tel](../bench/native/Fib.tel), the forecast can
+compute an entire call tree's contribution in one pass over the ranks
+from zero to the argument. This also works [inside a map](../bench/native/README.md#predicting-parallelism-inside-a-map).
+Other code still builds a trace that can require much more space than
+the step. Give the forecast its own limits. A zero final field can cause
+list printing. See the [resource argument](../proofs/native-recursion.md#independent-calls).
 
 ## Haskell API
 

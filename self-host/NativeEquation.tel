@@ -1,7 +1,7 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
 export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
-        Schedule, TwoCalls, BothChildren, OneResume, TailStep)
+        Schedule, BinarySum, BothChildren, OneResume, TailStep, guarded)
 import Bulk
 import Descent
 import IR
@@ -103,11 +103,47 @@ equation _ _ _ _ = Nothing
 summarize enabled batch self params body =
   if enabled then equation batch self params body else Nothing
 
--- The space analysis checks the arithmetic and the contents of each
--- suspension separately. A tail loop may count down either argument.
-data Schedule = TwoCalls (List Nat) | BothChildren | OneResume | TailStep Nat
+-- A binary sum also needs both leaf values, the largest and total
+-- frame sizes and, for span, a scheduled pair with known captures.
+data Schedule = BinarySum (Nat,Nat) (Nat,Nat) (Nat,Nat) Bool
+              | BothChildren | OneResume | TailStep Nat
+
+leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
+leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
+leaves _ _ = Nothing
+
+-- The first suspension saves the second argument. The second saves
+-- the first result. Only these two fields can compress at the root.
+paired (SiteOf x first (Spawn _ _ _)) (SiteOf _ second Sync) (Register y) =
+  mapSize first == 1 && memberMap compare y first &&
+  mapSize second == 1 && memberMap compare x second
+paired _ _ _ = False
+
+frames rank calls (Bind site op rest) = case op of
+  Primitive Sub (Register v) (Constant d) ->
+    if v == rank && d <= 2 then frames rank calls rest else Nothing
+  Invoke _ _ [arg] -> frames rank ((site,arg):calls) rest
+  Primitive Add (Register a) (Register b) -> case (site,calls) of
+    (SiteOf i _ _,[(second,arg),(first,_)]) -> case (first,second) of
+      (SiteOf x l _,SiteOf y r _) ->
+        let m = 1 + mapSize l
+            n = 1 + mapSize r
+        in if final i rest && ((a == x && b == y) || (a == y && b == x))
+           then Just ((max m n,m+n),paired first second arg) else Nothing
+    _ -> Nothing
+  _ -> Nothing
+frames _ _ _ = Nothing
+
+-- children prepends each edge. Restore execution order here since
+-- the two resume tags differ even when the final sum commutes.
+binary [rank] first second (Bind _ _ (Decide _ _ base more _)) =
+  case (leaves rank base,frames rank [] more) of
+    (Just seeds,Just (sizes,fork)) -> Just (BinarySum (first,second) seeds sizes fork)
+    _ -> Nothing
+binary _ _ _ _ = Nothing
+
 closedSchedule self params body = case equation Nothing self params body of
-  Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> Just (TwoCalls [d,e])
+  Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> binary params e d body
   Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> Just BothChildren
   Just (Plan 0 (Equation Spine 1 2 1 []) _ []) -> Just OneResume
   Just (Plan i (Equation Spine 1 1 1 []) _ []) -> Just (TailStep i)
@@ -138,12 +174,36 @@ window lags width =
 
 -- For a binary sum, advance the result alongside the visit count.
 -- Start at rank one. Rank zero needs its own leaf even with no steps.
-binaryWindow lags zeroLeaf oneLeaf =
-  let next = windowSum unit 0 lags
+-- Bind the new sum once. During the update it precedes the counter,
+-- the two visit counts and the two values. For span also accumulate
+-- addition charges and save the first child's value for the root frame.
+binaryWindow (a,b) (zeroLeaf,oneLeaf) charges =
+  let lags = [a,b]
       value = windowSum nil 2 lags
-      advance = Recur [sn (ReadSlot 0),next,ReadSlot 1,value,ReadSlot 3]
-      answer = Finish (Fan (ReadSlot 3) (ReadSlot 1))
-  in Framed (Arguments 1 [0,0,oneLeaf,zeroLeaf]) (Branch (ReadSlot 0) advance answer)
+      sum = ReadSlot 0
+      next = windowSum unit 1 lags
+      step = [sn (ReadSlot 1),next,ReadSlot 2,sum,ReadSlot 4]
+      start = [0,0,oneLeaf,zeroLeaf]
+      result = ReadSlot 3
+      visits = ReadSlot 1
+      build extra more answer =
+        let advance = Local value (Recur (append step more))
+        in Framed (Arguments 1 (append start extra)) (Branch (ReadSlot 0) advance (Finish answer))
+  in case charges of
+    Nothing -> build [] [] (Fan result visits)
+    Just limbs ->
+      let digits = Test (Seq sum IsWide) (Seq sum limbs) nil
+          total = windowSum digits 5 lags
+          answer = Fan result (Fan visits (Fan (ReadSlot 5) (ReadSlot 7)))
+      in build [0,0,0] [total,ReadSlot 6,ReadSlot (3+a)] answer
+
+-- Bind a structural measure once for both the guard and the report.
+-- The original arguments remain available to the fallback.
+guarded key arity (measure,safe,fast) =
+  let offset = if isJust measure then 1 else 0
+      args = map (\i -> ReadSlot (i+offset)) (indices arity)
+      body = Test safe fast (Seq (fields args) (Use key))
+  in Framed (Arguments arity []) (Finish (maybe body (\n -> LetSlot n body) measure))
 
 solve (Basic trips fixed) n _ = plus (literal 2) (times (literal fixed) (visits trips n))
 solve (Helper key) n args = Seq (fields (n:args)) (Use key)

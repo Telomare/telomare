@@ -199,14 +199,15 @@ reserve = foldl plus unit [Seq First root,Seq Second root,
   Seq (fs Second) inherited,Seq (sn Second) inherited]
 
 data Report = Debits | Cells | Span
-forecast = describe Cells
+forecast = describe Cells []
 profile = describe Span
-meter = describe Debits
-meterDefinitions defs = definitions False defs
-definitions tracing defs =
+meter = describe Debits []
+meterDefinitions defs = definitions False [] defs
+definitions tracing facts defs =
   let translate (i,x) = (i,routine False x)
-  in append (traceHelpers tracing) (append (helpers False) (map translate defs))
-describe mode (NativePlan defs entry) =
+      bodies = if null facts then map translate defs else spanDefinitions limbs (routine False) facts defs
+  in append (traceHelpers tracing) (append (helpers False) bodies)
+describe mode facts (NativePlan defs entry) =
   let tracing = case mode of
         Span -> True
         _ -> False
@@ -220,5 +221,5 @@ describe mode (NativePlan defs entry) =
       output = case mode of
         Debits -> Seq described (Fan (fs First) (fs Second))
         _ -> Seq (Fan described reserve) finish
-  in NativePlan (definitions tracing defs)
+  in NativePlan (definitions tracing facts defs)
        (Straight output)

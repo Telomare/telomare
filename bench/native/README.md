@@ -724,3 +724,37 @@ The fresh bound can grow when a summary counts links that happen to
 compress. With the singleton list at input 2, the step allocates ten
 cells. The summary allows eleven. The serial reserve falls from 13
 to 12, while the four-worker reserve grows from 13 to 14.
+
+### Predicting parallelism inside a map
+
+With state 42 and four workers, the full trace at `25904b3` and the
+[summarized trace](../../proofs/native-recursion.md#summarizing-a-complete-fork-tree)
+give identical answers in all seven fields. The last two columns
+measure the predictor's own instruction debits.
+
+| Step | Input | Work | Span | Full trace | Summarized trace |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fib | 18 | 16,723 | 37 | 2,095,896 | 200 |
+| Fib | 24 | 300,099 | 49 | 37,615,737 | 206 |
+| MapFib | 18 | 158,417 | 52 | 19,855,449 | 1,342 |
+| MapFib | 24 | 2,842,593 | 64 | 356,304,737 | 1,366 |
+
+```sh
+work=$(mktemp -d)
+for step in Fib MapFib; do
+  telomare compile "bench/native/$step.tel" --emit native-span -o "$work/$step"
+  printf '18\n24\n' | "$work/$step" --state 42 --jobs 4 --parallel-stats --instructions 2000
+done
+```
+
+To reproduce the full trace, use the older compiler and replace
+`--instructions 2000` with `--instructions 450000000 --cells 24000000`.
+At input 24 the map exposes 710,646 forks. Four rolling windows handle
+the recursive calls, leaving the map's own scheduling events in the
+trace. Increasing the input by six adds six window advances per lane.
+Wide sums can also require extra work to count their limbs.
+
+The enclosing loop still matters. With the same state and worker count,
+[FibBatches](FibBatches.tel) takes 525 predictor debits for one batch,
+858 for two and 3,522 for ten. The full trace took 41,918,943 for ten.
+Each batch adds another pair of summaries and its own scheduling events.

@@ -6,6 +6,7 @@ import Machine
 import NativeCost
 import NativeEquation
 import NativePeak
+import NativeSpan
 import NativeTime
 import Pipeline
 import Sharing
@@ -15,13 +16,14 @@ import X86
 generateNative 5 fuel program = case nativePlan summarizePeak fuel program of
   Left _ -> (4,[])
   Right (original,equations) -> emitPlan (predictPeak equations (share original))
+generateNative 6 fuel program = case nativePlan summarizeSpan fuel program of
+  Left _ -> (4,[])
+  Right (original,equations) -> emitPlan (profile equations (share original))
 generateNative target fuel program = case nativePlan (summarize (target == 7)) fuel program of
   Left _ -> (4,[])
   Right (original,equations) ->
     let plan = share original
-    in emitPlan (if target == 6 then profile plan
-                 else if target == 7 then predictTime equations plan
-                 else plan)
+    in emitPlan (if target == 7 then predictTime equations plan else plan)
 
 generate target fuel program = if target >= 4 then generateNative target fuel program
   else case machine fuel program of

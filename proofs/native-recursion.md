@@ -475,8 +475,8 @@ Induction over the entry expression gives the exact successor state and
 debit count. Induction over records then gives the stream result for
 matching initial states and inputs. The [CLI tests](../test/cli/Main.hs)
 compare predictions with runtime debits under tight predictor limits.
-The span forecast uses the full native plan. The cell forecast can
-also use the following specialization.
+The cell and [span](#work-and-span) forecasts share a stricter check
+for binary sums. Both need the value as well as the visit count.
 
 ### Serial peak space
 
@@ -859,6 +859,54 @@ For four lanes the three nested switches compute the maximum of the
 four child spans. The gather pass, loop headers, scalar remainder and
 result assembly stay on the serial path. The forecast prices the actual
 lowered loop, including its additional spine and argument construction.
+
+#### Summarizing a complete fork tree
+
+A trace with all forks closed can contribute a single event
+`(work, span, forks, depth)`. Add the first three fields to the running
+totals and update the peak with the current open depth plus the event's
+depth. The pending prefixes, first-child spans and open depth are
+unchanged. This is exactly the effect of interpreting the trace inside
+any enclosing stretch. In particular, the map's switches still take
+the longest lane even when the lanes have different ranks.
+
+Use the [binary sum check](#serial-peak-space) with three additional
+requirements. The rank must be an immediate numeral, the two calls
+must form a scheduled pair, and each suspension must save just one
+field. The first saves the second argument and the second saves the
+first result. The ordinary recurrence handles every other case and
+always charges the caller's argument tuple.
+
+Let `a,b` be the decrements in execution order, each one or two. For
+rank `n`, the rolling window gives the value `V(n)` and internal visit
+count `A(n)`. Every internal visit opens a fork. Each child contributes
+one transfer and one resume in addition to the work below it. A path
+through the fork takes only one such pair. With the two initial debits
+for component entry and first visit, the event is
+
+```text
+D = max(0,n-1) if min(a,b) = 1, otherwise floor(n/2)
+(2 + 4*A(n), 2 + 2*D, A(n), D)
+```
+
+The longest path always takes the smaller decrement, giving `D` by
+induction. A leaf contributes just two serial debits. To reproduce the
+full allocation forecast, advance two more slots from zero at the leaves
+using `Q(n) = Q(n-a) + Q(n-b) + limbs(V(n))`. This charges every addition
+with its multiplicity. The guard and decrements allocate nothing.
+
+Each internal visit pushes four links in two frames. At the root, the
+first tag is zero because the [lowering](../self-host/Machine.tel)
+numbers resumes backwards. If `n-b = 0`, both the saved argument and
+tag compress, and the first child is a leaf. Otherwise the pushed
+stack is an ordinary pair. The second frame always has a nonzero tag,
+but its saved link compresses when `V(n-a) = 0`. Consequently every
+internal visit below the root inherits an ordinary pair, which prevents
+further compression. Popping either an ordinary pair or a short numeral
+costs no cells. Subtract the root savings from `4*A(n) + Q(n)`.
+Keeping the decrements in execution order matters here. With leaves
+returning their rank at input two, swapping decrements one and two
+changes the savings from two links to one.
 
 ### Shared arena
 

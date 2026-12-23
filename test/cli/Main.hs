@@ -1160,6 +1160,16 @@ nativeTimeTests compile = do
   forecast "MapFib" "600" "42" "1" ["0","18","24"]
     ["(33, 26, 31)","(158417, 65, 158418)","(2842593, 77, 2842594)"]
   forecast "MapFib" "600" "42" "4" ["24"] ["(2842593, 2842597, 2842594)"]
+  -- Each lane contributes its own span and depth inside the map forks.
+  -- Even the largest forecast must fit without expanding those call trees.
+  compile ["compile","MapFib.tel","--emit","native-span"]
+  parallel <- readProcessWithExitCode "./MapFib.native-span"
+    ["--state","42","--jobs","4","--instructions","2000"] "0\n18\n24\n"
+  let reports = unlines
+        [ "(33, 16, 6, 5, 538, 33, 30)"
+        , "(158417, 52, 39602, 23, 158926, 158421, 158418)"
+        , "(2842593, 64, 710646, 29, 2843102, 2842597, 2842594)" ]
+  unless (parallel == (ExitSuccess,reports,"")) (fail (show parallel))
   mapped <- readProcessWithExitCode "./MapFib"
     ["--state","42","--jobs","1","--instructions","2842593","--cells","77"] "24\n"
   unless (mapped == (ExitSuccess,"[46368, 75025, 121393, 196418]\n","")) (fail (show mapped))

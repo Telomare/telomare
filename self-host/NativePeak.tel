@@ -10,25 +10,8 @@ import NativeRange
 import Order
 import RuntimeBlock
 
-data Pattern = Binary (List Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
+data Pattern = Binary (Nat,Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
              | Length Bool | CountTree Bool | Arithmetic Nat
-
--- The countdown equation already checks the guard, the two recursive
--- arguments and both returns. Additionally require a sum of the two
--- distinct results. Each leaf then contributes at most one.
-leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
-leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
-leaves _ _ = Nothing
-frames rank calls (Bind (SiteOf i live _) op rest) = case op of
-  Primitive Sub (Register v) (Constant d) ->
-    if v == rank && d <= 2 then frames rank calls rest else Nothing
-  Invoke _ _ [_] -> frames rank ((i,1 + mapSize live):calls) rest
-  Primitive Add (Register a) (Register b) -> case calls of
-    [(x,m),(y,n)] -> if final i rest && ((a == x && b == y) || (a == y && b == x))
-      then Just (max m n,m+n) else Nothing
-    _ -> Nothing
-  _ -> Nothing
-frames _ _ _ = Nothing
 
 -- A tail loop can add invariant calls to an accumulator. Each available
 -- register represents a disjoint part of the sum. Consume both operands
@@ -75,9 +58,7 @@ treeFrames (Bind (SiteOf i _ _) (Project side _)
      then Just (CountTree compact) else Nothing
 treeFrames _ = Nothing
 
-closed [rank] (TwoCalls lags) base more = case leaves rank base of
-  Just seeds -> fmapMaybe (Binary lags seeds) (frames rank [] more)
-  Nothing -> Nothing
+closed _ (BinarySum lags seeds sizes _) _ _ = Just (Binary lags seeds sizes)
 closed [_] BothChildren (Yield (Constant 0)) more = treeFrames more
 closed [_] OneResume (Yield (Constant 0))
     (Bind _ (Project True _) (Bind (SiteOf i live _) (Invoke _ _ [_]) rest)) =
@@ -159,13 +140,6 @@ withArgs args body =
 -- Callers always pay for the tuple. A guarded callee can therefore
 -- replace the original routine at its key, even inside a recurrence.
 call key args = withArgs args (Seq (fields args) (Use key))
--- Bind a structural measure once for both the guard and the report.
--- The original arguments remain available to the fallback.
-guarded key arity (measure,safe,fast) =
-  let offset = if isJust measure then 1 else 0
-      args = map (\i -> ReadSlot (i+offset)) (indices arity)
-      body = Test safe fast (Seq (fields args) (Use key))
-  in Framed (Arguments arity []) (Finish (maybe body (\n -> LetSlot n body) measure))
 
 -- Cache identical invariant calls, preserving their multiplicity.
 -- The sum here is predictor arithmetic. The target additions are
@@ -226,7 +200,7 @@ prepare defs facts =
         in case lookupMap compare key candidates of
           Just (Binary lags (a,b) sizes) ->
             if allowed [] target then
-              save 1 (binary (name+1) a sizes) ((name+1,binaryWindow lags a b):helpers)
+              save 1 (binary (name+1) a sizes) ((name+1,binaryWindow lags (a,b) Nothing):helpers)
             else skip
           Just (Length tailCall) -> if allowed [] target
             then save (if tailCall then 2 else 1) (listCount tailCall) helpers else skip
