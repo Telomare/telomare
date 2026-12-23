@@ -398,7 +398,12 @@ and rolling window for binary sums. The compiler measures each
 continuation before lowering, while the set of saved registers is
 explicit. Its [serial reserve](../proofs/native-recursion.md#serial-peak-space)
 charges one pending frame per level. The cumulative bound charges both
-pushes at every internal node.
+pushes at every internal node. A second pair of window slots computes
+the actual value so later bindings can use it. The step sums retained
+cells and reuses temporary space across serial calls. For
+[additive tail loops](../proofs/native-recursion.md#additive-tail-loops),
+the compiler checks the accumulator update before multiplying one
+iteration's cost by the trip count.
 
 The following measurements compare the self-hosted compiler sources
 at `6f9d830` and the direct lowering, both built with the new compiler.

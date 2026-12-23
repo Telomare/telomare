@@ -1,19 +1,22 @@
--- A serial suspension stays live along one path. Count every push for
--- allocation, and only the largest frame per level for the peak.
-export (summarizePeak, predictPeak)
+-- Keep the value as well as its resource bounds. A later binding can
+-- consume the result without replaying the call that produced it.
+export (Pattern, summarizePeak, predictPeak)
 import IR
 import MachineCode
 import Map
 import NativeCost
 import NativeEquation
+import Order
 import RuntimeBlock
+
+data Pattern = Binary (List Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
 
 -- The countdown equation already checks the guard, the two recursive
 -- arguments and both returns. Additionally require a sum of the two
 -- distinct results. Each leaf then contributes at most one.
-smallLeaf rank (Yield (Register i)) = rank == i
-smallLeaf _ (Yield (Constant n)) = n < 2
-smallLeaf _ _ = False
+leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
+leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
+leaves _ _ = Nothing
 frames rank calls (Bind (SiteOf i live _) op rest) = case op of
   Primitive Sub (Register v) (Constant d) ->
     if v == rank && d <= 2 then frames rank calls rest else Nothing
@@ -25,81 +28,223 @@ frames rank calls (Bind (SiteOf i live _) op rest) = case op of
   _ -> Nothing
 frames _ _ _ = Nothing
 
+-- A tail loop can add invariant calls to an accumulator. Each available
+-- register represents a disjoint part of the sum. Consume both operands
+-- of an addition so no contribution can be duplicated or dropped.
+loop rank self available calls next (Bind (SiteOf i _ _) op more) =
+  let go xs ys n = loop rank self xs ys n more
+  in case op of
+    Primitive Sub (Register v) (Constant 1) ->
+      if v == rank then go available calls (Just i) else Nothing
+    Primitive Add (Register a) (Register b) ->
+      if a /= b && elem a available && elem b available then
+        go (i:filter (\v -> v /= a && v /= b) available) calls next
+      else Nothing
+    Invoke _ j [Constant n] ->
+      if j /= self && n < wide then go (i:available) ((entryKey j,n):calls) next else Nothing
+    Invoke _ j [Register k,Register x] -> case (next,available) of
+      (Just v,[y]) -> if j == self && v == k && x == y && final i more && not (null calls)
+        then Just (Accumulate calls) else Nothing
+      _ -> Nothing
+    _ -> Nothing
+loop _ _ _ _ _ _ = Nothing
+
 summarizePeak Nothing self [rank] body = case binaryLags self rank body of
   Nothing -> Nothing
   Just lags -> case body of
-    Bind _ _ (Decide _ _ base more _) -> if smallLeaf rank base
-      then fmapMaybe (\sizes -> (lags,sizes)) (frames rank [] more)
-      else Nothing
+    Bind _ _ (Decide _ _ base more _) -> case leaves rank base of
+      Just seeds -> fmapMaybe (Binary lags seeds) (frames rank [] more)
+      Nothing -> Nothing
     _ -> Nothing
+summarizePeak Nothing self [rank,acc]
+    (Bind (SiteOf i _ _) (Primitive EqNat (Register v) (Constant 0))
+      (Decide (SiteOf j _ _) (Register t) base more rest)) =
+  if i == t && v == rank && final acc base && final j rest
+  then loop rank self [acc] [] Nothing more else Nothing
 summarizePeak _ _ _ _ = Nothing
 
--- Retain a free input decoder and an independent successor state.
--- Anything that could allocate, dispatch or inspect the returned
--- value needs the ordinary described computation.
-free (ReadSlot _) = True
-free (NatCode n) = n < wide
-free (Seq x IsNumeral) = free x
-free (Test p x y) = free p && free x && free y
-free _ = False
+-- Private report (value,time,fresh,retained,temporary). Retain all
+-- ordinary charges. A summarized call releases its temporary cells
+-- before the next call, even when its result is still in use.
+report x t f r p = Fan x (Fan t (Fan f (Fan r p)))
+time x = fs (sn x)
+fresh x = fs (sn (sn x))
+held x = fs (sn (sn (sn x)))
+temp x = sn (sn (sn (sn x)))
+maximumOf a b = Test (Seq (Fan a b) (Use 3)) b a
+combine value =
+  let add f = plus (f First) (f Second)
+  in Straight (report value (add time) (add fresh) (add held)
+       (maximumOf (temp First) (temp Second)))
+thenReport a b = Seq (Fan a b) (Use 30)
+ordinary x =
+  let cells = sn (sn Pass)
+  in Seq x (report First (time Pass) cells cells nil)
+charge cells = report nil nil cells cells nil
+retain price x = Seq x (Seq (Fan Pass price) (report First nil Second Second nil))
 
--- Move the state operand outside the binding of the recursive result.
-prior (ReadSlot i) = if i == 0 then Nothing else Just (ReadSlot (i-1))
-prior (NatCode n) = if n < wide then Just (literal n) else Nothing
-prior _ = Nothing
-
--- Slots are [rank,state,inherited,boundary split]. Bind A(n), then
--- the limb bound for A(n)+1 leaves and a possible final increment.
-summary (largest,total) =
-  let count = Seq (fields [sn (ReadSlot 0)]) (Use 30)
-      width = Seq (plus (ReadSlot 0) (literal 2)) limbs
+-- The window returns (value,A). A+1 leaves bound all results, and
+-- one further increment covers compression at the output boundary.
+binary table zeroLeaf (largest,total) =
+  let n = ReadSlot 0
+      count = Test n (Seq (fields [sn n]) (Use table)) (Fan (literal zeroLeaf) nil)
+      width = Seq (plus (sn (ReadSlot 0)) (literal 2)) limbs
       digits = ReadSlot 0
-      visits = ReadSlot 1
-      n = ReadSlot 2
-      state = ReadSlot 3
-      initial = ReadSlot 4
-      split = ReadSlot 5
-      time = plus (literal 3) (times (literal 4) visits)
-      outside = plus split (plus (Test n unit nil) (Test state unit digits))
+      visits = sn (ReadSlot 1)
+      ticks = plus (literal 2) (times (literal 4) visits)
       allocated = times visits (plus (literal total) digits)
-      fresh = plus outside allocated
-      depth = sn n
-      stack = times depth (plus (literal largest) digits)
-      peak = plus outside (plus stack (times (literal 3) digits))
-      live = plus initial (Test (Seq (Fan unit Workers) (Use 3)) fresh peak)
-      result = Fan state (Fan time (Fan live fresh))
-  in Framed (Arguments 4 []) (Finish (LetSlot count (LetSlot width result)))
+      stack = times (sn (ReadSlot 2)) (plus (literal largest) digits)
+      extra = plus stack (times (literal 2) digits)
+      result = report (fs (ReadSlot 1)) ticks allocated digits extra
+      -- Even an all-zero stack must fit in an immediate numeral.
+      tooLarge = Seq (times n (literal largest)) IsWide
+      safe = Test (Seq n IsNumeral) (Test tooLarge nil unit) nil
+  in (safe,LetSlot count (LetSlot width result))
 
--- Reconstruct the original boundary for the fallback and inherited
--- charge. Splitting a compressed wide header or payload can allocate.
-entry defs facts fallback d (LetSlot (Seq (Fan arg (Use 17)) (Use key))
-    (Fan state (ReadSlot 0))) =
-  if not (free arg) then Nothing else
-  case (lookup key facts,lookup key defs,prior state) of
-    (Just (lags,sizes),Just target,Just next) ->
-      let slot k = ReadSlot (d+k)
-          header = Fan (slot 0) (slot 1)
-          payload = Fan (slot 2) (slot 3)
-          boundary = Fan header payload
-          split = plus (Seq header limbs) (Seq payload limbs)
-          args = fields [arg,next,Seq boundary reserve,split]
-          -- Even an all-zero stack must fit in an immediate numeral.
-          tooLarge = Seq (times arg (literal (fst sizes))) IsWide
-          safe = Test (Seq arg IsNumeral) (Test tooLarge nil unit) nil
-          result = Test safe (Seq args (Use 31)) (Seq boundary fallback)
-      in if allowed [] target then Just (result,[(30,window lags 2),(31,summary sizes)])
-         else Nothing
+-- A suffix of zero arguments compresses into its length. The last
+-- nonzero argument and all links preceding it are ordinary cells.
+withArgs args body =
+  let link n (x,i) = Test x (literal (1+i)) n
+      cells = foldl link nil (zip args (indices (length args)))
+  in thenReport (charge cells) body
+fallback key args = ordinary (Seq (fields args) (Use key))
+guarded key arity (safe,fast) =
+  let args = map ReadSlot (indices arity)
+      body = withArgs args (Test safe fast (fallback key args))
+  in Framed (Arguments arity []) (Finish body)
+
+-- Cache identical invariant calls, preserving their multiplicity.
+-- The sum here is predictor arithmetic. The target additions are
+-- charged below using the final accumulator as a width bound.
+copies ((key,n),count) =
+  let call = Seq (fields [literal n]) (Use key)
+      scale x = times (literal count) x
+  in if count == 1 then call else Seq call
+       (report (scale First) (scale (time Pass)) (scale (fresh Pass))
+               (scale (held Pass)) (temp Pass))
+accumulate calls =
+  let grouped = mapFromListWith (comparePair compare compare) (\a b -> a+b)
+                  (map (\x -> (x,1)) calls)
+      add x y = Seq (Fan (copies x) y) (Use 31)
+      round = foldr add (charge nil) (mapEntries grouped)
+      k = ReadSlot 0
+      seed = ReadSlot 1
+      safe = Test (Seq k IsNumeral) (Test (Seq k IsWide) nil (Seq seed IsNumeral)) nil
+      total = plus (ReadSlot 2) (times (ReadSlot 1) (fs (ReadSlot 0)))
+      digits = ReadSlot 0
+      value = ReadSlot 1
+      batch = ReadSlot 2
+      count = ReadSlot 3
+      additions = times (literal (length calls)) digits
+      ticks = plus (literal 2) (times count (inc (time batch)))
+      allocated = times count (plus (fresh batch) additions)
+      extra = plus additions (plus (held batch) (temp batch))
+      result = report value ticks allocated digits extra
+      full = LetSlot round (LetSlot total (LetSlot (Seq (ReadSlot 0) limbs) result))
+  in (safe,Test k full (report seed (literal 2) nil nil nil))
+
+-- Check the shared plan for new calls. A loop may only use previously
+-- resolved binary summaries. Helpers follow their dependencies.
+prepare defs facts =
+  let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
+      candidates = mapFromList compare facts
+      add (known,helpers) (key,target) =
+        let name = base+2*key
+            save arity body more =
+              let entry = (name,guarded key arity body)
+              in (insertMap compare key (arity,name) known,entry:more)
+            skip = (known,helpers)
+            resolve (i,n) = case lookupMap compare i known of
+              Just (1,j) -> Just (j,n)
+              _ -> Nothing
+        in case lookupMap compare key candidates of
+          Just (Binary lags (a,b) sizes) ->
+            if allowed [] target then
+              save 1 (binary (name+1) a sizes) ((name+1,binaryWindow lags a b):helpers)
+            else skip
+          Just (Accumulate calls) -> case traverseMaybe resolve calls of
+            Just xs -> if allowed (map fst calls) target then save 2 (accumulate xs) helpers else skip
+            Nothing -> skip
+          _ -> skip
+  in foldl add (emptyMap,[]) defs
+
+-- One predictor slot per original binding. Only paid bindings need
+-- a projection. Absolute levels keep earlier slots stable across lets.
+data Binding = PlainValue Code | Paid Code
+operand d packed (ReadSlot i) =
+  let x = ReadSlot i
+  in Just (if memberMap compare (d-i) packed then fs x else x)
+operand _ _ (NatCode n) = if n < wide then Just (literal n) else Nothing
+operand d packed (Seq x IsNumeral) = fmapMaybe (\a -> Seq a IsNumeral) (operand d packed x)
+operand d packed (Test p x y) =
+  let get = operand d packed
+  in case (get p,get x,get y) of
+    (Just a,Just b,Just c) -> Just (Test a b c)
     _ -> Nothing
-entry defs facts fallback d (LetSlot x y) =
-  if free x then fmapMaybe (\(body,helpers) -> (LetSlot x body,helpers))
-    (entry defs facts fallback (d+1) y) else Nothing
-entry _ _ _ _ _ = Nothing
+operand _ _ _ = Nothing
 
-predictPeak facts plan =
-  let ordinary = forecast plan
-  in case (plan,ordinary) of
-    (NativePlan defs (Framed Boundary (Finish x)),NativePlan priced (Straight fallback)) ->
-      case entry defs facts fallback 0 x of
-        Just (body,helpers) -> NativePlan (append priced helpers) (Framed Boundary (Finish body))
-        Nothing -> ordinary
-    _ -> ordinary
+argsOf _ (Use 17) = Just []
+argsOf get (Fan x xs) = case get x of
+  Just a -> fmapMaybe (Cons a) (argsOf get xs)
+  Nothing -> Nothing
+argsOf _ _ = Nothing
+binding known d packed x =
+  let get = operand d packed
+      both a b make = case (get a,get b) of
+        (Just l,Just r) -> Just (Paid (make l r))
+        _ -> Nothing
+  in case x of
+    Fan a b -> both a b (\l r -> retain root (Fan l r))
+    Seq (Fan a b) (Use i) -> if i < 6
+      then both a b (\l r -> ordinary (Seq (Fan l r) (primitive i)))
+      else invoke known get i (Fan a b)
+    DivPart side a b -> both a b (\l r -> retain limbs (DivPart side l r))
+    Seq args target -> case callee target of
+      Just key -> invoke known get key args
+      Nothing -> fmapMaybe PlainValue (get x)
+    _ -> fmapMaybe PlainValue (get x)
+
+invoke known get key args = if key < 32 then Nothing else case argsOf get args of
+  Just xs -> case lookupMap compare key known of
+    Just (arity,name) ->
+      if arity == length xs then Just (Paid (Seq (fields xs) (Use name))) else Nothing
+    Nothing -> Just (Paid (withArgs xs (fallback key xs)))
+  Nothing -> Nothing
+
+entry known d packed (Before _ x) = entry known d packed x
+entry known d packed (LetSlot x y) = case binding known d packed x of
+  Just (PlainValue a) -> fmapMaybe (LetSlot a) (entry known (d+1) packed y)
+  Just (Paid a) ->
+    let slots = insertMap compare (d+1) () packed
+        bind rest = LetSlot a (thenReport (ReadSlot 0) rest)
+    in fmapMaybe bind (entry known (d+1) slots y)
+  Nothing -> Nothing
+entry _ d packed (Fan state output) = case (operand d packed state,operand d packed output) of
+  (Just a,Just b) -> Just (retain root (Fan a b))
+  _ -> Nothing
+entry _ _ _ _ = Nothing
+
+-- Split and inherited charges operate on the original boundary.
+finish =
+  let header = Fan (ReadSlot 0) (ReadSlot 1)
+      payload = Fan (ReadSlot 2) (ReadSlot 3)
+      boundary = Fan header payload
+      split = plus (Seq header limbs) (Seq payload limbs)
+      live = plus (held First) (temp First)
+      parallel = Seq (Fan unit Workers) (Use 3)
+      cells = plus (fs Second) (plus (sn Second) (Test parallel (fresh First) live))
+      allocated = plus (sn Second) (fresh First)
+      answer = Fan (fs (fs First)) (Fan (inc (time First)) (Fan cells allocated))
+  in \result -> Seq (Fan result (Fan (Seq boundary reserve) split)) answer
+
+predictPeak [] plan = forecast plan
+predictPeak facts plan = case plan of
+  NativePlan defs (Framed Boundary (Finish x)) -> case prepare defs facts of
+    (known,helpers) ->
+      let result = if mapSize known == 0 then Nothing else entry known 4 emptyMap x
+          merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
+      in case result of
+        Just body -> NativePlan (append (meterDefinitions defs) (append merge (reverse helpers)))
+                       (Framed Boundary (Finish (finish body)))
+        Nothing -> forecast plan
+  _ -> forecast plan

@@ -63,12 +63,6 @@ call known d packed want args key live =
         let extract = Fan (value want First) (fs Second)
         in (Charged (Seq (Seq xs (Use key)) extract),m)
 
--- Tests for worker availability select a previously offered result.
--- Count the corresponding serial call once, regardless of scheduling.
-callee (Use key) = if key >= 32 then Just key else Nothing
-callee (Test Ready Taken (Use key)) = Just key
-callee _ = Nothing
-
 -- The only calls in the straight entry are let bindings or branch
 -- results. Walk suffixes first. Both arms share the same outer slots,
 -- and only the selected arm contributes debits at run time.

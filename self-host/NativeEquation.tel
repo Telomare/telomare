@@ -1,6 +1,6 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
-export (Plan, Summary, summarize, prepare, estimate, binaryLags, window, allowed)
+export (Plan, Summary, summarize, prepare, estimate, binaryLags, binaryWindow, allowed)
 import Bulk
 import Descent
 import IR
@@ -123,12 +123,22 @@ visits (Table k key) n =
   let steps = minus (times unit n) (k-1)
   in Seq (fields [steps]) (Use key)
 
+windowSum start offset lags = foldl plus start (map (\i -> ReadSlot (offset+i)) lags)
 window lags width =
-  let next = foldl plus unit (map ReadSlot lags)
+  let next = windowSum unit 0 lags
       shift = map ReadSlot (range 1 width)
       repeatStep = Recur (sn (ReadSlot 0):next:shift)
       body = Branch (ReadSlot 0) repeatStep (Finish (ReadSlot 1))
   in Framed (Arguments 1 (replicate width 0)) body
+
+-- For a binary sum, advance the result alongside the visit count.
+-- Start at rank one. Rank zero needs its own leaf even with no steps.
+binaryWindow lags zeroLeaf oneLeaf =
+  let next = windowSum unit 0 lags
+      value = windowSum nil 2 lags
+      advance = Recur [sn (ReadSlot 0),next,ReadSlot 1,value,ReadSlot 3]
+      answer = Finish (Fan (ReadSlot 3) (ReadSlot 1))
+  in Framed (Arguments 1 [0,0,oneLeaf,zeroLeaf]) (Branch (ReadSlot 0) advance answer)
 
 solve (Basic trips fixed) n _ = plus (literal 2) (times (literal fixed) (visits trips n))
 solve (Helper key) n args = Seq (fields (n:args)) (Use key)

@@ -2,7 +2,7 @@
 -- (value,(instruction debits,fresh arena cells)). Only the first field is
 -- visible to the program. Definitions keep their identities, so a call
 -- invokes the corresponding recurrence, even across a shared component.
-export (forecast, profile, meter, meterDefinitions, reserve, limbs, wide)
+export (forecast, profile, meter, meterDefinitions, reserve, limbs, wide, root, primitive)
 import MachineCode
 import NativeSpan
 

@@ -487,11 +487,31 @@ With several workers the two branches can overlap, so the forecast
 reserves all 300,098 fresh cells plus three inherited cells. **Use the
 single-worker reserve only for serial execution.**
 
-This [shortcut](../proofs/native-recursion.md#serial-peak-space) applies
-to a single output call that sums two recursive results on smaller
-numerals. It accounts for wide arithmetic separately. The predictor
-falls back to the full recurrence if it cannot establish the required
-shape, for example when the recursive result determines the next state.
+The [binary sum shortcut](../proofs/native-recursion.md#serial-peak-space)
+computes the value alongside the cost. The step can use that value in
+arithmetic, in a pair, as another call's argument or as the next state.
+Binding a result and reading it twice incurs one call. Two successive
+calls keep both results but can reuse temporary space. At input 18
+and state 42, replacing `fib n` with `1 + fib n` keeps the reserve at
+39 cells. Computing `fib n + fib (n+1)` needs a reserve of 42.
+
+For a tail loop that adds the same calls to a running sum, the
+predictor can price one iteration and reuse it. For example,
+[FibBatches](../bench/native/FibBatches.tel) adds two calls of `fib 18`
+per iteration.
+
+```sh
+telomare compile bench/native/FibBatches.tel --emit native-cost -o "$work/batch-cost"
+printf '1\n48\n' | "$work/batch-cost" --state 42 --jobs 1 --instructions 60
+```
+
+This prints `(33448, 41, 33444)` and `(1605363, 41, 1605218)`. Both
+accumulators fit in immediate numerals. Wider sums can increase the
+reserve. The [loop rule](../proofs/native-recursion.md#additive-tail-loops)
+requires constant call arguments and one use of each contribution.
+Other calls in a straight-line step can still use the full recurrence.
+Unsupported entry shapes, such as a branch between calls, use the
+full forecast for the step.
 
 ### Reading the parallel forecast
 

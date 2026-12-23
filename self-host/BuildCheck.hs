@@ -800,10 +800,42 @@ forecastChecks run = do
     unless (length bodies == countBodies) (fail ("unexpected sharing for " ++ show (term,arm)))
   suspended "shared decision" (sharingProgram "+1" "n") "6"
     [("1","1"),("5","29"),("11","135")] (Just (replicate 3 "(2, 6, 3)"))
-  -- A visit equation alone cannot bound values or discard the result
-  -- when it becomes the next state. Both cases need the full recurrence.
-  suspended "result becomes state" (additive ++ ["step ((_,n),(s,_)) = (g n,s)"])
-    "64" [("6","2"),("7","13"),("8","21")] Nothing
+  -- Check serial limits with collection and the cumulative reserve
+  -- against the no-GC host. Feeding a computed state to another call
+  -- makes an incorrect result visible in the next instruction count.
+  let composed name program initial budget cells samples = do
+        let source = unlines (additive ++ program)
+            (inputs,values,reports) = unzip3 samples
+            args = ["--state",initial]
+        step@(code :| defs) <- compile nativeBundle source >>= decode
+        clock :| helpers <- compile forecastBundle source >>= decode
+        linked code defs $ \execute -> do
+          result <- execute (args ++ ["--cells",cells]) (unlines inputs)
+          unless (result == (ExitSuccess,unlines values,"")) (fail (name ++ show result))
+        linked clock helpers $ \predict -> do
+          let runForecast jobs = predict (args ++ ["--instructions",budget,"--jobs",jobs]) (unlines inputs)
+          serial <- runForecast "1"
+          unless (serial == (ExitSuccess,unlines reports,"")) (fail (name ++ show serial))
+          (status,out,err) <- runForecast "2"
+          unless (status == ExitSuccess && null err) (fail (name ++ show (status,out,err)))
+          checkDispatch step initial inputs out
+      accumulating update = ["go 0 x = x","go k x = " ++ update,"step ((s,n),_) = (go n s,g s)"]
+  composed "result becomes state" ["step ((s,n),_) = (g n,g s)"] "2" "50" "29"
+    [("6","2","(57, 16, 55)"),("0","377","(1509, 29, 1506)"),("2","1","(9, 8, 7)")]
+  composed "two invariant calls" (accumulating "go (k-1) (g 3 + x + g 4)") "2" "60" "25"
+    [("1","2","(38, 15, 34)"),("0","89","(357, 25, 356)")]
+  composed "wide accumulator"
+    ["go 0 x = x","go k x = go (k-1) (g 6 + x + g 8)","step ((s,n),_) = (go n s,s)"]
+    "9223372036854775807" "64" "27"
+    [("1","9223372036854775807","(188, 25, 187)"),("2","9223372036854775854","(373, 27, 371)"),
+     ("0","9223372036854775948","(3, 8, 3)")]
+  -- These loops require the ordinary recurrence. A separate binary
+  -- call in the same entry can still use its own summary.
+  composed "duplicate contribution" (accumulating "let a = g 3 in go (k-1) (a + x + a)")
+    "2" "800" "21" [("1","2","(20, 18, 17)"),("0","34","(137, 21, 136)")]
+  composed "discarded accumulator" (accumulating "go (k-1) (g 4)")
+    "2" "1400" "26" [("1","2","(28, 26, 25)"),("0","8","(33, 15, 32)")]
+  -- A visit equation alone cannot bound arbitrary leaf values.
   suspended "unbounded leaf"
     ["g n decreasing n","g n = if n < 2 then 9223372036854775808 else g (n-2) + g (n-1)",
      "step ((_,n),(s,_)) = (s,g n)"]

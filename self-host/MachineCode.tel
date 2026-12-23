@@ -48,6 +48,11 @@ pick i = fs (Skip i)
 entryKey i = 32 + 2*i
 loopKey i = 33 + 2*i
 
+-- Both forecasts follow the serial edge of a worker result check.
+callee (Use key) = if key >= 32 then Just key else Nothing
+callee (Test Ready Taken (Use key)) = Just key
+callee _ = Nothing
+
 -- The native meter counts function entries, component visits and long
 -- skips over the incoming argument list. Frame reads need no skip.
 skipDebit k = if k < 2 then 0 else k

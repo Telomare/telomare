@@ -1127,10 +1127,11 @@ nativeTimeTests compile = do
   -- The serial reserve follows the deepest chain of suspended calls.
   -- The predictor must finish even when the step would take 10^21 debits.
   compile ["compile","Two.tel","--emit","native-cost"]
-  let checkCost state jobs inputs expected = do
-        result <- readProcessWithExitCode "./Two.native-cost"
-          ["--state",state,"--jobs",jobs,"--instructions","128"] (unlines inputs)
-        unless (result == (ExitSuccess,unlines expected,"")) (fail (show result))
+  let forecast name limit state jobs inputs expected = do
+        result <- readProcessWithExitCode ("./" ++ name ++ ".native-cost")
+          ["--state",state,"--jobs",jobs,"--instructions",limit] (unlines inputs)
+        unless (result == (ExitSuccess,unlines expected,"")) (fail (show (name,result)))
+      checkCost = forecast "Two" "128"
   checkCost "42" "1" ["0","1","2","[7]","12","24","100"]
     ["(3, 4, 1)","(3, 5, 2)","(7, 7, 6)","(3, 5, 1)","(931, 27, 930)",
      "(300099, 51, 300098)","(2292591376055268336403, 407, 3438887064082902504602)"]
@@ -1147,6 +1148,17 @@ nativeTimeTests compile = do
   fibStep "Shared" "let k = f n in (s,(k,k))" "22"
   fibStep "Both" "(s,f n + f (n+1))" "44"
   cheap "Both" "28" "12" "2437"
+  -- Keep the first result while computing the second. Reusing one
+  -- result in a pair costs a link but no extra call.
+  forM_ [("Wrapped","39","2585","(16723, 39, 16722)"),
+         ("Shared","40","(2584, 2584)","(16723, 40, 16723)"),
+         ("Both","42","6765","(43781, 42, 43779)")] $ \(name,cells,value,report) -> do
+    compile ["compile",name ++ ".tel","--emit","native-cost"]
+    forecast name "80" "42" "1" ["18"] [report]
+    result <- readProcessWithExitCode ("./" ++ name)
+      ["--state","42","--jobs","1","--cells",cells] "18\n"
+    unless (result == (ExitSuccess,value ++ "\n","")) (fail (show (name,result)))
+  forecast "Both" "80" "42" "4" ["18"] ["(43781, 43782, 43779)"]
   -- Inside a loop the two calls have the same invariant price.
   -- Evaluate it once, count it twice, and skip it for zero iterations.
   compareTime "Batches" (fib ++
@@ -1154,6 +1166,14 @@ nativeTimeTests compile = do
     , "step (_, (s,i)) = (s,go (readNat 0 i) 0)" ]) "21"
   cheap "Batches" "2" "0" "3"
   cheap "Batches" "21" "1000000000000" "33445000000000003"
+  compile ["compile","Batches.tel","--emit","native-cost"]
+  forecast "Batches" "30" "42" "1" ["0"] ["(3, 4, 1)"]
+  forecast "Batches" "60" "42" "1" ["1","48","1000000000000"]
+    ["(33448, 41, 33444)","(1605363, 41, 1605218)","(33445000000000003, 41, 33442000000000002)"]
+  forecast "Batches" "60" "42" "4" ["48"] ["(1605363, 1605221, 1605218)"]
+  batch <- readProcessWithExitCode "./Batches"
+    ["--state","42","--jobs","1","--cells","41","--instructions","1605363"] "48\n"
+  unless (batch == (ExitSuccess,"248064\n","")) (fail (show batch))
   -- The extra parameter is invariant within a call but changes between
   -- records. Its demand must propagate through both enclosing loops.
   compareTime "Chain" (spinLoop ++

@@ -487,14 +487,13 @@ sharing for new calls. An equation for visits alone would also accept
 a product or an arbitrarily large base constant. Neither would justify
 the following bound on result width.
 
-The entry can bind slots, immediate literals, numeral tests and
-conditionals over these operations at no cost. It calls the component
-once and pairs a prior slot or immediate state with its result. Keep the
-decoder and the state expression, including the choice of default for
-a malformed input. Use the full recurrence if these checks fail or if
-the decoded argument fails the numeral or size check below.
-
 Write `A` for the non-base visit count from the [rolling window](#countdown-equations).
+Two more slots hold the corresponding return values. Start them with
+the two leaf values at ranks one and zero. At each advance add the
+values at the same two lags used for visits, omitting the extra one
+that counts the parent. This gives the exact result by induction.
+Return the rank-zero leaf directly when the input is zero.
+
 There are `A+1` leaves, so every result is at most `A+1`. Let `L` be the
 limb count of `A+2`, zero for an immediate numeral. This covers each
 addition and the possible increment when pairing the result with
@@ -534,6 +533,83 @@ children can be live together, so use `I` plus the cumulative bound.
 The [measurements](../bench/native/README.md#serial-peak-space) exercise
 the serial bound under collection. An occupied-cell counter in an
 arena without collection would include unreachable frames.
+
+### Composing serial calls
+
+The private report for a binding holds its exact value and debit count,
+a cumulative allocation bound `F`, a retained bound `R` and a temporary
+allowance `P`. The binding needs at most `R + P` new live cells, of
+which at most `R` can survive its return. For the binary call above,
+excluding entry and argument costs, these are
+
+```text
+debits = 2 + 4*A
+F      = A*(p + q + L)
+R      = L
+P      = D*(M + L) + 2*L
+```
+
+The returned numeral is the only new value that can escape. During the
+call its allowance contributes the third limb budget in the peak proof.
+For ordinary operations and calls without a summary, take `R = F` and
+`P = 0`. This also applies when a runtime guard fails. The argument
+spine has one ordinary link per position through the last nonzero
+argument. The remaining suffix compresses into its length. Charge the
+spine exactly once on either path.
+
+Add debits, `F` and `R` across successive bindings. Take the maximum
+of their temporary allowances. While a binding runs, all earlier
+retained bounds are still available and no earlier temporary allowance
+is needed. This rule can count values long after their last use.
+Taking the maximum of the two entire peaks would miss a wide result
+held across a second call.
+
+Keep one slot per source binding. Free operations supply plain values.
+Reading a paid slot projects the value and adds no second charge.
+An induction over the bindings gives the exact state, including a
+state computed by a summarized call. The final pair uses the ordinary
+pair charge. Add one step debit, the split charges for both boundary
+pairs and the inherited reserve as above. With multiple workers use
+the cumulative allocation in place of `R + P`. Unsupported entry
+expressions use the ordinary forecast throughout.
+
+### Additive tail loops
+
+Consider a two-parameter loop with immediate countdown `k`, a numeric
+accumulator `x`, and a single tail transfer decrementing `k` by one.
+The base returns `x`. In the body, start with the accumulator register
+and insert a new register for each binary call on a literal argument.
+An addition consumes two distinct available registers and inserts
+their sum. Require exactly the register passed to the next iteration
+to remain. Thus the partial sums partition the accumulator and all
+contributions, and the update is exactly `x + S` for a fixed sum `S`.
+Reusing a result twice or dropping the old accumulator fails this
+check. Recheck the callees after sharing.
+
+For zero iterations return the seed with two debits and zero body
+allocation. Otherwise group identical calls by callee and argument.
+Multiply each value, debit count and cumulative and retained charges
+by its multiplicity. Take the largest temporary allowance. Write
+`T,F,R,P` for the combined contributions of the calls in one iteration,
+`c` for their number including repetitions and `B` for the limb count
+of the final accumulator `x + k*S`. Every intermediate sum is bounded
+by this final value since all operands are nonnegative. Exactly `c`
+additions combine the `c+1` contributions.
+
+```text
+loop debits = 2 + k*(1 + T)
+loop fresh  = k*(F + c*B)
+retained    = B
+temporary   = R + P + c*B
+```
+
+The extra debit per iteration is the tail transfer. Only the next
+counter and accumulator survive that transfer. The retained allowance
+covers the incoming accumulator while the temporary allowance covers
+all additions and calls of one iteration. Multiplying the peak by
+`k` would charge discarded frames again. The
+[native checks](../self-host/BuildCheck.hs) exercise a wide accumulator,
+distinct calls and updates that violate the partition condition.
 
 ## Independent calls
 

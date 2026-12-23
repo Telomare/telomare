@@ -479,8 +479,8 @@ and the number printed by `native-time`. All three agreed in these runs.
 | Step | Input | Step debits | Debits spent by native-cost | Debits spent by native-time |
 | --- | ---: | ---: | ---: | ---: |
 | Mix | 1,000 | 1,003 | 52,121 | 1 |
-| Fib | 24 | 300,099 | 42 | 26 |
-| Fib | 28 | 2,056,915 | 46 | 30 |
+| Fib | 24 | 300,099 | 45 | 26 |
+| Fib | 28 | 2,056,915 | 49 | 30 |
 
 ```sh
 work=$(mktemp -d)
@@ -539,6 +539,31 @@ for n in 6 12 18 24 28; do
   done
 done
 ```
+
+### Composing cell bounds
+
+Use the same commands with `--state 42 --jobs 1`. For the first four
+rows bind `n = readNat 0 i` and change the output of [Fib](Fib.tel).
+The last rows use [FibBatches](FibBatches.tel) unchanged. The last
+column measures the predictor's own instruction debits.
+
+| Output or step | Input | Serial reserve | Smallest arena | Fresh bound | Predictor debits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fib n` | 18 | 39 | 34 | 16,722 | 39 |
+| `1 + fib n` | 18 | 39 | 34 | 16,722 | 42 |
+| `let k = fib n in (k,k)` | 18 | 40 | 34 | 16,723 | 41 |
+| `fib n + fib (n+1)` | 18 | 42 | 36 | 43,779 | 69 |
+| FibBatches | 1 | 41 | 34 | 33,444 | 43 |
+| FibBatches | 10 | 41 | 34 | 334,422 | 43 |
+| FibBatches | 48 | 41 | 34 | 1,605,218 | 43 |
+
+At `589a32b`, the first row took 36 predictor debits. Computing the
+actual result alongside visits and combining reports adds three debits
+there. The second and fourth rows used to take 1,166,335 and 3,053,550
+debits. Computing a batch summary once also reduces prediction for ten
+batches from 23,325,871 debits to 43. [Serial composition](../../proofs/native-recursion.md#composing-serial-calls)
+keeps the temporary allowance independent of the number of batches
+while the accumulator is immediate.
 
 ### Composing calls
 
