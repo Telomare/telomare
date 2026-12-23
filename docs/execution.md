@@ -424,9 +424,11 @@ different charge for each element.
 
 If a call supplies the next state, controls a branch that affects cost,
 or supplies a later countdown, the predictor may need its actual value.
-For that call, and for calls without a suitable equation, it follows the
-ordinary native recurrence. This can cost more than execution. Other
-calls in the same step can still take the shortcut.
+For a countdown that adds a fixed positive immediate literal `c` to
+an accumulator, the predictor can compute the exact value as
+`seed + count*c`. When it lacks a suitable summary it follows the
+ordinary native recurrence. This can cost more than execution.
+Other calls in the same step can still take the shortcut.
 
 The meter counts function entries and loop visits, including resumes.
 Arithmetic on large numbers can still be expensive. A successful prediction
@@ -511,6 +513,23 @@ The forecast prints `(2842593, 77, 2842594)`. The step prints
 `[46368, 75025, 121393, 196418]`. With one worker the four stacks use
 the same space in turn. With `--jobs 4` they can overlap, so the
 forecast reserves 2,842,597 cells.
+
+In [MapCalls](../bench/native/MapCalls.tel), each of eight lanes adds
+one to its own seed on every iteration. Try a trillion iterations
+per lane with a budget of 3,000 debits for each predictor.
+
+```sh
+for mode in native-cost native-span; do
+  telomare compile bench/native/MapCalls.tel --emit "$mode" -o "$work/$mode"
+  echo 1000000000000 | "$work/$mode" --state 42 --jobs 4 --instructions 3000
+done
+```
+
+The cost forecast prints `(8000000000038, 62, 59)`. The span forecast
+prints `(8000000000038, 2000000000020, 6, 3, 567, 62, 59)`. The map
+still runs two batches of four. For [constant increments](../proofs/native-recursion.md#constant-increments)
+the predictor counts how many arithmetic results need each extra
+64-bit limb. Here every result fits in an immediate numeral.
 
 For a tail loop that adds the same calls to a running sum, the
 predictor can price one iteration and reuse it. For example,

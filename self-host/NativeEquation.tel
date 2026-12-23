@@ -1,7 +1,7 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
 export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
-        Schedule, BinarySum, Additive, BothChildren, OneResume, TailStep, guarded, sumOf)
+        Schedule, BinarySum, Additive, BothChildren, Counter, OneResume, TailStep, guarded, sumOf)
 import Bulk
 import Descent
 import IR
@@ -100,13 +100,40 @@ equation batch self params (Bind (SiteOf i _ _) op
             in Just (Plan index eq batch (map describe calls))
 equation _ _ _ _ = Nothing
 
-summarize enabled batch self params body =
-  if enabled then equation batch self params body else Nothing
-
 -- A binary sum also needs both leaf values, the largest and total
 -- frame sizes and, for span, a scheduled pair with known captures.
 data Schedule = BinarySum (Nat,Nat) (Nat,Nat) (Nat,Nat) Bool
-              | Additive (List (Nat,Nat)) | BothChildren Bool | OneResume | TailStep Nat
+              | Additive (List (Nat,Nat)) | BothChildren Bool | Counter Nat Nat
+              | OneResume | TailStep Nat
+
+-- The equation proves a single tail transfer on rank minus one.
+-- Require precisely that subtraction and one addition, in either
+-- order. Both returned and transferred accumulator slots matter.
+increment acc (SiteOf i _ _) (Primitive Add a b) (Register next) =
+  let check x n = if x == acc && i == next && n > 0 && n < wide then Just n else Nothing
+  in case (a,b) of
+    (Register x,Constant n) -> check x n
+    (Constant n,Register x) -> check x n
+    _ -> Nothing
+increment _ _ _ _ = Nothing
+
+counter [a,b] (Bind _ _ (Decide _ _ base
+    (Bind first x (Bind second y (Bind _ (Invoke _ _ [u,v]) _))) _))
+    (Plan rank (Equation Spine 1 1 1 []) Nothing []) =
+  let acc = if rank == 0 then b else a
+      next = if rank == 0 then v else u
+      stride = case (x,y) of
+        (Primitive Sub _ _,_) -> increment acc second y next
+        (_,Primitive Sub _ _) -> increment acc first x next
+        _ -> Nothing
+  in if final acc base then fmapMaybe (Counter rank) stride else Nothing
+counter _ _ _ = Nothing
+
+-- A discarded call needs only the visit equation. Keep the exact
+-- counter schedule too for calls supplying state or a later operand.
+summarize enabled batch self params body =
+  let describe plan = (plan,counter params body plan)
+  in if enabled then fmapMaybe describe (equation batch self params body) else Nothing
 
 leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
 leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
@@ -191,12 +218,13 @@ additive self [rank,acc] (Bind _ _ (Decide _ _ base more _)) =
   if final acc base then loop rank self [acc] [] more else Nothing
 additive _ _ _ = Nothing
 
-closedSchedule self params body = case equation Nothing self params body of
-  Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> binary params e d body
-  Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> treeOrder params body
-  Just (Plan 0 (Equation Spine 1 2 1 []) _ []) -> Just OneResume
-  Just (Plan i (Equation Spine 1 1 1 []) _ []) -> Just (TailStep i)
-  Just (Plan 0 (Equation Spine 1 1 1 []) _ (_:_)) -> additive self params body
+closedSchedule self params body = case summarize True Nothing self params body of
+  Just (_,Just fast) -> Just fast
+  Just (Plan 0 (Equation Spine 2 4 d [e]) _ [],_) -> binary params e d body
+  Just (Plan 0 (Equation Nodes 1 4 _ _) _ [],_) -> treeOrder params body
+  Just (Plan 0 (Equation Spine 1 2 1 []) _ [],_) -> Just OneResume
+  Just (Plan i (Equation Spine 1 1 1 []) _ [],_) -> Just (TailStep i)
+  Just (Plan 0 (Equation Spine 1 1 1 []) _ (_:_),_) -> additive self params body
   _ -> Nothing
 
 -- Count non-base invocations. The rolling window starts with zeroes,
@@ -342,20 +370,20 @@ checked defs routine (Just callback) keys = case lookup callback defs of
   Just kernel -> allowed [callback] routine && allowed keys kernel
   Nothing -> False
 
--- Keep generated keys above the shared plan. Each component can
+-- Keep generated keys above the metered plan and its fallbacks. Each component can
 -- introduce a window, a summation loop and a caller, in that order.
 schedule _ k d [] = Just (Stride k d,[])
 schedule name k d ds =
   let width = foldl max d ds
   in if width > 16 then Nothing else Just (Table k name,[(name,window (d:ds) width)])
 
-prepare defs equations =
-  let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
+prepare defs equations routines =
+  let base = 1+foldl (\k entry -> max k (fst entry)) 31 routines
       facts = mapFromList compare equations
       merge (a,x) (b,_) = (a+b,x)
       add (known,helpers) (key,routine) = case lookupMap compare key facts of
         Nothing -> (known,helpers)
-        Just (Plan index (Equation metric k fixed d ds) batch calls) ->
+        Just (Plan index (Equation metric k fixed d ds) batch calls,_) ->
           let save slots formula = insertMap compare key (Summary index metric slots formula) known
               name = base+3*key
               cursor = case metric of

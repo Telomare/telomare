@@ -833,3 +833,34 @@ and `(0,(1,0))` both have three nodes and height three, but their
 fresh charges are 7 and 11 cells. The inner pair in the second
 input must save a nonempty sibling, preventing the two frame links
 from compressing on that descent.
+
+### Predicting counter loops
+
+[MapCalls](MapCalls.tel) applies `spin n` to eight seeds in two
+batches. Each lane returns its seed plus `n` in `n+2` debits.
+With state 42 and four workers, the forecasts give `8*n+38` work,
+`2*n+20` span, six forks and depth three. The table measures the
+predictors' own instruction debits.
+
+| Trips per lane | Cost at `148f368` | Cost now | Span at `148f368` | Span now |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 1,323 | 1,057 | 2,344 | 2,208 |
+| 1 | 1,603 | 1,049 | 2,624 | 2,200 |
+| 1,000 | 289,315 | 1,049 | 290,336 | 2,200 |
+| 1 trillion | unmeasured | 1,049 | unmeasured | 2,200 |
+
+```sh
+work=$(mktemp -d)
+for mode in native-cost native-span; do
+  telomare compile bench/native/MapCalls.tel --emit "$mode" -o "$work/$mode"
+  printf '0\n1\n1000\n1000000000000\n' |
+    "$work/$mode" --state 42 --jobs 4 --parallel-stats --instructions 3000
+done
+```
+
+The [counter summary](../../proofs/native-recursion.md#constant-increments)
+replaces the loop inside each callback. Both predictors still visit
+all eight lanes. At zero the argument tuples compress further and
+the fresh charge falls from 59 to 51 cells. All the additions in
+these runs stay immediate. With wider results the summary visits
+one threshold per limb.

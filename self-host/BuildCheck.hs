@@ -598,6 +598,22 @@ parallelChecks run = do
       (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
   profile dependent "8\n" "(15, 15, 0, 0, 3, 6, 3)\n"
   profile independent "0\n8\n" "(6, 4, 1, 1, 260, 9, 6)\n(22, 12, 1, 1, 260, 9, 6)\n"
+  -- Either parameter can count down. The first sum fits below
+  -- 2^128 and the second crosses it. A wide countdown also allocates
+  -- for every decrement whose result is at least 2^63.
+  let stride result = unlines
+        [ "go x 0 = x", "go x n = go (5+x) (n-1)", "step ((s,n),_) = " ++ result ]
+  profileAt "340282366920938463463374607431768211448" "160" (stride "(s,go s n)") "0\n1\n2\n20\n"
+    (unlines ["(3, 3, 0, 0, 2, 9, 2)", "(4, 4, 0, 0, 5, 12, 5)",
+              "(5, 5, 0, 0, 8, 15, 8)", "(23, 23, 0, 0, 62, 69, 62)"])
+  profileWithin "160" (stride "(s,go s n)") "9223372036854775810\n"
+    "(9223372036854775813, 9223372036854775813, 0, 0, 12912720851596686144, 12912720851596686149, 12912720851596686144)\n"
+  profileAt "1000000000000" "160" (stride "let r = go n s in (r,r)") "5\n0\n"
+    "(1000000000003, 1000000000003, 0, 0, 3, 6, 3)\n(5000000000008, 5000000000008, 0, 0, 3, 6, 3)\n"
+  -- Adding to the counter instead of the accumulator leaves state 2.
+  profile (unlines ["go 0 x = x","go n x = go (n-1) (n+1)",
+                    "step ((s,n),_) = let r = go s n in (r,r)"]) "2\n0\n"
+    "(10, 10, 0, 0, 3, 6, 3)\n(5, 5, 0, 0, 2, 5, 2)\n"
   profile fib "0\n1\n8\n"
     "(3, 3, 0, 0, 2, 5, 2)\n(3, 3, 0, 0, 3, 6, 3)\n(135, 17, 33, 7, 643, 138, 135)\n"
   -- Reversing the two calls changes which root frame compresses.
@@ -923,6 +939,13 @@ forecastChecks run = do
     [("1000","1000","(1003, 5, 2)"),("[1,2,2]","3","(6, 8, 2)")]
   composed "tail spine crosses immediate limit" (tailLinks "s") "9223372036854775807" "150" "8"
     [("2","9223372036854775809","(5, 8, 5)")]
+  -- Crossing 2^64 increases the live bound once for each of two
+  -- successive sums. Later trips reuse that same serial reserve.
+  composed "wide counter"
+    ["go x 0 = x","go x n = go (5+x) (n-1)","step ((s,n),_) = (s,go s n)"]
+    "18446744073709551608" "32" "12"
+    [("0","18446744073709551608","(3, 7, 2)"),("1","18446744073709551613","(4, 9, 4)"),
+     ("2","18446744073709551618","(5, 11, 6)"),("1000","18446744073709556608","(1003, 12, 2002)")]
   -- The remainder bounds the next iteration. A large initial seed
   -- can still make both the product and sum allocate on the first.
   let modular expr result = ["go 0 x = x","go k x = go (k-1) (" ++ expr ++ ")",

@@ -1,9 +1,54 @@
--- Bound a straight-line tail update twice. Static bounds find an
--- invariant for the back edge. The generated guard checks every
--- intermediate at the actual initial counter and accumulator bounds.
-export (immediateLoop)
+-- Numeric tail loops with exact increments or bounded intermediates.
+export (immediateLoop, counterSummary, counterCells, nextLimit)
 import MachineCode
 
+-- A wide numeral pays one cell for every threshold it reaches.
+-- The first limb starts at 2^63, all subsequent limbs at powers of 2^64.
+less a b = Seq (Fan a b) (Use 3)
+minus a b = Seq (Fan a b) (Use 1)
+nextLimit limit =
+  let radix = literal (2*wide)
+  in Test (less limit radix) radix (times limit radix)
+
+-- Count the additions and decrements reaching each threshold. At most
+-- two successive versions of either parameter coexist. Only the last
+-- sum escapes. The positive stride makes the final sum at least n,
+-- so it bounds both sequences. Zero trips bypass this routine.
+counterCells stride =
+  let n = ReadSlot 0
+      seed = ReadSlot 1
+      value = ReadSlot 2
+      limit = ReadSlot 3
+      total = ReadSlot 4
+      kept = ReadSlot 5
+      peak = ReadSlot 6
+      below = DivPart False (minus (sn limit) seed) (literal stride)
+      sums = minus n below
+      steps = minus n limit
+      live x = Test (less x (literal 2)) x (literal 2)
+      more = Recur [n,seed,value,nextLimit limit,plus total (plus sums steps),
+                    Test sums (inc kept) kept,plus peak (plus (live sums) (live steps))]
+      done = Finish (Fan total (Fan kept (minus peak kept)))
+  in Framed (Arguments 4 [0,0,0]) (Branch (less value limit) done more)
+
+counterSummary key rank stride result =
+  let n = ReadSlot rank
+      seed = ReadSlot (1-rank)
+      safe = Test (Seq n IsNumeral) (Seq seed IsNumeral) nil
+      value = plus seed (times n (literal stride))
+      final = ReadSlot 0
+      count = ReadSlot (rank+1)
+      args = fields [count,ReadSlot (2-rank),final,literal wide]
+      cells = Test (Seq final IsWide) (Seq args (Use key)) nil
+      row = ReadSlot 0
+      ticks = plus (literal 2) (ReadSlot (rank+2))
+      answer = result (ReadSlot 1) ticks (fs row) (fs (sn row)) (sn (sn row))
+      run = LetSlot value (LetSlot cells answer)
+  in (Nothing,safe,Test n run (result seed (literal 2) nil nil nil))
+
+-- Bound other straight-line updates twice. Static bounds find an
+-- invariant for the back edge. The generated guard checks every
+-- intermediate at the actual initial counter and accumulator bounds.
 -- Saturate the compiler's arithmetic at the first wide numeral.
 -- Input bounds are conditional on the runtime guard. Even when a
 -- product has no useful static bound, its remainder can have one.

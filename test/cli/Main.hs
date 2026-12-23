@@ -1189,6 +1189,33 @@ nativeTimeTests compile = do
   mapped <- readProcessWithExitCode "./MapFib"
     ["--state","42","--jobs","1","--instructions","2842593","--cells","77"] "24\n"
   unless (mapped == (ExitSuccess,"[46368, 75025, 121393, 196418]\n","")) (fail (show mapped))
+  -- Two complete batches. A larger countdown changes each lane's
+  -- serial work, leaving the fork schedule and immediate allocation fixed.
+  compareTime "MapCalls" (spinLoop ++
+    ["step (_, (s,i)) = (s,map (spin (readNat 0 i)) [1,2,3,4,5,6,7,8])"]) "2"
+  compile ["compile","MapCalls.tel","--emit","native-cost"]
+  compile ["compile","MapCalls.tel","--emit","native-span"]
+  let counts = ["0","1000","1000000000000"]
+  forecast "MapCalls" "3000" "42" "4" counts
+    ["(38, 54, 51)","(8038, 62, 59)","(8000000000038, 62, 59)"]
+  lanes <- readProcessWithExitCode "./MapCalls.native-span"
+    ["--state","42","--jobs","4","--instructions","3000"] (unlines counts)
+  let laneReports = unlines
+        [ "(38, 20, 6, 3, 559, 54, 51)"
+        , "(8038, 2020, 6, 3, 567, 62, 59)"
+        , "(8000000000038, 2000000000020, 6, 3, 567, 62, 59)" ]
+  unless (lanes == (ExitSuccess,laneReports,"")) (fail (show lanes))
+  -- The next countdown observes the exact result, even for native-time.
+  writeFile "Advance.tel" (unlines
+    [ "go x 0 = x", "go x n = go (5+x) (n-1)"
+    , "step ((s,n),_) = let r = go n s in (r,r)" ])
+  compile ["compile","Advance.tel","--emit","native-time"]
+  compile ["compile","Advance.tel","--emit","native-cost"]
+  advanced <- readProcessWithExitCode "./Advance.native-time"
+    ["--state","1000000000000","--instructions","2"] "5\n0\n"
+  unless (advanced == (ExitSuccess,"1000000000003\n5000000000008\n","")) (fail (show advanced))
+  forecast "Advance" "32" "1000000000000" "1" ["5","0"]
+    ["(1000000000003, 6, 3)","(5000000000008, 6, 3)"]
   forM_ [("42","51"),("0","48")] $ \(state,cells) -> do
     result <- readProcessWithExitCode "./Two"
       ["--state",state,"--jobs","1","--cells",cells,"--instructions","300099"] "24\n"

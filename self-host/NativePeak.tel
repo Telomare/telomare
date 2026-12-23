@@ -12,11 +12,12 @@ import Order
 import RuntimeBlock
 
 data Pattern = Binary (Nat,Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
-             | Length Bool | CountTree Bool | Arithmetic Nat
+             | Length Bool | CountTree Bool | CountUp Nat Nat | Arithmetic Nat
 
 closed _ (BinarySum lags seeds sizes _) _ _ = Just (Binary lags seeds sizes)
 closed _ (Additive calls) _ _ = Just (Accumulate calls)
 closed _ (BothChildren rightFirst) _ _ = Just (CountTree rightFirst)
+closed _ (Counter rank stride) _ _ = Just (CountUp rank stride)
 closed [_] OneResume (Yield (Constant 0))
     (Bind _ (Project True _) (Bind (SiteOf i live _) (Invoke _ _ [_]) rest)) =
   if mapSize live == 0 && sumOf [Constant 1,Register i] rest then Just (Length False) else Nothing
@@ -144,6 +145,10 @@ prepare defs facts =
           Just (CountTree rightFirst) -> if allowed [] target then
             let result n ticks height cells peak = report n ticks cells nil peak
             in save 1 (treeSummary (name+1) result) ((name+1,treeShape rightFirst):helpers)
+            else skip
+          Just (CountUp rank stride) -> if allowed [] target then
+            save 2 (counterSummary (name+1) rank stride report)
+              ((name+1,counterCells stride):helpers)
             else skip
           Just (Arithmetic rank) -> case immediateLoop rank target of
             Just safe ->

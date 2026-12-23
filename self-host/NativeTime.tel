@@ -97,13 +97,16 @@ slice known d packed want code live =
       _ -> plain code
     _ -> plain code
 
-predictTime equations (NativePlan defs entry) = case entry of
-  Framed Boundary (Finish x) -> case prepare defs equations of
-    (known,helpers) ->
-      let root = fst (slice known (length boundaryFields) emptyMap StateOnly x emptyMap)
-          finish = case root of
-            Free state -> Fan state unit
-            Charged y -> Seq y (Fan First (plus unit Second))
-          routines = append helpers (meterDefinitions defs)
-      in NativePlan routines (Framed Boundary (Finish finish))
+predictTime facts (NativePlan defs entry) = case entry of
+  Framed Boundary (Finish x) ->
+    let counters = mapMaybe (\(i,(_,fast)) -> fmapMaybe (\s -> (i,s)) fast) facts
+        bodies = meterDefinitions counters defs
+    in case prepare defs facts bodies of
+      (known,helpers) ->
+        let root = fst (slice known (length boundaryFields) emptyMap StateOnly x emptyMap)
+            finish = case root of
+              Free state -> Fan state unit
+              Charged y -> Seq y (Fan First (plus unit Second))
+            routines = append helpers bodies
+        in NativePlan routines (Framed Boundary (Finish finish))
   _ -> meter (NativePlan defs entry)

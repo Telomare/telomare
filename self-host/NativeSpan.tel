@@ -6,6 +6,7 @@ export (traceHelpers, spanReport, summarizeSpan, spanDefinitions)
 import MachineCode
 import Map
 import NativeEquation
+import NativeRange
 import NativeTree
 
 concatTime =
@@ -62,8 +63,7 @@ widthGroups slow =
       stride = ReadSlot 2
       limit = ReadSlot 3
       total = ReadSlot 4
-      next = Test (less limit (literal (2*wide))) (literal (2*wide)) (times limit (literal (2*wide)))
-      widen = Recur [remaining,x,stride,next,total]
+      widen = Recur [remaining,x,stride,nextLimit limit,total]
       fit = DivPart False (minus (sn limit) x) stride
       cap = ReadSlot 0
       left = ReadSlot 1
@@ -119,6 +119,11 @@ spanDefinitions limbs translate facts defs =
               let entry = guarded slow arity body
               in (key,entry):(helper,routine):(slow,original):prior
         in case lookupMap compare key candidates of
+          Just (Counter rank stride) -> if allowed [] target then
+            let result x ticks cells _ _ = Fan x (Fan ticks cells)
+                body = counterSummary helper rank stride result
+            in (known,save 2 body (counterCells stride))
+            else skip
           Just (BinarySum lags seeds _ True) -> if allowed [] target then
             let fast = binaryTrace helper lags (fst seeds)
                 body = (Nothing,immediate (ReadSlot 0),fast)

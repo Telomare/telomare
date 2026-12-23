@@ -393,6 +393,14 @@ recurrence at another, even for calls to the same function.
 See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
 and [instruction forecast example](execution.md#predicting-instruction-debits).
 
+All three forecasts share the [constant increment rule](../proofs/native-recursion.md#constant-increments).
+NativeEquation checks both arguments of the tail call. For a numeric
+seed and countdown, [NativeRange](../self-host/NativeRange.tel) computes
+the exact final sum and counts additions and decrements reaching each
+limb threshold. NativeTime can still use the cheaper visit equation
+when it discards the result. A call inside a map uses the same summary
+as a call supplying the next record's state.
+
 [NativePeak](../self-host/NativePeak.tel) reuses the countdown equation
 and rolling window for binary sums. The compiler measures each
 continuation before lowering, while the set of saved registers is

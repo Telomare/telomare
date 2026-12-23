@@ -463,10 +463,11 @@ and the debit is exact.
   decision with an unused result can disappear with its binding.
 * For a call with no value demand and a valid equation, request its
   measure and required parameters. Otherwise request every argument
-  and use the
-  [ordinary recurrence](#the-native-recurrence) for the value and debit.
-  Its definition and the rolling table use disjoint keys. This allows
-  both kinds of use of the same function within one step.
+  and use the [constant increment summary](#constant-increments) when
+  available, falling back to the [ordinary recurrence](#the-native-recurrence)
+  for the value and debit. Allocate the visit equation's helpers above
+  all metered routines and their private fallbacks. This allows both
+  kinds of use of the same function within one step.
 * Ignore scheduler notifications and take the serial call at a worker
   result check. The [parallel schedule](#independent-calls) preserves
   logical debits, including the work done by a worker.
@@ -715,6 +716,54 @@ height `H`, fresh cells and serial peak. The result is `N`. The
 `(2 + 4*N, 2 + 2*H, N, H)` since each node contributes two transfers
 and two resumes, and each path takes one of each per level. The
 caller charges its own tuple and the step entry as usual.
+
+### Constant increments
+
+Take the unit countdown equation with one tail transfer, no resumes
+and no other calls. Require two parameters, a base case returning the
+accumulator and exactly two operations before the transfer. One
+subtracts one from the counter. The other adds a literal `0 < c < 2^63`
+to the accumulator. Check that both results occupy the corresponding
+argument positions on the back edge. Either parameter order, addition
+order or evaluation order works. Reject additional calls after sharing.
+Guard both inputs as numerals since addition on trees can build pairs.
+
+Starting at counter `k` and seed `x`, after `i` transfers the parameters
+are `k-i` and `x+i*c`. Thus the exact result is `x+k*c`, even when used
+as another call's argument or the next state. Work and span are both
+`2+k` with no forks. The caller pays for the argument tuple. The
+comparison and immediate literals allocate nothing. At zero trips
+the original seed escapes with no new cells.
+
+For each threshold `L = 2^63, 2^64, 2^128, 2^192, ...`, count one cell
+for each arithmetic result at least `L`. Write subtraction as monus
+(clamped at zero). Among the `k` additions, exactly
+`min(k, floor((L-1-x)/c))` results lie below `L`. The decrements produce
+each number from `k-1` down through zero once. Hence the contributions
+at this threshold are
+
+```text
+A = k - floor((L-1-x)/c)
+D = k - L
+fresh    = A + D
+retained = 1 if A > 0, otherwise 0
+peak     = min(2,A) + min(2,D)
+```
+
+The sums increase, so only the final sum can retain a newly allocated
+limb at return. During a transfer the old and new versions of each
+parameter can coexist. Earlier versions have no remaining references.
+The initial arguments are already covered by the caller. Sum these
+bounds over thresholds and use `peak - retained` as the temporary
+allowance. With positive `c`, the final sum bounds both sequences.
+Stop at the first threshold above it. For immediate results the
+predictor skips the threshold loop altogether.
+
+Pricing every trip at the final width would overcount. For example,
+starting at `2^64-8` and adding five twice gives a first sum with
+one limb and a second with two. The [native checks](../self-host/BuildCheck.hs)
+also exercise wide decrements, long runs under collection and an
+update that adds to the wrong parameter.
 
 ### Bounded arithmetic loops
 
