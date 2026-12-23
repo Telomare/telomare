@@ -232,19 +232,20 @@ select frame ((i,body):rest) = case frame of
         test = Seq (Fan (ReadSlot width) (tag count i)) (Use 4)
     in if null rest then run else Branch test run (select frame rest)
 
--- Time equations see direct calls before they become jumps. Only a
--- regular single-member component has that one-to-one correspondence.
+-- Time equations see direct calls before they become jumps. A batched
+-- traversal also needs the key of its separate element callback.
 nativeGroup summarize key numbered members labels = case members of
-  [Member d body] -> case recognize (instanceId d) (parameters d) body of
-    Just (Each index item slots kernel) ->
-      let captures = item:map snd slots
-          callback = Framed (Arguments (length captures) []) (Finish (straight Plain captures kernel))
-          caller = batched key (length (parameters d)) index (map fst slots)
-      in Right ([(key,callback),(entryKey (instanceId d),caller)],[])
-    Nothing ->
-      let i = instanceId d
-          facts = maybe [] (\eq -> [(entryKey i,eq)]) (summarize i (parameters d) body)
-      in mapRight (\defs -> (defs,facts)) (regular key numbered labels)
+  [Member d body] ->
+    let i = instanceId d
+        params = parameters d
+        facts batch = maybe [] (\eq -> [(entryKey i,eq)]) (summarize batch i params body)
+    in case recognize i params body of
+      Just (Each index item slots kernel) ->
+        let captures = item:map snd slots
+            callback = Framed (Arguments (length captures) []) (Finish (straight Plain captures kernel))
+            caller = batched key (length params) index (map fst slots)
+        in Right ([(key,callback),(entryKey i,caller)],facts (Just key))
+      Nothing -> mapRight (\defs -> (defs,facts Nothing)) (regular key numbered labels)
   _ -> mapRight (\defs -> (defs,[])) (regular key numbered labels)
 
 regular key numbered (Labels count blocks) =

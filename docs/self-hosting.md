@@ -377,13 +377,20 @@ rebuild the CLI and recompile the application. Recalculate native
 budgets for the new executable. Source programs, saved Core artifacts
 and the digits predictor format require no migration.
 
-[NativeTime](../self-host/NativeTime.tel) extracts countdown equations
-from the live register body while recursive calls and their continuations
-are still explicit. After sharing, it checks that no extracted helper
-added an unaccounted call. A backwards pass over the step keeps the
-values needed for state, control and later calls. It can use an equation
-at one call site and the ordinary recurrence at another, even for calls
-to the same function. See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
+[NativeEquation](../self-host/NativeEquation.tel) extracts equations from the
+live register body while recursive calls and their continuations are
+still explicit. Both the predictor and the termination checker use
+[Descent](../self-host/Descent.tel) to identify projections and constant
+decrements. The predictor keeps the side of each projection to distinguish a
+[list traversal from a full tree walk](../proofs/native-recursion.md#structural-recursion).
+After sharing, it checks for added calls and resolves
+[nested calls](../proofs/native-recursion.md#nested-calls) in dependency
+order. A summary records the measure and extra parameters needed to
+predict one call. [NativeTime](../self-host/NativeTime.tel) walks the
+step backwards, keeping values needed for state, control and later
+predictions. It can use an equation at one call site and the ordinary
+recurrence at another, even for calls to the same function.
+See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
 and [instruction forecast example](execution.md#predicting-instruction-debits).
 
 The following measurements compare the self-hosted compiler sources

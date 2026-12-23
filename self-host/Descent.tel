@@ -1,10 +1,17 @@
 -- Try the structural fragment first. Each projection remembers its
 -- original parameter. A nonempty descendant also witnesses a nonempty
 -- parent. Neither arm exports facts to the continuation.
-export (structural)
+export (structural, Reduction, Projection, Decrement, reduction)
 import IR
 import Map
 import Ranks
+
+-- Keep the exact step until the consumer chooses its measure. For
+-- termination either child suffices. To count visits we need the side.
+data Reduction = Projection Bool | Decrement Nat
+reduction (Project side x) = Just (x,Projection side)
+reduction (Primitive Sub x (Constant k)) = if k > 0 then Just (x,Decrement k) else Nothing
+reduction _ = Nothing
 
 data Witness = Root Nat | Below Nat | Shorter Nat | Test (List Nat) (List Nat)
 data Path = Path (Map Nat Witness) (List Nat) (List (Fix Statement))
@@ -19,13 +26,6 @@ evidence env a = case get env a of
   Nothing -> ([],[])
 
 deriveFact env (Copy x) = get env x
-deriveFact env (Project _ x) = case get env x of
-  Just (Root i) -> Just (Below i)
-  Just (Below i) -> Just (Below i)
-  _ -> Nothing
-deriveFact env (Primitive Sub x (Constant k)) = case get env x of
-  Just (Root i) -> if k > 0 then Just (Shorter i) else Nothing
-  _ -> Nothing
 deriveFact env (Primitive EqNat x (Constant 0)) = case evidence env x of
   (yes,no) -> Just (Test no yes)
 deriveFact env (Primitive EqNat x (Constant _)) =
@@ -34,7 +34,15 @@ deriveFact env (Primitive LtNat (Constant 0) x) = case evidence env x of
   (yes,no) -> Just (Test yes no)
 deriveFact env (Primitive Mul a b) =
   Just (Test (append (fst (evidence env a)) (fst (evidence env b))) [])
-deriveFact _ _ = Nothing
+deriveFact env op = case reduction op of
+  Just (x,Projection _) -> case get env x of
+    Just (Root i) -> Just (Below i)
+    Just (Below i) -> Just (Below i)
+    _ -> Nothing
+  Just (x,Decrement _) -> case get env x of
+    Just (Root i) -> Just (Shorter i)
+    _ -> Nothing
+  Nothing -> Nothing
 
 -- A stated measure that is exactly a parameter has the same
 -- interpretation as the corresponding spine rank, including across

@@ -679,6 +679,35 @@ forecastChecks run = do
       decode = either fail pure . decodeNative "nl_main"
   rejected <- compile forecastBundle loop
   unless (fstV rejected == N 2) (fail "forecast bypassed verification")
+  -- A meter debit alone cannot distinguish a size lookup from a whole
+  -- traversal in a runtime helper. Check the emitted calls as well.
+  let treeClock expr recount expected = do
+        let source = unlines
+              [ "walk (PackFix []) = 0"
+              , "walk (PackFix (x:xs)) = walk x + walk (PackFix xs) + 1"
+              , "step (_, (s,i)) = (s," ++ expr ++ ")" ]
+        code :| defs <- compile timeBundle source >>= decode
+        let calls = map relSymbol (concatMap elfRelocs (code:defs))
+        unless (null defs && ("nl_x86_nodes" `elem` calls) == recount)
+          (fail ("unexpected tree predictor calls for " ++ expr ++ show calls))
+        linked code defs $ \predict -> do
+          result <- predict ["--instructions","1"] "8\n[7]\n[1,2,2]\n"
+          unless (result == (ExitSuccess,unlines (replicate 3 expected),""))
+            (fail ("tree predictor " ++ expr ++ show result))
+  treeClock "walk i" False "35"
+  -- Count both occurrences of the shared input and the two new links.
+  treeClock "walk (PackFix [i,i])" True "75"
+  -- Branching recursion with an invariant inner loop. Every non-base
+  -- visit pays for two calls, two resumes and a seven-debit helper.
+  let nested = unlines
+        [ "spin 0 x = x", "spin k x = spin (k-1) (x+1)"
+        , "f k decreasing k", "f k = if k < 2 then k else spin 5 (f (k-1) + f (k-2))"
+        , "step ((s,n),_) = (s,f n)" ]
+  nestedRoot :| nestedBodies <- compile timeBundle nested >>= decode
+  linked nestedRoot nestedBodies $ \predict -> do
+    result <- predict ["--instructions","23"] "0\n1\n2\n10\n20\n"
+    unless (result == (ExitSuccess,"3\n3\n14\n971\n120398\n",""))
+      (fail ("nested visit count " ++ show result))
   -- At state zero, the size header and the payload both compress.
   -- Cross the immediate threshold and two limb boundaries. The reserve
   -- includes operands hidden by compression and stays logarithmic.

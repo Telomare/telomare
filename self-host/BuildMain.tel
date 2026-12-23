@@ -4,6 +4,7 @@ import Assemble
 import Core
 import Machine
 import NativeCost
+import NativeEquation
 import NativeTime
 import Pipeline
 import Sharing

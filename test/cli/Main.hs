@@ -1069,7 +1069,7 @@ compilerTests dir = do
 -- Tight limits on the predictor also catch accidental use of the fallback.
 nativeTimeTests :: ([String] -> IO ()) -> IO ()
 nativeTimeTests compile = do
-  let sample = unlines (map show [0..15 :: Int] ++ ["[3,4]","20"])
+  let sample = unlines (map show [0..15 :: Int] ++ ["[7]","[1,2,2]","[3,4]","[[1,2],3]","20"])
       compareTime name source limit = do
         let file = name ++ ".tel"
             predict = "./" ++ name ++ ".native-time"
@@ -1088,6 +1088,7 @@ nativeTimeTests compile = do
           ["--instructions",limit] (input ++ "\n")
         unless (result == (ExitSuccess,expected ++ "\n","")) (fail (show (name,result)))
       fib = ["f n decreasing n", "f n = if n < 2 then n else f (n-1) + f (n-2)"]
+      spinLoop = ["spin 0 x = x", "spin k x = spin (k-1) (x+1)"]
       fibStep name body = compareTime name
         (fib ++ ["step (_, (s,i)) = let n = readNat 0 i in " ++ body])
   compareTime "Count"
@@ -1095,6 +1096,27 @@ nativeTimeTests compile = do
     , "burn x n = burn ((x * 48271 + n) % 2147483647) (n-1)"
     , "step (_, (s,i)) = (s,burn (readNat 0 s) (readNat 0 i))" ] "1"
   cheap "Count" "1" "1000000000000" "1000000000003"
+  -- The three inputs have eight nodes but different spine lengths.
+  -- The tail fold pays one visit per link, length pays two.
+  compareTime "Spines"
+    [ "total a [] = a", "total a (x:xs) = total (extendTree a x) xs"
+    , "step (_, (s,i)) = let xs = forest i in (s,(length xs,total emptyTree xs))" ] "1"
+  cheap "Spines" "1" "8" "29"
+  cheap "Spines" "1" "[7]" "8"
+  cheap "Spines" "1" "[1,2,2]" "14"
+  -- Opposite child orders. One call in walk is a tail transfer.
+  -- Read both size fields after the previous input becomes state.
+  compareTime "Folds"
+    [ "count (PackFix []) = 0"
+    , "count (PackFix (x:xs)) = 1 + count x + count (PackFix xs)"
+    , "walk (PackFix []) a = a"
+    , "walk (PackFix (x:xs)) a = walk x (walk (PackFix xs) (a+1))"
+    , "step (_, (s,i)) = (i,count s + walk i 0)" ] "1"
+  cheap "Folds" "1" "1000000000000" "3000000000005"
+  -- Both calls descend, but neither visits the right child.
+  compareTime "Overlap"
+    [ "f (PackFix []) = 0", "f (PackFix (x:_)) = 1 + f x + f x"
+    , "step (_, (s,i)) = (s,f i)" ] "50000"
   -- A non-tail call needs a resume. The cutoff differs from the stride.
   compareTime "Stride"
     [ "f n decreasing n", "f n = if n < 5 then n else 1 + f (n-3)"
@@ -1109,6 +1131,34 @@ nativeTimeTests compile = do
   fibStep "Shared" "let k = f n in (s,(k,k))" "22"
   fibStep "Both" "(s,f n + f (n+1))" "44"
   cheap "Both" "28" "12" "2437"
+  -- Inside a loop the two calls have the same invariant price.
+  -- Evaluate it once, count it twice, and skip it for zero iterations.
+  compareTime "Batches" (fib ++
+    [ "go 0 x = x", "go k x = go (k-1) (x + f 18 + f 18)"
+    , "step (_, (s,i)) = (s,go (readNat 0 i) 0)" ]) "21"
+  cheap "Batches" "2" "0" "3"
+  cheap "Batches" "21" "1000000000000" "33445000000000003"
+  -- The extra parameter is invariant within a call but changes between
+  -- records. Its demand must propagate through both enclosing loops.
+  compareTime "Chain" (spinLoop ++
+    [ "inner 0 y a = a", "inner k y a = inner (k-1) y (spin y a)"
+    , "outer 0 y a = a", "outer k y a = outer (k-1) y (inner 5 y a)"
+    , "step ((s,n),_) = (s+1,outer n s 0)" ]) "3"
+  -- Mix a fixed cost with a different cost for each iteration.
+  compareTime "Vary" (spinLoop ++
+    [ "go 0 x = x", "go k x = go (k-1) (spin k x + spin 3 x)"
+    , "step ((s,n),_) = (s,go n 0)" ]) "24"
+  -- A changing accumulator is unsafe to hoist, even when it is a
+  -- parameter and the outer loop still has a simple countdown.
+  compareTime "Drift" (spinLoop ++
+    [ "go 0 a = a", "go k a = go (k-1) (1 + spin a 0)"
+    , "step ((s,n),_) = (s,go n s)" ]) "50000"
+  compareTime "UniformMap" (spinLoop ++
+    ["step ((s,n),_) = (s,map (spin n) [1,2,3,4,5,6,7,8])"]) "2"
+  cheap "UniformMap" "2" "1000000000000" "8000000000038"
+  compareTime "Widths"
+    ["step (_, (s,i)) = (s,map (\\x -> length (forest x)) (forest i))"] "24"
+  cheap "Widths" "13" "[5,2,1,2,3,4,3,2,9]" "105"
   -- The first call supplies a real value, the second only its cost.
   -- Both kinds of call target the same recursive component.
   fibStep "Branch" "(s,if f (n%5) == 1 then f n else 1 + f (n+1))" "2000"

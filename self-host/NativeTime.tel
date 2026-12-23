@@ -1,106 +1,10 @@
--- Exact instruction debits for a regular countdown. Work in component
--- visits: a direct child jumps to the header, a suspended one also
--- jumps back to its continuation. Neither pays another function entry.
-export (Equation, summarize, predictTime)
-import IR
+-- Keep only the values needed by the successor state and the step's
+-- instruction debit. Calls can use equations or the full recurrence.
+export (predictTime)
 import MachineCode
 import Map
 import NativeCost
-import RuntimeBlock
-
--- V(n) = 1 below cutoff, otherwise fixed + sum V(n - lag).
--- Keep multiplicities. No program values other than the rank survive.
-data Equation = Equation Nat Nat Nat (List Nat)
-
-guardRank (Primitive EqNat (Register v) (Constant 0)) = Just (v,1)
-guardRank (Primitive EqNat (Constant 0) (Register v)) = Just (v,1)
-guardRank (Primitive LtNat (Register v) (Constant k)) = Just (v,k)
-guardRank _ = Nothing
-
-leaf (Yield _) = True
-leaf (Bind _ (Invoke _ _ _) _) = False
-leaf (Bind _ _ more) = leaf more
-leaf _ = False
-
--- Registers are single assignment. Only literal decreases of the tested
--- parameter count as evidence. Other bindings may affect the answer,
--- but cannot affect the schedule on this straight-line path.
-children _ _ _ _ _ (Yield _) _ [] = Nothing
-children _ _ _ cutoff _ (Yield _) fixed (d:ds) = Just (Equation cutoff fixed d ds)
-children self rank index cutoff shifts (Bind (SiteOf i _ _) op more) fixed lags =
-  let next = children self rank index cutoff
-  in case op of
-    Primitive Sub (Register v) (Constant d) ->
-      let valid = v == rank && 0 < d && d <= cutoff
-      in next (if valid then (i,d):shifts else shifts) more fixed lags
-    Invoke _ j args -> if j /= self then Nothing else case atMay index args of
-      Just (Register v) -> case lookup v shifts of
-        Just d -> next shifts more (if final i more then fixed else fixed+1) (d:lags)
-        Nothing -> Nothing
-      _ -> Nothing
-    _ -> next shifts more fixed lags
-children _ _ _ _ _ _ _ _ = Nothing
-
-equation self params (Bind (SiteOf i _ _) op
-    (Decide (SiteOf j _ _) (Register v) base body rest)) =
-  if i /= v || not (final j rest) || not (leaf base) then Nothing else
-  case guardRank op of
-    Nothing -> Nothing
-    Just (rank,k) ->
-      let index = length (takeWhile (\p -> p /= rank) params)
-      in if index >= length params then Nothing else
-         fmapMaybe (\eq -> (index,eq)) (children self rank index k [] body 1 [])
-equation _ _ _ = Nothing
-
--- Keep only the equations while the native backend lowers and shares
--- the program. The full register bodies can be discarded immediately.
-summarize enabled self params body =
-  if enabled then equation self params body else Nothing
-
--- Keep the forecast for one call separate from the step entry debit.
--- A window and an ordinary recurrence for the same function can both
--- be live. Allocate window keys above the entire shared plan.
-data Formula = Direct Nat Nat Nat | Table Nat Nat
-
-minus x 0 = x
-minus x n = Seq (Fan x (literal n)) (Use 1)
-solve (Direct k fixed d) n =
-  let top = minus (times unit n) (k-d)
-      count = if d == 1 then top else DivPart False top (literal d)
-  in plus (literal 2) (times (literal fixed) count)
-solve (Table k key) n =
-  let steps = minus (times unit n) (k-1)
-  in plus unit (Seq (fields [steps]) (Use key))
-
--- At the first iteration, slots 1..width hold V(k-1)..V(k-width).
--- Recur reads every old slot before replacing any of them.
-window fixed lags width =
-  let next = foldl plus (literal fixed) (map ReadSlot lags)
-      shift = map ReadSlot (range 1 width)
-      repeatStep = Recur (sn (ReadSlot 0):next:shift)
-      body = Branch (ReadSlot 0) repeatStep (Finish (ReadSlot 1))
-  in Framed (Arguments 1 (replicate width 1)) body
-
--- An outlined helper adds a function entry absent from the equation.
--- Check after sharing, and bound the frame before expanding a literal.
-prepare defs equations =
-  let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
-      facts = mapFromList compare equations
-      add (known,helpers) (key,routine) = case lookupMap compare key facts of
-        Nothing -> (known,helpers)
-        Just (index,Equation k fixed d ds) ->
-          let save formula = insertMap compare key (index,formula) known
-              width = foldl max d ds
-              name = base+key
-          in if mapSize (snd (routineUses routine (0,emptyMap))) /= 0 then (known,helpers)
-             else if null ds then (save (Direct k fixed d),helpers)
-             else if width > 16 then (known,helpers)
-             else (save (Table k name),(name,window fixed (d:ds) width):helpers)
-  in foldl add (emptyMap,[]) defs
-
-argument 0 (Fan x _) = Just x
-argument n (Fan _ xs) = argument (n-1) xs
-argument _ _ = Nothing
+import NativeEquation
 
 -- A frame expression either produces a plain value for free, or returns
 -- (value,debits). Only the latter needs a projection at a later read.
@@ -140,25 +44,24 @@ operand d packed code live =
     _ -> (code,live)
 
 -- A call can supply just its debit, or both value and debit. In the
--- former case the equation needs only the tested argument. The ordinary
+-- former case the equation selects its required arguments. The ordinary
 -- recurrence always supplies both, including for unknown callees.
 data Demand = Discard | Keep | StateOnly
 value Discard _ = nil
 value Keep x = x
 value StateOnly x = fs x
 
-estimate Discard known key args = case lookupMap compare key known of
-  Just (index,formula) -> fmapMaybe (\n -> (formula,n)) (argument index args)
-  Nothing -> Nothing
-estimate _ _ _ _ = Nothing
-
-call known d packed want args key live = case estimate want known key args of
-  Just (formula,n) -> case operand d packed n live of
-    (rank,m) -> (Charged (Fan nil (solve formula rank)),m)
-  Nothing -> case operand d packed args live of
-    (xs,m) ->
-      let extract = Fan (value want First) (fs Second)
-      in (Charged (Seq (Seq xs (Use key)) extract),m)
+call known d packed want args key live =
+  let shortcut = case want of
+        Discard -> estimate known d key args
+        _ -> Nothing
+  in case shortcut of
+    Just cost -> case operand d packed cost live of
+      (amount,m) -> (Charged (Fan nil amount),m)
+    Nothing -> case operand d packed args live of
+      (xs,m) ->
+        let extract = Fan (value want First) (fs Second)
+        in (Charged (Seq (Seq xs (Use key)) extract),m)
 
 -- Tests for worker availability select a previously offered result.
 -- Count the corresponding serial call once, regardless of scheduling.

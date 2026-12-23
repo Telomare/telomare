@@ -381,11 +381,46 @@ At input 12 the predictor spends 28 debits to predict 2,437. It counts
 each call once, even if a worker runs it. Binding one result and using
 it twice only incurs the cost of one call.
 
-The shortcut applies to calls in the step with a single countdown
-parameter, a fixed stopping threshold and positive constant decrements
-no larger than the threshold. Other arguments may change. One recursive
-call gives a closed formula. Multiple calls use a rolling table when
-every decrement is at most 16.
+The compiler looks for a parameter that determines the recursive
+schedule. Other arguments may change. For a numeric countdown, each self-call
+must subtract a positive constant no larger than the stopping threshold.
+One recursive call gives a closed formula. Multiple calls use a rolling
+table when every decrement is at most 16.
+
+A list tail shortens the right spine by one, so it uses the same rule.
+A [full tree walk](../proofs/native-recursion.md#structural-recursion)
+that visits both children of each pair exactly once can use the node
+count the host already supplies for the state or input. For example,
+
+```sh
+telomare compile bench/native/Tree.tel --emit native-time -o "$work/tree-time"
+telomare compile examples/surface/Length.tel --emit native-time -o "$work/length-time"
+printf '8\n[7]\n[1,2,2]\n' | "$work/tree-time" --instructions 1
+printf '8\n[7]\n[1,2,2]\n' | "$work/length-time" --instructions 1
+```
+
+All three inputs contain eight pairs, so Tree costs 35 debits each time.
+Their right spines have lengths 8, 1 and 3, so Length costs 19, 5 and 9.
+Each prediction spends one debit. Finding a list's length can still
+require scanning its spine, and an intermediate tree may need a fresh
+node count.
+
+The predictor can also reuse [cost equations inside loops](../proofs/native-recursion.md#nested-calls).
+In [FibBatches](../bench/native/FibBatches.tel), every batch calls
+`fib 18` twice. The predictor computes that call's cost once, charges
+it twice per batch and skips it entirely for zero batches.
+
+```sh
+telomare compile bench/native/FibBatches.tel --emit native-time -o "$work/batches-time"
+printf '0\n1\n10\n' | "$work/batches-time" --instructions 21
+```
+
+This prints `3`, `33448` and `334453`. A parameter passed unchanged
+through every recursive call can supply an inner cost, even if it
+changes between records. For a loop that removes one link at a time,
+the predictor can sum costs that depend on the current argument, head
+or tail. For example, mapping `length` over lists can require a
+different charge for each element.
 
 If a call supplies the next state, controls a branch that affects cost,
 or supplies a later countdown, the predictor may need its actual value.

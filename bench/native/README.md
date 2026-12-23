@@ -525,3 +525,70 @@ only a final output call could use the equation. The new predictor
 computes the cost of each call and drops the output addition. The two
 calls in the last row use the same generated routine with different
 arguments. They share the step entry debit.
+
+### Structural recursion
+
+For a list of 1,000 ones the right spine has 1,000 links. Each head
+adds another pair, giving 2,000 pairs in all. Both versions of the
+predictor printed the exact step debit on each row.
+
+| Step | Step debits | Predictor at `0784adc` | Predictor with structural equations |
+| --- | ---: | ---: | ---: |
+| SumList | 1,003 | 41,019 | 1 |
+| TailLength | 1,003 | 34,019 | 1 |
+| Length | 2,003 | 103,033 | 1 |
+| Tree | 8,003 | 567,031 | 1 |
+
+```sh
+work=$(mktemp -d)
+awk 'BEGIN { printf "[1"; for (i=1; i<1000; i++) printf ",1"; print "]" }' > "$work/ones"
+for src in examples/surface/SumList.tel bench/native/TailLength.tel \
+           examples/surface/Length.tel bench/native/Tree.tel; do
+  for mode in exe native-time; do
+    echo "$src $mode"
+    telomare compile "$src" --emit "$mode" -o "$work/run"
+    "$work/run" --parallel-stats --instructions 100000000 --cells 2000000 < "$work/ones"
+  done
+done
+```
+
+The Tree predictor reads the input size already supplied by the host.
+The three list predictors can still scan the right spine inside an
+arithmetic primitive. One meter debit therefore gives no constant
+wall-time guarantee. See the [derivation](../../proofs/native-recursion.md#structural-recursion).
+
+### Nested calls
+
+Running [FibBatches](FibBatches.tel) with zero, one, two and ten batches
+tests whether prediction work grows with the outer loop. The two calls
+to `fib 18` use one cost calculation for the entire record. At zero
+batches the predictor skips that calculation. [MapCalls](MapCalls.tel)
+runs eight loops with the same trip count and different accumulators.
+The accumulators can be ignored when computing the cost.
+
+| Step | Input | Step debits | Predictor before nested equations | Predictor with nested equations |
+| --- | ---: | ---: | ---: | ---: |
+| FibBatches | 0 | 3 | 19 | 2 |
+| FibBatches | 1 | 33,448 | 2,332,596 | 21 |
+| FibBatches | 2 | 66,893 | 4,665,173 | 21 |
+| FibBatches | 10 | 334,453 | 23,325,789 | 21 |
+| MapCalls | 1,000 | 8,038 | 289,154 | 2 |
+
+```sh
+work=$(mktemp -d)
+for step in FibBatches MapCalls; do
+  for mode in exe native-time; do
+    telomare compile "bench/native/$step.tel" --emit "$mode" -o "$work/run"
+    echo "$step $mode"
+    case "$step" in
+      FibBatches) printf '0\n1\n2\n10\n' ;;
+      MapCalls) printf '1000\n' ;;
+    esac | "$work/run" --parallel-stats --instructions 100000000 --cells 2000000
+  done
+done
+```
+
+Compare each executable's `debits=` count with the number printed by
+its predictor. The predictor's own `debits=` measures its work.
+The [accounting argument](../../proofs/native-recursion.md#nested-calls)
+also covers loops where the inner cost changes on each iteration.

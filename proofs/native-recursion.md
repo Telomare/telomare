@@ -302,7 +302,7 @@ not bound elapsed time, physical memory or the predictor's own work.
 ### Countdown equations
 
 For [instruction-only predictions](../docs/execution.md#predicting-instruction-debits),
-[NativeTime](../self-host/NativeTime.tel) counts visits to the recursive
+[NativeEquation](../self-host/NativeEquation.tel) counts visits to the recursive
 component header. The live register body still distinguishes a recursive
 call from its continuation. The lowered jumps alone would require
 reconstructing that distinction from the stack.
@@ -313,37 +313,124 @@ to zero for `k = 1`). Both arms are straight-line sequences. The base
 arm makes no calls. The other arm has a nonempty list of self-calls,
 each passing `n - d` in the tested position for a literal `0 < d <= k`.
 The proof follows the register defining that operand back to subtraction
-from the tested parameter. Since this arm runs only at `n >= k`,
-subtraction cannot saturate early. No other argument, returned value
-or intermediate arithmetic can change the call schedule.
+or a right projection from the tested parameter. Since this arm runs
+only at `n >= k`, subtraction cannot saturate early. No other argument,
+returned value or intermediate arithmetic can change the call schedule.
 
-Let `r` be the number of these calls that save a continuation.
+Let `b` be the number of self-calls and `r` the number that save a continuation.
 The test for a direct return is shared with [Machine](../self-host/Machine.tel).
 Each invocation enters the header once. Each saved continuation resumes
 exactly once, and the final decision needs no continuation of its own.
-Induction on `n` gives the exact visit count, including repeated children.
+Each of the `A(n)` non-base invocations accounts for `b` child entries
+and `r` resumes. Including the initial visit gives the exact header count
+`V(n)`. Count repeated children separately.
 
 ```text
-V(n) = 1                                  if n < k
-V(n) = 1 + r + sum over calls V(n - d)    otherwise
+A(n) = 0                              if n < k
+A(n) = 1 + sum over calls A(n - d)    otherwise
+V(n) = 1 + (b + r) * A(n)
 ```
 
 With one call, there are `floor(max(0, n - (k - d)) / d)` non-base
-invocations. Multiply by `1 + r` and add one final base visit. With
-several calls, put `w = max d`. At the start of iteration `i >= k`,
-slot `j` holds `V(i - j)` for `1 <= j <= w`. Initialize every slot
-to one since `w <= k`. The parallel transfer reads all the requested
+invocations. With several calls, put `w = max d`.
+At the start of iteration `i >= k`,
+slot `j` holds `A(i - j)` for `1 <= j <= w`. Initialize every slot
+to zero since `w <= k`. The parallel transfer reads all the requested
 slots before shifting and inserting the new sum. After
 `max(0, n - (k - 1))` iterations slot one holds the answer, including
 when the input is below the cutoff. Limit the width to 16 to keep a
 large literal from expanding into a large generated frame.
 
-Each external call into the component costs `1 + V(n)`, including its
-function entry. Check the shared plan for added calls before using the
+Before adding work in other components, each external call into the
+component costs `1 + V(n)`, including its function entry.
+Check the shared plan for added calls before using the
 equation, since an outlined helper would cost another entry. The closed
 formula adds no predictor debits. Each call of the rolling table costs
 the predictor two plus the iteration count, including the helper entry
 and its final visit. Arithmetic on growing integers can still take time.
+
+### Structural recursion
+
+[Descent](../self-host/Descent.tel) identifies the operand of a projection
+and the amount of a constant decrease. The termination proof can forget
+which child was selected once it knows the parent is nonempty. An exact
+equation needs that distinction. For a nonempty pair `(x,xs)`, the right
+spine of `xs` is shorter by exactly one. The spine of `x` can be longer
+than the parent's. This makes taking the tail a unit countdown, even for
+lists with nonempty heads. With one such call per link, the step costs
+`3 + (1 + r) * length` when there are no other calls in the step.
+
+For the tree rule the test must distinguish exactly the empty tree.
+Keep the same straight-line arms and count the actual self-calls, following
+each argument in the tested position back to its defining register. Require
+one direct left projection and one direct right projection of that same
+parameter, in either order. Two calls on the left child both decrease,
+yet skip the right subtree. Termination alone cannot certify the cost.
+
+Write `N(t)` for the number of pairs and `V(t)` for the number of visits.
+For a pair, `N((x,xs)) = 1 + N(x) + N(xs)`. The base case visits once.
+Induction on the tree gives
+
+```text
+V((x,xs)) = 1 + r + V(x) + V(xs)
+          = 1 + (2 + r) * N((x,xs))
+```
+
+Equivalently, there are `N` internal calls and `N + 1` leaf calls.
+This is the existing unit countdown equation with fixed charge `2 + r`
+and argument `N`. The step and component entries add two more debits.
+The [Tree benchmark](../bench/native/Tree.tel) saves two continuations
+per pair, giving `3 + 4 * N`.
+
+The [boundary](../spec.txt) supplies exact sizes for state and input.
+In the four boundary slots each size precedes its payload by two slots.
+Local bindings shift both indices equally. For other trees the predictor
+uses the runtime node counter. Both paths count shared subtrees once per
+occurrence and compressed numerals by their logical size. The
+[native tests](../self-host/BuildCheck.hs) check the emitted references
+to the counter as well as the resulting predictions.
+
+### Nested calls
+
+The recursive arm can also contain calls into previously summarized
+components. Straight-line execution fixes how many times each call site
+runs per non-base invocation. The base arm must remain call-free. A
+callee's cost includes its own entry and initial visit. It never includes
+the step entry. Each equation depends only on earlier equations, so we
+can substitute these costs by induction in definition order.
+
+For each callee, retain only its tested argument and the extra parameters
+needed by its own nested calls. A constant or a parameter passed through
+unchanged on **every** self-edge is invariant. An accumulator can change
+freely if the callee's summary ignores it. If two calls to the same
+function have identical required operands, evaluate the equation once
+and multiply by the number of calls. This preserves the debit even when
+the discarded results differ.
+
+Let `C` be the sum of invariant call costs per non-base invocation.
+The total for a regular component is `2 + (b + r + C) * A(n)`. When
+`A(n) = 0`, skip evaluating `C`. For example, in
+[FibBatches](../bench/native/FibBatches.tel), each call to `fib 18`
+costs 16,722. The outer loop has one tail call, so the step costs
+`3 + (1 + 2 * 16722) * n`. Multiplying the entire inner step cost
+would charge two spurious step entries per batch.
+
+For one unit decrement with cutoff one, the successive arguments are
+exactly the nonempty suffixes of the original spine. The predictor
+can sum additional costs that depend on each suffix, its head or its
+tail. The accumulator starts at zero. After each link it contains
+exactly those costs for the consumed prefix. This covers numeric
+countdowns as well as folds over data. Varying costs on a branching
+traversal, an unknown required operand or an unsummarized callee cause
+the enclosing call to use the ordinary recurrence.
+
+[Batched maps](../self-host/Bulk.tel) have a different fixed cost.
+For `n` elements and batch width `w`, the driver pays one entry,
+`n + 1` gathering visits, `floor(n/w) + n % w + 1` dispatch visits
+and `n` callback entries. Each leftover element runs individually.
+Add the element costs as above. Reversal preserves their sum, and the
+kernel has access only to the element and invariant captures. Check
+both the driver and callback for unaccounted helpers after sharing.
 
 ### Composing instruction counts
 
@@ -372,8 +459,9 @@ and the debit is exact.
 * A decision retains the predicate and the union of the outer slots
   needed by the two arms. Only the selected arm runs. A call-free
   decision with an unused result can disappear with its binding.
-* For a call with no value demand and a valid equation, request just the
-  countdown argument. Otherwise request every argument and use the
+* For a call with no value demand and a valid equation, request its
+  measure and required parameters. Otherwise request every argument
+  and use the
   [ordinary recurrence](#the-native-recurrence) for the value and debit.
   Its definition and the rolling table use disjoint keys. This allows
   both kinds of use of the same function within one step.

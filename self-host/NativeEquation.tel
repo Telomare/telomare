@@ -1,0 +1,264 @@
+-- Derive a visit count and describe the cost of one non-base visit.
+-- Resolve calls in dependency order after sharing has chosen its helpers.
+export (Plan, Summary, summarize, prepare, estimate)
+import Bulk
+import Descent
+import IR
+import MachineCode
+import Map
+import Order
+import RuntimeBlock
+
+-- One component entry and one initial visit cost two debits. Each
+-- non-base visit adds one per recursive edge and one per resumption.
+data Measure = Spine | Nodes
+data Equation = Equation Measure Nat Nat Nat (List Nat)
+
+guardRank (Primitive EqNat (Register v) (Constant 0)) = Just (v,1)
+guardRank (Primitive EqNat (Constant 0) (Register v)) = Just (v,1)
+guardRank (Primitive LtNat (Register v) (Constant k)) = Just (v,k)
+guardRank _ = Nothing
+
+leaf (Yield _) = True
+leaf (Bind _ (Invoke _ _ _) _) = False
+leaf (Bind _ _ more) = leaf more
+leaf _ = False
+
+-- A right projection drops one spine link. A left projection need
+-- not shorten the spine, even when the tree gets much smaller.
+lag k (Decrement d) = if d <= k then Just d else Nothing
+lag k (Projection True) = if k > 0 then Just 1 else Nothing
+lag _ _ = Nothing
+
+-- Visiting both immediate children once gives n internal nodes and
+-- n+1 leaves. Count the extra leaf per node in the fixed charge.
+partition [Projection False,Projection True] = True
+partition [Projection True,Projection False] = True
+partition _ = False
+measure k resumes steps =
+  let fixed = resumes + length steps
+  in if k == 1 && partition steps then Just (Equation Nodes 1 fixed 1 [])
+     else case traverseMaybe (lag k) steps of
+       Just (d:ds) -> Just (Equation Spine k fixed d ds)
+       _ -> Nothing
+
+-- Classify operands now. Reject an unknown only if a callee's summary
+-- needs it. A changing accumulator often has no influence on cost.
+data Source = Number Nat | Stable Nat | Current | Item | Rest | Unknown
+data Plan = Plan Nat Equation (Maybe Nat) (List (Nat,List Source))
+source _ _ _ (Constant n) = Number n
+source rank facts stable (Register v) =
+  if v == rank then Current else case lookup v stable of
+    Just i -> Stable i
+    Nothing -> case lookup v facts of
+      Just (Projection False) -> Item
+      Just (Projection True) -> Rest
+      Just (Decrement 1) -> Rest
+      _ -> Unknown
+
+-- Stable parameters must pass through every self-call unchanged.
+-- Straight-line code fixes the multiplicity of all remaining calls.
+children _ _ _ cutoff facts (Yield _) resumes steps stable calls =
+  case measure cutoff resumes steps of
+    Nothing -> Nothing
+    Just eq -> Just (eq,facts,stable,calls)
+children self rank index cutoff facts (Bind (SiteOf i _ _) op more) resumes steps stable calls =
+  let next = children self rank index cutoff
+  in case op of
+    Invoke _ j args -> if j /= self then
+        next facts more resumes steps stable ((entryKey j,args):calls)
+      else case atMay index args of
+        Just (Register v) -> case lookup v facts of
+          Just step ->
+            let kept (p,pos) = case atMay pos args of
+                  Just (Register q) -> p == q
+                  _ -> False
+                saved = if final i more then resumes else resumes+1
+            in next facts more saved (step:steps) (filter kept stable) calls
+          Nothing -> Nothing
+        _ -> Nothing
+    _ -> case reduction op of
+      Just (Register v,step) ->
+        next (if v == rank then (i,step):facts else facts) more resumes steps stable calls
+      _ -> next facts more resumes steps stable calls
+children _ _ _ _ _ _ _ _ _ _ = Nothing
+
+equation batch self params (Bind (SiteOf i _ _) op
+    (Decide (SiteOf j _ _) (Register v) base body rest)) =
+  if i /= v || not (final j rest) || not (leaf base) then Nothing else
+  case guardRank op of
+    Nothing -> Nothing
+    Just (rank,k) ->
+      let positions = zip params (indices (length params))
+      in case lookup rank positions of
+        Nothing -> Nothing
+        Just index -> case children self rank index k [] body 0 [] positions [] of
+          Nothing -> Nothing
+          Just (eq,facts,stable,calls) ->
+            let describe (key,args) = (key,map (source rank facts stable) args)
+            in Just (Plan index eq batch (map describe calls))
+equation _ _ _ _ = Nothing
+
+summarize enabled batch self params body =
+  if enabled then equation batch self params body else Nothing
+
+-- Count non-base invocations. The rolling window starts with zeroes,
+-- then A(n) = 1 + sum A(n-d). This works for any invariant price.
+data Trips = Stride Nat Nat | Table Nat Nat
+data Formula = Basic Trips Nat | Helper Nat
+data Summary = Summary Nat Measure (List Nat) Formula
+
+minus x 0 = x
+minus x n = Seq (Fan x (literal n)) (Use 1)
+visits (Stride k d) n =
+  let top = minus (times unit n) (k-d)
+  in if d == 1 then top else DivPart False top (literal d)
+visits (Table k key) n =
+  let steps = minus (times unit n) (k-1)
+  in Seq (fields [steps]) (Use key)
+
+window lags width =
+  let next = foldl plus unit (map ReadSlot lags)
+      shift = map ReadSlot (range 1 width)
+      repeatStep = Recur (sn (ReadSlot 0):next:shift)
+      body = Branch (ReadSlot 0) repeatStep (Finish (ReadSlot 1))
+  in Framed (Arguments 1 (replicate width 0)) body
+
+solve (Basic trips fixed) n _ = plus (literal 2) (times (literal fixed) (visits trips n))
+solve (Helper key) n args = Seq (fields (n:args)) (Use key)
+
+-- A term includes a single external function entry. Group equal uses
+-- by callee and demanded operands, preserving their charge multiplicity.
+-- The tag determines whether another word follows it in the map key.
+data Term = Term Formula Measure Source (List Source)
+tag (Number n) = [0,n]
+tag (Stable i) = [1,i]
+tag Current = [2]
+tag Item = [3]
+tag Rest = [4]
+tag Unknown = [5]
+available Unknown = False
+available _ = True
+constant (Number _) = True
+constant (Stable _) = True
+constant _ = False
+invariant (Term _ _ x xs) = all constant (x:xs)
+varyingTerm = compose not (compose invariant snd)
+captures (Term _ _ x xs) =
+  let select (Stable i) = Just i
+      select _ = Nothing
+  in mapMaybe select (x:xs)
+
+resolve known (key,args) = case lookupMap compare key known of
+  Nothing -> Nothing
+  Just (Summary i metric extra formula) ->
+    case traverseMaybe (\j -> atMay j args) (i:extra) of
+      Just (x:xs) -> if all available (x:xs)
+        then Just (key:concatMap tag (x:xs),(1,Term formula metric x xs))
+        else Nothing
+      _ -> Nothing
+
+-- Captures keep their slots across every iteration. Only the cursor
+-- changes, so a varying call can inspect this link, its head or tail.
+load _ _ (Number n) = literal n
+load slots d (Stable i) = ReadSlot (d+1+length (takeWhile (\j -> j /= i) slots))
+load _ d Current = ReadSlot d
+load _ d Item = fs (ReadSlot d)
+load _ d Rest = sn (ReadSlot d)
+load _ _ Unknown = BadCode
+charge slots d (count,Term formula metric x xs) =
+  let get = load slots d
+      n = case metric of
+        Spine -> get x
+        Nodes -> sizeOf Plain (get x)
+      amount = solve formula n (map get xs)
+  in if count == 1 then amount else times (literal count) amount
+
+-- Only unit spine walks need a cursor. Accumulate varying prices
+-- without constructing any of the discarded program results.
+summation slots varying =
+  let arity = 1+length slots
+      acc = ReadSlot arity
+      total = foldl plus acc (map (charge slots 0) varying)
+      step = Recur (sn (ReadSlot 0):append (map ReadSlot (range 1 arity)) [total])
+  in Framed (Arguments arity [0]) (Branch (ReadSlot 0) step (Finish acc))
+
+-- Bind the visit count once. For zero visits even a very expensive
+-- invariant call must be skipped. Independent of the batch schedule,
+-- every logical element contributes its kernel cost exactly once.
+composed batch fixed trips sumKey slots terms =
+  let count = ReadSlot 0
+      overhead = if batch then batchOverhead count else plus (literal 2) (times (literal fixed) count)
+      stable = filter (compose invariant snd) terms
+      varying = filter varyingTerm terms
+      rate = foldl plus nil (map (charge slots 1) stable)
+      uniform = if null stable then nil else times count rate
+      arity = 1+length slots
+      args = fields (map ReadSlot (range 1 (arity+1)))
+      extra = if null varying then uniform else plus uniform (Seq args (Use sumKey))
+      cost = plus overhead (Test count extra nil)
+      body = LetSlot (visits trips (ReadSlot 0)) cost
+      helpers = if null varying then [] else [(sumKey,summation slots varying)]
+  in (Framed (Arguments arity []) (Finish body),helpers)
+
+-- Sharing may have inserted calls absent from the register equation.
+-- For a batch inspect the callback as well as its driver.
+allowed keys routine =
+  let uses = snd (routineUses routine (0,emptyMap))
+  in all (\key -> elem key keys) (mapKeys uses)
+checked _ routine Nothing keys = allowed keys routine
+checked defs routine (Just callback) keys = case lookup callback defs of
+  Just kernel -> allowed [callback] routine && allowed keys kernel
+  Nothing -> False
+
+-- Keep generated keys above the shared plan. Each component can
+-- introduce a window, a summation loop and a caller, in that order.
+schedule _ k d [] = Just (Stride k d,[])
+schedule name k d ds =
+  let width = foldl max d ds
+  in if width > 16 then Nothing else Just (Table k name,[(name,window (d:ds) width)])
+
+prepare defs equations =
+  let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
+      facts = mapFromList compare equations
+      merge (a,x) (b,_) = (a+b,x)
+      add (known,helpers) (key,routine) = case lookupMap compare key facts of
+        Nothing -> (known,helpers)
+        Just (Plan index (Equation metric k fixed d ds) batch calls) ->
+          let save slots formula = insertMap compare key (Summary index metric slots formula) known
+              name = base+3*key
+              cursor = case metric of
+                Spine -> k == 1 && d == 1 && null ds
+                Nodes -> False
+          in if not (checked defs routine batch (map fst calls)) then (known,helpers)
+             else case (schedule name k d ds,traverseMaybe (resolve known) calls) of
+               (Just (trips,table),Just rows) ->
+                 let prior = append table helpers
+                     terms = mapValues (mapFromListWith (compareList compare) merge rows)
+                     uses = concatMap (compose captures snd) terms
+                     slots = mapKeys (mapFromList compare (map (\i -> (i,())) uses))
+                 in if null terms && isNothing batch then (save [] (Basic trips fixed),prior)
+                    else if not cursor && any varyingTerm terms then (known,helpers)
+                    else case composed (isJust batch) fixed trips (name+1) slots terms of
+                      (body,extra) -> (save slots (Helper (name+2)),(name+2,body):append extra prior)
+               _ -> (known,helpers)
+  in case foldl add (emptyMap,[]) defs of
+    (known,helpers) -> (known,reverse helpers)
+
+argument 0 (Fan x _) = Just x
+argument n (Fan _ xs) = argument (n-1) xs
+argument _ _ = Nothing
+
+-- Boundary slots hold [state size,input size,state,input]. Under any
+-- number of lets, each payload's exact size is still two slots earlier.
+-- An intermediate tree has no such guarantee. Count its logical nodes.
+rankOf _ Spine x = x
+rankOf d Nodes (ReadSlot i) =
+  if i == d-2 || i == d-1 then ReadSlot (i-2) else sizeOf Plain (ReadSlot i)
+rankOf _ Nodes x = sizeOf Plain x
+
+estimate known d key args = case lookupMap compare key known of
+  Just (Summary index metric extra formula) -> case argument index args of
+    Just x -> fmapMaybe (solve formula (rankOf d metric x)) (traverseMaybe (\i -> argument i args) extra)
+    Nothing -> Nothing
+  Nothing -> Nothing

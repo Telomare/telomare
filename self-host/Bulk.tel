@@ -1,7 +1,7 @@
 -- An ordered map over one changing list parameter. The kernel receives
 -- just the current element and invariant captures. It cannot observe the
 -- spine, the recursive result, or a previous iteration's locals.
-export (Bulk, Each, recognize, batched)
+export (Bulk, Each, recognize, batched, batchOverhead)
 import IR
 import MachineCode
 import Map
@@ -68,6 +68,15 @@ recognize self params (Bind (SiteOf test _ _) (Primitive EqNat (Register xs) (Co
   choice self params xs test more
 recognize _ _ _ = Nothing
 
+batchWidth = 4
+
+-- Caller entry, both phase exits, one gather visit and one callback
+-- entry per item, then a dispatch per full batch or leftover item.
+batchOverhead n =
+  let groups = DivPart False n (literal batchWidth)
+      singles = DivPart True n (literal batchWidth)
+  in plus (plus (literal 3) (times (literal 2) n)) (plus groups singles)
+
 -- First reverse the spine. Prepending each completed batch then puts
 -- results in source order without keeping any kernel temporaries live.
 -- The header holds the original parameters, accumulator and phase.
@@ -84,7 +93,7 @@ batched key n index slots =
       one = advance 0 (sn xs) (Fan (run 0 (fs xs)) acc) unit
       -- Save a head and a tail per lane, then one result per lane.
       -- Publish in reverse order so joins follow the serial evaluation.
-      width = 4
+      width = batchWidth
       saved = 2*width
       headAt i = saved-(2*i+1)
       workers = range 1 width
