@@ -1,16 +1,17 @@
--- Keep the value as well as its resource bounds. A later binding can
--- consume the result without replaying the call that produced it.
+-- Keep the value as well as its resource bounds whenever the step
+-- needs it. For the final output only its representation matters.
 export (Pattern, summarizePeak, predictPeak)
 import IR
 import MachineCode
 import Map
 import NativeCost
 import NativeEquation
+import NativeRange
 import Order
 import RuntimeBlock
 
 data Pattern = Binary (List Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
-             | Length Bool | CountTree Bool
+             | Length Bool | CountTree Bool | Arithmetic Nat
 
 -- The countdown equation already checks the guard, the two recursive
 -- arguments and both returns. Additionally require a sum of the two
@@ -81,10 +82,12 @@ closed [_] BothChildren (Yield (Constant 0)) more = treeFrames more
 closed [_] OneResume (Yield (Constant 0))
     (Bind _ (Project True _) (Bind (SiteOf i live _) (Invoke _ _ [_]) rest)) =
   if mapSize live == 0 && sumOf [Constant 1,Register i] rest then Just (Length False) else Nothing
-closed [_,acc] TailStep base
+closed [_,acc] (TailStep 0) base
     (Bind _ (Project True _) (Bind site op (Bind _ (Invoke _ _ [_,x]) _))) =
   if final acc base && sumOf [Constant 1,Register acc] (Bind site op (Yield x))
   then Just (Length True) else Nothing
+closed [a,b] (TailStep rank) base _ =
+  if final (if rank == 0 then b else a) base then Just (Arithmetic rank) else Nothing
 closed _ _ _ _ = Nothing
 
 summarizePeak Nothing self params body = case body of
@@ -208,6 +211,15 @@ accumulate calls =
       full = LetSlot round (LetSlot total (LetSlot (Seq (ReadSlot 0) limbs) result))
   in (Nothing,safe,Test k full (report seed (literal 2) nil nil nil))
 
+-- Zero stands for any numeral that stays immediate when incremented
+-- by a compressed output pair. At zero trips use the actual seed.
+arithmetic rank safe =
+  let n = ReadSlot rank
+      output = Test n nil (ReadSlot (1-rank))
+  in (Nothing,safe,report output (plus (literal 2) n) nil nil nil)
+
+data PeakSummary = Exact Nat Nat | OutputOnly Nat
+
 -- Check the shared plan for new calls. A loop may only use previously
 -- resolved single-argument summaries. Helpers follow their dependencies.
 prepare defs facts =
@@ -215,12 +227,13 @@ prepare defs facts =
       candidates = mapFromList compare facts
       add (known,helpers) (key,target) =
         let name = base+2*key
-            save arity body more =
+            store summary arity body more =
               let entry = (name,guarded key arity body)
-              in (insertMap compare key (arity,name) known,entry:more)
+              in (insertMap compare key summary known,entry:more)
+            save arity = store (Exact arity name) arity
             skip = (known,helpers)
             resolve (i,n) = case lookupMap compare i known of
-              Just (1,j) -> Just (j,n)
+              Just (Exact 1 j) -> Just (j,n)
               _ -> Nothing
         in case lookupMap compare key candidates of
           Just (Binary lags (a,b) sizes) ->
@@ -231,6 +244,9 @@ prepare defs facts =
             then save (if tailCall then 2 else 1) (listCount tailCall) helpers else skip
           Just (CountTree compact) -> if allowed [] target
             then save 1 (treeCount compact) helpers else skip
+          Just (Arithmetic rank) -> case immediateLoop rank target of
+            Just safe -> store (OutputOnly name) 2 (arithmetic rank safe) helpers
+            Nothing -> skip
           Just (Accumulate calls) -> case traverseMaybe resolve calls of
             Just xs -> if allowed (map fst calls) target then save 2 (accumulate xs) helpers else skip
             Nothing -> skip
@@ -262,7 +278,7 @@ argsOf get (Fan x xs) = case get x of
   Just a -> fmapMaybe (Cons a) (argsOf get xs)
   Nothing -> Nothing
 argsOf _ _ = Nothing
-binding known d packed x =
+binding known d packed output x =
   let get = operand d packed
       both a b make = case (get a,get b) of
         (Just l,Just r) -> Just (Paid (make l r))
@@ -271,19 +287,23 @@ binding known d packed x =
     Fan a b -> both a b (\l r -> retain root (Fan l r))
     Seq (Fan a b) (Use i) -> if i < 6
       then both a b (\l r -> ordinary (Seq (Fan l r) (primitive i)))
-      else invoke known get i (Fan a b)
+      else invoke known output get i (Fan a b)
     DivPart side a b -> both a b (\l r -> retain limbs (DivPart side l r))
     Seq a Second -> fmapMaybe (\v -> Paid (ordinary (Seq v tailReport))) (get a)
     Seq args target -> case callee target of
-      Just key -> invoke known get key args
+      Just key -> invoke known output get key args
       Nothing -> fmapMaybe PlainValue (get x)
     _ -> fmapMaybe PlainValue (get x)
 
-invoke known get key args = if key < 32 then Nothing else case argsOf get args of
-  Just xs -> case lookupMap compare key known of
-    Just (arity,name) ->
-      if arity == length xs then Just (Paid (Seq (fields xs) (Use name))) else Nothing
-    Nothing -> Just (Paid (withArgs xs (fallback key xs)))
+invoke known output get key args = if key < 32 then Nothing else case argsOf get args of
+  Just xs ->
+    let use arity name =
+          if arity == length xs then Just (Paid (Seq (fields xs) (Use name))) else Nothing
+        full = Just (Paid (withArgs xs (fallback key xs)))
+    in case lookupMap compare key known of
+      Just (Exact arity name) -> use arity name
+      Just (OutputOnly name) -> if output then use 2 name else full
+      Nothing -> full
   Nothing -> Nothing
 
 -- Rebuild the ordinary predictor's slot vector only for an unsupported
@@ -293,22 +313,51 @@ localPrice d packed code =
   let slots = fields (map (slot d packed) (indices d))
   in Paid (ordinary (Seq (Fan slots nil) (price d code)))
 
+-- Walk backwards before assigning report slots. Only a direct read
+-- in the output position can omit the exact value. A second read in
+-- either arm, even as a predicate or call argument, overrides it.
+data Demand = StepResult | Value | Representation
+data Entry = BindingOf Entry Entry | Decision Code Code Entry Entry | ResultOf Bool Code
+
+require d (ReadSlot i) live = insertMap compare (d-i) () live
+require d (Fan x y) live = require d x (require d y live)
+require d (DivPart _ x y) live = require d x (require d y live)
+require d (Seq x _) live = require d x live
+require _ _ live = live
+
+slice d want code live = case code of
+  Before _ x -> slice d want x live
+  LetSlot x y ->
+    let level = d+1
+    in case slice level want y live of
+      (suffix,m) ->
+        let need = if memberMap compare level m then Value else Representation
+        in case slice d need x (deleteMap compare level m) of
+          (rhs,n) -> (BindingOf rhs suffix,n)
+  Test p x y -> case slice d want x live of
+    (a,m) -> case slice d want y m of
+      (b,n) -> (Decision code p a b,require d p n)
+  _ -> case (want,code) of
+    (StepResult,Fan state (ReadSlot _)) -> (ResultOf False code,require d state live)
+    (Representation,ReadSlot _) -> (ResultOf True code,live)
+    (Representation,_) -> (ResultOf True code,require d code live)
+    _ -> (ResultOf False code,require d code live)
+
 -- The predicate is an atom. Both arms start in the same frame. A
 -- mixed decision wraps only the free arm in a zero-cost report.
-entry known d packed code =
+entry known d packed tree =
   let go = entry known d packed
-  in case code of
-    Before _ x -> go x
-    LetSlot x y -> case go x of
+  in case tree of
+    BindingOf x y -> case go x of
       PlainValue a -> prefix a (entry known (d+1) packed y)
       Paid a ->
         let slots = insertMap compare (d+1) () packed
             rest = entry known (d+1) slots y
         in Paid (LetSlot a (thenReport (ReadSlot 0) (described rest)))
-    Test p x y -> case operand d packed p of
+    Decision code p x y -> case operand d packed p of
       Just test -> choice test (go x) (go y)
       Nothing -> localPrice d packed code
-    _ -> case binding known d packed code of
+    ResultOf output code -> case binding known d packed output code of
       Just value -> value
       Nothing -> localPrice d packed code
 
@@ -329,7 +378,9 @@ predictPeak [] plan = forecast plan
 predictPeak facts plan = case plan of
   NativePlan defs (Framed Boundary (Finish x)) -> case prepare defs facts of
     (known,helpers) ->
-      let result = described (entry known (length boundaryFields) emptyMap x)
+      let d = length boundaryFields
+          tree = fst (slice d StepResult x emptyMap)
+          result = described (entry known d emptyMap tree)
           merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
       in if mapSize known == 0 then forecast plan else
         NativePlan (append (meterDefinitions defs) (append merge (reverse helpers)))

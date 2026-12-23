@@ -849,6 +849,24 @@ forecastChecks run = do
     [("1000","1000","(1003, 5, 2)"),("[1,2,2]","3","(6, 8, 2)")]
   composed "tail spine crosses immediate limit" (tailLinks "s") "9223372036854775807" "150" "8"
     [("2","9223372036854775809","(5, 8, 5)")]
+  -- The remainder bounds the next iteration. A large initial seed
+  -- can still make both the product and sum allocate on the first.
+  let modular expr result = ["go 0 x = x","go k x = go (k-1) (" ++ expr ++ ")",
+                             "step ((s,n),_) = " ++ result]
+      mix = modular "(x * 48271 + k) % 2147483647" "(s,go n s)"
+  composed "bounded arithmetic" mix "42" "32" "6"
+    [("0","42","(3, 6, 3)"),("1000","20345285","(1003, 6, 3)")]
+  composed "wide intermediate" mix "9223372036854775807" "300" "10"
+    [("1","48272","(4, 10, 7)"),("3","1839308811","(6, 10, 7)")]
+  -- The final numeral fits, but compressing the output pair adds one.
+  composed "wide compressed output"
+    (modular "(x % 2) + 9223372036854775806" "(0,go n s)") "1" "200" "8"
+    [("1","9223372036854775807","(4, 6, 3)")]
+  -- The same value flows to both fields. Its exact value determines
+  -- the next record's countdown even though the update stays small.
+  composed "modular state"
+    (modular "(x * x + k) % 11" "let r = go s n in (r,r)") "2" "600" "6"
+    [("1","10","(5, 6, 3)"),("3","6","(13, 6, 3)"),("0","6","(9, 5, 2)")]
   -- A repeated child invalidates the schedule. Changing the increment
   -- preserves the schedule but invalidates the result equation.
   suspended "overlapping children" (countBody "1 + walk x + walk x") "24"

@@ -405,6 +405,14 @@ cells and reuses temporary space across serial calls. For
 the compiler checks the accumulator update before multiplying one
 iteration's cost by the trip count.
 
+For [bounded arithmetic loops](../proofs/native-recursion.md#bounded-arithmetic-loops),
+the step analysis first walks backwards to mark uses that need exact
+values. A call feeding only the output can use a cheaper summary.
+[NativeRange](../self-host/NativeRange.tel) checks the lowered loop,
+where a projected remainder and a division that constructs a pair are
+distinct operations. It derives an accumulator bound and generates a
+guard over the initial arguments for all intermediate values.
+
 Both arms of a [decision](../proofs/native-recursion.md#conditional-reports)
 see the same outer slots. Only the selected arm supplies a report to
 the shared continuation. The ordinary cost interpreter can handle

@@ -478,7 +478,7 @@ and the number printed by `native-time`. All three agreed in these runs.
 
 | Step | Input | Step debits | Debits spent by native-cost | Debits spent by native-time |
 | --- | ---: | ---: | ---: | ---: |
-| Mix | 1,000 | 1,003 | 52,121 | 1 |
+| Mix | 1,000 | 1,003 | 19 | 1 |
 | Fib | 24 | 300,099 | 45 | 26 |
 | Fib | 28 | 2,056,915 | 49 | 30 |
 
@@ -505,6 +505,21 @@ These counts measure the native meter. The [instruction predictor](../../docs/ex
 uses a closed formula for Mix. Both predictors use a rolling pair of
 visit counts for Fib. As the counts grow, arithmetic can take longer
 per debit.
+
+At `f7e9329`, predicting both time and space for Mix took 52,121
+debits for 1,000 updates and 520,121 for 10,000. The [range check](../../proofs/native-recursion.md#bounded-arithmetic-loops)
+reduces both to 19 debits with state 42. Try a larger count using
+only the forecast executable.
+
+```sh
+echo 1000000000000 | "$work/Mix-native-cost" --state 42 --jobs 1 \
+  --parallel-stats --instructions 100
+echo 10 | "$work/Mix-native-cost" --state 9223372036854775807 --jobs 1
+```
+
+The first run also takes 19 debits and prints `(1000000000003, 6, 3)`.
+The second run falls back to the recurrence and prints `(13, 10, 7)`.
+The first product and sum each need two limbs despite the small modulus.
 
 ### Serial peak space
 

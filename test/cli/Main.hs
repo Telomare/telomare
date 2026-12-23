@@ -1132,6 +1132,22 @@ nativeTimeTests compile = do
           ["--state",state,"--jobs",jobs,"--instructions",limit] (unlines inputs)
         unless (result == (ExitSuccess,unlines expected,"")) (fail (show (name,result)))
       checkCost = forecast "Two" "128"
+  -- Either argument can be the counter. With the accumulator first,
+  -- a zero seed still needs two argument links for a positive rank.
+  compile ["compile","Count.tel","--emit","native-cost"]
+  forecast "Count" "32" "42" "1" ["0","1000","1000000000000"]
+    ["(3, 5, 2)","(1003, 6, 3)","(1000000000003, 6, 3)"]
+  forecast "Count" "32" "0" "4" ["0","1000000000000"]
+    ["[3, 1]","(1000000000003, 3, 2)"]
+  forecast "Count" "500" "9223372036854775808" "1" ["1"] ["(4, 12, 7)"]
+  -- The first call supplies a predicate and one arm's output. Only
+  -- the call inside the other arm may skip the actual recurrence.
+  writeFile "Modular.tel" (unlines
+    [ "go 0 x = x", "go k x = go (k-1) ((x * x + k) % 11)"
+    , "step ((s,n),_) = let r = go 1 s in (s,if r == 5 then go n r else r)" ])
+  compile ["compile","Modular.tel","--emit","native-cost"]
+  forecast "Modular" "100" "2" "1" ["1000000000000"] ["(1000000000006, 8, 5)"]
+  forecast "Modular" "100" "0" "1" ["1"] ["(4, 2, 1)"]
   checkCost "42" "1" ["0","1","2","[7]","12","24","100"]
     ["(3, 4, 1)","(3, 5, 2)","(7, 7, 6)","(3, 5, 1)","(931, 27, 930)",
      "(300099, 51, 300098)","(2292591376055268336403, 407, 3438887064082902504602)"]

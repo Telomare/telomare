@@ -1,0 +1,62 @@
+-- Bound a straight-line tail update twice. Static bounds find an
+-- invariant for the back edge. The generated guard checks every
+-- intermediate at the actual initial counter and accumulator bounds.
+export (immediateLoop)
+import MachineCode
+import NativeCost
+
+-- Saturate the compiler's arithmetic at the first wide numeral.
+-- Input bounds are conditional on the runtime guard. Even when a
+-- product has no useful static bound, its remainder can have one.
+upper slots (ReadSlot i) = atMay i slots
+upper _ (NatCode n) = if n < wide then Just n else Nothing
+upper _ _ = Nothing
+
+operation slots code = case code of
+  Seq (Fan a b) (Use op) -> case (upper slots a,upper slots b) of
+    (Just x,Just y) ->
+      if op == 0 then Just (min wide (x+y),code)
+      else if op == 1 then Just (x,a)
+      else if op == 2 then Just (min wide (x*y),code)
+      else if op == 3 || op == 4 then Just (1,unit)
+      else Nothing
+    _ -> Nothing
+  DivPart True a (NatCode m) ->
+    if m > 0 && m < wide && isJust (upper slots a)
+    then Just (m-1,literal (m-1)) else Nothing
+  _ -> Nothing
+
+-- Mirror the original frame with upper bounds in place of values.
+-- Reuse each bound at every read, including both sides of a square.
+check acc slots (Local x rest) = case operation slots x of
+  Just (limit,bound) -> case check acc (limit:slots) rest of
+    Just (cap,more) ->
+      let guard = if limit < wide then more else Test (Seq (ReadSlot 0) IsWide) nil more
+      in Just (cap,LetSlot bound guard)
+    Nothing -> Nothing
+  Nothing -> Nothing
+check acc slots (Recur args) = case atMay acc args of
+  Just x -> case upper slots x of
+    Just cap -> if cap+1 < wide then Just (cap,unit) else Nothing
+    Nothing -> Nothing
+  Nothing -> Nothing
+check _ _ _ = Nothing
+
+-- The schedule establishes the unit decrement and the base returns
+-- the accumulator. The condition slot is zero in the recursive arm.
+-- Shadow the two arguments in their original order under the guard.
+immediateLoop rank (Framed (Arguments 2 []) (Local _ (Branch _ _ body))) =
+  let acc = 1-rank
+      n = ReadSlot rank
+      seed = ReadSlot acc
+      small x rest = Test (Seq x IsNumeral) (Test (Seq x IsWide) nil rest) nil
+  in case check acc [0,wide-1,wide-1] body of
+    Just (cap,test) ->
+      let argument i offset =
+            let x = ReadSlot (i+offset)
+                bound = literal cap
+            in if i == rank then x else Test (Seq (Fan x bound) (Use 3)) bound x
+          checkBody = LetSlot (argument 1 0) (LetSlot (argument 0 1) (LetSlot nil test))
+      in Just (small n (small seed (Test n checkBody unit)))
+    Nothing -> Nothing
+immediateLoop _ _ = Nothing

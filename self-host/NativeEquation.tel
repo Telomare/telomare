@@ -104,13 +104,13 @@ summarize enabled batch self params body =
   if enabled then equation batch self params body else Nothing
 
 -- The space analysis checks the arithmetic and the contents of each
--- suspension separately. Require the first parameter and no other calls.
-data Schedule = TwoCalls (List Nat) | BothChildren | OneResume | TailStep
+-- suspension separately. A tail loop may count down either argument.
+data Schedule = TwoCalls (List Nat) | BothChildren | OneResume | TailStep Nat
 closedSchedule self params body = case equation Nothing self params body of
   Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> Just (TwoCalls [d,e])
   Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> Just BothChildren
   Just (Plan 0 (Equation Spine 1 2 1 []) _ []) -> Just OneResume
-  Just (Plan 0 (Equation Spine 1 1 1 []) _ []) -> Just TailStep
+  Just (Plan i (Equation Spine 1 1 1 []) _ []) -> Just (TailStep i)
   _ -> Nothing
 
 -- Count non-base invocations. The rolling window starts with zeroes,

@@ -510,6 +510,23 @@ accumulators fit in immediate numerals. Wider sums can increase the
 reserve. The [loop rule](../proofs/native-recursion.md#additive-tail-loops)
 requires constant call arguments and one use of each contribution.
 
+For [Mix](../bench/native/Mix.tel), the predictor can skip a trillion
+modular updates. The step returns its original state, so the predictor
+only needs to know how much space the output takes.
+
+```sh
+telomare compile bench/native/Mix.tel --emit native-cost -o "$work/mix-cost"
+echo 1000000000000 | "$work/mix-cost" --state 42 --jobs 1 --instructions 100
+```
+
+This prints `(1000000000003, 6, 3)`. A [range check](../proofs/native-recursion.md#bounded-arithmetic-loops)
+proves the product, sum and remainder all fit in immediate numerals.
+The predictor still charges for passing arguments and packaging the
+result. With a large enough seed the product can allocate before the
+remainder shrinks it. The predictor then follows the loop, which may
+require a larger prediction budget. It also follows the loop if the
+result supplies state, a predicate or further arithmetic.
+
 For a [conditional](../proofs/native-recursion.md#conditional-reports),
 the predictor evaluates the predicate once and prices only the selected
 arm. The other arm can contain a call that needs the full recurrence.

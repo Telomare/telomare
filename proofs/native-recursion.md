@@ -536,9 +536,11 @@ arena without collection would include unreachable frames.
 
 ### Composing serial calls
 
-The private report for a binding holds its exact value and debit count,
+The private report for a binding normally holds its exact value and debit count,
 a cumulative allocation bound `F`, a retained bound `R` and a temporary
-allowance `P`. The binding needs at most `R + P` new live cells, of
+allowance `P`. An [output-only summary](#bounded-arithmetic-loops)
+may substitute a value with the same output charge. The binding needs
+at most `R + P` new live cells, of
 which at most `R` can survive its return. For the binary call above,
 excluding entry and argument costs, these are
 
@@ -638,6 +640,57 @@ numeric stack. Thus for `N > 0` the fresh charge is `2*N - 1` and the
 live charge is at most two, capped by the fresh charge. Both charges
 are zero for an empty tree. Reversing the child order can keep many
 second frames live and requires the general bound.
+
+### Bounded arithmetic loops
+
+The [visit equation](#countdown-equations) must establish one unit
+countdown, one tail transfer per non-base visit and no other calls.
+Either of the two parameters may be the counter. Require the base to
+return the other parameter. Check the actual shared machine loop for
+a straight sequence of arithmetic locals ending in a parallel assignment.
+This excludes projections that walk a tree, unprojected division pairs
+and any intervening calls. The guard is false inside this sequence,
+so its slot holds zero.
+
+Write `W = 2^63`. [NativeRange](../self-host/NativeRange.tel) starts
+with upper bounds of `W-1` for both parameters. Literals must be
+immediate. Addition and multiplication combine upper bounds directly,
+truncated at `W` to mean a possibly wide result. Truncated subtraction
+is bounded by its left operand, comparisons by one and a projected
+remainder modulo a positive immediate literal `m` by `m-1`. Require the
+bound `C` of the next accumulator to satisfy `C+1 < W`.
+
+The final bound alone is insufficient. In [Mix](../bench/native/Mix.tel)
+the first product can allocate even though the remainder fits. Checking
+only the first iteration also fails. Starting at two, the update
+`(x*x + 4000000000) % 4294967291` gives 4,000,000,004 in one iteration.
+Its square on the next iteration needs a wide numeral.
+
+For immediate numeric arguments `n,x` and positive `n`, generate a second
+calculation with initial bounds `n,max(x,C)`. Each local now holds
+its numeric upper bound. Test every potentially wide bound before
+continuing. If all pass, induction over the locals gives immediate
+numeric operands and results throughout the body. The next counter
+is one smaller and the next accumulator is at most `C`, restoring both
+bounds. By induction over the countdown, every iteration allocates
+zero arena cells. The call costs `2+n` debits and the caller pays for
+its argument spine as usual. Failed guards use the full recurrence.
+
+To omit the result, walk backwards from the step's final pair.
+Demand the exact state and only the representation of the output.
+Propagate the latter demand through direct slot reads and decision
+arms. A predicate, operation or call argument always requires its
+exact operands. Combine the exact reads of both arms before pricing
+outer bindings, so even one such use forces the exact value.
+
+For positive `n`, zero can stand in for the final accumulator at an
+output-only use. With a nonzero state the pair costs one ordinary
+link in either case. With a zero state it compresses by incrementing
+the output, which remains immediate by `C+1 < W`. Without that last
+check, an output of `W-1` would cause an uncharged allocation. At zero
+iterations keep the actual seed, to which the back-edge bound need
+not apply. The step forecast returns only the state and charges, so
+no substituted value passes to the next record.
 
 ### Additive tail loops
 
