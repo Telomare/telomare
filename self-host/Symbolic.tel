@@ -86,6 +86,9 @@ children _ (Invert x) b = [[(not b,x)]]
 children _ (Flag x) b = [[(b,x)]]
 children _ (Product x y) True = [[(True,x),(True,y)]]
 children _ (Product x y) False = [[(False,x)],[(False,y)]]
+-- A sum of natural flags is false exactly when both flags are false.
+-- Keep their meanings so a guarded disjunction can discharge a check.
+children _ (SumOf x y) False = [[(False,x),(False,y)]]
 children _ _ _ = [[]]
 
 expand _ [] acc = acc

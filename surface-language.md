@@ -2,8 +2,8 @@
 
 Write each Telomare module in a `.tel` file. For example, [Compare.tel](examples/surface/Compare.tel)
 uses `import Edits` to load [Edits.tel](examples/surface/Edits.tel) from
-the same directory. Programs compile to a step and a predictor for the
-requested cost model. Saved `.core` terms can also run directly.
+the same directory. Programs compile to a native step and a matching
+[forecast](docs/execution.md#forecasting-a-native-step).
 
 ## Run a program
 
@@ -16,14 +16,14 @@ compiler=$(cabal list-bin exe:telomare)
 "$compiler" types examples/surface/Compare.tel
 "$compiler" check examples/surface/Main.tel
 printf '(1,3)\n(2,3)\n(3,3)\n' | "$compiler" stream examples/surface/Main.tel
-printf '3\n1\n' | "$compiler" stream examples/surface/Tree.tel --backend interpreter --cost --measure
+printf '3\n1\n' | "$compiler" stream examples/surface/Tree.tel
 "$compiler" build examples/surface/Main.tel -o /tmp/telomare-example
 ```
 
 The comparison returns `(False, True)`, `(False, False)` and `(True, True)`.
 The host prints their tree encodings `2`, `1` and `(1, 1)`. A pair
 `(0,n)` is the numeral `n+1`. The tree program prints `(2, 1)` and
-`(2, 0)`. The build writes `Main.core` and `Main.cost.core`.
+`(2, 0)`. The build writes `Main.step` and `Main.cost`.
 
 `types` shows the public interface. The marker `[checked at use]` means
 the function has an inferred type without an explicit promise that
@@ -238,61 +238,8 @@ static. Specialization removes the bundle and its method selections.
   totality to prove its result is independent of argument order.
   Proof search is bounded and can reject true equations.
 * These proofs establish equality of results. They make no claim about
-  equal cost. The optional [map optimizer](#optimizing-maps) checks the
-  resource reports separately when running a program.
-  Boolean laws, preconditions and postconditions still use the ordinary
-  symbolic verifier.
-
-## Optimizing maps
-
-With [`--proof-opt`](docs/optimization.md#proof-directed-optimization) a mapping
-method can use identity and composition laws declared with that method.
-Each law enables its own transformation. For example, the prelude
-`Functor` interface permits both of these replacements.
-
-| Expression | Alternative |
-| --- | --- |
-| `fmap m id xs` | `xs` |
-| `fmap m q (fmap m p xs)` | `fmap m (compose q p) xs` |
-
-The same transformations are available for a generic helper with a
-checked, unconditional pointwise equation. For example,
-
-```haskell
-nested f g h = fmap f (fmap g h)
-law fuse f g p q xs =
-  nested f g q (nested f g p xs) === nested f g (compose q p) xs
-```
-
-This licenses fusion for `nested`. Removing an identity map would need
-its own equation. The [matcher](src/Surface/Typed/Optimize.hs) accepts
-either orientation after [certificate replay](surface-equations.md).
-The helper must take independent constructor interfaces, then a callback
-and a value nested in those constructors in the same order. The proof
-must work for the interfaces in the helper's signature. A stronger
-assumption in a particular law cannot justify rewriting weaker calls.
-
-The pass visits the body of `step`, including local definitions, from
-the inside out. It respects shadowing of the operation, `id` and
-`compose`. Fusion requires matching implementation names or matching
-builder applications with the same ordered arguments. It leaves aliases
-and shared intermediate results alone. At each opportunity it explores
-the rewritten expression first, then the unchanged one. Each branch
-matches its enclosing calls again. The compiler rechecks each proposal
-from source, including contracts and termination, up to the search limit.
-The [selection policy](docs/optimization.md#resource-ceilings) can choose a partial
-rewrite when combining every transformation would exceed a bound.
-With an explicit `--store DIR`, the compiler also records checked
-whole-step equivalences. A later compilation can [reuse a rewrite](docs/optimization.md#reusing-checked-rewrites)
-when its step has the same canonical Core ID as either endpoint, even if
-it spells the operation differently.
-When both implementations expose a traversal on the same unrestricted
-argument, the compiler can also [reuse that traversal in another caller](docs/optimization.md#reusing-a-traversal-in-another-caller).
-An [e-graph](docs/optimization.md#combining-proofs-with-an-e-graph) can combine several
-such proofs and use equal arguments to share a traversal result.
-Cost-directed searches can [reuse a saved frontier](docs/optimization.md#reusing-a-pareto-frontier)
-across invocations. The compiler checks the supporting proofs' stored
-links and applies the current resource limits to the recovered plans.
+  equal cost. Boolean laws, preconditions and postconditions use the
+  ordinary symbolic verifier.
 
 ## Constructing implementations
 
@@ -524,7 +471,7 @@ argument as a measure. For [GCD](examples/surface/Gcd.tel),
 specialized program proves descent on the second argument.
 A computed measure can be written
 explicitly, as in the [measured driver](examples/surface/Measured.tel).
-The compiler verifies decreases and retains the rank for fuel analysis.
+The compiler verifies decreases before erasing the rank.
 
 A callback can also recurse on a subtree through a short, known fold.
 For example, the compiler can unfold this singleton fold to expose
@@ -721,12 +668,6 @@ The sizes come first. The two trees may have any shape. Match
 is `PackFix xs`. Use `withNat fallback f x` to pass a valid numeral to
 `f`. A Boolean test never changes the type of a variable. The result is
 a pair of saved state and output. See [Main](examples/surface/Main.tel).
-
-To prove a property of states across a stream, define a total function
-of type `Fix List -> Bool` in the main module. A [stream build with
-`--state-invariant`](docs/optimization.md#state-predicates) checks the
-predicate at zero and proves that each admissible step preserves it.
-The ordinary checks on `step` still cover every raw state and input.
 
 For generated bindings declare `data Input` and `data Output`, or give
 a wire alias such as `wire Output = List Action`. These names describe

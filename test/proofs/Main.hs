@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Control.Monad (forM, forM_, unless)
-import Core.Value
+import Runtime.Value
 import ProverProbe (probe)
 import Completeness (checkCases)
 import Surface.Interp
@@ -37,7 +37,7 @@ main = do
     m <- either (fail . (++ src)) pure (parseModule "<check>" src)
     case probe pre "Check" m of
       Left _ -> pure (0 :: Int)
-      Right (ir,_) -> do
+      Right ir -> do
         forM_ boundaries $ \x -> case interp ir x of
           Left e -> fail (src ++ "\n" ++ showVal x ++ "\n" ++ e)
           Right _ -> pure ()

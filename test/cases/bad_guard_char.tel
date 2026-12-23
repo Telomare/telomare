@@ -1,0 +1,2 @@
+-- expect-error: expected Char
+step ((_,n),_) = (0,if n <= 1114111 then (n :: Char) else (63 :: Char))

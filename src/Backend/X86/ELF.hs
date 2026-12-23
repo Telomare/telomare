@@ -1,9 +1,8 @@
 -- | Pure Haskell ELF64 relocatable object (.o) emitter for x86-64 Linux.
 module Backend.X86.ELF
-  ( ElfInput(..), buildElfObject, buildElfModule
+  ( Reloc(..), ElfInput(..), buildElfObject, buildElfModule
   ) where
 
-import Backend.X86.Encode (Reloc(..))
 import Data.Bits
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as B
@@ -14,15 +13,19 @@ import Data.List (mapAccumL, nub)
 import qualified Data.Map.Strict as M
 import Data.Word (Word8, Word16, Word32, Word64)
 
+data Reloc = Reloc
+  { relOffset :: !Word64
+  , relSymbol :: !String
+  , relAddend :: !Int32
+  } deriving (Eq, Show)
+
 data ElfInput = ElfInput
   { elfPrefix    :: !String
   , elfText      :: !BS.ByteString
   , elfRelocs    :: ![Reloc]
   , elfSlots     :: !Int32
   , elfSites     :: !Int32
-  , elfFuelSlots :: !Int32
   , elfBitmap    :: ![Word8]
-  , elfIndices   :: !(Maybe [Word16])
   } deriving (Eq, Show)
 
 data SymEntry = SymEntry
@@ -109,7 +112,7 @@ buildElfObject inp = buildElfModule inp []
 
 -- One object, one exported entry, one contiguous array of descriptors.
 -- Body-local branches are already resolved. Rebase only external calls
--- and the three pointers in each descriptor.
+-- and the two pointers in each descriptor.
 buildElfModule :: ElfInput -> [ElfInput] -> BS.ByteString
 buildElfModule inp bodies =
   let pfx = elfPrefix inp
@@ -121,21 +124,15 @@ buildElfModule inp bodies =
       layout (!pc,!ro) (i,f) =
         let bitmap = if null (elfBitmap f) then BS.singleton 0 else BS.pack (elfBitmap f)
             end = ro + BS.length bitmap
-            (next, indices, indexPtr) = case elfIndices f of
-              Nothing -> (end, mempty, [])
-              Just xs ->
-                let idx = alignUp 2 end
-                in (idx + 2 * length xs, padTo end idx <> foldMap B.word16LE xs, [ptr 24 2 idx])
-            table = B.byteString bitmap <> indices
+            table = B.byteString bitmap
             descriptor = B.int32LE (elfSlots f) <> B.int32LE (elfSites f)
-                      <> B.int32LE (elfFuelSlots f)
+                      <> B.int32LE 0
                       <> B.int32LE (if i == 0 then fromIntegral (length bodies) else 0)
                       <> B.word64LE 0 <> B.word64LE 0 <> B.word64LE 0
             ptr off sym add = RelaEntry (40*i + off) sym 1 (fromIntegral add)
-            pointers = [ptr 16 2 ro] ++ indexPtr
-                       ++ [ptr 32 1 pc]
+            pointers = [ptr 16 2 ro, ptr 32 1 pc]
             calls = [r { relOffset = relOffset r + fromIntegral pc } | r <- elfRelocs f]
-        in ((pc + BS.length (elfText f), next), (table,descriptor,pointers,calls))
+        in ((pc + BS.length (elfText f), end), (table,descriptor,pointers,calls))
       functions = inp : bodies
       (_, parts) = mapAccumL layout (0,0) (zip [0..] functions)
       textBs = BS.concat (map elfText functions)

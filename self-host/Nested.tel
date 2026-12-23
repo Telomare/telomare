@@ -40,27 +40,17 @@ sources edges inst =
       row b = (b,map (parents b) (filter incoming edges))
   in map row (parameters inst)
 
--- Both iterations are monotone subsets of the initial parameters.
--- Each change adds or removes at least one, so this much fuel suffices.
+-- Each change removes at least one parameter.
 fixed [] _ xs = xs
 fixed (_:fuel) update xs =
   let next = update xs
   in if length xs == length next then xs else fixed fuel update next
 
--- First discard parameters whose spines can grow beyond the entry
--- maximum. Then keep just the witnesses needed by selected inner ranks.
+-- Discard parameters whose spines can grow beyond the entry maximum.
 invariant rows =
   let params = map fst rows
       keep live = map fst (filter (\(_,sets) -> all (any (\i -> elem i live)) sets) rows)
   in fixed params keep params
-
-required rows live roots =
-  let witness = find (\i -> elem i live)
-      expand needed =
-        let add (b,sets) = if elem b needed then mapMaybe witness sets else []
-            more = concatMap add rows
-        in filter (\i -> elem i needed || elem i more) live
-  in fixed live expand roots
 
 -- At one outer level a path visits each component at most once.
 -- Inside a cyclic component every remaining edge must strictly shorten
@@ -72,36 +62,23 @@ phases group edges =
         in (inst,i,mapMaybe target edges)
   in stronglyConnected compare (map row group)
 
-provePhase _ _ _ (Acyclic _) = Just []
+provePhase _ _ _ (Acyclic _) = True
 provePhase fuel live edges (Cyclic members) =
   let ids = map instanceId members
       local (EdgeOf a b _) = elem a ids && elem b ids
       options inst = map SpineOf (filter (\i -> elem i live) (parameters inst))
-      slot (_,SpineOf k) = Just k
-      slot _ = Nothing
-  in solveRanks fuel options (traverseMaybe slot) members (filter local edges)
+  in isJust (solveRanks fuel options Just members (filter local edges))
 
-certificate fuel group flows rows live chosen =
+certificate fuel group flows live chosen =
   let stays = filter (\edge -> not (permitted chosen edge)) (map strict flows)
-      parts = phases group stays
-      cyclic (Cyclic _) = True
-      cyclic _ = False
-      loops = length (filter cyclic parts)
-      order needed inst =
-        let i = instanceId inst
-            bounded = filter (\k -> elem k needed) (parameters inst)
-            plan k tree = Just (i,Nested k tree bounded (length parts) loops)
-        in case lookup i chosen of
-          Just (ChildOf k) -> plan k True
-          Just (SpineOf k) -> plan k False
-          _ -> Nothing
-  in case traverseMaybe (provePhase fuel live stays) parts of
-    Nothing -> Nothing
-    Just ranks -> traverseMaybe (order (required rows live (concat ranks))) group
+      outer (i,ChildOf k) = Just (i,Nested k)
+      outer (i,SpineOf k) = Just (i,Nested k)
+      outer _ = Nothing
+  in if all (provePhase fuel live stays) (phases group stays)
+     then traverseMaybe outer chosen else Nothing
 
 nestedOrders fuel group flows =
   let edges = map weak flows
-      rows = concatMap (sources edges) group
-      live = invariant rows
+      live = invariant (concatMap (sources edges) group)
       options inst = append (map SpineOf (parameters inst)) (map ChildOf (parameters inst))
-  in solveRanks fuel options (certificate fuel group flows rows live) group edges
+  in solveRanks fuel options (certificate fuel group flows live) group edges

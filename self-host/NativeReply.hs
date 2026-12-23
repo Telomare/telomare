@@ -1,16 +1,26 @@
 -- Validate the envelope of a trusted compiler's x86-64 object. The compiler
 -- supplies the actual instruction bytes, local displacements and call sites.
-module NativeReply (decodeNative) where
+module NativeReply (decodeNative, decodeBuild) where
 
 import Backend.X86.ELF (ElfInput(..))
-import Backend.X86.Encode (Reloc(..))
+import Backend.X86.ELF (Reloc(..))
 import Control.Monad (unless)
-import Core.Value
+import Runtime.Value
 import Data.Bits (shiftR)
 import qualified Data.ByteString as BS
 import Data.Int (Int32)
 import Data.List.NonEmpty (NonEmpty(..))
 import Data.Word (Word8)
+
+decodeBuild :: Val -> Either String (NonEmpty ElfInput,NonEmpty ElfInput)
+decodeBuild reply = case fromListV reply of
+  N 0 : header : rows
+    | [N 0,N 0,N 14,N count] <- fromListV header
+    , count > 0 && count < fromIntegral (length rows) ->
+        let (code,cost) = splitAt (fromIntegral count) rows
+            decode = decodeNative "nl_main" . listV . (zeroV :)
+        in (,) <$> decode code <*> decode cost
+  _ -> Left "expected paired native modules from BuildMain"
 
 decodeNative :: String -> Val -> Either String (NonEmpty ElfInput)
 decodeNative prefix reply = case fromListV reply of
@@ -42,7 +52,7 @@ decodeNative prefix reply = case fromListV reply of
               Right (k,bits,rs)
             _ -> Left "invalid native root maps"
           relocs <- calls text (if version == 2 then Just sites else Nothing) 0 fixups
-          let f = ElfInput prefix text relocs (fromIntegral n) (fromIntegral sites) 0 bitmap Nothing
+          let f = ElfInput prefix text relocs (fromIntegral n) (fromIntegral sites) bitmap
           (f:) <$> decodeFunctions version more
     decodeFunctions _ _ = Left "invalid native function rows"
     unpack (N n) | n < 2^(57::Int) = digits n

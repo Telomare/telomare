@@ -10,9 +10,7 @@ import qualified Surface.Lexer as L
 import Data.List (intercalate, isPrefixOf, sortOn)
 import Numeric.Natural (Natural)
 
-import Core.Term (termSize)
-import Core.Value
-import Surface.Compile (cStep)
+import Runtime.Value
 import Surface.Parser
 import Surface.Syntax
 import StepChecks
@@ -293,4 +291,4 @@ main = do
          pairV (N 1) (listV [N 39,pairV (N 1) (N 96)])] $ \input ->
     check "invalid request" input 1 zeroV
   putStrLn ("Matched " ++ show (length programs) ++ " syntax trees and checked " ++
-            show (length errors) ++ " diagnostics. Core tree size " ++ show (termSize (cStep compiled)))
+            show (length errors) ++ " diagnostics.")

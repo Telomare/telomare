@@ -1,6 +1,11 @@
 dist-newstyle/
 result
 result-*
-*.core
+*.step
+*.cost
+*.native-cost
+*.native-span
+*.native-time
+*.native.o
 .newlang/
 .telomare/

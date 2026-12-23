@@ -2,10 +2,10 @@
 -- the conversation. Only the host reads lines and performs actions.
 module TerminalHost (terminalHost) where
 
-import qualified Backend.Arena as A
+import qualified Runtime.Session as Session
 import Bindgen.Schema
 import Control.Monad (unless)
-import Core.Value
+import Runtime.Value
 import Data.Char (chr, isDigit, ord)
 import Data.List (find, stripPrefix)
 import Data.Maybe (fromMaybe)
@@ -71,14 +71,14 @@ terminalHost file = do
   api <- either incompatible pure (extractSchema loaded >>= terminal)
   c <- either die pure (compileLoaded loaded)
   mapM_ (hPutStrLn stderr) (cWarnings c)
-  session <- A.open A.defaultLimits (A.prepareCompiled c) >>= either (die . show) pure
+  session <- Session.open c
   hSetEncoding stdin utf8
   hSetNewlineMode stdin universalNewlineMode
   hSetEncoding stdout utf8
   let dispatch input = do
-        result <- A.advanceVal session input
-        (output,_) <- either (die . ("terminal step failed: " ++) . show) pure result
-        mapM_ (perform api) (fromListV output)
+        result <- Session.advance session input (Right . fromListV)
+        output <- either die pure result
+        mapM_ (perform api) output
         hFlush stdout
       loop = do
         eof <- isEOF

@@ -4,7 +4,7 @@ module Typed (typedTests, typedTestsWith, Expectation(..)) where
 import Control.Monad (forM_, replicateM, unless)
 import qualified Data.Graph as Graph
 import Data.List (intercalate, isInfixOf, sort, subsequences)
-import System.Directory (copyFile,doesFileExist)
+import System.Directory (copyFile)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>),(<.>))
 import System.Process (readProcessWithExitCode)
@@ -12,7 +12,12 @@ import System.Process (readProcessWithExitCode)
 data Expectation = Accept | Reject String | Stream String String
 
 typedTests :: FilePath -> IO ()
-typedTests = typedTestsWith (\_ _ -> pure ())
+typedTests = typedTestsWith run
+  where
+    run file (Stream input expected) = do
+      (code,out,err) <- readProcessWithExitCode "telomare" ["stream",file] input
+      unless (code == ExitSuccess && out == expected) (fail (show (file,out,err,expected)))
+    run _ _ = pure ()
 
 -- Observe each source while its sibling files are still in scope.
 -- Some cases reuse a file name with different definitions.
@@ -25,13 +30,7 @@ typedTestsWith observe dir = do
         (code,out,err) <- call args stdin
         unless (code == ExitSuccess) (fail (show args ++ ": " ++ err))
         pure out
-      programWith options file input expected = do
-        forM_ ["arena","interpreter"] $ \backend -> do
-          let extra = if backend == "interpreter" then options else []
-          out <- success (["stream",file,"--backend",backend] ++ extra) input
-          unless (out == expected) (fail (show (file,backend,out,expected)))
-        observe file (Stream input expected)
-      program = programWith []
+      program file input expected = observe file (Stream input expected)
       api file expected = do
         out <- success ["types",file] ""
         unless (all (`isInfixOf` out) expected) (fail ("expected " ++ show expected ++ " in " ++ out))
@@ -707,7 +706,7 @@ typedTestsWith observe dir = do
   reject "FreshCallback" ["use rank x requires rank x < 5","use rank x = x"] "cannot prove"
   let lists = concat [replicateM n [0,1,2 :: Int] | n <- [0..3]]
       trees = lists ++ [[0..11],reverse [0..11],[4,2,6,3,5,7,1,0,4],[3,1,2],[1,3,2]]
-      collections = programWith ["--model","digits"]
+      collections = program
   collections "test/prelude/Collections.tel" (unlines (map show trees)) (unlines (map (const "1") trees))
   -- Compare all three-vertex graphs, including loops. The client also
   -- verifies dependency order before sorting the component codes.
@@ -740,13 +739,6 @@ typedTestsWith observe dir = do
   program (example "Measured") "(9,6)\n(21,14)\n0\n" "3\n7\n0\n"
   program (example "Lists") "0\n3\n" "[0, 0, 2]\n[1, 3, 2]\n"
   program (example "Client") "1\n3\n" "2\n(1, 1)\n"
-  _ <- success ["build",example "Main","-o",dir] ""
-  forM_ ["Main.core","Main.cost.core"] $ \f ->
-    doesFileExist (dir </> f) >>= \ok -> unless ok (fail ("missing " ++ f))
-  program (dir </> "Main.core") "(1,3)\n" "2\n"
-  (code,out,cost) <- call ["stream",example "Main","--backend","interpreter","--measure","--cost"] "(1,3)\n"
-  unless (code == ExitSuccess && out == "2\n" && all (`isInfixOf` cost) ["bound:", "measured:"])
-    (fail (show (code,out,cost)))
   accept "Generic" ["import Transform","data Packet a b = Empty | One a | Two a b",
                     "change = transform (structure Packet)"]
   api (scratch "Generic") ["(a -> b) -> (c -> d) -> Packet a c -> Packet b d"]
@@ -1099,12 +1091,6 @@ typedTestsWith observe dir = do
     "bad = (Tree.corecursive :: LayerIso (Tree Nat))"] "does not supply LayerIso"
   copyFile "test/cases/ok_layer_iso.tel" (scratch "Mirrored")
   program (scratch "Mirrored") "7\n2\n" "(7, 1)\n(2, 1)\n"
-  forM_ ["arena","interpreter"] $ \backend -> do
-    let stream = ["stream","test/cases/ok_layer_state.tel","--backend",backend]
-    whole <- success stream "2\n3\n(4, 5)\n0\n"
-    resumed <- success (stream ++ ["--state","[3,2]"]) "(4, 5)\n0\n"
-    unless (lines whole == ["0","(2, 0)","[3, 2]","[(4, 5), 3, 2]"] &&
-            lines resumed == drop 2 (lines whole)) (fail ("layer state round trip on " ++ backend))
   let pairs = ["import Recursion","import Mirrored"]
   accept "PairLaws" (pairs ++
     ["law named x = build Tree.iso (observe Tree.iso x) === x",

@@ -1,7 +1,7 @@
 -- | Module checking and erasure for .tel sources. Each provider is
 -- checked once. Its clients receive only the published interface.
-module Surface.Typed (checkModules, checkWithRewrites, checkTests, typedPrelude, Interface
-                     , checkWithRewritesUsing, checkTestsUsing, checkForCompilation) where
+module Surface.Typed (checkModules, checkTests, typedPrelude, Interface
+                     , checkTestsUsing, checkForCompilation) where
 
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.Except (MonadError, catchError, liftEither, throwError)
@@ -27,7 +27,6 @@ import qualified Surface.Typed.Interface as I
 import qualified Surface.Typed.Layer as Layer
 import qualified Surface.Typed.LayerLaws as LayerLaws
 import qualified Surface.Typed.Mapping as Mapping
-import qualified Surface.Typed.Optimize as Opt
 import qualified Surface.Typed.Product as Product
 import Surface.Typed.Types
 import Surface.Typed.Verify
@@ -40,12 +39,11 @@ data CheckedModule = CheckedModule
   , publicAPI :: Interface
   , obligations :: [Candidate]
   , symbols :: M.Map String String
-  , rewrites :: [Opt.Rule]
   }
 
 -- Cache the verified module together with the supply of fresh variables
 -- used in its exported schemes. A client starts with its own copy.
-library :: Either String (Env,Module,Store,[Opt.Rule])
+library :: Either String (Env,Module,Store)
 library = run $ do
   initial <- standard
   primitives <- lift kernel
@@ -54,11 +52,11 @@ library = run $ do
   lift (verifyInterfaces Proof.verify primitives (obligations result) (M.singleton "Prelude" (erasedModule result)))
   let runtime = modDefs (executable "Prelude" (erasedModule result))
   state <- get
-  pure (union (exportsEnv result) initial,primitives {modDefs = modDefs primitives ++ runtime},state,rewrites result)
+  pure (union (exportsEnv result) initial,primitives {modDefs = modDefs primitives ++ runtime},state)
 
 typedPrelude :: String -> Either String Module
 typedPrelude "Prelude" = kernel
-typedPrelude _ = (\(_,m,_,_) -> m) <$> library
+typedPrelude _ = (\(_,m,_) -> m) <$> library
 
 kernel :: Either String Module
 kernel = do
@@ -79,31 +77,13 @@ distinct kind = go S.empty
       | otherwise = go (S.insert x seen) xs
 
 checkModules :: M.Map String TypedModule -> String -> Either String (M.Map String Module,Interface)
-checkModules source mainName = fst <$> checkWithRewrites source mainName
+checkModules source mainName = snd <$> checkForCompilation Proof.verify source mainName
 
--- Ordinary compilation never forces the proposed source transformation.
-checkWithRewrites :: M.Map String TypedModule -> String ->
-  Either String ((M.Map String Module,Interface),[(TypedModule,[String])])
-checkWithRewrites source mainName = snd <$> checkWithRewritesUsing Proof.verify source mainName
-
-checkWithRewritesUsing :: MonadError String m => Proof.Checker m -> M.Map String TypedModule -> String ->
-  m (Module,((M.Map String Module,Interface),[(TypedModule,[String])]))
-checkWithRewritesUsing checker source mainName = do
-  (prelude,checked,plans,_) <- checkForCompilation checker source mainName
-  pure (prelude,(checked,plans))
-
--- Retain the typed lookup for the original source, including private
--- definitions. Only a stream build requests a predicate after erasure.
 checkForCompilation :: MonadError String m => Proof.Checker m -> M.Map String TypedModule -> String ->
-  m (Module,(M.Map String Module,Interface),[(TypedModule,[String])],String -> Either String String)
+  m (Module,(M.Map String Module,Interface))
 checkForCompilation checker source owner = do
-  (prelude,checked,plans,entry) <- checkAll checker source owner
-  let types = [(defName d,t) | (_,d,t,_,_) <- obligations entry]
-      predicate name = case M.lookup name (symbols entry) of
-        Nothing -> Left ("unknown state invariant " ++ name)
-        Just key | lookup key types == Just (hostTree ~> bool) -> pure key
-                 | otherwise -> Left ("state invariant " ++ name ++ " must have type Fix List -> Bool")
-  pure (prelude,checked,plans,predicate)
+  (prelude,checked,_) <- checkAll checker source owner
+  pure (prelude,checked)
 
 -- Discover tests in the requested module, including private definitions.
 -- Use checked types before erasure so that a truthy numeral cannot pass.
@@ -113,7 +93,7 @@ checkTests source mainName = snd <$> checkTestsUsing Proof.verify source mainNam
 checkTestsUsing :: MonadError String m => Proof.Checker m -> M.Map String TypedModule -> String ->
   m (Module,(M.Map String Module,[(String,String)]))
 checkTestsUsing checker source mainName = do
-  (prelude,(modules,_),_,entry) <- checkAll checker source mainName
+  (prelude,(modules,_),entry) <- checkAll checker source mainName
   let names = [defName d | d <- modDefs (typedBody (source M.! mainName)),
                            't':'e':'s':'t':c:_ <- [defName d], isUpper c || c == '_']
       types = M.fromList [(defName d,t) | (_,d,t,_,_) <- obligations entry]
@@ -124,19 +104,19 @@ checkTestsUsing checker source mainName = do
   pure (prelude,(modules,tests))
 
 inferModules :: MonadError String m => Proof.Checker m -> M.Map String TypedModule -> String ->
-  m (Module,[Opt.Rule],M.Map String CheckedModule)
+  m (Module,M.Map String CheckedModule)
 inferModules checker source mainName = run $ do
   when (mainName /= "Prelude" && M.member "Prelude" source)
     (throwError "Prelude is already imported implicitly")
-  (base,prelude,preRules) <- if mainName == "Prelude"
-    then (,,[]) <$> infer standard <*> liftEither kernel
+  (base,prelude) <- if mainName == "Prelude"
+    then (,) <$> infer standard <*> liftEither kernel
     else do
       -- The bundled prelude is a single closed, verified provider.
       -- Its version covers the primitive environment and proof rules too.
-      (env,runtime,state,rules) <- lift $ Proof.memo checker "prelude" "prelude/44/"
+      (env,runtime,state) <- lift $ Proof.memo checker "prelude" "prelude/45/"
         (kernelSource,extraPrelude,preludeSource) (liftEither library)
       put state
-      pure (env,runtime,rules)
+      pure (env,runtime)
   let visit stack done name
         | M.member name done = pure done
         | S.member name stack = throwError ("cyclic import through " ++ name)
@@ -156,19 +136,17 @@ inferModules checker source mainName = run $ do
               let api = primitives (exportsEnv result)
               pure (M.insert name (result {exportsEnv = api}) loaded)
   done <- visit S.empty M.empty mainName
-  pure (prelude,preRules,done)
+  pure (prelude,done)
 
 checkAll :: MonadError String m => Proof.Checker m -> M.Map String TypedModule -> String ->
-  m (Module,(M.Map String Module,Interface),[(TypedModule,[String])],CheckedModule)
+  m (Module,(M.Map String Module,Interface),CheckedModule)
 checkAll checker source mainName = do
-  (prelude,preRules,done) <- inferModules checker source mainName
+  (prelude,done) <- inferModules checker source mainName
   let entry = done M.! mainName
-      rules = preRules ++ concatMap rewrites (M.elems done)
       candidates = concatMap obligations (M.elems done)
       modules = M.map erasedModule done
   verifyInterfaces checker prelude candidates modules
-  pure (prelude,(M.mapWithKey executable modules,publicAPI entry),
-        Opt.rewrite (symbols entry) rules (source M.! mainName),entry)
+  pure (prelude,(M.mapWithKey executable modules,publicAPI entry),entry)
 
 executable :: String -> Module -> Module
 executable owner m = m {modDefs = filter (not . isLaw . defName) (modDefs m)}
@@ -367,7 +345,7 @@ checkModule checker owner main outer dependencies' parsed = do
         _ -> reject "invalid implementation type"
   proven <- infer $ foldM prove available [(key,impl) | d <- defs, let key = defName d,
                                     Just impl <- [M.lookup key implementationsByName]]
-  rules <- infer $ forM (equations parsed) $ \(Equation _ n _ _ _) -> do
+  infer $ forM_ (equations parsed) $ \(Equation _ n _ _ _) -> do
     let entry = own M.! ("@equation." ++ n)
         Forall _ _ ty = scheme entry
         equation = bodies M.! symbol entry
@@ -383,9 +361,9 @@ checkModule checker owner main outer dependencies' parsed = do
           | Product.applicable theories shapes equation ty = Product.checkClient theories local shapes equation ty
           | otherwise = EQ.checkEquation theories bodies equation ty
     case Calculus.proves associations theories abstract signatures equation ty of
-      Just True -> pure (Opt.client signatures (owner ++ "." ++ n) equation ty)
-      Nothing -> [] <$ specialized
-      Just False -> catchError ([] <$ specialized) $ \_ -> at (defPos equation) ("in law " ++ n) $
+      Just True -> pure ()
+      Nothing -> specialized
+      Just False -> catchError specialized $ \_ -> at (defPos equation) ("in law " ++ n) $
         reject (if layerUse then "cannot prove layer equation from the interface laws"
                 else if mapping then "cannot prove mapping equation from the interface laws"
                 else "cannot prove equation from the interface laws")
@@ -394,5 +372,4 @@ checkModule checker owner main outer dependencies' parsed = do
   let hiddenTerms = M.keysSet own S.\\ M.keysSet public
   notes <- liftEither (mapM (published hiddenTerms)
              [d | d <- modDefs m, M.member (defName d) public, isJust (defHeader d)])
-  pure (CheckedModule interface erased (api ++ filter (not . null) notes) candidates (M.map symbol (terms checked))
-        (concatMap Opt.methods algs ++ concat rules))
+  pure (CheckedModule interface erased (api ++ filter (not . null) notes) candidates (M.map symbol (terms checked)))

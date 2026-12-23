@@ -1,265 +1,60 @@
 # The self-hosted Telomare compiler
 
-The [module compiler](BuildMain.tel) checks a bundle of modules and
-emits a Core step and its standard digits predictor, a native x86-64
-step or a [native forecast](../docs/execution.md#forecasting-a-native-step).
-[FrontMain.tel](FrontMain.tel)
-exposes the verified first-order program for inspection. The older
-[single-file bootstrap](#single-file-bootstrap) compiles a smaller language.
+[BuildMain](BuildMain.tel) turns a source bundle into native code or a
+diagnostic. [FrontMain](FrontMain.tel) exposes the verified first-order
+program for tests. See the [implementation guide](../docs/self-hosting.md).
 
 ## Using the CLI
 
-`telomare compile App.tel` uses the bundled BuildMain for `exe`, `obj`,
-[`native-time`](../docs/execution.md#predicting-instruction-debits),
-`native-cost` and [`native-span`](../docs/execution.md#reading-the-parallel-forecast).
-No separate compiler installation is needed. Use
-`--seed` for the previous executable and object backend. Saved Core
-input, Core and assembly listings, `check`, `build` and `stream` still
-use the seed by default.
-
-Use `--compiler PATH` to select a trusted BuildMain executable or saved
-Core step for a single command. To build an independent first stage
-on x86-64 Linux, run these commands from the repository root.
+From the repository root on x86-64 Linux, with Cabal, GHC and a C99
+compiler available, run the following commands.
 
 ```sh
+cabal build exe:telomare test:build-test
+export PATH="$(dirname "$(cabal list-bin exe:telomare)"):$PATH"
 work=$(mktemp -d)
-compiler="$work/BuildMain-stage1"
-telomare compile self-host/BuildMain.tel --seed -o "$compiler" +RTS -A384m -M23G -K1G
+self-host/rebuild.sh "$work/stages"
+compiler="$work/stages/three"
+telomare check examples/surface/SumList.tel --compiler "$compiler"
+telomare build examples/surface/SumList.tel --compiler "$compiler" -o "$work"
 ```
 
-If you already have a [native BuildMain](../docs/self-hosting.md#reproducing-the-native-self-build),
-set `compiler` to its path and use a fresh output directory for `work`.
-The following commands work with either executable.
+[rebuild.sh](rebuild.sh) requires a fresh directory and several GiB of
+memory. It copies the sources, builds three generations, compares the
+linked executables and tests an edited compiler diagnostic in the
+scratch copy. It also checks stateful builds and resumed forecasts from
+stages two and three. The initial compilation uses the embedded seed image.
+The next stages use `--compiler-cells 260000000` for the large bundle.
+Ordinary requests default to 3,000,000 cells. The compiler's capacity
+is independent of the application's `--cells`.
+
+Only run trusted compilers. The host validates row counts, slots, masks
+and relocations. It cannot determine whether arbitrary machine code is safe.
+
+## Bundle checks
 
 ```sh
-source=examples/surface/CheckedCounter.tel
-telomare check "$source" --compiler "$compiler"
-telomare build "$source" --compiler "$compiler" --model digits -o "$work"
-printf '2\n3\n5\n' | telomare stream "$work/CheckedCounter.core"
-printf '3\n' | telomare stream "$source" --compiler "$compiler" --state 2
-telomare compile "$source" --compiler "$compiler" --emit obj -o "$work/counter.o"
-telomare compile "$source" --compiler "$compiler" -o "$work/counter"
-printf '2\n3\n5\n' | "$work/counter"
-telomare compile "$source" --compiler "$compiler" --emit native-cost -o "$work/cost"
-printf '2\n3\n5\n' | "$work/cost"
+tests=$(cabal list-bin test:build-test)
+"$tests" --compiler "$compiler" --native
+"$tests" --compiler "$compiler" --cases
+"$tests" --compiler "$compiler" --typed "$work/typed"
+"$tests" --native-examples "$compiler"
 ```
 
-The saved step and the executable both print `2`, `5` and `10`. Streaming
-directly from source with initial state 2 prints `5`. The last command
-prints one native resource forecast per step. A library without a
-`step` can still be checked.
+The native suite checks the paired build, arithmetic, recursion, parallel
+execution, forecasts, tight limits and retries. The fixture and typed
+suites compare diagnostics, output and committed state against the seed
+while the relevant siblings are in scope. Append fixture names without
+extensions to `--cases` for a subset. The example suite runs application
+streams with a resumed state. See [BuildCheck](BuildCheck.hs) and
+[TypedParity](TypedParity.hs). Running `cabal test build-test` exercises
+native emission through the seed evaluator directly.
 
-For a portable bootstrap, the seed can also save the compiler as Core.
+## Bundle protocol
 
-```sh
-work=$(mktemp -d)
-telomare compile self-host/BuildMain.tel --emit core -o "$work/BuildMain.core" +RTS -A64m
-telomare check examples/surface/CheckedCounter.tel --compiler "$work/BuildMain.core"
-```
-
-With `--compiler` the CLI reads the exact path supplied. A `.core` file always runs in the
-reference Core evaluator, as does a file without execute permission.
-This can take minutes per command. Other executable files run directly,
-with no shell or search of `PATH`. Each command sends the source file,
-its siblings and the bundled library once. Compiler failures end the
-command without retrying with the seed.
-
-An external native compiler starts with state zero and receives one line on its
-own stdin. The CLI expects one reply and a successful exit. The child
-discards its final state. The default compiler arena holds 3,000,000
-cells. Set `--compiler-cells N` for larger builds, up to 268,435,455.
-The child gets a trillion instructions and up to 256 MiB of output.
-The bundled compiler uses the CLI heap and has no child arena.
-Options such as `stream --cells` and `--state` apply to the application.
-
-* For executable and object output, [X86.tel](X86.tel) writes
-  the machine instructions and branch displacements. The host packages
-  the bytes and relocations into ELF and links executables with the C
-  runtime. Treat the compiler file as executable code. The host checks
-  the reply format but cannot establish that the instructions are safe.
-  Rebuild older compiler files for request 4, or save the application
-  with `--emit core` and compile that file with the built-in backend.
-  The `--emit asm` listing describes that built-in Core backend.
-* A standard `--model digits` build writes both terms from the compiler.
-  For certification, the default reference model, allocation reports or
-  builds with `--store`, the host derives or retrieves a predictor for the
-  emitted step.
-  Interpreter cost options work as they do for a saved Core program.
-* `--proof-opt`, `--contracts`, `--state-invariant` and `check --store`
-  require the seed. Commands that need source types or intermediate code,
-  including `types`, `ir`, `run` and `bindgen`, still use the seed.
-
-## Building a source bundle
-
-From the repository root, build the private bootstrap driver and run it on a file.
-
-```sh
-cabal build exe:telomare-bootstrap
-bootstrap=$(cabal list-bin exe:telomare-bootstrap)
-work=$(mktemp -d)
-"$bootstrap" --build examples/surface/Tree.tel "$work"
-"$bootstrap" --check examples/surface/Transform.tel
-```
-
-The build writes `Tree.core` and `Tree.cost.core` and prints their canonical
-IDs. The check prints `ok` and writes no artifacts. To use a compiler
-produced by a previous build, pass its Core file or executable.
-
-```sh
-"$bootstrap" --build self-host/BuildMain.tel "$work"
-"$bootstrap" --compiler "$work/BuildMain.core" --build examples/surface/Tree.tel "$work/rebuilt"
-"$bootstrap" --compiler "$work/BuildMain.core" --check examples/surface/Transform.tel
-```
-
-Without `--compiler` the driver loads a seed-built compiler. It uses
-the same compiler selection as the CLI, reads the source directory
-and supplies the shipped library.
-The compiler selects imports, checks declarations and verifies recursion.
-`--build` requires a `step` and constructs both artifacts. `--check`
-accepts libraries and prints `ok` on success. If the source defines a
-`step`, the check includes its specialized body.
-
-## Checking a source bundle
-
-Run the seed-built front end on a file with imports from the repository root.
-
-```sh
-cabal run -v0 exe:telomare-bootstrap -- --ir examples/surface/Tree.tel
-```
-
-The driver supplies sibling files and the shipped library. For `--ir`
-it runs the seed-built front end with the IR interpreter. The compiled
-step selects the reachable files, checks the implicit Prelude from source,
-checks the entry module and emits first-order instructions. The adapter
-validates and prints the resulting program. Use `--build` to lower it
-while the verified measures are still available.
-
-[InferMain.tel](InferMain.tel) exposes the intermediate module
-interfaces. An inferred interface can still have pending obligations.
-[FrontMain.tel](FrontMain.tel) checks declarations and the
-specialized program before [Output.tel](Output.tel) erases the
-proof expressions. See the [pass boundaries](../docs/self-hosting.md#the-module-front-end).
-
-### Bundle checks
-
-```sh
-cabal test build-test --test-show-details=direct
-cabal test build-test --test-options="--compiler $compiler --native"
-cabal test build-test --test-options='--examples Tree TreeFolds Gcd PrefixTree Fibonacci'
-cabal test build-test --test-options=--examples
-cabal test build-test --test-options='--cases bad_closure bad_mutual_closure ok_deep_capture'
-cabal test build-test --test-options='--cases ok_induct bad_induct ok_integer_gaps bad_integer_witness'
-cabal test build-test --test-options='--cases ok_split ok_fuel_join ok_fib bad_measure'
-cabal test build-test --test-options='--cases ok_text_refinement bad_text_range bad_text_surrogate'
-cabal test build-test --test-options='--cases ok_layer_iso'
-cabal test build-test --test-options=--cases --test-show-details=direct
-cabal test build-test --test-options="--rebuild $work/stages" --test-show-details=direct
-cabal test build-test --test-options="--compiler $work/stages/two.core --cases" --test-show-details=direct
-cabal test build-test --test-options="--cost $work/stages/two" --test-show-details=direct
-telomare compile "$work/stages/two.core" -o "$work/build-main" +RTS -M7G -A128m
-cabal test build-test --test-options="--native-examples $work/build-main CheckedCounter Tree"
-```
-
-The default build checks exercise small programs, rejection, file round
-trips and measured costs. They include the `--native` checks, which
-verify sharing and run the linked output on x86-64 Linux. For small
-forecast fixtures [MeasureNative](MeasureNative.c) reads the instruction
-meter and occupied cells around the generated entry. A linker wrapper
-rejects calls to the binary arithmetic helper when the operands and
-result fit inline for addition, monus, multiplication, comparisons and
-single-result division with a positive divisor. The tests compare raw
-division with Core on trees, wide numbers and zero divisors. They count
-hardware divisions for adjacent quotient and remainder bindings, including
-both result orders and cases where a source changes. They also run at
-the predicted instruction limit and one debit below it.
-`--native-examples` runs a trusted standalone BuildMain, links each
-native reply and compares seven successive outputs with the seed,
-starting with state 2. Omit the example names to run every program.
-The [native self-build](../docs/self-hosting.md#reproducing-the-native-self-build)
-also produces a suitable executable.
-The `--examples` check compares eight boundaries
-per program with the seed and checks the emitted bounds. The full
-[self-build](../docs/self-hosting.md#what-counts-as-success) needs a
-new directory. It freezes the sources, runs each stage in a fresh
-process, checks both artifacts and repeats the build with one diagnostic
-edited. The `--cost` check can also run independently on an existing
-compiler. Supply the path without the `.core` or `.cost.core` suffix.
-It compares the compiler's own reports with measured time and cumulative
-allocation on malformed input, a rejected loop and a factorial program.
-Space includes inherited storage. The reference evaluator can require tens of GiB for these checks.
-
-The optional `--cases` suite runs the [source fixtures](../test/cases)
-with both compilers. It uses a seed-built `BuildMain` by default.
-Pass `--compiler` to exercise a saved Core step or executable directly. Use fixture
-names without the extension to select a subset. The reference evaluator
-can take minutes per file.
-
-* A valid program must match each declared output and the seed's full
-  result, including the state passed to the next input.
-* For invalid programs, check the seed's expected error text and the
-  self-hosted compiler's module and diagnostic number. Record the number
-  for any new negative case in `negativeTags` in [BuildCheck](BuildCheck.hs).
-
-### Typed CLI comparison
-
-Use a fresh directory for each run. The comparison keeps the generated
-files there for inspection. These commands select a few cases, all the
-rejection cases, or the entire source comparison.
-
-```sh
-cabal test build-test --test-options="--typed $work/sample CrossSort Relay DifferentMaps"
-cabal test build-test --test-options="--typed $work/negative --rejects" --test-show-details=direct
-cabal test build-test --test-options="--compiler $work/stages/two.core --typed $work/all" --test-show-details=direct
-```
-
-[TypedParity](TypedParity.hs) observes the existing [typed CLI tests](../test/cli/Typed.hs)
-as they run. It sends the self-hosted compiler each selected source and
-its siblings before the next test can overwrite them. The seed runs the
-whole typed suite even when names limit the self-hosted checks. Running
-the compiler in the reference Core evaluator can take minutes per case.
-
-* For `check`, compare acceptance. On rejection the seed must match the
-  expected message. The self-hosted compiler must report a source error
-  in the entry module. The log pairs its diagnostic number with the seed
-  expectation for review. A failure in an import or a work limit is a
-  mismatch.
-* For source programs run by the suite's stream helper, decode the
-  emitted Core and compare the output and next state with the seed on
-  each input, starting at zero. Also check the expected printed output.
-* The comparison collects disagreements and fails at the end. The
-  installed CLI alone checks type listings, IR text, backend options,
-  saved Core files and the separate resumed-state test.
-
-### Other checks
-
-To check earlier passes separately, run the following suites.
-
-```sh
-cabal test parser-test inference-test frontend-test --test-show-details=direct
-cabal test parser-test --test-options=--modules
-cabal test inference-test --test-options='Prelude FrontMain'
-cabal test frontend-test --test-options=--prelude
-cabal test frontend-test --test-options='--examples Tree TreeFolds Gcd PrefixTree Fibonacci'
-cabal test frontend-test --test-options=--self
-cabal test frontend-test --test-options=--rebuild
-```
-
-These default tests include small requests through both the seed's Core
-and IR interpreters. The larger checks use the IR interpreter. The
-examples mode executes the emitted program and compares its answers
-with the seed on four inputs. The self check reads the compiler sources
-as a bundle, compiles them, then runs the resulting front end on a
-factorial program and an invalid loop. The rebuild check additionally
-compares the complete first-order replies from two successive builds
-on that same bundle. Allow extra time for these
-checks. A compiler built this way is still a first-order program.
-
-### Bundle protocol
-
-The step input is `(2, entryName, [(origin, moduleName, source)])`.
-For a check-only request to `BuildMain`, replace 2 with 3. Success
-returns `(0,[])`. Older compiler artifacts reject this request with
-status 1. Rebuild the compiler before running the typed comparison.
+The input is `(request, entryName, [(origin, moduleName, source)])`.
+FrontMain accepts request 2 for inspection. BuildMain accepts 3 to check
+a module, including a library without a step. Success returns `(0,[])`.
 Names and source text are lists of Unicode scalar values. Origin 0
 means a sibling and 1 means a shipped module. Include the named entry
 among the siblings and Prelude among the shipped modules. A sibling
@@ -313,84 +108,17 @@ has an empty mask list. The runtime descriptor is unchanged.
 The CLI still accepts version 1 replies from pinned compilers. These
 omit row 13 and use the site number as the length of a rooted prefix.
 Rebuild older CLIs before pointing `--compiler` at a version 2 compiler.
-Existing linked programs and saved Core artifacts need no conversion.
 
-A successful `--build` reply begins with `(1,1,9,[stepRoot,costRoot])`.
-Both indices refer to the same zero-based Core table following the
-header. Rows have zero line and column. Tags 0 through 6 encode identity,
-zero, first, second, composition, pairing and iteration. Each child index
-must precede its parent. The cost root uses the standard digits schema.
+Request 8 builds the native step and cost forecast from one shared plan.
+After status zero the first row is `(0,0,14,[n])`. The next `n` rows
+are the step reply including its version header. The remaining rows
+are the forecast reply including its header. Both must pass the usual
+native validation. An older compiler can reject the request with status 1.
 
-On successful inference, record 80 begins a module and includes its
-pending obligation count. Record 81 names a domain with its arity,
-and 82 names a term with its quantifier count. The following prefix
-type uses 83 for a named type, 84 for a quantified slot and 85 for
-application.
+## Single-file checks
 
-The verified program uses the following records. Every atom takes two
-numbers, `[0,register]` or `[1,literal]`. The four entry registers are
-the two input sizes followed by state and input.
-
-| Tag | Payload |
-| --- | --- |
-| 100 | Instance ID, order, order parameter, arity, parameter registers and name |
-| 101–104 | Destination followed by operands for copy, pair, first or second |
-| 105 | Destination, primitive number and two atoms |
-| 106 | Destination, callee ID and argument atoms |
-| 107 | Destination and test, followed by the two arm blocks |
-| 108 | Return atom closing the current block |
-| 109 | Start of the entry block |
-
-Order 0 means no selected rank, 1 a strict subtree, 2 a shorter spine
-and 3 a stated measure. For order 3 the order parameter is 1 when
-the verifier proved the [child-rank sum bound](../docs/self-hosting.md#split-recursion)
-for the whole group and 0 otherwise. Order 4 names the outer parameter of
-a [bounded nested recursion](../docs/self-hosting.md#bounded-nested-recursion).
-[FrontReply.hs](FrontReply.hs) checks register
-scope and call arities. Its interpreter needs only the executable
-instructions. The stream does not carry a replayable proof or the
-measure code needed to generate bounded Core loops.
-
-## Single-file bootstrap
-
-The single-file compiler reads one module containing `step` and helpers.
-It supports variables, wildcards in patterns, unit, tuples, local
-values, natural numbers, strings, lambdas, tree callbacks, Boolean conditionals, single-arm cases,
-two-arm list cases, ordered natural number matches, unary and binary functions
-with several equations and tail-recursive traversals. The primitives
-are `fst`, `snd`, `extendTree`, `trimTree`, `fewerChildren`, `emptyTree`,
-`forest`, `PackFix`, `Cons`, `Nil`, `firstOrLeaf`, `tailOrEmpty`, `reverse`, `length`, `nonempty`, `null` and `not`.
-The checker supports guarded calls to `head` and `tail` and specializes `flip`.
-The list traversals `foldl`, `foldr`, `map`, `concatMap`,
-`filter`, `any`, `all`, `takeWhile`, `dropWhile`, `span` and `break`
-accept lambdas and named helpers. The bootstrap also supports `append`,
-`concat`, `elem`, `elemBy` and `equalBy`.
-The supported fixed point is `Fix List`. Programs
-using `import Boundary` need the module compiler.
-The first [cost generator](#generating-a-digits-report) handles
-straight-line steps, conditionals, list cases and list traversals such
-as [SumList](../examples/surface/SumList.tel).
-
-The [module front end](../docs/self-hosting.md#the-module-front-end)
-handles imports and compiles the compiler itself.
-
-## Try it
-
-From the repository root, compile swap and run two inputs through it.
-
-```sh
-out=$(mktemp -d)
-printf 'step (_, (s, i)) = (i, s)\n' |
-  cabal run -v0 exe:telomare-bootstrap > "$out/Swap.core"
-cat "$out/Swap.core"
-printf '2\n3\n' | cabal run -v0 telomare -- stream "$out/Swap.core"
-```
-
-The file contains `step = <snd ; snd, snd ; fst>`. The first output
-is the initial state `0`. The second is the previous input `2`.
-[Bootstrap.hs](Bootstrap.hs) uses the Haskell seed to build
-[CoreMain.tel](CoreMain.tel). That Telomare program compiles the
-source on stdin. The host validates its reply and prints the Core file.
+The following protocols are used by individual compiler tests. They
+cover a smaller language than the module front end.
 
 ## Lexer protocol
 
@@ -406,7 +134,6 @@ a new line and a tab occupies one column.
 printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"{-")' |
   cabal run -v0 telomare -- stream self-host/Main.tel
 cabal test lexer-test --test-show-details=direct
-cabal test lexer-test --test-show-details=direct --test-options=--arena
 ```
 
 [Main.tel](Main.tel) provides a temporary single-file protocol.
@@ -568,7 +295,7 @@ no imports or implicit prelude names.
 ```sh
 printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step (x,x) = x")' |
   cabal run -v0 telomare -- stream self-host/ResolveMain.tel
-cabal test resolver-test --test-show-details=direct --test-options=--arena
+cabal test resolver-test --test-show-details=direct
 ```
 
 The [adapter](ResolveMain.tel) emits each definition record followed
@@ -631,8 +358,6 @@ The request and reply formats are unchanged.
    once. This handles either order of `n > 0` and `length xs >= n`.
    It is a bounded analysis and can miss consequences requiring more
    propagation.
-4. [Lower](Lower.tel) uses the verified choice of rank for each loop
-   and erases proof identities and shape annotations when generating Core.
 
 Elaboration starts at `step`, which takes
 one argument of type `((Nat,Nat),(Fix List,Fix List))`. The checker visits
@@ -676,7 +401,7 @@ The partial call `extendTree s` can be the callee in
 `(extendTree s) i`. Functions cannot be stored as data. On success,
 `checkModule` returns the entry position and a `CheckedStep` with a first-order body and its
 inferred result type. A projection extends a local path, selects
-a checked tuple field or stays attached to a conditional until lowering.
+a checked tuple field or stays attached to a conditional until type checking finishes.
 
 A definition without parameters is checked in its own scope at each
 use. This allows aliases such as `sameText = equalBy (==)` and gives
@@ -738,94 +463,8 @@ The checker spends one unit per pattern node, expression node,
 combination, local binding, guard check and helper return. Comparing the types of two
 arms also costs one unit per pair of type nodes visited. Binding a
 type variable costs one unit plus the nodes visited by the occurs check.
-The adapter gives checking and
-lowering separate limits of twice the parser's tree budget for a single
+The adapter gives checking a limit of twice the parser's tree budget for a single
 definition and eight times that budget when helpers can expand the tree. The latter is
 a work limit, since repeated calls can grow exponentially. Encoding
 the result type allows seven type nodes per unit. Exhaustion returns
 status 4 with no partial output.
-
-## Generating Core
-
-[Lower.tel](Lower.tel) takes a `CheckedStep`. An empty binding
-path emits `id`. Longer paths compose `fst` and `snd` in order from the
-root, so reading the input size emits `fst ; snd`. Unit, `emptyTree` and
-`False` emit `zero`. `True` emits `<zero, zero>` and tuples emit pairs.
-The [fold](TreeFold.tel) threads the node table through children
-in source order before adding their parent.
-
-[Arithmetic.tel](Arithmetic.tel) builds the Core definition of
-`add` from Appendix A. `extendTree s i` prefixes one zero to `s` for each
-pair on the right spine of `i`. This gives addition on numerals and
-preserves the original tail on other trees. `trimTree s i` drops that many
-pairs from the right spine of `s`, stopping at zero. `fewerChildren s i` compares the
-lengths of the two right spines. Adding a list's spine to zero
-implements `length` even when the heads are nonzero. Multiplication
-and equality use the seed's `mul` and `eq` definitions. Division and
-remainder select the first and second fields of `divmod` respectively.
-Lowering caches the roots of unary numerals from zero through the
-largest one needed, up to 32. Larger literals use base 16. Each digit
-uses the same multiplication and addition roots as source expressions.
-The first use emits the definition and later uses reuse its row number.
-One source literal still costs one expression visit regardless of size.
-The conditional builder passes the `else` arm to Core's zero branch
-and the `then` arm to its nonzero branch. Only the selected arm runs.
-
-[Core.tel](Core.tel) stores each distinct node once, in first-use
-order. Steps and reports use the same index. The four nullary nodes fit
-in a short list. A sparse binary tree indexes the other nodes by nine
-bits of a hash of their arguments. Each bucket compares whole nodes,
-so a collision cannot change row numbers. The predictor can extend
-the step's table directly to recognize library definitions.
-
-The [adapter](CoreMain.tel) returns status 0 with a header
-`(line,column,7,[root])` at the definition, followed by zero-based rows
-`(0,0,tag,children)`. Every child index must refer to an earlier row.
-
-| Tag | Core form | Children |
-| --- | --- | --- |
-| 0, 1, 2, 3 | Identity, zero, first, second | None |
-| 4 | Composition | First function, then second function |
-| 5 | Pair | Left and right functions |
-| 6 | Iteration | Body |
-
-Swap uses five rows. Row 0 is `snd`, row 1 composes 0 with itself,
-row 2 is `fst`, row 3 composes 0 with 2 and root 4 pairs 1 with 3.
-[CoreReply.hs](CoreReply.hs) checks the entire table, including the
-root and every reference. Earlier diagnostics pass through unchanged.
-Status 2 with tag 21 indicates an inconsistent primitive definition.
-Status 4 indicates the generator exhausted its expression traversal bound.
-
-```sh
-printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' |
-  cabal run -v0 telomare -- stream self-host/CoreMain.tel
-cabal test coregen-test --test-show-details=direct --test-options=--arena
-```
-
-## Generating a digits report
-
-[ReportMain.tel](ReportMain.tel) runs the same front end and
-lowering as the step adapter. [Predict.tel](Predict.tel) walks
-the emitted Core table backwards to select instructions, then translates
-each selected row once in forward order. Reusing a report still charges
-both calls when two children share a row.
-
-A generated report uses the same row format as a step, with header tag 8. An
-inconsistent block or reference gives status 2, tag 39. Budget exhaustion
-gives status 4. The host checks the table and prints the unsimplified
-predictor with its model and schema.
-
-```sh
-out=$(mktemp -d)
-printf 'step (_, (s, i)) = (i, s)\n' |
-  cabal run -v0 exe:telomare-bootstrap -- --digits > "$out/Swap.cost.core"
-cabal run -v0 telomare -- eval "$out/Swap.cost.core" '((2,3),(2,3))'
-cabal run -v0 exe:telomare-bootstrap -- --digits \
-  < examples/surface/LetCounter.tel > "$out/LetCounter.cost.core"
-cabal run -v0 telomare -- eval "$out/LetCounter.cost.core" '((2,3),(2,3))'
-cabal test report-test --test-show-details=direct
-```
-
-Swap returns `(5, 12)`. Its report has 10,722 tree nodes and 845 distinct
-nodes before simplification. The local counter returns bounds of
-`(89, 20)` for time and total space, including both uses of `total`.

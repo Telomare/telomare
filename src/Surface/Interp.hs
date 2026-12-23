@@ -1,14 +1,12 @@
 -- | A direct interpreter for the intermediate form, used only for testing.
--- Recursion is real recursion here, so it is an independent check on the
--- loops, fuel and size bounds that "Surface.Lower" builds. Obligations are
--- checked as it runs: on a program the prover accepted, none may fail.
+-- It checks obligations dynamically and interprets names directly.
 module Surface.Interp (interp) where
 
 import qualified Data.IntMap as IM
 import qualified Data.Map as M
 
-import Core.Library (primVal)
-import Core.Value
+import Runtime.Primitive (primVal)
+import Runtime.Value
 import Surface.IR
 
 type Env = M.Map Name Val
@@ -53,7 +51,7 @@ block prog self env0 (Block ss r) = go env0 ss
       RSnd a -> Right (sndV (atom env a))
       RPrim p a b -> Right (primVal p (pairV (atom env a) (atom env b)))
       RIf c a b -> block prog self env (if isZero (atom env c) then b else a)
-      RCall i as _ _ -> case IM.lookup i (progInsts prog) of
+      RCall i as _ -> case IM.lookup i (progInsts prog) of
         Nothing -> Left "unknown instance"
         Just inst ->
           block prog i (M.fromList (zip (instParams inst) (map (atom env) as))) (instBody inst)

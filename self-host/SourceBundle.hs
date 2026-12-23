@@ -1,17 +1,18 @@
 -- Host framing only. Sibling selection and traversal of the import graph
 -- happen in the compiled Telomare step.
-module SourceBundle (bundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
+module SourceBundle (bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
 
 import Control.Monad (forM)
 import Data.Char (chr, ord)
 import Data.List (sort)
 import System.Directory (listDirectory)
 import System.FilePath ((</>), takeBaseName, takeExtension)
-import Core.Value
+import Runtime.Value
 import Surface.Prelude (preludeSource, bundledSources)
 
-bundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle :: String -> [(String,String)] -> [(String,String)] -> Val
+bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle :: String -> [(String,String)] -> [(String,String)] -> Val
 bundle = requestFiles (N 2)
+buildBundle = requestFiles (N 8)
 checkBundle = requestFiles (N 3)
 nativeBundle = requestFiles (N 4)
 forecastBundle = requestFiles (N 5)

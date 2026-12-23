@@ -1,7 +1,7 @@
 -- Each recursive edge contributes a relation between the caller and
 -- callee's possible ranks. Solve these relations for the whole component,
 -- never selecting a different argument for each arm.
-export (Rank, ChildOf, SpineOf, Stated, Split, Nested, Edge, EdgeOf, proofGroups,
+export (Rank, ChildOf, SpineOf, Stated, Nested, Edge, EdgeOf, proofGroups,
         permitted, solveRanks,
         choices, compatibleRanks, selectRanks, calls, parameters, bodyOf, measureOf)
 import Bundle
@@ -11,8 +11,7 @@ import Linear
 import Symbolic
 import Tokens
 
-data Rank = ChildOf Nat | SpineOf Nat | Stated | Split
-          | Nested Nat Bool (List Nat) Nat Nat
+data Rank = ChildOf Nat | SpineOf Nat | Stated | Nested Nat
 data Edge = EdgeOf Nat Nat (List (Rank,Rank))
 
 parameters (Instance _ _ _ args _ _) = args
@@ -52,7 +51,6 @@ proofGroups fuel instances =
 sameRank (ChildOf a) (ChildOf b) = a == b
 sameRank (SpineOf a) (SpineOf b) = a == b
 sameRank Stated Stated = True
-sameRank Split Split = True
 sameRank _ _ = False
 
 choices inst =
@@ -91,13 +89,8 @@ solveRanks fuel options finish group edges = search fuel options finish edges [(
 
 selectRanks fuel [] _ = Right []
 selectRanks _ _ [] = Right []
--- Split is a group-wide certificate for a stated measure. Try it
--- once, so failing the sum proof never multiplies the rank search.
 selectRanks fuel (inst:more) edges =
-  let group = inst:more
-      split = map (\d -> (instanceId d,Split)) group
-  in if all (compose isJust measureOf) group && all (permitted split) edges then Right split
-     else case solveRanks fuel choices Just group edges of
-       Just chosen -> Right chosen
-       Nothing -> case inst of
-         Instance _ n p _ _ _ -> Left (Invalid p 90 n)
+  case solveRanks fuel choices Just (inst:more) edges of
+    Just chosen -> Right chosen
+    Nothing -> case inst of
+      Instance _ n p _ _ _ -> Left (Invalid p 90 n)

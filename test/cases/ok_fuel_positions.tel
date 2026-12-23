@@ -3,7 +3,7 @@
 -- input: 3
 -- output: 4
 -- The first argument descends twice on the same tail. The second
--- argument gives disjoint subtrees and should get linear fuel.
+-- argument gives disjoint subtrees. Both arguments prove descent.
 walk (PackFix (_:t)) (PackFix (l:r)) = walk (PackFix t) l + walk (PackFix t) (PackFix r)
 walk _ _ = 1
 

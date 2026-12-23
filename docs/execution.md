@@ -1,24 +1,5 @@
 # Running and hosting programs
 
-[Telomare](../README.md) · [Resource bounds](optimization.md) · [Tests and reuse](store.md) · [Compiler internals](compiler.md)
-
-Run commands from the repository root after [building Telomare](../README.md#run-a-terminal-app).
-The host keeps the state and supplies exact node counts on each step
-([specification](../spec.txt) §8).
-
-| I want to… | Use |
-| --- | --- |
-| Launch a terminal application | [`run FILE.tel`](#terminal-applications) |
-| Run with fixed storage and instruction limits | [`stream` (arena by default)](#arena-backend) |
-| Refuse a record before executing it | [`stream --checked`](#checking-arena-budgets-from-the-cli) |
-| Process independent records in parallel | [`stream --jobs N`](#multicore-record-processing) |
-| Compare a bound against measured work and space | [`stream --backend interpreter`](#interpreter) |
-| Produce a standalone x86-64 executable | [`compile`](#native-compilation) |
-| Predict the native instruction count | [`compile --emit native-time`](#predicting-instruction-debits) |
-| Run independent calls within one record | [Native `--jobs N`](#automatic-parallelism-within-a-record) |
-| Measure work and ideal parallelism | [`compile --emit native-span`](#reading-the-parallel-forecast) |
-| Embed a step in another program | [Haskell API](#haskell-api) or [generated bindings](#host-bindings-haskell-and-c) |
-
 ## Terminal applications
 
 ```sh
@@ -26,8 +7,8 @@ telomare run examples/tictactoe.tel
 ```
 
 The board and first prompt appear immediately. Enter a square number,
-0 for a new game or q to quit. The host uses a single arena session
-with the default limits and state initially zero.
+0 for a new game or q to quit. The host uses a single seed session
+with state initially zero.
 
 To write a [text application](../examples/hello.tel), import the
 bundled [Terminal module](../lib/Terminal.tel).
@@ -63,169 +44,30 @@ determines the wire tags.
 
 ## Raw value streams
 
-Use `telomare stream FILE [options]` for scripts, Core files and resource
-analysis. This command takes the former raw `run` arguments. Both backends
-read one value per line and print one value per successful step.
+`telomare stream App.tel` compiles and links a temporary native step and
+runs it in the foreground. Use `build` for repeated runs or a matching
+forecast. The host reads one tree per line and flushes each reply.
+Numerals, lists, right-associated tuples and quoted text are accepted.
+A numeral `n` represents a list of `n` zeroes. Shared encodings can print
+differently from their input spelling.
 
-## Arena backend
+Both the CLI and standalone hosts accept these options.
 
-Use `--backend arena` to select the default explicitly. Both backends accept
-`--state VALUE`. The arena parses the seed under the input and storage
-limits and computes its exact size before reading stdin.
+| Option | Default | Scope |
+| --- | ---: | --- |
+| `--state` | 0 | Initial raw tree |
+| `--jobs` | 1 | Workers including the caller, up to 64 |
+| `--parallel-stats` | off | Per-record counters on stderr |
+| `--cells` | 65536 | Arena capacity |
+| `--bank-words` | 256 | 64-bit words per arithmetic scratch bank |
+| `--input-bytes` | 1048576 | UTF-8 bytes per input |
+| `--parse-slots` | 65536 | Pending values and delimiters |
+| `--output-bytes` | 1048576 | ASCII bytes per output |
+| `--instructions` | 2000000 | Logical debits per step |
 
-    $ printf '1\n2\n3\n' | telomare stream examples/counter.tel --state 5
-    6
-    8
-    11
-
-| Arena option | Default | What it limits |
-|---|---:|---|
-| `--cells` | 65,536 | Shared storage for state, input, annotations, temporaries and output |
-| `--bank-words` | 256 | 64-bit words per arithmetic bank, minimum one |
-| `--input-bytes` | 1,048,576 | UTF-8 bytes per input or seed |
-| `--parse-slots` | 65,536 | Pending values and delimiters |
-| `--output-bytes` | 1,048,576 | ASCII bytes per formatted output |
-| `--instructions` | 2,000,000 | Flat instructions per step, including halt |
-
-The arena streams UTF-8 records, accepts LF, CRLF and a final line without
-a newline, and skips empty or space/tab-only lines. Delimiters are outside
-the byte limits. Leading spaces and tabs on a nonblank line count.
-The CLI reader decodes input in chunks and
-can return a result while the input stream is still open.
-Each session reserves its parser stack once at startup and reuses it
-across records. The two arrays hold nine bytes per slot, 576 KiB at
-the default limit, excluding array headers.
-
-If a resource limit prevents a step, the arena emits no output for that
-record, reports the line and reason on stderr, and continues with the
-previous state. The process exits unsuccessfully at EOF if any record
-was refused. Syntax, startup and I/O errors stop the process immediately.
-The arena commits new state after flushing the output line.
-
-The instruction count excludes host work and collection, and an instruction
-can perform multi-word arithmetic. These limits give no elapsed-time or
-process-memory guarantee. The interpreter retains its own `--cost`,
-`--measure`, `--budget`, `--model` and `--schema` options.
-
-### Checking arena budgets from the CLI
-
-Add `--checked` to `stream` to predict each record before
-executing it. Supply all three caps. The first two apply to each step,
-and the third applies when opening the session.
-
-```sh
-printf '1\n18446744073709551616\n2\n' |
-  telomare stream examples/counter.tel --backend arena --checked \
-    --max-work 11 --max-space 370 --array-bytes 16777216 --show-demand
-```
-
-The counter prints `1` and `3` on stdout. The second record requires 15
-work units and 552 logical bytes. The host reports both exceeded limits
-on stderr, keeps state 1 and reads the next record. The command exits
-with status 1 at EOF because it refused a record.
-
-| Checked option | Default | Meaning |
-|---|---:|---|
-| `--max-work N` | Required | Dispatch work units per step |
-| `--max-space N` | Required | Logical arena payload bytes per step |
-| `--array-bytes N` | Required | Combined session array allowance, including prediction storage |
-| `--prediction-fuel N` | 2,000,000 | Simulation units per record |
-| `--prediction-cells N` | `--cells` | Cells for the staged snapshot and simulation |
-| `--prediction-words N` | `--bank-words` | 64-bit words per prediction bank |
-| `--show-demand` | Off | Also report successful steps on stderr |
-
-All caps are inclusive. The ordinary arena limits still apply. The host
-checks the array allowance before reading the seed. Use `--array-bytes 0`
-to request an initialization error showing the required bytes.
-
-A completed [requirements report](#checked-arena-sessions) uses
-`arena-requirements-draft1`. If prediction runs out of fuel or scratch
-storage, the host skips that record without a budget decision. Output
-limits can still fail after admission. Both cases preserve the previous
-state.
-
-### Forecasting one arena step
-
-Pass a program, previous state and input to the experimental native
-forecaster. It accepts both source and saved step files.
-
-```sh
-telomare arena-cost examples/gcd.tel 0 '(55,34)'
-```
-
-For this example the step takes 129 flat instructions including halt.
-The forecast allows 36 value cells and one 64-bit word per arithmetic
-bank. It follows the full logical computation without session limits,
-so forecasting itself can be expensive. It never commits a step.
-
-[Arena dispatch v1](arena-cost.md) defines the structural
-work score and the separate storage and host fields. This draft does
-not provide a portable core cost program, physical guarantees or a
-budget decision.
-
-The forecast and checked session predictor share the
-[arithmetic charge rules](../src/Backend/Arena/ArithmeticRule.hs) for all six
-intrinsics. Each computes operand sizes from its own value representation.
-The [checked session API](#checked-arena-sessions) uses native staging
-bounds directly without a separate portable arena planner.
-
-### Multicore record processing
-
-Use `--jobs N` to request up to N arena workers, capped at the number
-of processors available to the runtime. The default is one.
-
-```sh
-printf '(12,18)\n(1000,35)\n' | telomare stream examples/gcd.tel --jobs 4
-```
-
-The compiler checks whether the step always returns the original state,
-including both arms of a conditional. A step may read the state and its
-size. GCD and list sum qualify. The running counter and tree insertion
-run serially. The host also stays serial when the check is inconclusive
-or `--checked` is enabled. The same rules apply to saved core programs.
-Library callers can query `Backend.Arena.preservesState` on a prepared
-program.
-
-Workers share compiled code. Each opens its own session with the same
-seed and full per-session limits. Budget for N copies of the arena,
-parser and arithmetic workspace. The host queues at most 2N records
-including work in progress, plus a record being read and one being
-emitted. It buffers input up to the input limit plus one character to
-detect overflow and buffers each formatted output up to the output limit.
-Temporary character lists and runtime overhead also consume memory.
-
-The reader can run ahead while the host flushes outputs and reports
-refusals in input order. A fatal syntax error discards later results.
-The host never waits for a full batch. Parallelism improves throughput
-when records require enough computation to cover buffering and scheduling.
-For short records these costs can outweigh the benefit. Each individual
-step still runs on one worker.
-
-## Interpreter
-
-Use the interpreter to see [cost reports](optimization.md#cost-reports)
-or [compare equivalent steps](optimization.md#proof-directed-optimization).
-The host prints predictions and measurements to stderr and outputs to stdout.
-
-```sh
-printf '(12, 18)\n(1000, 35)\n' | telomare stream examples/gcd.tel \
-  --backend interpreter --cost --measure --model digits
-```
-
-| Input | Output | Bound (time, space) | Measured (time, space) |
-| --- | ---: | --- | --- |
-| `(12, 18)` | 6 | (282, 45) | (251, 33) |
-| `(1000, 35)` | 5 | (507, 71) | (401, 53) |
-
-`--cost` reports the bound before each step. `--measure` reports the
-actual cost under `--model reference` (default) or `--model digits`.
-`--budget N` rejects a step whose time bound exceeds N. Bounds on
-[space and allocation](optimization.md#space-and-allocation-limits) and time can
-[skip prediction](optimization.md#skipping-prediction-with-a-time-bound)
-or [rule out competing plans](optimization.md#skipping-predictors-for-competing-plans).
-Mixing interpreter
-options and arena limits is an error. Both backends accept `--state VALUE`.
-Values include `12`, `(a, b)`, `[a, b, c]` and `"text"`.
+A resource refusal identifies the input line on stderr and preserves the
+last committed state. Processing continues and the final status is nonzero.
+Invalid syntax ends the stream. A forecast has its own independent limits.
 
 ## Native compilation
 
@@ -243,10 +85,7 @@ For `.tel` input the default compiler is the bundled BuildMain.
 It emits an executable by default, an object with `--emit obj` or a
 forecast with `--emit native-time`, `--emit native-cost` or `--emit native-span`. Use
 [`--compiler PATH`](../self-host/README.md#using-the-cli) to pin a
-particular BuildMain executable or saved compiler step. Use `--seed`
-to reproduce the previous executable or object build. Diagnostics can
-differ between compilers. Recalculate instruction and cell budgets
-when switching backends.
+trusted BuildMain executable.
 
 The self-hosted [x86-64 emitter](../self-host/X86.tel) shares named machine
 definitions, including recursive groups. After verification, recursive
@@ -262,15 +101,6 @@ The collector uses [per-call root maps](self-hosting.md#active-frame-size-and-co
 to release dead values in active and suspended frames. Earlier collection
 can let a step fit a smaller arena than its conservative forecast.
 To inspect the generated instructions, run `objdump -dr` on the emitted object.
-
-Saved Core input, `--seed` and `--emit asm` use the Core backend.
-Its assembly listing describes that backend's code. Repeated loop
-bodies and large private bodies compile to
-[separate functions](compiler.md#native-loop-bodies) in the same object.
-The compiler reports their count when present. The runtime limits
-nesting to 512 active body calls, returning `Exhausted` beyond that depth.
-Iterations of the same loop reuse its frame. The per-step instruction
-limit covers all functions.
 
 When linking an object into a C host, use the matching
 [arena runtime](../runtime/c/newlang_arena.c), link with `-pthread` and pass the address of
@@ -440,7 +270,8 @@ For cell bounds, use the full forecast below.
 
 ### Forecasting a native step
 
-Use the same compiler and sources for both compilations. On x86-64
+`telomare build App.tel` emits `App.step` and `App.cost` together. If compiling
+separately, use the same compiler and sources for both compilations. On x86-64
 Linux, try this from the repository root.
 
 ```sh
@@ -470,7 +301,7 @@ This experimental [calculation](../proofs/native-recursion.md) runs a
 separate program with its own resource limits. It can cost more than the
 step. It excludes input staging, result splitting, output, arithmetic
 scratch storage and host memory. A cell forecast alone cannot guarantee
-that a whole record will fit `--cells`. It is independent of Core reports.
+that a whole record will fit `--cells`.
 
 Use identical initial states, inputs and `--jobs` settings. Each successful forecast advances
 its own state as if the step succeeded. If execution refuses a record,
@@ -675,41 +506,6 @@ Other code still builds a trace that can require much more space than
 the step. Give the forecast its own limits. A zero final field can cause
 list printing. See the [resource argument](../proofs/native-recursion.md#independent-calls).
 
-## Haskell API
-
-Import [Backend.Arena](../src/Backend/Arena.hs) qualified as `A` and prepare
-the core step once.
-
-```haskell
-let program = A.prepare step
-session <- A.open A.defaultLimits program >>= either (fail . show) pure
-result <- A.advance session source sink finish
-```
-
-For both execution and forecasting, use `A.prepareForecast step` in
-place of `A.prepare step`. It returns `Either A.Failure (A.Program,
-Val -> Val -> A.Forecast)`. Apply the function to the previous state
-and input. Both values must use the canonical `Core.Value` representation.
-
-`A.open` starts at zero. Use `A.openSeeded limits program seedSource` to
-resume from a serialized value. For each call, `source :: IO (Maybe Char)`
-supplies one record ending in `Nothing`, `sink :: Char -> IO ()` receives
-canonical output, and `finish :: IO ()` acknowledges completion, including
-any framing and flush. Callbacks must not re-enter their session.
-Success returns step statistics. A typed refusal preserves the old state
-and may leave unread input. I/O exceptions propagate after rollback.
-The caller owns any bytes already written.
-
-Use record updates such as `A.defaultLimits { A.cells = 4096 }` to set
-limits before opening a session. The instruction limit covers flat
-dispatch. Arena counters and limits do not provide a time or space
-report under the language's cost models.
-
-For in-process callers that want to skip ASCII value parsing and
-formatting, `A.advanceVal session inputVal` loads a `Core.Value.Val`
-directly into arena cells and reads the output `Val` back with the same
-limits and atomic rollback.
-
 ## Host bindings (Haskell and C)
 
 An ordinary `.tel` module can double as its own host interface schema by
@@ -731,16 +527,18 @@ telomare bindgen examples/tictactoe.tel --lang c -o "$work" --name tictactoe
 ```
 
 [Bindgen.Haskell](../src/Bindgen/Haskell.hs) generates native data types,
-`Val` codecs and a typed session wrapper over `Backend.Arena.advanceVal`.
+`Val` codecs and a typed session wrapper over [Runtime.Session](../src/Runtime/Session.hs).
+`open` takes a verified `Compiled` value. `step` decodes the output before
+committing state. The evaluator uses Haskell memory without arena limits.
 Run the [Haskell host](../examples/tictactoe-hs/Main.hs) from a Cabal build.
 
 ```sh
-cabal build lib:telomare
+cabal build lib:internal
 cabal exec --offline -- runghc -package=telomare -i"$work" examples/tictactoe-hs/Main.hs
 ```
 
-[Bindgen.C](../src/Bindgen/C.hs) generates a header and C99 source with
-the compiled arena tape embedded as static tables. The generated code
+[Bindgen.C](../src/Bindgen/C.hs) generates a header and C99 source.
+A module with a step also produces a native object to link. The generated code
 marshals values directly into arena cells and decodes results into
 session-owned storage. Build the [C host](../examples/tictactoe-c/main.c)
 with the [C runtime](../runtime/c/newlang_arena.c) and a C99 compiler on your path.
@@ -748,134 +546,6 @@ with the [C runtime](../runtime/c/newlang_arena.c) and a C99 compiler on your pa
 ```sh
 cp examples/tictactoe-c/main.c "$work/"
 cc -std=c99 -pthread -O2 -Iruntime/c "$work/main.c" "$work/tictactoe.c" \
-  runtime/c/newlang_arena.c -o "$work/tictactoe"
+  "$work/tictactoe.native.o" runtime/c/newlang_arena.c -o "$work/tictactoe"
 "$work/tictactoe"
 ```
-
-## Checked arena sessions
-
-Use [Backend.Arena.Checked](../src/Backend/Arena/Checked.hs) to check a
-budget before running each step. The example uses an illustrative 16 MiB
-host array allowance. It uses the same record callbacks as ordinary sessions.
-
-```haskell
-import qualified Backend.Arena as A
-import qualified Backend.Arena.Checked as C
-
-runChecked step source sink finish = do
-  program <- either (fail . show) pure (C.prepare step)
-  let scratch = C.Scratch 131072 256
-      allowance = 16 * 1024 * 1024
-      budget = C.Budget { C.maxWork = 1000000, C.maxSpace = 1048576, C.fuel = 200000 }
-  session <- C.open program A.defaultLimits scratch allowance >>= either (fail . show) pure
-  C.advance session budget source sink finish
-```
-
-Reuse the session for subsequent records with a fresh source and budget.
-Use `C.openSeeded program limits scratch allowance seedSource` to resume.
-`C.reservation program limits scratch` calculates the combined array payload
-bytes for the plan, live session, prediction workspace and temporary arrays.
-Opening checks that allowance before reading a seed.
-
-The experimental model `C.requirementsModel` is `arena-requirements-draft1`.
-Its staging and bank allowances can
-differ from the `arena-dispatch-v1` forecast. Each completed prediction
-reports six fields for the step's current state and input.
-
-| Demand field | Unit and meaning | Inclusive limit |
-|---|---|---|
-| `C.work` | [Dispatch work units](arena-cost.md#plan-and-rules) including instruction, allocation and arithmetic charges | `C.maxWork` |
-| `C.space` | Logical arena payload bytes, including fixed arrays, 25 bytes per required cell and 32 bytes per word of bank width | `C.maxSpace` |
-| `C.instructions` | Flat instructions including halt | `A.instructions` |
-| `C.fresh` | Cumulative dispatch allocation allowance in value cells | Included in work and capacity |
-| `C.capacity` | Sufficient value cells including inherited storage and staging | `A.cells` |
-| `C.width` | Sufficient 64-bit words per arithmetic bank | `A.bankWords` |
-
-`C.fuel` limits prediction separately. It charges simulated instructions,
-value visits, spine scans and addition expansion. Parsing, copying the
-snapshot and reclamation are outside that meter. These bounds give no
-elapsed-time or process-memory guarantee.
-
-Only **`C.Admitted demand (Right step)` commits state**. An admitted step
-can still fail, for example at the output byte limit. `C.Declined demand limits`
-lists every exceeded bound. `C.Incomplete reason` means prediction stopped
-before reaching a decision. `C.StagingFailed err` precedes prediction, and
-`C.InvalidBudget` rejects negative fuel before reading input. Resupply the
-record on retry. See the [checked session suite](../test/checked/Main.hs)
-for rollback and concurrency tests.
-
-## Arena optimizations
-
-### Scalar map specialization and fusion
-
-The unchecked arena specializes whole steps that preserve state and
-return a map or a chain of maps over the input. This [test case](../test/cases/ok_map_five.tel)
-applies the same function five times.
-
-```haskell
-f x = extendTree (natTree (lengthProduct (forest x) (forest x))) (natTree 1)
-step (_, (s, xs)) = (s, map f (map f (map f (map f (map f (forest xs))))))
-```
-
-The [matcher](../src/Backend/Arena/ScalarMap.hs) combines the arithmetic
-into one sequence per element, avoiding intermediate lists. It also
-recognizes [operations inside a single lambda](../test/cases/ok_map_composed.tel).
-Each operation must use the
-current value to add a literal, compare against a literal with `<`, or
-square the value. Literals must lower to zero and successive pairs.
-Shared intermediate lists, extra dependencies and unsupported operations
-use ordinary dispatch.
-
-Fusion applies automatically to surface and saved core programs,
-including with `--jobs`. It uses the existing traversal stack and
-requires no SIMD support. Tagged elements, wide tails, unsafe intermediate
-arithmetic or insufficient headroom for the original tape trigger
-fallback before any output cells are built. Checked sessions and forecasts
-continue to use the original tape. A specialized step reports actual
-arena allocations and zero active loop fuel slots.
-
-### Sharing recursive calls
-
-When running a `.tel` file, the unchecked arena can combine repeated
-calls within one record. In this [Fibonacci example](../test/cases/ok_fib.tel),
-several branches need the same smaller Fibonacci numbers.
-
-```haskell
-fib n decreasing n
-fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
-step (_, (s, i)) = (s, fib (spine i))
-```
-
-Expect a warning about exponential fuel. The compiler bounds the original
-recursion because the arena can fall back to it even when sharing is available.
-
-The compiler recognizes a single measured function with a literal
-threshold, an identity or constant base case, and a sum of two smaller
-calls with an optional constant. Children may subtract a positive
-literal, divide by a literal, or subtract that quotient from the input.
-The step must preserve state and return the function result directly.
-
-The arena processes arguments in decreasing order. Equal arguments
-share work while retaining their multiplicity in the sum. Each session
-borrows its own traversal stack for at most 256 pending entries. The
-optimization works with `--jobs` and requires zero state, a 64-bit host,
-input at most 65535, and immediate arithmetic and loop fuel. If a guard
-fails, including a limit on speculative work, the original tape decides
-the outcome. As with scalar maps, counters reflect actual execution.
-
-Library clients can use `Backend.Arena.prepareCompiled` with the result
-of `Surface.Compile.compileFile`. Saved core terms lack the compiler
-metadata. Checked sessions and forecasts continue to use the original
-tape.
-
-## Other commands
-
-| Command | Purpose |
-| --- | --- |
-| `telomare types FILE.tel` | Inspect [public types and contracts](../surface-language.md) |
-| `telomare check FILE` | Check a program and its proofs |
-| `telomare test FILE.tel` | Run [module tests](store.md#content-addressed-tests) |
-| `telomare build FILE -o DIR` | Generate the step and its [cost program](optimization.md#cost-reports) |
-| `telomare eval FILE.core VALUE` | Apply any Core term to a value |
-| `telomare hash FILE` and `telomare show ID` | [Store and recover a Core term](store.md#inspecting-stored-terms) |
-| `telomare ir FILE` | Inspect the [first-order intermediate form](compiler.md) |

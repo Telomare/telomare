@@ -5,11 +5,10 @@ import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Map as M
 import Text.ParserCombinators.ReadP (ReadP, eof, readP_to_S, satisfy, string, (+++))
 
-import Core.Term (termSize)
-import Core.Value
+import Runtime.Value
 import StepCases (valid, invalid, unsupported, unchanged)
 import StepChecks
-import Surface.Compile (cStep, compileLoaded, fromSources)
+import Surface.Compile (compileLoaded, fromSources)
 import Surface.Parser (parseTyped, typedBody)
 import Surface.Syntax (Pos(..), defName, defPos, modDefs)
 
@@ -94,4 +93,4 @@ main = do
   check "branch comparison bound" (request large) 4 zeroV
   checkBudget
   putStrLn ("Matched " ++ show (length programs) ++ " result types and " ++ show (length invalid)
-            ++ " entry or type errors. Core tree size " ++ show (termSize (cStep compiled)))
+            ++ " entry or type errors.")

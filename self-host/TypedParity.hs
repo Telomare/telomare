@@ -1,18 +1,23 @@
 -- Observe the installed CLI's typed cases at the point where it checked
 -- each file. In particular a later sibling can shadow a library module.
-module TypedParity (typedParity, compareStream) where
+module TypedParity (typedParity, compareStream, traceNative) where
 
 import Control.Monad (unless, when)
 import Data.IORef
 import System.Directory (createDirectory)
 import System.FilePath (takeBaseName, takeDirectory, takeExtension)
-import Core.Eval (evalWith)
-import Core.Term (Term)
-import Core.Value
-import CoreReply (decodeBuild)
+import Runtime.Value
+import Backend.X86 (findCCompiler, withTempDir)
+import Backend.X86.ELF (buildElfModule)
+import qualified Data.ByteString as BS
+import Data.List.NonEmpty (NonEmpty(..))
+import NativeReply (decodeNative)
+import System.Exit (ExitCode(..))
+import System.FilePath ((</>))
+import System.Process (callProcess, readProcessWithExitCode)
 import SourceBundle
-import StepChecks (boundary)
-import Surface.Compile (compileFile, cStep)
+import Surface.Compile (Compiled, compileFile, cIR)
+import Surface.Interp (interp)
 import Typed (Expectation(..), typedTestsWith)
 
 typedParity :: (Val -> IO Val) -> FilePath -> [String] -> IO ()
@@ -28,7 +33,7 @@ typedParity run dir options = do
               Reject _ -> True
               _ -> not onlyRejections
             (label,request) = case expected of
-              Stream _ _ -> ("stream",bundle)
+              Stream _ _ -> ("stream",nativeBundle)
               Accept -> ("accept",checkBundle)
               Reject _ -> ("reject",checkBundle)
         when (takeExtension file == ".tel" && selected) $ do
@@ -69,27 +74,39 @@ compareReply file expected reply = case expected of
   Stream input output
     | not accepted -> rejected
     | otherwise -> do
-      seed <- compileFile file
-      pure $ do
-        reference <- cStep <$> seed
-        (program,_) <- decodeBuild reply
-        compareStream reference program (lines input) (lines output)
+      seed <- compileFile file >>= either fail pure
+      compareStream seed reply (lines input) (lines output)
   where
     accepted = not (isZero reply) && isZero (fstV reply)
     rejected = pure (Left (diagnostic reply))
 
-compareStream :: Term -> Term -> [String] -> [String] -> Either String Int
-compareStream seed program inputs outputs = replay zeroV inputs outputs
+-- Compare every committed successor as well as the visible output.
+traceNative :: Val -> Val -> [String] -> IO [Val]
+traceNative reply initial inputs = withTempDir $ \dir -> do
+  entry :| bodies <- either fail pure (decodeNative "nl_main" reply)
+  cc <- findCCompiler >>= either fail pure
+  let obj = dir </> "module.o"
+      exe = dir </> "trace"
+  BS.writeFile obj (buildElfModule entry bodies)
+  callProcess cc ["-std=c99","-pthread","-Iruntime/c",obj,"self-host/TraceNative.c","-o",exe]
+  (status,out,err) <- readProcessWithExitCode exe (showVal initial:inputs) ""
+  unless (status == ExitSuccess && null err) (fail (show (status,err)))
+  let pairs (o:s:rest) = (pairV s o :) <$> pairs rest
+      pairs [] = Right []
+      pairs _ = Left "incomplete native trace"
+  either fail pure (traverse parseVal (lines out) >>= pairs)
+
+compareStream :: Compiled -> Val -> [String] -> [String] -> IO (Either String Int)
+compareStream seed reply inputs outputs = do
+  trace <- traceNative reply zeroV inputs
+  pure (replay zeroV inputs outputs trace)
   where
-    expected = evalWith True seed
-    actual = evalWith True program
-    replay state (raw:xs) (want:ys) = do
+    replay state (raw:xs) (want:ys) (got:rest) = do
       x <- boundary state <$> parseVal raw
-      let got = actual x
-          ref = expected x
+      ref <- interp (cIR seed) x
       unless (got == ref && showVal (sndV got) == want)
         (Left ("on " ++ raw ++ " got " ++ showVal got ++ ", seed " ++ showVal ref ++
                ", expected output " ++ want))
-      replay (fstV got) xs ys
-    replay _ [] [] = Right (length inputs)
-    replay _ _ _ = Left "different numbers of inputs and outputs"
+      replay (fstV got) xs ys rest
+    replay _ [] [] [] = Right (length inputs)
+    replay _ _ _ _ = Left "different numbers of inputs and outputs"

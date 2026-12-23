@@ -1,7 +1,3 @@
--- Both backends consume the same certified program. Tag 9 gives the
--- step and standard digits report roots of one postorder Core table.
-import Assemble
-import Core
 import Machine
 import NativeCost
 import NativeEquation
@@ -12,24 +8,22 @@ import Sharing
 import SourceRequest
 import X86
 
-resources predict fuel program = case nativePlan closedSchedule fuel program of
-  Left _ -> (4,[])
-  Right (original,schedules) -> emitPlan (predict schedules (share original))
+-- Both replies come from the same shared plan. Fail the entire build
+-- if either emission fails. The length counts rows in the first reply.
+paired (0,code) (0,forecast) = (0,(0,0,14,[length code]):append code forecast)
+paired _ _ = (4,[])
 
-generateNative 5 fuel program = resources predictPeak fuel program
-generateNative 6 fuel program = resources profile fuel program
-generateNative target fuel program = case nativePlan (summarize (target == 7)) fuel program of
+resources emit fuel program = case nativePlan closedSchedule fuel program of
+  Left _ -> (4,[])
+  Right (original,schedules) -> emit schedules (share original)
+
+generate 8 fuel program = resources (\facts plan -> paired (emitPlan plan) (emitPlan (predictPeak facts plan))) fuel program
+generate 5 fuel program = resources (\facts plan -> emitPlan (predictPeak facts plan)) fuel program
+generate 6 fuel program = resources (\facts plan -> emitPlan (profile facts plan)) fuel program
+generate target fuel program = case nativePlan (summarize (target == 7)) fuel program of
   Left _ -> (4,[])
   Right (original,equations) ->
     let plan = share original
     in emitPlan (if target == 7 then predictTime equations plan else plan)
-
-generate target fuel program = if target >= 4 then generateNative target fuel program
-  else case machine fuel program of
-    Left _ -> (4,[])
-    Right object -> case assemble object of
-      Nothing -> (4,[])
-      Just ((code,clock),table) ->
-        (0,(1,1,9,[code,clock]):map row (tableRows table))
 
 step (_,(_,input)) = (0,requestBuild (\target -> compileBundle (generate target)) input)

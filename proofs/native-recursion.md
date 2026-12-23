@@ -17,7 +17,7 @@ recursive calls. No consumer needs to reconstruct a measure from the
 inspection stream. This is an internal interface, without a separately
 replayable certificate.
 
-Fix an input. The [descent argument](termination-and-fuel.md) gives a
+Fix an input. The [descent argument](termination.md) gives a
 finite tree of invocations in each group, including for overlapping
 children and nested resets. Calls outside the group follow the acyclic
 order of components. Each invocation has a finite body. The native
@@ -45,7 +45,6 @@ its call site. Restoring a parent can **increase** the rank. Requiring
 every machine jump to decrease would reject ordinary recursive folds.
 The induction establishes both termination and the same result as
 evaluating the body with ordinary calls, assuming sufficient resources.
-The same transfers have a bounded interpretation for Core.
 
 ### Shared conditional expressions
 
@@ -136,7 +135,7 @@ taking an address leaves the set unchanged. For a branch, start both
 arms with the demand after the join. Their union is the demand before
 selecting the arm. The full parameter vector suffices at a recursive
 back edge, including unchanged parameters. A restart passes its state
-in RAX. A bounded Core loop also preserves its enclosing slots and fuel.
+in RAX.
 These boundary conditions avoid iterating to a fixed point. The emitter
 requires the live set at function entry to be empty.
 
@@ -179,10 +178,8 @@ fresh allocations. A smaller root set can let collection recover cells
 earlier. The allocation bound remains conservative. Physical frame
 storage is accounted for separately by the module's slot counts.
 
-Stopping a bounded loop early still requires constructing its initial
-fuel. For example, a function can return immediately above 100 and
-otherwise branch on `n-1` and `n-2`. At `n = 2^64` even writing the
-geometric fuel in binary is infeasible. The [regression](../self-host/BuildCheck.hs)
+A function can return immediately above 100 and otherwise branch on
+`n-1` and `n-2`. At `n = 2^64` the first guard suffices. The [regression](../self-host/BuildCheck.hs)
 checks the direct return under a small budget and forces a refusal and
 rollback on a later branching input.
 

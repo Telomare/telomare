@@ -16,7 +16,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Numeric.Natural (Natural)
 
-import Core.Library (Prim(..))
+import Runtime.Primitive (Prim(..))
 import Surface.IR
 
 -- Parameter paths have a known shape (True means pair), with pair

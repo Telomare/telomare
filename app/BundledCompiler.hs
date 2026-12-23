@@ -8,7 +8,7 @@ import System.Directory (listDirectory)
 import System.FilePath ((</>), takeExtension)
 
 import CompilerHost (Compiler, fromStep)
-import CompilerImage (snapshot, runImage)
+import Surface.Image (snapshot, runImage)
 import Surface.Compile (compileFile)
 
 bundled :: Compiler

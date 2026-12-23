@@ -1,7 +1,7 @@
 -- Only statements needed by the result survive. Going backwards makes
 -- a discarded call as cheap to remove as a discarded projection.
 export (Body, Yield, Bind, Decide, Site, SiteOf, Phase, Serial, Spawn, Sync,
-        final, reads, runtimeBlock, nativeBlock, rankBlock)
+        final, reads, nativeBlock)
 import Bundle
 import IR
 import Map
@@ -31,8 +31,7 @@ reads (Abstract _ args) = args
 -- from a known pair. Record canonical operands on the way down. On the
 -- way up the ordinary liveness rule drops pairs whose last use vanished,
 -- including the input tuple that specialization builds for step.
-data Context = Keep | Forward (Map Nat Operation)
-known (Forward facts) (Register i) = lookupMap compare i facts
+known facts (Register i) = lookupMap compare i facts
 known _ _ = Nothing
 source ctx a = case known ctx a of
   Just (Copy b) -> b
@@ -49,10 +48,8 @@ rewrite ctx op =
     Invoke p j args -> Invoke p j (map get args)
     Abstract _ _ -> op
 
-assign Keep i op rest = Children (Save i op) (Keep,rest) []
-assign (Forward facts) i op rest =
-  let ctx = Forward facts
-      remember opValue = (Forward (insertMap compare i opValue facts),rest)
+assign ctx i op rest =
+  let remember opValue = (insertMap compare i opValue ctx,rest)
       x = rewrite ctx op
   in case x of
     Copy _ -> Continue (remember x)
@@ -89,7 +86,7 @@ place phase (i,op) (body,live) =
   let saved = deleteMap compare i live
   in (Bind (SiteOf i saved phase) op body,foldr use saved (reads op))
 
-schedule True i (Invoke pos j xs) rest = case candidate rest [] of
+schedule i (Invoke pos j xs) rest = case candidate rest [] of
   Nothing -> Nothing
   Just (v,after,p,target,args,body,gap) ->
     case foldl split (foldr use emptyMap args,[],[]) gap of
@@ -98,29 +95,20 @@ schedule True i (Invoke pos j xs) rest = case candidate rest [] of
         let right = place Sync (v,Invoke p target args) (body,after)
             left = place (Spawn target args xs) (i,Invoke pos j xs) (foldr (place Serial) right late)
         in Just (foldr (place Serial) left early)
-schedule _ _ _ _ = Nothing
+schedule _ _ _ = Nothing
 
-join parallel (Save i op) [(rest,live)] =
+join (Save i op) [(rest,live)] =
   if memberMap compare i live then
-    case schedule parallel i op rest of
+    case schedule i op rest of
       Just result -> Right result
       Nothing -> Right (place Serial (i,op) (rest,live))
   else Right (rest,live)
-join _ (Merge i test) [(rest,live),(yes,a),(no,b)] =
+join (Merge i test) [(rest,live),(yes,a),(no,b)] =
   if memberMap compare i live then
     let saved = deleteMap compare i live
         before = unionMap compare (unionMap compare a b) saved
     in Right (Decide (SiteOf i saved Serial) test yes no rest,use test before)
   else Right (rest,live)
-join _ _ _ = Left Limit
+join _ _ = Left Limit
 
-runtimeBlock fuel b = mapRight fst (foldTree visit (join False) Limit fuel (Keep,b))
-nativeBlock fuel b = mapRight fst (foldTree visit (join True) Limit fuel (Forward emptyMap,b))
-
--- Header pattern projections can bind variables used in a measure.
--- Keep those definitions, then slice the prefix from the measure result.
-prefix [] _ = Left Limit
-prefix (PackFix (SetRank True xs a):_) acc = Right (Block (append (reverse acc) xs) a)
-prefix (x:xs) acc = prefix xs (x:acc)
-rankBlock fuel (Instance _ _ _ _ (Block xs _) _) =
-  bindRight (prefix xs []) (runtimeBlock fuel)
+nativeBlock fuel b = mapRight fst (foldTree visit join Limit fuel (emptyMap,b))

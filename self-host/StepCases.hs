@@ -1,7 +1,7 @@
 module StepCases (valid, invalid, unsupported, unchanged) where
 
 import Numeric.Natural (Natural)
-import Core.Value
+import Runtime.Value
 import StepChecks (naturalPrograms, flippedFold, staticCallbacks, foldCallbacks, mapCallbacks, reversePrograms, rightFolds, consPrograms, text)
 import Surface.Syntax (Pos(..))
 

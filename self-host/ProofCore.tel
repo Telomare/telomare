@@ -2,7 +2,7 @@
 -- applications, patterns, names or executable trees in the proof language.
 export (Key, constructor Key, Site, Measure, Count, Offset, Product, SumOf,
         Edge, Le, Event, Define, Assume, Otherwise, Merge, Require, Begin, Again, EndLoop,
-        verify, Plans, selected)
+        verify)
 import FirstOrder
 import Resolve
 import Tokens
@@ -18,9 +18,6 @@ data Edge = Le Measure Nat Measure
 data Event = Define (List Edge) | Assume (List Edge) (List Edge) | Otherwise | Merge
            | Require TypeError Bool Measure
            | Begin Nat (List (List Side)) | Again Pos (List (List Side,Measure)) | EndLoop
-data Plans = Plans (List (Nat,List Side))
-selected (Plans plans) k = lookup k plans
-
 sameSide First First = True
 sameSide Second Second = True
 sameSide _ _ = False
@@ -84,26 +81,26 @@ progress bounds frame next path = case lookupBy (equalBy sameSide) path next of
 -- Branches save facts. A loop instead starts with arbitrary registers
 -- and intersects the candidate fields across *all* its back edges.
 data Loop = Loop Nat (List (List Side))
-walk [] _ [] [] plans = Right (Plans plans)
-walk (Define edges:rest) ctx stack loops plans = walk rest (extend ctx edges) stack loops plans
-walk (Assume yes no:rest) ctx stack loops plans =
-  walk rest (extend ctx yes) ((ctx,no):stack) loops plans
-walk (Otherwise:rest) _ ((ctx,no):stack) loops plans =
-  walk rest (extend ctx no) ((ctx,[]):stack) loops plans
-walk (Merge:rest) _ ((ctx,_):stack) loops plans =
-  walk rest ctx stack loops plans
-walk (Require e positive x:rest) ctx stack loops plans =
+walk [] _ [] [] = Right ()
+walk (Define edges:rest) ctx stack loops = walk rest (extend ctx edges) stack loops
+walk (Assume yes no:rest) ctx stack loops =
+  walk rest (extend ctx yes) ((ctx,no):stack) loops
+walk (Otherwise:rest) _ ((ctx,no):stack) loops =
+  walk rest (extend ctx no) ((ctx,[]):stack) loops
+walk (Merge:rest) _ ((ctx,_):stack) loops =
+  walk rest ctx stack loops
+walk (Require e positive x:rest) ctx stack loops =
   let ok = if positive then lower (fst ctx) x > 0
            else maybe False (\n -> n == 0) (upper (fst ctx) x)
-  in if ok then walk rest ctx stack loops plans else Left e
-walk (Begin k fields:rest) ctx stack loops plans =
-  walk rest ([],[]) ((ctx,[]):stack) (Loop k fields:loops) plans
-walk (Again p next:rest) ctx stack (Loop k fields:loops) plans =
+  in if ok then walk rest ctx stack loops else Left e
+walk (Begin k fields:rest) ctx stack loops =
+  walk rest ([],[]) ((ctx,[]):stack) (Loop k fields:loops)
+walk (Again p next:rest) ctx stack (Loop k fields:loops) =
   case filter (progress (fst ctx) k next) fields of
     [] -> Left (RecursiveCall p)
-    valid -> walk rest ctx stack (Loop k valid:loops) plans
-walk (EndLoop:rest) _ ((ctx,_):stack) (Loop k (path:_):loops) plans =
-  walk rest ctx stack loops ((k,path):plans)
-walk _ _ _ _ _ = Left NoFuel
+    valid -> walk rest ctx stack (Loop k valid:loops)
+walk (EndLoop:rest) _ ((ctx,_):stack) (Loop _ (_:_):loops) =
+  walk rest ctx stack loops
+walk _ _ _ _ = Left NoFuel
 
-verify events = walk (reverse events) ([],[]) [] [] []
+verify events = walk (reverse events) ([],[]) [] []

@@ -56,14 +56,10 @@ encodeType p result names n (t:rest) out = case resolveType result t of
 work budget [_] = foldr (\_ xs -> ():():xs) [] budget
 work budget _ = foldr (\_ xs -> ():():():():():():():():xs) [] budget
 
-withChecked accept budget defs =
+check budget defs =
   let fuel = work budget defs
   in case checkModule fuel defs of
     Left e -> report e
-    Right (p,result) -> accept fuel p result
+    Right (p,result) -> encodeType p result [] (7 * length fuel) [resultType result] []
 
-checkRequest accept = resolveRequest (withChecked accept)
-
-checked budget p result = encodeType p result [] (7 * length budget) [resultType result] []
-
-step ((_,size), (_,input)) = (0,checkRequest checked size input)
+step ((_,size), (_,input)) = (0,resolveRequest check size input)

@@ -1,95 +1,33 @@
 TELOMARE LANGUAGE AND RESOURCE SPECIFICATION
-Working draft, 2026-12-16
 
-
-A Telomare program is a total function from a previous state and an input to
-a next state and an output. A build produces two programs. One computes
-that transition. The other bounds the work and storage needed to do it.
-
-The language lets a library author say what an operation promises, a caller
-choose which implementation to use, and the compiler prove what follows
-from that choice. An equation can justify a different way of computing the
-same answer. A resource bound must cover the implementation that will run.
-
-For example, here is the complete program in examples/surface/Projections.tel.
-
-    step (_, (s,i)) = (s, fmap listOps firstTree (fmap listOps restTree (forest i)))
-
-On [(1,2,3),(4,5,6)] it keeps the state and returns [2,5]. The inner map
-takes the tail of each triple. The outer map takes the first field of that
-tail. The composition law of the list implementation permits one traversal.
-
-    step (_, (s,i)) = (s, fmap listOps (compose firstTree restTree) (forest i))
-
-Three different questions arise even in this small program.
-
-    Is the step defined on every input?
-        Every finite tree has a finite right spine. The raw projections
-        also have a meaning on zero. No assumption about triples enters
-        the program through the example.
-
-    Why may the compiler fuse these calls?
-        Both select the same checked implementation. The law holds for
-        arbitrary elements and total callbacks. Merely knowing the type
-        of a mapping function would leave its behavior unspecified.
-
-    Which step should run?
-        Each has its own cost program. The answer depends on the cost
-        model, on the caller's inputs and on which bounds must hold.
-        A caller can ask for a decision on one record, for a closed set
-        of states and inputs, or for every possible boundary.
-
-Reading guide
-
-    Parts I–III specify the language from the caller's point of view.
-    Part IV defines the machine on which those guarantees rest. The
-    appendices give exact terms and one sound translation. Clause numbers
-    are stable identifiers used by diagnostics and proofs.
-
-    I    Programs and values             1, 2, 8
-    II   Abstraction and proof           13, 9, 10, 11, 12, 5
-    III  Choosing an implementation      4, 14, 16, 17, 15
-    IV   Core and cost semantics         3, 6, 7
-         Defining terms and translation  Appendices A and B
-
-Examples illustrate the rules. Passages marked "Compiler" describe the
-current implementation. Numerical examples can change with code generation.
-See surface-language.md for source syntax and README.md for commands,
-host options and runnable examples.
-
+This document describes the source language, step semantics and native
+forecast contract. Section numbers are stable so diagnostics can refer
+to individual rules. Rules 1, 2 and 8 describe the boundary. Rules 13
+and 9 through 12 describe the static checks. Rules 5 and 3 define the
+meaning of verified programs. Rules 14 and 15 cover native execution.
 
 I. PROGRAMS AND VALUES
 ======================
 
 1. The two programs
 
-1.1 A successful Core build of an executable program produces a step P
-    and a matching cost program C. Both are ordinary, closed Core terms.
-    A library can be checked without an entry point. A host can also run
-    a step directly or compile it to native code.
+1.1 A build of an executable program produces a native step and a
+    matching cost program. Both derive from the same verified program
+    and the same execution plan. A compiler may also emit either alone.
 
-1.2 Fix a model M and a report schema S. For every valid boundary b,
-    both programs terminate and, for every field r of S,
+1.2 On each admissible boundary the step computes a successor state
+    and output. The cost program receives that same boundary and gives
+    the same successor state together with the forecast in rule 14.
+    State is owned by the host, so the two can run independently.
 
-        P(b)                 = (next state, output)
-        usage(M, P, b, r)   <= C(b)[r]
+1.3 Totality is a property of the language semantics. Execution with
+    finite resources may fail. Neither program may substitute a partial
+    evaluation for a successful result. The forecast can itself require
+    more resources than are available to the host.
 
-    The inequality holds for every initial representation permitted by M.
-    Every schema includes time and peak space. Section 14 defines the
-    fields and their scope. Sections 6 and 7 define the units.
-
-1.3 A conservative bound may reject a step that would have fit. There is
-    no required approximation ratio and no requirement that calculating
-    the bound be cheaper than running the step.
-
-1.4 Exact cost belongs to an execution under M. The cost program predicts
-    an upper bound without requiring the host to commit that execution.
-
-1.5 All implementations must agree on the complete value of P(b). A
-    different implementation or model can change every field of C(b).
-    In particular, an abstract space bound gives no process memory limit
-    without the additional guarantees in 15.1.
-
+1.4 All implementations must agree on step results. Resource reports
+    concern a particular compiled implementation. A change of plan,
+    target or runtime may require a new forecast and different limits.
 
 2. The common representation
 
@@ -115,8 +53,8 @@ I. PROGRAMS AND VALUES
     and evaluation history cannot be observed by a program.
 
 2.5 A machine may store a zero spine as an integer. The logical node
-    count still counts every pair. Models specify how to charge for the
-    physical representation and for operations on it (6.1, 7.3).
+    count still counts every pair. Native forecasts account for the
+    physical representation under rule 14.
 
 
 8. The host boundary
@@ -154,9 +92,7 @@ I. PROGRAMS AND VALUES
     produces (0,4) then (4,9) on inputs 4 and 9 from a fresh start.
 
 8.4 The host supplies exact node counts as numerals. Count a shared
-    subtree at every occurrence. The program can inspect these numbers
-    and the compiler uses them to bound recursion. An overestimate can
-    change the answer. An underestimate can also exhaust the loop fuel.
+    subtree at every occurrence. The program can inspect these numbers.
     Counting nodes is host work.
 
 8.5 Every state and input tree is admissible with its exact sizes.
@@ -171,31 +107,8 @@ I. PROGRAMS AND VALUES
     bindings implement the wire conventions in 9.3. A wire declaration
     alone cannot establish that an arbitrary input follows the protocol.
 
-8.8 The step cost covers evaluation on the complete boundary. Reading,
-    framing, predicting, choosing a plan and delivering output are separate
-    host operations. Storage retained by the host outside the boundary is
-    the host's responsibility.
-
-8.9 All storage reachable from the boundary is inherited, including both
-    sizes and the enclosing pairs. Storage allocated during the step is
-    fresh. Under 6.4, let
-
-        H0   bound the inherited storage at entry
-        P    bound the peak simultaneously live fresh storage
-        A    bound cumulative fresh allocation
-
-    Then H0 + min(P,A) bounds peak space. Inherited cells reachable at
-    any instant are a subset of the initial cells. Each live fresh cell
-    has been allocated and counts once however many paths reach it.
-    If only A is available, use P = A.
-
-    Appendix B computes H0 by counting each occurrence in the compressed
-    boundary tree. Zero contributes nothing, a positive numeral n costs
-    digits(n), and any other pair costs one plus its children's sizes.
-    Apply compression to the enclosing pairs too. Sharing can only reduce
-    this amount. A graph with distinct cells at every occurrence attains
-    it, so a smaller reserve needs an additional guarantee.
-
+8.8 Native resource accounting covers dispatch on a complete boundary.
+    The host handles parsing, staging, reporting and delivery separately.
 
 II. ABSTRACTION AND PROOF
 ==========================
@@ -222,7 +135,7 @@ explicit promises independently of current callers.
      A client can supply an implementation without exposing its body.
 
 13.2 Names resolve lexically. Shadowing changes which declaration a use
-     denotes, including in laws and optimization rules.
+     denotes, including in laws.
 
 13.3 Parameters and local definitions have lexical scope. Data domains
      have their own namespace. An unresolved reference is an error.
@@ -719,7 +632,7 @@ explicit promises independently of current callers.
      The resulting intermediate program is first order.
 
 
-11. Termination and fuel
+11. Termination
 
 11.1 Self recursion, mutual recursion and non-tail calls are permitted.
      Typecheck every definition. Recursion alone does not require an
@@ -732,13 +645,6 @@ explicit promises independently of current callers.
      contracts (including explicit measures), laws and implementations
      retain their checks. An imported function with an inferred type
      can therefore pass a library check and fail when a client calls it.
-
-     Core lowering turns each recursive group into a bounded machine.
-     A transition can enter a call or resume a saved continuation.
-     Non-tail calls save pending work as data. For a single return
-     continuation with no joins and at most one call per path, the
-     machine can stop at the base case and unwind using the stack itself
-     as fuel. See proofs/termination-and-fuel.md.
 
 11.2 Structural descent. Identify an argument position whose recursive
      uses are strict subpatterns of the corresponding parameter.
@@ -754,25 +660,11 @@ explicit promises independently of current callers.
      Rebuilding a parent or recovering a child's ordinary value does
      not confer permission to recurse on that value.
 
-     With one call per path or provably disjoint subtrees, the number
-     of calls is linear in the node count plus one. For a single call
-     along the right spine, prefixing one node includes the base case.
-     Overlapping recursive calls can require 11.3b with node count as
-     measure. Allow enough transitions for both calls and returns.
-
      A result field can carry a suffix of an input along its right
      spine, possibly conditional on a constructor test. Once a call
      has been justified by strict descent, its suffix relationship
      may be used by induction to justify subsequent calls. Every
      return under the stated condition must establish the relationship.
-
-     For sequential consumption, let m be the entry spine length and
-     B bound the direct calls per invocation. Require strict progress
-     before the first child. Each further child must start on a suffix
-     of the previous child's unconsumed remainder. Any remainder used
-     by a caller must also be a suffix of the final child's remainder
-     when there are children. Then B*m+1 calls suffice, including
-     unsuccessful attempts and calls on empty input.
 
 11.3 Measured descent. A natural-valued expression can supply the rank.
 
@@ -785,19 +677,10 @@ explicit promises independently of current callers.
      or its postcondition. Computing a rank cannot depend, directly or
      indirectly, on the group it bounds.
 
-     Let m be the entry rank. Let B bound direct calls into the group
-     along one path through any member's body. Count the entry and base
-     cases. With B <= 1 use m+1 calls. For B >= 2 use
-
-       a. 2*B*m+1 when the child ranks provably sum to at most the
-          parent's rank at every invocation, or
-       b. B^(m+1) otherwise.
-
-     The compiler tries the sum proof automatically. These are call
-     bounds. A machine can need more than one transition per call.
-
-11.4 Early exit skips unused iterations. When a plan materializes fuel,
-     charge for creating, storing and advancing it.
+11.4 Descent concerns recursive entries. A return may resume a caller
+     with a larger rank. When an invocation returns, evaluation continues
+     after the call that created it. A finite body has finitely many
+     such calls. Induction on the rank proves that each returns.
 
 11.5 The compiler tries structural descent and natural argument projections.
      One choice must justify every recursive edge of the instance.
@@ -815,27 +698,8 @@ explicit promises independently of current callers.
      on every call, including calls that decrease the outer argument.
 
      With outer entry bound N, P remaining components of which C are
-     cyclic, a call path has at most (N+1)*(P+C*M) invocations. Use
-     this path bound directly for at most one child per invocation,
-     or as the exponent in 11.3b otherwise.
-
-11.7 For structural descent beyond the spine a fuel calculation needs
-     an upper bound on the logical node count of the selected argument. Core
-     threads bounds from the exact boundary sizes, updating them as
-     values are built. The resource calculation prices the resulting
-     code, including its size arithmetic.
-
-     The self-hosted native compiler uses the same descent checks and
-     erases the ranks. Each recursive call transfers directly to the
-     target member. A return finishes or resumes a saved continuation.
-     A resume continues a previously checked invocation and need not
-     decrease the rank. See proofs/native-recursion.md.
-
-11.8 The argument for fuel sufficiency applies once to the rules in
-     11.2–11.3 and 11.6. Each program must satisfy the premises of the rule used.
-     Proving that a computation ends does not establish that it fits a
-     particular budget.
-
+     cyclic, a call path has at most (N+1)*(P+C*M) invocations.
+     Thus no path can be infinite. See proofs/termination.md.
 
 12. Discharging obligations
 
@@ -888,949 +752,95 @@ explicit promises independently of current callers.
      Inside the true branch of if p x then ... else ..., p x is a fact.
      This is how a step establishes requirements on untrusted input.
 
-12.4 Obligations justify program behavior. Fuel analysis justifies the
-     loop bounds used to implement that behavior. Cost translation bounds
-     the resources used by the resulting loops. See proofs/obligations.md
-     for the assumptions of the first argument.
-
+12.4 See proofs/obligations.md for the assumptions behind the prover.
 
 5. What survives checking
 
-5.1 Core has no failing operation. Every term denotes a function on all
-    finite trees. For example, surface division requires a positive divisor
-    while the underlying Core operation has a value even at zero (A.3).
-
-5.2 Discharge obligations before erasing them. An unreachable branch may
-    contain zero. Retain the computations needed for data and control,
-    including explicit validation and fuel. Types, proofs and interface
-    selection occupy no fields in runtime values. The compiler may retain
-    evidence separately to justify a transformation or a later check.
-
-
-III. CHOOSING AN IMPLEMENTATION
-================================
-
-4. Proof-directed optimization
-
-4.1 A plan is a particular implementation of step. First accept the
-    original program in full. A rewrite cannot remove the need to prove
-    an assertion, a precondition or termination in the original. Keep
-    the original as a candidate. A rejected proposal does not invalidate
-    an accepted source program.
-
-4.2 A source transformation needs a law that covers the call as written.
-    For the mapping laws in 9.13 the useful alternatives are
-
-        fmap m id xs                   ->  xs
-        fmap m q (fmap m p xs)         ->  fmap m (compose q p) xs
-
-    Each transformation needs its own law. Check the resolved operation,
-    the actual implementation and the scope of every assumption. Two
-    maps at the same type can select different implementations. A local
-    function called id can shadow the prelude function.
-
-    A generic helper can supply its own checked, unconditional pointwise
-    equation. For instance, the following maps through two layers.
-
-        nested f g h = fmap f (fmap g h)
-        law fuse f g p q xs =
-          nested f g q (nested f g p xs) === nested f g (compose q p) xs
-
-    Apply outer composition and then prove the inner callback equality
-    pointwise by inner composition. This licenses fusion for nested.
-    A law assuming more than the helper's signature grants cannot
-    justify all its calls.
-
-4.3 Compiler. With proof optimization enabled, consider transformations
-    inside step and its local definitions. Recheck each proposed source
-    program, including types, contracts and termination. Discard failed
-    rechecks and duplicate Core terms. A successful recheck establishes
-    admissibility. The applied law establishes equality.
-
-4.4 Whole steps are interchangeable when they agree on both components
-    of the result at every valid boundary. Agreement on sample inputs
-    or a finite caller domain cannot establish this relation. A proof
-    about a whole step does not by itself license substitution inside
-    an unrelated expression.
-
-4.5 A traversal can be replaced in another caller when its equality
-    holds for every argument tree. For example, suppose a corresponding
-    result field in two equivalent steps is f(i) in one and g(i) in the
-    other. Every tree can be i. Consequently f(x) = g(x) for every tree x.
-    The same argument works for s. It fails for a restricted projection
-    such as the size numeral |i|.
-
-    Compiler. Match the complete specialized traversal, including its
-    callback, fuel and return code. An e-graph groups equal computations.
-    Applying the same operation to equal arguments permits further
-    combinations and sharing. Keep shared intermediate results still
-    needed elsewhere. Only unrestricted traversal equalities enter this
-    substitution process.
-
-4.6 Search can stop before finding the best or even a feasible plan.
-    Estimates can prioritize candidates. A final resource claim requires
-    the selected plan's own analysis under the requested model. No value
-    equation establishes a time or space inequality.
-
-
-14. What a cost program reports
-
-14.1 A cost program is an ordinary Core term on the same boundary as
-     step. Its result is a tree of numerals. The model defines the units.
-     A static schema assigns each field a unique name and location.
-
-        standard       (time, space)
-        allocation     (time, (space, allocation))
-
-     Time counts modeled work. Space counts peak live storage including
-     inherited input. Allocation counts all storage created during the
-     step, including cells released before return. An omitted field gives
-     no guarantee for that resource.
-
-     Compiler. Core builds emit .core and .cost.core files. The latter
-     identifies the model and schema in a versioned header. The default
-     model is reference and the default schema is standard. The digits
-     model changes how recognized library operations are charged (7.3).
-     A valid header alone cannot establish which step a predictor covers.
-
-14.2 Soundness. Every reported numeral must bound the corresponding
-     resource for that step on that boundary under the named model.
-     Execution, measurement, prediction and budget comparisons must
-     agree on the selected plan and model.
-
-14.3 Termination. Prediction must return a report for every valid
-     boundary on the abstract machine. It can be expensive. Interrupting
-     prediction before it finishes yields no decision.
-
-14.4 Appendix B gives a construction. Carry exact logical values alongside
-     resource descriptions, follow the selected control flow, and track
-     bounds on time, live fresh storage and allocation. Return space as
-     H0 + min(P,A) under 8.9.
-
-     Each charge and result description must cover every representation
-     consistent with the available information. Discarding detail may
-     weaken precision but must preserve the inequalities. To count shared
-     storage once, prove the overlap or bound the union. Structural
-     equality alone is insufficient. Account for every root that might
-     remain live, including enclosing frames.
-
-14.5 Other sound translations are permitted. For instance, when control
-     depends only on sizes the compiler can replace an instrumented loop
-     with a recurrence or closed form.
-
-14.6 The report bounds execution of the step. The host separately budgets
-     prediction. A bound on prediction time in terms of the reported time
-     would still leave open how it relates to the actual step time (1.3).
-
-
-16. Resource decisions and certificates
-
-16.1 A ceiling is an inclusive limit on a named resource. One plan must
-     satisfy all applicable limits. A host cannot take the time of one
-     plan and the space of another. The scope of a decision matters.
-
-        Scope            Evidence                         Choice
-        One record       Reports at the actual boundary   One plan this time
-        Finite domain    Reports at every listed pair     One plan throughout
-        Bounded stream   State invariant (16.7)           One plan throughout
-        All inputs       Symbolic upper bounds            One plan throughout
-
-     A build without a resource request may choose by Core term size.
-     A smaller term carries no promise of cheaper execution.
-
-16.2 One record. Compare predictors on the current state and input.
-     Run only the selected step. The next record may select a different
-     equivalent plan. If prediction is incomplete or no plan fits, a
-     budgeted interpreter skips the record and keeps the previous state.
-
-     With one plan, upper bounds on every requested field can establish
-     that the report fits without evaluating the predictor. The interpreter
-     tries the formula in 16.5 and a recurrence that keeps |s| and |i|
-     separate. Use the smaller available upper bound for each field of
-     the same plan. Add inherited storage once to fresh space bounds.
-     Allocation excludes inherited storage. Reject without prediction
-     only if a proved lower bound on a report field strictly exceeds its
-     limit. If neither check decides the record or the caller requests a
-     report, evaluate the predictor as usual.
-
-     With multiple plans a proof may skip predictions if it preserves
-     the decision in 16.4. A plan may be eliminated if a lower bound
-     exceeds its corresponding ceiling or its time lower bound exceeds
-     a competitor's time upper bound and that competitor provably meets
-     every ceiling. Without ceilings, first
-     obtain the original report. Only an eligible report may tighten the
-     time to beat. Restore candidate order for ties. A partial comparison
-     does not establish the full Pareto frontier.
-
-     Compiler example. On the opening input with state zero, the digits
-     reports for the two maps and the fused map are (270,39) and (138,34).
-     Both steps return the state 0 and the output [2,5].
-
-16.3 Finite domain. Supply a finite set of states containing zero and a
-     nonempty finite set of inputs. Form every state/input combination
-     with its exact sizes. Check that each successor under the original
-     step belongs to the state set. Compare every alternative's complete
-     result with the original and evaluate the corresponding predictors.
-
-     Closure extends the per-step guarantee to streams of arbitrary
-     length by induction. The fixed ceilings apply only inside the
-     declared domain. The emitted step and predictor remain total outside it.
-
-16.4 Compiler selection policy for records and finite domains. Compare
-     the same fields under the same model at corresponding boundaries.
-     A plan dominates another if it raises no bound and lowers at least
-     one. Retain the undominated plans. Without explicit ceilings require
-     every bound to be no worse than the original at every boundary.
-     With ceilings require each requested field to fit everywhere.
-
-     Rank eligible plans by worst reported time, then worst space, then
-     worst allocation when present. Break exact ties by candidate order.
-     A finite build with no eligible plan fails.
-
-     In examples/surface/Tradeoffs.tel two traversals can be fused
-     independently. For state 0 and inputs [] and [1,2], the digits
-     model gives these maxima over the two records.
-
-        Traversals fused       Time      Space
-        Neither                1005         78
-        Both                    705         75
-        Left only               874         71
-        Right only              836         75
-
-     At ceilings of 874 and 71 only the left rewrite qualifies. A time
-     limit of 705 combined with a space limit of 71 admits none.
-
-16.5 All inputs. A universal certificate bounds the report for every
-     valid state and input, including malformed application data. For a
-     field r and a proposed ceiling U, the argument is
-
-         usage(M,P,b,r) <= C(b)[r] <= U(b)
-
-     The first inequality comes from 14.2. The second requires separate
-     evidence. A finite sample cannot supply it.
-
-     Compiler. Let L be the logical size of the entire boundary,
-     D its binary digit count and H0 the reserve in 8.9.
-
-         L = 2*(|s| + |i|) + 3       D = digits(L)
-         allowance = a + b*D + c*L + d*L*D
-
-     Coefficients are nonnegative integers. Time and allocation use the
-     allowance directly. Space adds H0 once. A fixed total space limit
-     cannot cover unbounded initial values.
-
-     The compiler tries abstract execution of the predictor and recurrence
-     analysis of the selected operations. It must prove the requested
-     inequalities. Among certified candidates compare time coefficients
-     in order LD, L, D, constant, then space and allocation in that order.
-     Ranking formulas this way does not order the reports on every input.
-     If no candidate qualifies, certification fails. Inconclusive analysis
-     leaves the ordinary per-boundary predictor available.
-
-     For the fused step in the opening example, the compiler derives
-     a digits time bound of 149 + 25D + 121L + 19LD. This covers even
-     a state and input the compiler has never evaluated. The resulting
-     build still contains the step and its ordinary cost program.
-
-16.6 A resource contract summarizes a specialized computation. Reuse it
-     only for matching code under the same model, after establishing its
-     input assumptions. Charge every execution, plus the surrounding code.
-     A shared proof alone saves no work in the running step.
-
-     Compiler. Contracts currently cover eligible unary traversals along
-     the right spine. The standalone magnitude parameter must bound the
-     argument description and be at least three. Its space allowance is
-     additional to inherited storage. See proofs/symbolic-bounds.md.
-
-16.7 Inductive stream contracts. Fix natural limits S and I on logical
-     state and input node counts. An optional total predicate Q on raw
-     states defaults to true. Establish Q(0). For one plan P and its
-     predictor C, establish for every exact boundary b with Q(s),
-     |s| <= S and |i| <= I
-
-         Q(fst(P(b))) and |fst(P(b))| <= S
-         C(b)[r] <= B[r] for every field r of the chosen schema.
-
-     B is a fixed vector of per-step bounds. Each requested ceiling must
-     cover its field in B. Zero satisfies the state invariant. By induction
-     so does every successor on a stream of inputs within I, and each
-     transition satisfies B. A saved seed must satisfy Q and the size limit.
-     The host enforces the assumptions. Outside them the ordinary step
-     and its predictor remain total.
-
-     Compiler. Without Q, bound the first projection by weighted input
-     paths. With --state-invariant NAME, check a Fix List -> Bool definition
-     from the main module on arbitrary raw states. Prove the base case
-     and preservation by symbolic execution of the predicate and step.
-     Section 8.5 still applies. No function may rely on Q for totality.
-     Equivalent plans preserve the complete result, so they share the
-     closure proof. Bound each plan's full step independently using
-     monotone estimates at S and I (16.2), adding
-     3 + S + I + digits(S) + digits(I) once to additional space for the
-     inherited reserve. Among certified plans minimize B in time, space
-     and then allocation order when present. Keep the earlier plan on
-     ties. Inconclusive analysis cannot certify a plan.
-
-
-17. Content identity and reuse
-
-17.1 Content identity answers whether two artifacts have the same
-     canonical representation. A proof of equivalence can relate two
-     different identities. Conversely, identical executable code can
-     arise from sources with different obligations.
-
-     Compiler. Canonical Core drops composition identities and associates
-     composition to the right. A node ID is the SHA-256 digest of the
-     format prefix, constructor tag and ordered child IDs. Names, comments
-     and source paths contribute nothing to that ID. Shared subterms can
-     be stored once. Their uses still count where the term executes.
-
-17.2 Reuse requires all assumptions of the particular computation to
-     remain valid. Version each operation and include its dependencies.
-
-        Artifact           Relevant information
-        Inferred types     Binding group, scope, imported types and layouts
-        Specialization     Reachable definitions and eager bindings
-        Symbolic proof     Program before erasure, assumptions and measures
-        Predictor          Step ID, model, schema and generator version
-        Resource contract  Specialized traversal, model and analysis version
-        Test outcome       Closed test term and evaluation convention
-
-     For example, editing the body of a helper can preserve a caller's
-     inferred type but change its specialization. Adding an assertion
-     can require a new proof even if erasure leaves the same Core term.
-
-17.3 Compiler. Parse the current source and check exports and equations.
-     Reuse only successful symbolic checks. Recheck measure dependencies
-     and termination against the current program. Report diagnostics at
-     current source locations. The test runner may cache either Boolean
-     outcome for a closed test. Test results cannot establish a law.
-
-17.4 A saved whole-step equivalence may be followed in either direction
-     after checking the current program. Keep traversal links separate
-     under 4.5. Cached candidate sets must account for changes in the
-     available rules, including newly successful lookups. Reapply the
-     current resource requirements and any finite-domain checks.
-
-17.5 Trust boundary. The optional local store is part of the trusted
-     compilation environment. Checksums catch accidental damage. A writer
-     can supply false evidence because a hit can reuse a proof or link
-     without replaying its derivation. Recompute missing or damaged
-     derived results or skip unavailable alternatives. Changing available
-     alternatives can affect which plan is chosen.
-
+5.1 Verify the demanded program including all proof-only computations
+    before erasure. Discarding an expression cannot excuse an unproved
+    obligation. A synthetic proof over arbitrary inputs does not qualify
+    as an executable entry.
+
+5.2 Retain the computations needed for data and control, including
+    explicit validation. Types, proof statements, ranks and interface
+    selection require no fields in runtime values. A compiler may
+    retain evidence for later static checks or analyses.
+
+III. EXECUTION AND RESOURCES
+============================
+
+3. Verified first-order programs
+
+3.1 A program consists of an entry block and named first-order functions.
+    An atom denotes a natural literal or a lexically bound value. A
+    block binds results in order and returns an atom. A binding can
+    copy an atom, make a pair, project a field, invoke a primitive,
+    select one of two blocks or call a function with atom arguments.
+    A call evaluates the function body with its parameters bound to
+    those arguments. Names bound inside the call are local to it.
+
+3.2 The first and second projections of zero are both zero. A conditional
+    evaluates only the selected block, the first for a nonzero condition
+    and the second for zero. Calls and bindings are pure. An implementation
+    may share equal results, eliminate dead bindings, or evaluate
+    independent expressions in parallel while preserving the outcome.
+
+3.3 The arithmetic operations have total meanings on trees. Write L(x)
+    for the length of the right spine of x. Dropping links stops at zero.
+
+    add(a,b)      prepend L(b) zero heads to a
+    monus(a,b)    drop L(b) links from a
+    mul(a,b)      numeral for L(a) times L(b)
+    lt(a,b)       numeral 1 if L(a) < L(b), otherwise zero
+    eq(a,b)       numeral 1 if L(a) = L(b), otherwise zero
+    divmod(a,b)   (0,a) if b is zero. Otherwise let q be the integer
+                  quotient of L(a) by L(b). Return the numeral for q
+                  paired with a after dropping q times L(b) links.
+
+    These meanings do not relax source obligations. In particular,
+    source division requires a positive divisor. Equality of spine
+    lengths does not imply structural equality of arbitrary trees.
+
+14. Native resource reports
+
+14.1 Fix the step's native plan, runtime, boundary and worker count.
+     On successful dispatch the cost program reports (work, reserve,
+     fresh). Work is the exact logical instruction debit. Reserve bounds
+     simultaneously live arena value cells, including inherited values.
+     Fresh bounds cumulative fresh cells for the logical dispatch.
+     Report fields are naturals encoded by rule 2.
+
+14.2 Charge function entries and visits to recursive group headers,
+     including resumes. Calls to helpers and CPU instructions are not
+     independent units of this meter. The time-only forecast returns
+     work. Wall-clock time and physical memory are outside the contract.
+
+14.3 The parallel forecast reports (work, span, forks, depth, tail,
+     reserve, fresh). Span adds serial debits and takes the greater
+     span at independent pairs. Forks counts eligible pairs and depth
+     measures their maximum nesting. Tail bounds fresh address space
+     above the staged high-water mark, allowing for partially used
+     worker regions. Tail and reserve overlap. Alternative proven
+     storage bounds need not agree numerically.
+
+14.4 Exclude input staging, result splitting, serialization, arithmetic
+     scratch banks and host storage. Discarded speculative work can
+     consume additional physical resources. A forecast alone cannot
+     guarantee admission. See proofs/native-recursion.md for assumptions
+     and docs/execution.md for the native limits.
 
 15. Execution and host guarantees
 
-15.1 A backend claiming physical resource conformance must
-
-     a. compute the value defined by the Core term,
-     b. justify each intrinsic on all inputs,
-     c. publish the model, schemas, physical units and constants satisfying
-
-            real time    <= c1 * model time  + c2
-            real memory  <= c3 * model space + c4
-
-        with sound reports for every published field, and
-     d. operate on boundaries with exact host-supplied sizes.
-
-15.2 Include management overhead, retained roots, storage awaiting
-     reclamation and reclamation work within those guarantees. In-place
-     reuse must preserve all observable values, including host references.
-
-15.3 Timing is per step. There is no latency guarantee for an individual
-     operation.
-
-15.4 After a successful step the host may receive shared references to
-     the output and successor state. Only state carries program data into
-     the next step. Host-retained outputs remain the host's responsibility.
-
-15.5 A host can compare each field with its budget, using 15.1 for any
-     conversion to physical units. An over-budget prediction is a reason
-     to decline execution. An incomplete prediction establishes neither
-     that the bound exceeds the limit nor that execution would exceed it.
-
-15.6 On a finite machine, a backend claiming the guarantees in 15.1 must
-     be able to execute a step within its declared, sufficient resources.
-     The host decides how to handle a bound that exceeds those resources.
-
-15.7 Evaluation strategy, storage management and the algorithm for
-     obtaining exact node counts are implementation choices, subject to
-     the semantic and resource guarantees above.
-
-Compiler and host status
-
-    The interpreter evaluates Core and measures reference or digits
-    costs. These are abstract units. No conversion to wall time or process
-    memory is claimed for the current implementations.
-
-    The default arena host enforces its own limits on cells, arithmetic
-    banks, instructions and I/O. A checked session can forecast demand
-    before dispatch. Prediction can be incomplete. Even an admitted step
-    can fail during output. The host commits the successor only after
-    flushing output successfully. A declined or failed step preserves
-    the previous state.
-
-    The x86-64 backend generates native code using the arena runtime.
-    Native compilation and host binding generation are additional
-    outputs. Neither turns an interpreter cost report into a physical
-    guarantee for that executable.
-
-    The self-hosted backend also emits an experimental executable
-    forecast of native dispatch meter debits, live value cells and
-    fresh cells. It has its own units and excludes host staging and I/O.
-
-
-IV. CORE AND COST SEMANTICS
-===========================
-
-The preceding rules apply to source programs and their builds. The rules
-below define the smaller language shared by a step and its predictor.
-They also apply to Core terms supplied directly, without a surface proof.
-
-
-3. Seven forms
-
-3.1 A Core term denotes a total function from one tree to one tree.
-    The environment, if needed, is part of the argument. The grammar
-    has no variables, named definitions or recursive calls.
-
-3.2 For terms f and g, the following table gives each form applied to x.
-    Composition runs the left term first.
-
-        id           x
-        zero         0
-        fst          a if x = (a,b), otherwise 0
-        snd          b if x = (a,b), otherwise 0
-        <f,g>        (f x, g x)
-        f ; g        g (f x)
-        iter(f)      §3.3
-
-3.3 Let n = fst x and s = snd x. Count the right-spine nodes of n.
-
-        iter(f) x = s                      if n = 0
-                  = iter(f) (b, f s)       if n = (a,b)
-
-    The body receives only the state. For example, iter(<zero,id>) on
-    (3,5) prepends three zeros to 5, giving 8. A known fixed point
-    permits early exit without changing the result.
-
-3.4 Totality follows by induction on the term, with an inner induction
-    on the length of the remaining fuel spine. This argument applies to
-    the predictor as well as to the program it describes.
-
-3.5 Core files can name repeated subterms. Expand names as abbreviations
-    defined before use. The last definition denotes the file's term.
-    The file grammar uses unary iter. The following control forms are
-    notation for ordinary terms.
-
-3.6 Branching and early exit
-
-        one           = <zero, zero>
-        succ          = <zero, id>
-        go(f)         = <one, f>
-        stop(f)       = <zero, f>
-        isZero(p)     = <p, one> ; iter(zero)
-        cond(p, f, g) = <isZero(p), <one, id>>
-                      ; iter(stop(snd ; f)) ; iter(g)
-        repeat(h)     = <fst, <one, snd>>
-                      ; iter(cond(fst, id, snd ; h)) ; snd
-
-    isZero returns one exactly when p returns zero. Then the first arm
-    runs once, leaving (0, f x). Otherwise the last iterator gets (1, x)
-    and runs g once. Each arm receives the original x.
-
-    repeat starts with (1, s). A nonzero first field permits h to replace
-    the tagged state. A zero first field makes the state a fixed point.
-    The last projection returns the payload even on exhaustion. If h
-    returns zero, both projections yield zero and the loop stops.
-
-    For input (xs, acc), carry the remaining list explicitly in the state.
-
-        walk(u) = <fst, id> ; repeat(go(<fst ; snd, u>)) ; snd
-        sum     = walk(<fst ; fst, snd> ; add)
-        rev     = walk(<fst ; fst, snd>)
-
-3.7 Consequences
-    a. On natural numbers the Core functions are exactly the primitive
-       recursive functions. Counted iteration implements primitive
-       recursion by carrying the index and accumulated result in the
-       state. Conversely, every loop has a finite primitive recursive
-       bound given by the length of its fuel spine.
-    b. Non-tail and tree recursion lower to loops with data for pending
-       work (11.1).
-    c. The right spine alone gives no upper bound on the size of a left
-       subtree. The host supplies whole-tree sizes for fuel (8.4).
-    d. Projecting an explicit pair recovers its fields. Rebuilding from
-       projections need not recover the argument. On zero it gives (0,0).
-
-
-6. The reference machine
-
-6.0 Reference lowering. Measure the plan produced after reassociation
-    and identity elimination. Recognize complete §3.6 repeat and cond
-    expansions within a composition before descending into their parts.
-
-    The machine instruction repeat(h) consumes (n,s). Empty fuel returns s.
-    Otherwise compute r = h s. If fst r is zero, return snd r immediately.
-    Else continue on (snd n, snd r). The repeat abbreviation lowers to
-    this instruction. The conditional lowers as follows.
-
-        <p, <one, id>> ; repeat(stop(<zero, snd ; g>)) ; repeat(stop(f))
-
-    For remaining iterators use these rules in order, with repeat on the
-    right denoting the machine instruction and cond lowered as above.
-
-        iter(id)                -> snd
-        iter(zero)              -> repeat(stop(zero))
-        iter(cond(fst, id, f))  -> cond(snd ; fst, snd, repeat(f ; <fst, id>))
-        iter(f)                 -> repeat(go(f))
-
-    Identity fixes every state. Zero fixes zero. The guarded rule returns an
-    initially inactive state unchanged and stops with the whole new state
-    when its first field becomes zero. Both preserve the counted result.
-    In the rest of §6 and Appendix B, repeat denotes the machine operation.
-    Prediction uses the same lowered plan as execution.
-
-6.1 Reference machine. The state is a heap of cells, a current value, and a
-    stack of frames. The heap holds two kinds of cell.
-
-        pair cell       size 1
-        numeral cell    size digits(N), for a zero-spine of length N >= 1,
-                        where digits(N) is the number of binary digits of N
-
-    Define digits(0) = 0. The value 0 occupies no cell. A zero-spine is
-    always one numeral cell, never a chain of pair cells.
-
-6.2 Cell creation.
-    a. A pair construction whose result is a zero-spine of length N >= 1
-       creates a numeral cell. Any other pair construction creates a pair cell.
-    b. snd applied to a zero-spine of length N >= 2 creates a numeral cell for
-       N - 1.
-    c. Nothing else creates a cell. Passing an existing value by reference
-       creates nothing.
-
-6.3 Time.
-        id, ;           0
-        zero, fst       1
-        <f, g>          time of f, plus time of g, plus the size of the cell created
-        snd             the size of the cell created, or 1 if none is created
-        repeat(h)       1 per fuel test, including a test of zero if reached,
-                        plus the time of each run of h,
-                        plus, for each continuation, the cost of taking the
-                        tail b = snd n and building the pair (b, s')
-
-    When repeat splits x into n and s or splits h's result into c and s',
-    the split itself is free except that a numeral cell it creates (6.2b)
-    costs its size.
-
-6.4 Space. The space of a state is the total size of the cells reachable from
-    the current value and the frames, each cell counted once. The space of an
-    evaluation is the maximum over its states. The initial state holds the
-    input value. Exact space is relative to the initial sharing graph.
-    Structurally equal subtrees may occupy distinct cells. A bound must
-    cover every initial graph permitted by the model (7.9).
-
-    A computation receives a reference to its input and returns a reference
-    to its result. Transferring or retaining a reference does not copy the
-    referenced cells. Releasing one reference removes a root. A cell ceases
-    to count only when no remaining root reaches it. In particular, while
-    repeat runs h, the previous state has no separate loop root. References
-    retained by enclosing frames still count.
-
-6.5 Frames and order.
-        f ; g           while f runs, a frame holds g
-        <f, g>          while f runs, a frame holds g and the input
-                        while g runs next, a frame holds f's result
-        repeat(h)       while h runs, a frame holds h and n
-    Frames are not charged. Their number never exceeds the nesting depth of
-    the term, because repeat is a loop and no other form repeats.
-
-6.6 Consequences.
-    a. Terms equal by the laws of composition (associativity, identity) have
-       equal cost.
-    b. Consuming all N units of numeral fuel costs order N * digits(N)
-       for the tests and tail operations alone, for N >= 1.
-    c. These are abstract units. Physical conformance is governed by 15.1.
-    d. Cumulative allocation bounds additional live storage. A long loop
-       may allocate repeatedly while keeping only a small working set.
-       A backend must account for any delay in reclaiming storage (15.2).
-
-6.7 Allocation counts each creation event in 6.2 at the cell size in
-    6.1. Reclaiming a cell reduces live storage. Its allocation remains
-    in the cumulative total.
-
-6.8 The reference model uses the control lowering in 6.0 and no
-    arithmetic intrinsics. It charges the defining terms in Appendix A.
-
-
-7. Cost models and implementation rules
-
-7.1 An intrinsic replaces a recognized Core term with a machine operation.
-    It must compute the same function on every tree, including inputs
-    outside the intended surface types.
-
-7.2 Appendix A defines add, monus, mul, divmod, lt and eq as terms. The
-    terms specify results. The selected model determines their charges.
-
-7.3 The compiler supplies structural rules for sequencing, pairing and
-    iteration, including retention. The digits model uses the reference
-    rules except for these six intrinsics. Match the longest complete
-    defining term at the current position of a canonical composition.
-
-    Let a and b be the two projections of the input. Reading the arguments
-    of an intrinsic creates no cell. Write len(v) for its logical spine
-    length, w(v) for the number of ordinary spine cells plus the binary
-    digits of the terminal numeral, and w1(v) for max(1,w(v)).
-
-    Charge one unit per intrinsic, plus the size of every cell it creates,
-    plus the following work.
-
-        add       w(b)
-        monus     w(b) plus ordinary cells walked while dropping from a
-        mul       w1(a) * w(b)
-        lt, eq    min(w(a),w(b))
-        divmod    0                                     if b = 0
-                  min(w(a),w(b))                        if len(a) < len(b)
-                  w1(a) * w(b) plus drop work           otherwise
-
-    Addition prepends len(b) zeros, reusing a when b is zero. For a
-    numeral result construct one compressed cell if positive. Otherwise
-    construct one ordinary pair per prepended zero. Monus drops len(b)
-    nodes. Dropping stops at the end or reuses the untouched suffix.
-    If it enters a numeral with a positive drop count, it creates the
-    remaining positive numeral, if any. Each ordinary cell traversed
-    contributes one unit of drop work.
-
-    Multiplication and comparison return numerals. Division constructs
-    the quotient and remainder pair. For a zero divisor or zero quotient
-    reuse a as the remainder. Otherwise drop quotient * len(b) nodes
-    from a to obtain it. Apply the compression rule to the result pair.
-    The exact work and allocation rules are implemented in src/Core/Cost.hs.
-
-7.4 A backend must establish
-    a. agreement of each intrinsic with its defining term on every input,
-    b. physical bounds under 15.1 when claiming physical conformance, and
-    c. soundness of the bounding interpretation for its model.
-
-7.5 Interpret each Core form for its value, cost, effect on size and
-    translation to a cost program. The value is independent of the
-    interpretation used to account for resources.
-
-7.6 Price the same plan that executes. A conditional implementation
-    rule must preserve meaning wherever its premise holds. Prove that
-    premise at each use. For a choice made inside the executing plan,
-    include the work of choosing and cover every possible alternative.
-    A host choosing among whole steps before execution separately
-    accounts for that decision (8.8).
-
-7.7 Configurations. The backend defines which machine configurations
-    represent a logical value and its retained context. It also defines
-    which machine configurations each resource description covers. A
-    description is a Core value and may account for sharing, retained
-    roots and allocator state.
-
-7.8 Local obligations. Supply execution and bounding rules for each
-    machine operation. For every configuration covered on entry,
-    a. the operation must compute its logical result and preserve every
-       value required by the surrounding computation,
-    b. the resulting description must cover the exit configuration,
-       including its retained context, and
-    c. the reported bounds must dominate the operation's model costs.
-    The bounding rule must be expressible as a Core term.
-
-7.9 Boundary. Initialization and finalization of the bounding computation
-    are Core terms. From the boundary value alone, initialization must cover
-    every permitted initial representation and its initial space. Finalization
-    extracts bounds for the whole step, including any charged setup and
-    cleanup. Representation choices invisible at the boundary cannot be
-    assumed by the cost program.
-
-7.10 Control flow. The standard construction carries exact logical values
-     alongside resource descriptions and follows the same logical branches
-     and iterations as the program. A compiler may replace any region by
-     an abstract computation that omits some or all logical values. It must
-     cover the costs and exit configurations of every execution described
-     on entry. In particular, if the continuation needs an exact value, the
-     replacement must supply it or include that continuation in the region.
-
-7.11 Composition. The structural rules must preserve resource inequalities
-     when combining operations, including retention and control costs.
-     Given these rules and 7.6-7.10, whole-step soundness (14.2) follows by
-     induction on the selected term and, for repeat, on the remaining right
-     spine. This argument establishes soundness alone. See 14.3 for the
-     termination requirement.
-
-
-APPENDIX A. LIBRARY OF DEFINING TERMS
-
-A.1 Helpers.
-
-        one           = <zero, zero>
-        succ          = <zero, id>
-        swap          = <snd, fst>
-        isZero(p)     = <p, one> ; iter(zero)
-        cond(p, f, g) = <isZero(p), <one, id>> ; iter(stop(snd ; f)) ; iter(g)
-        repeat(h)     = <fst, <one, snd>> ; iter(cond(fst, id, snd ; h)) ; snd
-        go(f)         = <one, f>                             -- continue with state f
-        stop(f)       = <zero, f>                            -- stop with result f
-        bool          = cond(id, zero, one)                  -- 0 -> 0, else 1
-
-A.2 The library. Each term takes a pair (a, b).
-
-        add    = swap ; repeat(go(succ))
-        monus  = swap ; repeat(go(snd))
-        mul    = <snd, <fst, zero>> ; repeat(go(<fst, swap ; add>)) ; snd
-        lt     = swap ; monus ; bool
-        eq     = <monus, swap ; monus> ; cond(fst, cond(snd, one, zero), zero)
-        divmod = cond(snd,
-                      <zero, fst>,
-                      <fst, <zero, id>> ; repeat(dmstep) ; <fst, snd ; fst>)
-        dmstep = cond(snd ; lt,
-                            go(<fst ; succ, snd ; <monus, snd>>),
-                            stop(id))
-
-A.3 Meaning on numerals.
-        add (a, b)     a + b
-        monus (a, b)   a - b, floored at 0
-        mul (a, b)     a * b
-        lt (a, b)      1 if a < b, else 0
-        eq (a, b)      1 if a = b, else 0
-        divmod (a, b)  (a div b, a mod b);  divmod (a, 0) = (0, a)
-
-A.4 On other values each term means whatever its definition computes. For
-    example, add (a, b) conses one zero onto a for each spine node of b.
-
-
-APPENDIX B. REFERENCE COST TRANSLATION
-
-This appendix gives one construction for the reference machine. The
-requirements on other translations are in items 7 and 14. All runtime
-operations below are core terms. Static analyses select the descriptions
-and refinements used by the generated code.
-
-B.1 Descriptions and scope.
-
-    A description carries the exact logical value, width information (B.2)
-    and these upper bounds in reference storage units.
-
-        F   distinct fresh cells reachable from the value
-        H   maximum fresh storage reachable from any one list element
-        U   union of fresh storage reachable from all list elements
-        B   fresh storage on the physical right spine, including any
-            terminal numeral cell
-
-    Freshness is relative to step entry throughout. Elements are heads
-    along the right spine. A numeral has only zero heads. The cells under
-    the heads can overlap the spine, as in (t,t). F can be tightened to
-    min(F, U+B), and H to min(H, U). Subtraction cannot recover U or B.
-
-    C(f) maps an input description to (result description, t, P, A).
-    Here t bounds time, P bounds peak fresh storage reachable from the
-    current value and frames internal to this call, and A bounds the total
-    storage allocated by this call. P includes the call's input and result.
-    Callers account for their retained roots. A shared cell may be counted
-    more than once in an upper bound.
-
-    No subterm can access storage outside its input and allocations except
-    through roots included by its caller. Hence F(input)+A also bounds the
-    local peak. The work of calculating these bounds belongs to prediction
-    itself and is excluded from the report.
-
-B.2 Width and representation.
-
-    M bounds the length of every right spine starting anywhere in a value.
-    Carry d and T with M < T = 2^d. Zero starts at (0,0,1). A projection
-    can inherit the parent's triple or use its stored child's triple.
-    For a pair (a,b) compute
-
-        M = max(M(a), 1 + M(b)).
-
-    Select the child's (d,T) with greater T. If M >= T, increment d and
-    double T once. Each construction increases the previous maximum M by
-    at most one, even for <id,id>. After k constructions, M <= L+k with
-    the initialization in B.4.
-
-    The following prefix test gives a possible numeral charge q(v).
-    Return 0 for zero or a nonzero head among the first two nodes. Return
-    1 or 2 for the exact numerals 1 or 2, respectively. Otherwise return d.
-    A positive q may describe an ordinary pair. Cover both possibilities.
-    An alternative exact test walks the spine with repeat, counting zero
-    heads and maintaining the threshold. It returns 0 on a nonzero head
-    and the numeral's digit count on exhaustion.
-
-    Pair helper. Suppose D bounds the union of fresh storage under a and b.
-    For v = (a,b), set q = q(v) and calculate
-
-        allocation = max(1,q)
-        F = max(1 + min(D, F(a)+F(b)), q)
-        U = min(pred(F), F(a)+U(b))
-        H = min(U, max(F(a),H(b)))
-        B = min(F, max(1+B(b), q)).
-
-    Here pred(n) = monus(n,1). The ordinary case needs one outer cell.
-    The numeral case needs only the new numeral and has no nonzero heads.
-    Stored children cover the actual children of an ordinary pair. For a
-    compressed numeral n they cover zero and a logical n-1 treated as
-    inherited. The latter is a view only. Projecting it can allocate.
-
-    Projection helper. A zero result has zero storage. Use the stored
-    child's description if present. Otherwise fst can use H as its fresh
-    bound and as a conservative bound for all its storage fields. For the
-    existing right child of an ordinary pair, use
-
-        B' = pred(B)
-        F' = min(pred(F), B'+U)
-        U' = min(U, pred(F'))
-        H' = min(H,U').
-
-    An inherited cell has only inherited descendants. A fresh ordinary
-    parent contributes one unit unreachable from either child by acyclicity.
-    This justifies pred for an existing child even if another root still
-    retains the parent.
-
-    For every snd, including a stored child, also cover a possible numeral
-    split. If fst v = 0 and r = snd v is nonzero, set k = q(r), otherwise
-    k = 0. Raise F and B of r to at least k. This charge covers a fresh
-    numeral even when the original logical child was inherited. Its heads
-    are zero. Return k as the allocation bound. fst allocates nothing.
-
-B.3 Structural rules. Write Fx for F(x) and use subscripts for call results.
-
-    id and zero return the input and zero respectively. Both have P = Fx,
-    A = 0. Time is 0 for id and 1 for zero. Projections use B.2 with peak
-    max(Fx,F(result)). Time is 1 for fst and max(1,k) for explicit snd.
-
-    f ; g feeds the result description of f to g. Add times and allocations
-    and take the maximum of the two peaks.
-
-    <f,g> evaluates both on x, obtaining y and w. Use the pair helper with
-    D = Fx + Af + Ag, obtaining z and allocation k. Return z with
-
-        t = tf + tg + k
-        A = Af + Ag + k
-        P = max(Fx + min(Pf,Af), min(Fy + Pg,D), Fz).
-
-    The first phase retains x. The second retains y. Each phase is capped
-    by the storage available up to that point. For <id,id> on nonzero x,
-    the resulting ordinary pair needs at most Fx+1 fresh units.
-
-    repeat(h) follows the actual loop. Use (0,fst x) as simulation fuel.
-    Its extra node permits the final exhaustion test. Start with cur = x,
-    t = A = 0, P = Fx. At each test apply these steps.
-
-    a. Split cur into n and s. Add 1 for the test and charge the split.
-       Include F(n)+F(s) in P. If n is zero, return s.
-    b. Run C(h) on s, retaining n. Add its time and allocation. Include
-       F(n)+Ph in P. Split its result into c and u, charging the split.
-       Apply any proven group refinement to u (B.7). Include F(n)+F(u)
-       in P. If c is zero, return u immediately.
-    c. Take b = snd n as an explicit projection. Add its time and
-       allocation and include F(b)+F(u) in P. Build (b,u) by B.2 with D
-       equal to F(cur) plus this iteration's allocations so far. Add the
-       construction charge to time and allocation. Include the new pair's
-       F in P, trim its description (B.6), set cur to it and continue.
-
-    Including a quantity in P takes the maximum with P. An internal split
-    charges k to both t and A, with no extra time for the projection (6.3).
-    Exhaustion and early exit both skip the tail and rebuild.
-
-B.4 Boundary and report.
-
-    On x = ((|s|,|i|),(s,i)), let L = 3 + 2*(|s|+|i|). Initialize
-    M = L and double T from 1 until M < T, incrementing d from 0.
-    The compressed reserve H0 (8.9) can be smaller than a logical spine.
-    Only L supplies the initial width bound and traversal fuel.
-
-    Compute H0 with a worklist initially containing x. Pop a nonzero
-    value, count its numeral digits or one ordinary pair, and in the
-    ordinary case push its nonzero children, right then left. A nonzero
-    head proves an ordinary pair. Otherwise scan the right spine for the
-    last nonzero head. Its one-based position, or zero if absent, gives
-    the number of ordinary pairs before the terminal numeral. Carry that
-    count down the spine to avoid rescanning ordinary pairs. A transition
-    consumes at least one logical node, so L transitions suffice.
-
-    All initial storage is inherited, so F, H, U and B start at zero.
-    Run C(step) and return (t, H0 + min(P,A)). No runtime heap identity
-    or representation tag is required. A backend with another report
-    schema must also supply the bounds required by 14.1.
-
-B.5 Evidence and scope
-
-    proofs/resource-prediction.md derives the bounds for reference and
-    digits and lists the assumptions about the implementation. The Bend
-    development in proofs/bend covers selected control laws, structural
-    lowering and modeled charges. Neither establishes physical bounds
-    for a particular machine.
-
-    test/Main.hs compares the arithmetic operations to their definitions,
-    checks program results and compares the reported bounds with measured
-    costs, including peak fresh storage on shared inputs. These finite
-    checks complement the arguments above.
-
-B.6 Demand and recursive descriptions.
-
-    A finite mask selects the component descriptions kept between loop
-    iterations. A leaf keeps aggregate information. A fork also describes
-    both children. Missing paths use B.2. The logical value is preserved.
-
-    Propagate demands backwards. Identity preserves demand, zero drops it,
-    projections prefix a path and composition reverses analysis order.
-    Pairing sends the corresponding demand to each branch and takes the
-    union of their input paths. For repeat, feed demand for the next state
-    back through the body, allowing for its flag. Merge with existing demand.
-    A traversal can request arbitrarily deep paths. Any finite cutoff is
-    sound if omitted fields fall back to conservative descriptions.
-
-    A leaf can describe arbitrary further right projections using F,H,U,B.
-    The tail's elements form a subset of the original elements. The B.2
-    updates therefore preserve numerical bounds through any number of
-    tail operations. The mask bounds the number of fields carried between
-    iterations independently of the input. Their digit widths can grow.
-
-B.7 Collective storage across fields.
-
-    A compiler may prove that a group of fields draws storage from a fixed
-    initial union. Take fields as logical views (B.2), padding zero with
-    zero views. For each field, cover either the entire value or its
-    elements. The sum of the corresponding initial F or U bounds gives a
-    group budget C. If every transition preserves containment in that union,
-    C bounds the covered storage of all those fields together. Count C once,
-    plus tuple cells and B for each field covered only through its elements.
-    For example, moving a head from one list to another preserves their
-    collective element budget. The two spines are accounted for separately.
-
-    One analysis assigns finite origin sets to whole values and element
-    collections. Pair construction adds a fresh origin for the root. Its
-    element origins combine the whole left value with the right elements.
-    fst can draw from the element origins. snd preserves an element subset
-    but may create a new numeral root. Branches join possible origins.
-    Nested repetitions include zero trips and close over possible results
-    on a finite description, including possible numeral reconstruction.
-
-    When the selected instructions include intrinsics, their origin
-    rules must cover the selected implementations (7.6). For example,
-    digits add prepends zero heads and monus removes a prefix. Each can
-    create a new root while preserving a subset of the left operand's
-    elements. Numeral results of mul, lt and eq have no nonzero heads.
-    For divmod the remainder may retain a suffix, and a fresh positive
-    quotient contributes a new head to the result pair. An operation with
-    no precise rule may conservatively include all input and new origins.
-
-    Begin by covering elements. If a required result depends on an entire
-    input field, cover that whole field and recheck the stronger invariant.
-    Each field can be added once. Reject the refinement if a required
-    origin may be newly allocated outside the group. Repeated allocations
-    at one syntactic site do not establish sharing.
-
-    Use a proven cap only where the field layout and representation justify
-    it. In particular, skip ordinary tuple accounting where a tuple may be
-    compressed. Missing proofs or layout information leave the ordinary
-    bounds available. The choice of masks, candidate groups and analysis
-    limits affects precision and is implementation-defined.
-
-    The digits predictor skips group construction for a repeat whose
-    selected body has the form <zero,g>. Such a body runs at most once.
-    Both possible paths still contribute to any enclosing group proof.
-    The reference predictor considers these bodies as well.
+15.1 The host processes input records in order. It commits a successor
+     only after a successful transition and successful output preparation.
+     A refused record leaves the previous state intact. A host can end
+     the stream on failure. It must distinguish failures from outputs.
+
+15.2 Each forecast advances its own state on success. After a refusal
+     the host must restore matching states before using further reports
+     to describe the same run. A forecast cannot commit application state.
+
+15.3 An implementation may reuse a successful check or test outcome
+     when its complete semantic input and evaluation convention are
+     unchanged. A test result cannot authorize a proof. A proof key must
+     include the obligations before erasure and the applicable rules.

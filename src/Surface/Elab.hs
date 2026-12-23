@@ -5,7 +5,7 @@
 -- unfolded; each recursive definition becomes one instance per distinct
 -- shape of its function-valued arguments (10.5). Pattern matching becomes
 -- zero or equality tests, and contracts become proof obligations in the IR (item 9).
-module Surface.Elab (elaborate, elaborateProof, elaborateTest, elaboratePredicate, specialize) where
+module Surface.Elab (elaborate, elaborateProof, elaborateTest, specialize) where
 
 import Control.Monad
 import Control.Monad.Except (MonadError, liftEither, catchError)
@@ -18,8 +18,8 @@ import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
-import Core.Library (Prim (..), primVal)
-import Core.Value
+import Runtime.Primitive (Prim (..), primVal)
+import Runtime.Value
 import qualified Surface.Descent as Descent
 import Surface.IR
 import qualified Surface.ProofCache as Proof
@@ -977,7 +977,7 @@ callDef r args later
             (Just m', Just m0) -> emit (SDecr p caller iid m' m0)
             _ -> pure ()
         Nothing -> pure ()
-      res <- emitLet (RCall iid leaves (map (const Nothing) leaves) Nothing)
+      res <- emitLet (RCall iid leaves (map (const Nothing) leaves))
       let resV = VAtom res
       contractPost False p r inputs resV
       pure resV
@@ -1009,7 +1009,7 @@ createInst r args shape depth = do
   put saved { esBlock = [], esCanSplit = False, esMatched = M.empty
             , esOverride = IM.union (rbOver rb) (esOverride saved)
             , esCur = Nothing, esPos = defPos d, esGrowth = M.insert (defPos d) growth active }
-  -- the measure on its own, for fuel at calls from outside (11.3)
+  -- retain the measure for dependency and decrease checks (11.3)
   (mstmts, mres) <- inBlock (maybe (natV' 0) VAtom <$> measureOf r args')
   let measureBlock = case (defHeader d >>= hdDecreasing, mres) of
         (Just _, Right a) -> Just (Block mstmts a)
@@ -1097,7 +1097,7 @@ specialize checker goal test prelude mods owner =
          Just (graph,kernel,modules,key,restore) -> do
            let compute = fst <$> liftEither (elaborateWith proof (key <$ test) kernel modules owner)
                reuse = do
-                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/34/"
+                 ir <- Proof.memo checker ("specialize " ++ label) "specialize/35/"
                          (proof,isJust test,graph) compute
                  pure (restore ir,resWarnings resolved)
            catchError reuse (const raw)
@@ -1108,20 +1108,10 @@ elaborateProof :: Module -> M.Map String Module -> String -> Either String Progr
 elaborateProof prelude mods mainName = fst <$> elaborateWith True Nothing prelude mods mainName
 
 elaborateWith :: Bool -> Maybe String -> Module -> M.Map String Module -> String -> Either String (Program,[String])
-elaborateWith = elaborateEntry Nothing
-
--- Specialize the predicate on the raw state alone. Keep the real step
--- in scope so that no references in the source change meaning.
-elaboratePredicate :: String -> Module -> M.Map String Module -> String -> Either String Program
-elaboratePredicate name prelude mods owner =
-  fst <$> elaborateEntry (Just name) False Nothing prelude mods owner
-
-elaborateEntry :: Maybe String -> Bool -> Maybe String -> Module -> M.Map String Module -> String
-               -> Either String (Program,[String])
-elaborateEntry predicate proof test prelude mods mainName = do
+elaborateWith proof test prelude mods mainName = do
   let res = resolveProgram prelude mods mainName
   unless (null (resErrors res)) $ Left (unlines (resErrors res))
-  let entry = fromMaybe (fromMaybe "step" test) predicate
+  let entry = fromMaybe "step" test
       stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
         p : _ -> p
         [] -> noPos
@@ -1134,10 +1124,6 @@ elaborateEntry predicate proof test prelude mods mainName = do
         case test of
           Just name -> lookupVar env stepPos name >>= toAtom
           Nothing -> host env
-      host env | Just name <- predicate = do
-        f <- lookupVar env stepPos name
-        modify (\s -> s { esPos = stepPos })
-        apply f [VAtom (AVar "in_s")] >>= toAtom
       host env = do
         stepV <- case M.lookup "step" env of
           Just _ -> lookupVar env noPos "step"

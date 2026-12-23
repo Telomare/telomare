@@ -14,9 +14,10 @@
 - Use self-hosting to test the language design. When the seed gets in the
   way, reduce the problem to a small example and investigate the cause
   before building a workaround into the self-hosted compiler.
-- Skip the slow `report-test` during routine self-hosting work. Select
-  suites explicitly since `cabal test` includes it. Reconsider it for
-  predictor, cost model or Core lowering changes and major milestones.
+- Select suites explicitly during routine self-hosting work. Run
+  `build-test` for native lowering and forecast changes. Use
+  `self-host/rebuild.sh` and the comparisons in `self-host/README.md`
+  for major milestones.
 - Test ambitious ideas against the simplest change that might deliver the
   same benefit. Look for counterexamples. Record why an idea succeeded or
   why we decided to drop it.

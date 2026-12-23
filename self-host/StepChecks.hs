@@ -11,9 +11,9 @@ import Data.Char (ord)
 import qualified Data.Map as M
 import Numeric.Natural (Natural)
 
-import Core.Eval (evalWith)
-import Core.Value
-import Surface.Compile (Compiled, cIR, cStep, cWarnings, compileFile, compileLoaded, fromSources, ldSources, loadTyped)
+import Surface.Image (prepare)
+import Runtime.Value
+import Surface.Compile (Compiled, cIR, cWarnings, compileFile, compileLoaded, fromSources, ldSources, loadTyped)
 import Surface.Interp (interp)
 import Surface.Parser (parseTyped)
 import Surface.Syntax (Pos(..))
@@ -439,7 +439,7 @@ mapCallbacks = predicatePrograms ++
   , "step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,map (pick xs) (forest s)) else (s,xs)\npick (x:_) _ = x" ]
 
 -- Save the result after one argument. Both compilers should emit the
--- same Core as applying both arguments in the selected branch.
+-- same result as applying both arguments in the selected branch.
 stagedArithmetic :: String
 stagedArithmetic = "step (_, (s,i)) = let adjust = (if fewerChildren s i then extendTree else trimTree) s in (s,adjust i)"
 
@@ -543,7 +543,7 @@ guardedMatches = booleanGuards ++
   , "step (_, (s,i)) = (s,f (forest i) s)\nf xs a = if null xs then a else case xs of x:ys -> f ys (extendTree a x)"
   , "step (_, (s,i)) = (s,f s (forest i))\nf a xs = if nonempty xs then (case xs of x:ys -> f (trimTree a x) ys) else (case xs of [] -> a)" ]
 
--- Run the same files through every pass, including the cost translator.
+-- Run the same files through every pass, including verification.
 exampleSources :: IO [(String,String)]
 exampleSources = mapM (\(label,path) -> (label,) <$> readFile path)
   [ ("counter","examples/counter.tel")
@@ -582,14 +582,10 @@ record :: Pos -> Natural -> Val -> Val
 record (Pos _ l c) k payload =
   pairV (N (fromIntegral l)) (pairV (N (fromIntegral c)) (pairV (N k) payload))
 
-boundary :: Val -> Val -> Val
-boundary state input =
-  pairV (pairV (N (nodeCount state)) (N (nodeCount input))) (pairV state input)
-
 runBoth :: Compiled -> String -> Val -> IO Val
 runBoth compiled label input = do
   let arg = boundary (N 3) input
-      actual = evalWith True (cStep compiled) arg
+      actual = prepare compiled arg
   ir <- either fail pure (interp (cIR compiled) arg)
   unless (ir == actual) (fail (label ++ " disagrees in the interpreter"))
   unless (not (isZero actual) && isZero (fstV actual)) (fail (label ++ " expected a zero state"))

@@ -2,7 +2,7 @@ module Main (main) where
 
 import Control.Monad (forM_, unless)
 import System.Environment (getArgs)
-import Core.Value
+import Runtime.Value
 import SourceBundle
 import StepChecks
 import Surface.Compile (cIR)

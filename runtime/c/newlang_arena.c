@@ -1,4 +1,4 @@
-/* Standalone C99 arena runtime matching Backend.Arena.Machine semantics. */
+/* C99 arena and host services for native programs. */
 #include "newlang_arena.h"
 
 #include <stdlib.h>
@@ -14,7 +14,6 @@ typedef enum {
 typedef struct {
   nl_ctx_kind kind;
   int32_t site;
-  int32_t depth;
   nl_val extra[6];
   int32_t extra_count;
 } nl_ctx;
@@ -37,8 +36,8 @@ typedef struct nl_chunk {
 typedef struct nl_caller {
   const struct nl_caller *parent;
   const nl_native_program *program;
-  nl_val *frame, *fuels;
-  int32_t site, depth;
+  nl_val *frame;
+  int32_t site;
 } nl_caller;
 
 /* The owner of an offer is the only reader and writer of its history.
@@ -64,13 +63,7 @@ struct nl_session {
   int32_t region_end;
   nl_parallel_stats stats;
 
-  /* Program metadata (from nl_program or nl_native_program). */
   int32_t slots;
-  int32_t sites;
-  int32_t fuel_slots;
-  const uint8_t *bitmap;
-  const uint16_t *indices;
-  const nl_instr *code;
   const nl_native_program *module, *active;
   const nl_caller *caller;
   unsigned call_depth;
@@ -105,7 +98,6 @@ typedef char nl_chk_taken[(offsetof(struct nl_session, taken) == 64) ? 1 : -1];
 typedef char nl_chk_off_first[(offsetof(nl_vm_state, first) == 0) ? 1 : -1];
 typedef char nl_chk_off_second[(offsetof(nl_vm_state, second) == 8) ? 1 : -1];
 typedef char nl_chk_off_frame[(offsetof(nl_vm_state, frame) == 16) ? 1 : -1];
-typedef char nl_chk_off_fuels[(offsetof(nl_vm_state, fuels) == 24) ? 1 : -1];
 typedef char nl_chk_off_insns[(offsetof(nl_vm_state, instructions) == 32) ? 1 : -1];
 typedef char nl_chk_off_nfree[(offsetof(nl_vm_state, next_free) == 40) ? 1 : -1];
 typedef char nl_chk_off_upper[(offsetof(nl_vm_state, upper) == 44) ? 1 : -1];
@@ -113,10 +105,8 @@ typedef char nl_chk_off_inuse[(offsetof(nl_vm_state, in_use) == 48) ? 1 : -1];
 typedef char nl_chk_off_cap[(offsetof(nl_vm_state, cap) == 52) ? 1 : -1];
 typedef char nl_chk_np_slots[(offsetof(nl_native_program, slots) == 0) ? 1 : -1];
 typedef char nl_chk_np_sites[(offsetof(nl_native_program, sites) == 4) ? 1 : -1];
-typedef char nl_chk_np_fuels[(offsetof(nl_native_program, fuel_slots) == 8) ? 1 : -1];
 typedef char nl_chk_np_count[(offsetof(nl_native_program, body_count) == 12) ? 1 : -1];
 typedef char nl_chk_np_bmap[(offsetof(nl_native_program, bitmap) == 16) ? 1 : -1];
-typedef char nl_chk_np_idx[(offsetof(nl_native_program, indices) == 24) ? 1 : -1];
 typedef char nl_chk_np_disp[(offsetof(nl_native_program, dispatch) == 32) ? 1 : -1];
 typedef char nl_chk_np_size[(sizeof(nl_native_program) == 40) ? 1 : -1];
 
@@ -444,12 +434,9 @@ static void gc_push(nl_session *s, int32_t *top, nl_val v) {
 }
 
 static void trace_frame(nl_session *s, int32_t *top, const nl_native_program *p,
-                        const nl_val *frame, const nl_val *fuels, int32_t site, int32_t depth) {
-  for (int32_t k = 0; k < depth; k++) gc_push(s, top, fuels[k]);
-  int32_t width = ((p ? p->slots : s->slots) + 7) / 8;
-  const uint16_t *indices = p ? p->indices : s->indices;
-  int32_t row = indices ? (int32_t)indices[site] : site;
-  const uint8_t *bits = (p ? p->bitmap : s->bitmap) + (size_t)row * (size_t)width;
+                        const nl_val *frame, int32_t site) {
+  int32_t width = (p->slots + 7) / 8;
+  const uint8_t *bits = p->bitmap + (size_t)site * (size_t)width;
   for (int32_t j = 0; j < width; j++) {
     uint8_t w = bits[j];
     while (w != 0) {
@@ -461,7 +448,7 @@ static void trace_frame(nl_session *s, int32_t *top, const nl_native_program *p,
   }
 }
 
-static void collect(nl_session *s, int32_t site, int32_t active_fuels,
+static void collect(nl_session *s, int32_t site,
                     const nl_val *extra, int32_t extra_count) {
   if (site < 0 || s->native_counts) clear_marks(s);
   int32_t top = 0;
@@ -469,9 +456,9 @@ static void collect(nl_session *s, int32_t site, int32_t active_fuels,
   gc_push(s, &top, s->state_size);
   for (int32_t i = 0; i < extra_count; i++) gc_push(s, &top, extra[i]);
   if (site >= 0)
-    trace_frame(s, &top, s->active, s->vm.frame, s->vm.fuels, site, active_fuels);
+    trace_frame(s, &top, s->active, s->vm.frame, site);
   for (const nl_caller *c = s->caller; c; c = c->parent)
-    trace_frame(s, &top, c->program, c->frame, c->fuels, c->site, c->depth);
+    trace_frame(s, &top, c->program, c->frame, c->site);
 
   int32_t live = 0;
   while (top > 0) {
@@ -498,13 +485,12 @@ static void collect(nl_session *s, int32_t site, int32_t active_fuels,
   s->vm.in_use = live;
 }
 
-/* --- Allocation & core value operations --- */
+/* --- Allocation & value operations --- */
 
-static nl_ctx make_ctx(nl_ctx_kind kind, int32_t site, int32_t depth) {
+static nl_ctx make_ctx(nl_ctx_kind kind, int32_t site) {
   nl_ctx c;
   c.kind = kind;
   c.site = site;
-  c.depth = depth;
   c.extra_count = 0;
   return c;
 }
@@ -526,7 +512,7 @@ static void collect_at(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y
   roots[n++] = y;
   roots[n++] = boundary;
   for (int32_t i = 0; i < ctx.extra_count; i++) roots[n++] = ctx.extra[i];
-  collect(s, ctx.site, ctx.depth, roots, n);
+  collect(s, ctx.site, roots, n);
 }
 
 static bool claim_cells(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y);
@@ -816,7 +802,7 @@ static nl_status add_sizes(nl_session *s, nl_val l, nl_val r, nl_val *out) {
   if (st != NL_OK) return st;
   st = bank_increment(s, BANK_A, 1ULL);
   if (st != NL_OK) return st;
-  return save_bank(s, make_ctx(CTX_STAGING, -1, 0), BANK_A, out);
+  return save_bank(s, make_ctx(CTX_STAGING, -1), BANK_A, out);
 }
 
 static nl_status count_nodes(nl_session *s, nl_val root, nl_val *out, bool *used_marks) {
@@ -862,167 +848,55 @@ static nl_status count_nodes(nl_session *s, nl_val root, nl_val *out, bool *used
   }
 }
 
-/* --- Flat tape dispatcher --- */
-
-static nl_status dispatch(nl_session *s, nl_val boundary, nl_val *result_out) {
-  s->vm.frame[0] = boundary;
-  int32_t pc = 0;
-  int64_t remaining = s->limits.instructions;
-  const nl_instr *code = s->code;
-
-  for (;;) {
-    if (remaining == 0) return NL_ERR_INSTRUCTION_LIMIT;
-    remaining--;
-    const nl_instr *ins = &code[pc];
-    nl_status st;
-    switch ((nl_opcode)ins->op) {
-      case NL_OP_HALT:
-        *result_out = s->vm.frame[ins->a];
-        return NL_OK;
-      case NL_OP_SET_ZERO:
-        s->vm.frame[ins->a] = 0;
-        pc++;
-        break;
-      case NL_OP_GET_LEFT: {
-        nl_val v = s->vm.frame[ins->b];
-        s->vm.frame[ins->a] = is_ordinary(v) ? s->vm.first[addr_of(v)] : 0;
-        pc++;
-        break;
-      }
-      case NL_OP_GET_RIGHT: {
-        nl_val r = 0;
-        st = tail_val(s, make_ctx(CTX_DISPATCH, ins->e, ins->d), s->vm.frame[ins->b], &r);
-        if (st != NL_OK) return st;
-        s->vm.frame[ins->a] = r;
-        pc++;
-        break;
-      }
-      case NL_OP_MAKE_PAIR: {
-        nl_val r = 0;
-        st = cons_val(s, make_ctx(CTX_DISPATCH, ins->e, ins->d),
-                      s->vm.frame[ins->b], s->vm.frame[ins->c], &r);
-        if (st != NL_OK) return st;
-        s->vm.frame[ins->a] = r;
-        pc++;
-        break;
-      }
-      case NL_OP_COMPUTE: {
-        nl_val r = 0;
-        st = exec_primitive(s, make_ctx(CTX_DISPATCH, ins->e, ins->d),
-                            (nl_prim)ins->prim, s->vm.frame[ins->b], &r);
-        if (st != NL_OK) return st;
-        s->vm.frame[ins->a] = r;
-        pc++;
-        break;
-      }
-      case NL_OP_TEST:
-        pc = (s->vm.frame[ins->a] == 0) ? (pc + 1) : ins->b;
-        break;
-      case NL_OP_MOVE:
-        s->vm.frame[ins->a] = s->vm.frame[ins->b];
-        pc = ins->c;
-        break;
-      case NL_OP_ENTER: {
-        nl_val fuel = s->vm.frame[ins->b];
-        nl_val state = s->vm.frame[ins->c];
-        if (fuel == 0) {
-          s->vm.frame[ins->e] = state;
-          pc = ins->f;
-        } else {
-          s->vm.fuels[ins->a] = fuel;
-          s->vm.frame[ins->d] = state;
-          pc++;
-        }
-        break;
-      }
-      case NL_OP_BACK: {
-        nl_val flag = s->vm.frame[ins->b];
-        nl_val state = s->vm.frame[ins->c];
-        if (flag == 0) {
-          s->vm.frame[ins->e] = state;
-          pc++;
-        } else {
-          nl_val fuel = s->vm.fuels[ins->a];
-          nl_val next_fuel = 0;
-          if (fuel < NL_PAIR_TAG) {
-            next_fuel = fuel - 1ULL;
-          } else {
-            nl_ctx ctx = ctx_protect(make_ctx(CTX_DISPATCH, ins->g, ins->a + 1), state);
-            st = tail_val(s, ctx, fuel, &next_fuel);
-            if (st != NL_OK) return st;
-          }
-          if (next_fuel == 0) {
-            s->vm.frame[ins->e] = state;
-            pc++;
-          } else {
-            s->vm.fuels[ins->a] = next_fuel;
-            s->vm.frame[ins->d] = state;
-            pc = ins->f;
-          }
-        }
-        break;
-      }
-    }
-  }
-}
-
 /* --- x86-64 native slow-path runtime helpers --- */
 
-static inline nl_ctx x86_ctx(uint64_t site_depth) {
-  int32_t site = (int32_t)(uint32_t)(site_depth & 0xffffffffULL);
-  int32_t depth = (int32_t)(uint32_t)(site_depth >> 32);
-  return make_ctx(CTX_DISPATCH, site, depth);
+static inline nl_ctx x86_ctx(uint64_t site) {
+  return make_ctx(CTX_DISPATCH, (int32_t)site);
 }
 
 /* Targets strictly increase along a call chain. Each frame therefore fits
    in the sum of the module's slot counts, including on error paths. */
-nl_status nl_x86_call(nl_session *s, uint64_t site_depth, uint32_t target,
+nl_status nl_x86_call(nl_session *s, uint64_t site, uint32_t target,
                       nl_val state, nl_val *out) {
   const nl_native_program *p = s->active;
-  nl_ctx ctx = x86_ctx(site_depth);
+  nl_ctx ctx = x86_ctx(site);
   if (!p || target > (uint32_t)s->module->body_count || s->module + target <= p ||
-      ctx.site < 0 || ctx.site >= p->sites || ctx.depth < 0 || ctx.depth > p->fuel_slots)
+      ctx.site < 0 || ctx.site >= p->sites)
     return NL_ERR_INVALID_ARG;
   /* Bound the system stack independently of the arena and per-step budget. */
   if (s->call_depth >= 512) return NL_ERR_EXHAUSTED;
-  nl_caller caller = {s->caller, p, s->vm.frame, s->vm.fuels, ctx.site, ctx.depth};
+  nl_caller caller = {s->caller, p, s->vm.frame, ctx.site};
   s->caller = &caller;
   s->call_depth++;
   s->active = s->module + target;
   s->vm.frame += p->slots;
-  if (p->fuel_slots) s->vm.fuels += p->fuel_slots;
   nl_status st = s->active->dispatch(s, state, out);
   s->vm.frame = caller.frame;
-  s->vm.fuels = caller.fuels;
   s->active = p;
   s->call_depth--;
   s->caller = caller.parent;
   return st;
 }
 
-nl_status nl_x86_alloc_pair(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out) {
-  return allocate_cell(s, x86_ctx(site_depth), NL_PAIR_TAG, x, y, out);
-}
-
-nl_status nl_x86_cons(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out) {
+nl_status nl_x86_cons(nl_session *s, uint64_t site, nl_val x, nl_val y, nl_val *out) {
   /* An internal transfer on a detached worker starts with an empty
      continuation stack. A zero field there can compress even though it
      would have needed a cell above the caller's stack. Ordinary calls
      start with an empty stack on either path. */
   if (x == 0 && y < NL_PAIR_TAG - 1 && s->active == s->detached && s->compressed < s->vm.cap)
     ++s->compressed;
-  return cons_val(s, x86_ctx(site_depth), x, y, out);
+  return cons_val(s, x86_ctx(site), x, y, out);
 }
 
-nl_status nl_x86_tail(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out) {
-  return tail_val(s, x86_ctx(site_depth), v, out);
+nl_status nl_x86_tail(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
+  return tail_val(s, x86_ctx(site), v, out);
 }
 
 /* A structural rank needs the logical tree size, counting a shared child
    at every occurrence. Reuse completed counts until the next collection.
    Counting uses the GC stack itself, so a wide result that runs out of
    cells must restart after collection with the operand protected. */
-nl_status nl_x86_nodes(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out) {
+nl_status nl_x86_nodes(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
   /* The node counter uses the collector's stack and mark table. */
   if (s->parallel && s->region_end >= 0) return NL_ERR_EXHAUSTED;
   s->parallel = 0;
@@ -1030,27 +904,22 @@ nl_status nl_x86_nodes(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out
   nl_status st = count_nodes(s, v, out, &used_marks);
   s->native_counts |= used_marks;
   if (st == NL_ERR_EXHAUSTED) {
-    nl_ctx ctx = x86_ctx(site_depth);
-    collect(s, ctx.site, ctx.depth, &v, 1);
+    nl_ctx ctx = x86_ctx(site);
+    collect(s, ctx.site, &v, 1);
     st = count_nodes(s, v, out, &used_marks);
     s->native_counts |= used_marks;
   }
   return st;
 }
 
-nl_status nl_x86_back_tail(nl_session *s, uint64_t site_depth, nl_val fuel, nl_val state, nl_val *out) {
-  nl_ctx ctx = ctx_protect(x86_ctx(site_depth), state);
-  return tail_val(s, ctx, fuel, out);
-}
-
-nl_status nl_x86_prim1(nl_session *s, uint64_t site_depth, uint32_t prim, nl_val x, nl_val *out) {
-  nl_ctx ctx = ctx_protect(x86_ctx(site_depth), x);
+nl_status nl_x86_prim1(nl_session *s, uint64_t site, uint32_t prim, nl_val x, nl_val *out) {
+  nl_ctx ctx = ctx_protect(x86_ctx(site), x);
   return exec_primitive(s, ctx, (nl_prim)prim, x, out);
 }
 
-nl_status nl_x86_prim2(nl_session *s, uint64_t site_depth, uint32_t prim2,
+nl_status nl_x86_prim2(nl_session *s, uint64_t site, uint32_t prim2,
                        nl_val l, nl_val r_val, nl_val *out) {
-  nl_ctx ctx = ctx_protect(ctx_protect(x86_ctx(site_depth), l), r_val);
+  nl_ctx ctx = ctx_protect(ctx_protect(x86_ctx(site), l), r_val);
   nl_x86_prim2_op op = (nl_x86_prim2_op)prim2;
   uint64_t pb = 0;
   nl_val tb = 0;
@@ -1397,7 +1266,7 @@ static bool batch_checkpoint(nl_session *s, uint64_t site, const nl_val *args,
   memcpy(roots, args, (n+peers)*sizeof(nl_val));
   roots[n+peers] = p->boundary;
   nl_ctx ctx = x86_ctx(site);
-  collect(s, ctx.site, ctx.depth, roots, n+peers+1);
+  collect(s, ctx.site, roots, n+peers+1);
   ++s->stats.collections;
   p->base = s->vm.in_use;
   begin_regions(s);
@@ -1591,7 +1460,6 @@ static void close_pool(nl_pool *p) {
     nl_worker *w = &p->workers[i];
     pthread_join(w->thread, NULL);
     free(w->local.vm.frame);
-    free(w->local.vm.fuels);
     free(w->local.banks);
   }
   pthread_cond_destroy(&p->work);
@@ -1630,11 +1498,9 @@ nl_status nl_session_set_jobs(nl_session *s, unsigned jobs) {
     child->bank_cap = s->bank_cap;
     child->banks = calloc(4*(size_t)s->bank_cap, sizeof(uint32_t));
     child->vm.frame = calloc((size_t)s->slots, sizeof(nl_val));
-    if (s->fuel_slots) child->vm.fuels = calloc((size_t)s->fuel_slots, sizeof(nl_val));
-    if (!child->vm.frame || !child->banks || (s->fuel_slots && !child->vm.fuels) ||
+    if (!child->vm.frame || !child->banks ||
         pthread_create(&w->thread, NULL, worker_main, child)) {
       free(child->vm.frame);
-      free(child->vm.fuels);
       free(child->banks);
       pthread_mutex_unlock(&p->lock);
       close_pool(p);
@@ -1682,7 +1548,7 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
     s->stats.retries = 1;
     s->stats.attempt_debits = s->limits.instructions -
                              (s->vm.instructions > 0 ? s->vm.instructions : 0);
-    collect(s, -1, 0, &boundary, 1);
+    collect(s, -1, &boundary, 1);
     s->vm.instructions = s->limits.instructions;
   }
   nl_status st = s->module->dispatch(s, boundary, result);
@@ -1693,14 +1559,20 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
 
 /* --- Session lifecycle --- */
 
-static nl_status session_open_common(int32_t slots, int32_t sites, int32_t fuel_slots,
-                                     const uint8_t *bitmap, const uint16_t *indices,
-                                     const nl_instr *code, const nl_native_program *module,
-                                     const nl_limits *limits, nl_session **out) {
+nl_status nl_session_open_native(const nl_native_program *module, const nl_limits *limits, nl_session **out) {
+  if (!module || module->body_count < 0) return NL_ERR_INVALID_ARG;
+  int32_t slots = 0;
+  for (int64_t i = 0; i <= module->body_count; i++) {
+    const nl_native_program *p = module + i;
+    if (!p->dispatch || p->slots <= 0 || p->sites < 0 || p->reserved || p->reserved_ptr ||
+        (p->sites && !p->bitmap)) return NL_ERR_INVALID_ARG;
+    if (p->slots > INT32_MAX - 7 - slots) return NL_ERR_INVALID_CAPACITY;
+    slots += p->slots;
+  }
   if (!out) return NL_ERR_INVALID_ARG;
   *out = NULL;
   nl_limits lim = limits ? *limits : nl_default_limits();
-  if (lim.cells < 0 || lim.bank_words < 1 || lim.instructions < 0 || slots <= 0 || fuel_slots < 0) {
+  if (lim.cells < 0 || lim.bank_words < 1 || lim.instructions < 0) {
     return NL_ERR_INVALID_CAPACITY;
   }
 
@@ -1708,11 +1580,6 @@ static nl_status session_open_common(int32_t slots, int32_t sites, int32_t fuel_
   if (!s) return NL_ERR_OOM;
   s->slots = slots;
   s->jobs = 1;
-  s->sites = sites;
-  s->fuel_slots = fuel_slots;
-  s->bitmap = bitmap;
-  s->indices = indices;
-  s->code = code;
   s->module = s->active = module;
   s->limits = lim;
   s->vm.instructions = lim.instructions;
@@ -1726,11 +1593,10 @@ static nl_status session_open_common(int32_t slots, int32_t sites, int32_t fuel_
   s->stack = (nl_val *)calloc(ncells, sizeof(nl_val));
   s->memo = (nl_val *)calloc(ncells, sizeof(nl_val));
   s->vm.frame = (nl_val *)calloc((size_t)slots, sizeof(nl_val));
-  s->vm.fuels = fuel_slots > 0 ? (nl_val *)calloc((size_t)fuel_slots, sizeof(nl_val)) : NULL;
   s->banks = (uint32_t *)calloc((size_t)(4 * s->bank_cap), sizeof(uint32_t));
 
   if (!s->vm.first || !s->vm.second || !s->marks || !s->stack || !s->memo || !s->vm.frame ||
-      (fuel_slots > 0 && !s->vm.fuels) || !s->banks) {
+      !s->banks) {
     nl_session_close(s);
     return NL_ERR_OOM;
   }
@@ -1743,28 +1609,6 @@ static nl_status session_open_common(int32_t slots, int32_t sites, int32_t fuel_
   return NL_OK;
 }
 
-nl_status nl_session_open(const nl_program *prog, const nl_limits *limits, nl_session **out) {
-  if (!prog) return NL_ERR_INVALID_ARG;
-  return session_open_common(prog->slots, prog->sites, prog->fuel_slots,
-                             prog->bitmap, prog->indices, prog->code, NULL, limits, out);
-}
-
-nl_status nl_session_open_native(const nl_native_program *prog, const nl_limits *limits, nl_session **out) {
-  if (!prog || prog->body_count < 0) return NL_ERR_INVALID_ARG;
-  int32_t slots = 0, fuels = 0;
-  for (int64_t i = 0; i <= prog->body_count; i++) {
-    const nl_native_program *p = prog + i;
-    if (!p->dispatch || p->slots <= 0 || p->fuel_slots < 0 || p->sites < 0 ||
-        (p->sites && !p->bitmap)) return NL_ERR_INVALID_ARG;
-    if (p->slots > INT32_MAX - 7 - slots || p->fuel_slots > INT32_MAX - fuels)
-      return NL_ERR_INVALID_CAPACITY;
-    slots += p->slots;
-    fuels += p->fuel_slots;
-  }
-  return session_open_common(slots, prog->sites, fuels,
-                             prog->bitmap, prog->indices, NULL, prog, limits, out);
-}
-
 void nl_session_close(nl_session *s) {
   if (!s) return;
   close_pool(s->pool);
@@ -1775,7 +1619,6 @@ void nl_session_close(nl_session *s) {
   free(s->stack);
   free(s->memo);
   free(s->vm.frame);
-  free(s->vm.fuels);
   free(s->banks);
   free(s);
 }
@@ -1788,19 +1631,19 @@ void nl_session_begin_marshal(nl_session *s) {
 
 void nl_session_abort_marshal(nl_session *s) {
   if (!s) return;
-  collect(s, -1, 0, NULL, 0);
+  collect(s, -1, NULL, 0);
 }
 
 void nl_session_commit(nl_session *s) {
   if (!s) return;
   s->state = s->pending_state;
   s->state_size = s->pending_size;
-  collect(s, -1, 0, NULL, 0);
+  collect(s, -1, NULL, 0);
 }
 
 void nl_session_rollback(nl_session *s) {
   if (!s) return;
-  collect(s, -1, 0, NULL, 0);
+  collect(s, -1, NULL, 0);
 }
 
 static nl_status host_split(nl_session *s, nl_val v, nl_val *fst_out, nl_val *snd_out) {
@@ -1810,12 +1653,12 @@ static nl_status host_split(nl_session *s, nl_val v, nl_val *fst_out, nl_val *sn
     return NL_OK;
   }
   *fst_out = 0;
-  return tail_val(s, make_ctx(CTX_STAGING, -1, 0), v, snd_out);
+  return tail_val(s, make_ctx(CTX_STAGING, -1), v, snd_out);
 }
 
 nl_status nl_session_step_val(nl_session *s, nl_val input, nl_val *output_out) {
   if (!s || !output_out) return NL_ERR_INVALID_ARG;
-  nl_ctx stg = make_ctx(CTX_STAGING, -1, 0);
+  nl_ctx stg = make_ctx(CTX_STAGING, -1);
   nl_val count = 0;
   bool used_marks = false;
   nl_status st = count_nodes(s, input, &count, &used_marks);
@@ -1823,7 +1666,7 @@ nl_status nl_session_step_val(nl_session *s, nl_val input, nl_val *output_out) {
   /* Always reclaim temporary counting limbs / clear marks before staging pairs. */
   if (used_marks) {
     nl_val roots[2] = { input, count };
-    collect(s, -1, 0, roots, 2);
+    collect(s, -1, roots, 2);
   }
 
   nl_val sizes = 0, values = 0, boundary = 0;
@@ -1835,18 +1678,14 @@ nl_status nl_session_step_val(nl_session *s, nl_val input, nl_val *output_out) {
   if (st != NL_OK) { nl_session_rollback(s); return st; }
 
   nl_val result = 0;
-  if (s->module) {
-    st = native_dispatch(s, boundary, &result);
-  } else {
-    st = dispatch(s, boundary, &result);
-  }
+  st = native_dispatch(s, boundary, &result);
   if (st != NL_OK) { nl_session_rollback(s); return st; }
 
   nl_val candidate = 0, output = 0;
   st = host_split(s, result, &candidate, &output);
   if (st == NL_ERR_EXHAUSTED) {
     nl_val roots[1] = { result };
-    collect(s, -1, 0, roots, 1);
+    collect(s, -1, roots, 1);
     st = host_split(s, result, &candidate, &output);
   }
   if (st != NL_OK) { nl_session_rollback(s); return st; }
@@ -1856,7 +1695,7 @@ nl_status nl_session_step_val(nl_session *s, nl_val input, nl_val *output_out) {
   st = count_nodes(s, candidate, &next_size, &used_marks);
   if (st == NL_ERR_EXHAUSTED) {
     nl_val roots[2] = { candidate, output };
-    collect(s, -1, 0, roots, 2);
+    collect(s, -1, roots, 2);
     st = count_nodes(s, candidate, &next_size, &used_marks);
   }
   if (st != NL_OK) { nl_session_rollback(s); return st; }
@@ -1875,7 +1714,7 @@ static bool is_valid_scalar(uint64_t cp) {
 }
 
 nl_status nl_val_u64(nl_session *s, uint64_t n, nl_val *out) {
-  return word_val(s, make_ctx(CTX_LOADING, -1, 0), n, out);
+  return word_val(s, make_ctx(CTX_LOADING, -1), n, out);
 }
 
 nl_status nl_val_char(nl_session *s, uint32_t cp, nl_val *out) {
@@ -1884,7 +1723,7 @@ nl_status nl_val_char(nl_session *s, uint32_t cp, nl_val *out) {
 }
 
 nl_status nl_val_pair(nl_session *s, nl_val a, nl_val b, nl_val *out) {
-  return cons_val(s, make_ctx(CTX_LOADING, -1, 0), a, b, out);
+  return cons_val(s, make_ctx(CTX_LOADING, -1), a, b, out);
 }
 
 static bool decode_utf8_cp(const unsigned char *p, size_t len, size_t *pos, uint32_t *cp) {
@@ -2045,7 +1884,7 @@ nl_status nl_val_read_text(nl_session *s, nl_val v, nl_str *out) {
   return NL_OK;
 }
 
-/* --- Canonical text boundary (parser & formatter matching Backend.Arena.Boundary) --- */
+/* --- Canonical text boundary (parser and formatter) --- */
 
 static nl_status bank_mul_add_u32(nl_session *s, nl_bank b, uint32_t factor, uint32_t addend) {
   int32_t n = s->bank_len[b];
@@ -2095,9 +1934,9 @@ static nl_status input_cons(nl_session *s, nl_val x, nl_val y, nl_val *out) {
       s->vm.in_use--;
       cur = next;
     }
-    return save_bank(s, make_ctx(CTX_LOADING, -1, 0), BANK_A, out);
+    return save_bank(s, make_ctx(CTX_LOADING, -1), BANK_A, out);
   }
-  return cons_val(s, make_ctx(CTX_LOADING, -1, 0), x, y, out);
+  return cons_val(s, make_ctx(CTX_LOADING, -1), x, y, out);
 }
 
 static bool is_ascii_space(uint32_t cp) {
@@ -2206,7 +2045,7 @@ static nl_status parse_canonical_value(nl_session *s, const char *utf8, size_t l
         if (st != NL_OK) goto cleanup;
       }
       nl_val v = 0;
-      st = save_bank(s, make_ctx(CTX_LOADING, -1, 0), BANK_A, &v);
+      st = save_bank(s, make_ctx(CTX_LOADING, -1), BANK_A, &v);
       if (st != NL_OK) goto cleanup;
       if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
       kinds[d] = 'v';
@@ -2291,7 +2130,7 @@ static nl_status parse_canonical_value(nl_session *s, const char *utf8, size_t l
       if (st != NL_OK) goto cleanup;
     }
     nl_val v = 0;
-    st = save_bank(s, make_ctx(CTX_LOADING, -1, 0), BANK_A, &v);
+    st = save_bank(s, make_ctx(CTX_LOADING, -1), BANK_A, &v);
     if (st != NL_OK) goto cleanup;
     if (d == parse_slots) { st = NL_ERR_PARSE_STACK_FULL; goto cleanup; }
     kinds[d] = 'v';
@@ -2536,7 +2375,7 @@ nl_status nl_session_seed_str(nl_session *s, const char *utf8, size_t len, int32
   if (st != NL_OK) { nl_session_rollback(s); return st; }
   s->state = v;
   s->state_size = sz;
-  collect(s, -1, 0, NULL, 0);
+  collect(s, -1, NULL, 0);
   return NL_OK;
 }
 

@@ -105,7 +105,7 @@ project (PackFix x) = x
 * Erase a checked, saturated pack and its matching wrapper before
   scheduling fields. A partial application still behaves as an ordinary
   constructor function. The layer supplies the entire representation.
-  No new Core form, allocation, runtime type tag or host wire encoding
+  No new primitive, allocation, runtime type tag or host wire encoding
   is introduced. Existing codecs remain responsible for persisted data.
 
 ### Deriving a layer
@@ -286,9 +286,9 @@ A [mirrored pair](../test/cases/ok_layer_iso.tel) that swaps children in both di
 laws. Mixing its reader with the ordinary builder swaps the tree.
 
 The compiler can erase generated operations that preserve layout.
-A user-supplied inverse pair receives only the laws it proves. An
-optimizer must preserve evidence identity, proof obligations,
-evaluation semantics and applicable cost constraints.
+A user-supplied inverse pair receives only the laws it proves.
+Any transformation must preserve evidence identity, proof obligations
+and evaluation semantics.
 
 ## Names and module boundaries
 
@@ -349,8 +349,7 @@ unfold that maps over seeds needs a map even though `build` alone
 does not. An explicitly depth-bounded unfold must specify what it
 returns at exhaustion.
 
-After specialization, prove termination, fuel sufficiency and resource
-bounds as for any other program. Neither `Functor` nor `LayerIso`
+After specialization, prove termination as for any other program. Neither `Functor` nor `LayerIso`
 authorizes a recursive call. Keep the fresh child type and escape
 checks of existing `descend`. A child recovered at the original type
 or a reconstructed parent gains no special permission to recurse.
@@ -361,7 +360,7 @@ own inverse. Observing `End` now supplies two copies of `End` to the
 fold. Either recursive call repeats the original input. Accept the
 inverse proof and reject the fold. Conversely, some productive folds
 and unfolds also fail today's conservative check. Preserve that limit
-until a sound descent and fuel rule covers them.
+until a sound descent rule covers them.
 
 ## Nested recursive fields
 
@@ -383,4 +382,4 @@ and a proof that the traversal reaches actual children. For example, in
 `data Rose = Rose (List Rose)`, the wrapper erases, so projecting the
 list alone makes no progress. The traversal needs a bound that accounts
 for taking a list cell before recurring on a child. See the
-[descent and fuel rules](../proofs/termination-and-fuel.md).
+[descent rules](../proofs/termination.md).

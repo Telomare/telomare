@@ -1,7 +1,6 @@
 -- Interactive two-player Tic-Tac-Toe host in Haskell using generated bindings.
 module Main (main) where
 
-import qualified Backend.Arena as A
 import Data.Char (isDigit, isSpace)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
@@ -30,7 +29,7 @@ runActions (a:as) = case a of
 main :: IO ()
 main = do
   prog <- loadProgram "examples/tictactoe.tel" >>= either die pure
-  session <- open A.defaultLimits prog >>= either (die . show) pure
+  session <- open prog
   let dispatch inp = do
         actions <- step session inp >>= either (die . show) pure
         runActions actions

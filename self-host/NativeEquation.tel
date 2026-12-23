@@ -402,7 +402,7 @@ charge slots d (count,Term formula metric x xs) =
   let get = load slots d
       n = case metric of
         Spine -> get x
-        Nodes -> sizeOf Plain (get x)
+        Nodes -> sizeOf (get x)
       amount = solve formula n (map get xs)
   in if count == 1 then amount else times (literal count) amount
 
@@ -486,8 +486,8 @@ argument _ _ = Nothing
 -- An intermediate tree has no such guarantee. Count its logical nodes.
 rankOf _ Spine x = x
 rankOf d Nodes (ReadSlot i) =
-  if i == d-2 || i == d-1 then ReadSlot (i-2) else sizeOf Plain (ReadSlot i)
-rankOf _ Nodes x = sizeOf Plain x
+  if i == d-2 || i == d-1 then ReadSlot (i-2) else sizeOf (ReadSlot i)
+rankOf _ Nodes x = sizeOf x
 
 estimate known d key args = case lookupMap compare key known of
   Just (Summary index metric extra formula) -> case argument index args of

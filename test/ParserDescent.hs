@@ -1,23 +1,16 @@
--- End-to-end checks for returned fields, induction and sequential fuel.
+-- End-to-end checks for returned fields, induction and sequential calls.
 module ParserDescent (parserChecks) where
 
-import Control.Applicative ((<|>))
 import Control.Monad (forM_, replicateM)
-import qualified Data.IntMap as IM
-import qualified Data.IntSet as IS
 import Data.List (isInfixOf)
 import qualified Data.Map as M
 import Numeric.Natural (Natural)
 
-import Core.Build (E(..))
-import Core.Eval (evalWith)
-import Core.Term (Term(Repeat))
-import Core.Value
+import Runtime.Value
+import Surface.Image (prepare)
 import Surface.Compile
 import Surface.Interp (interp)
 import Surface.Parser (parseTyped)
-import Surface.Termination (Group(..), Kind(..), runtimeGroups)
-import qualified Surface.Traversal as T
 
 -- Independent reference for the prefix grammar and its encoded result.
 reference :: [Natural] -> Val
@@ -48,29 +41,9 @@ parserChecks check = do
         let input = listV (map N tokens)
             x = pairV (pairV zeroV (N (nodeCount input))) (pairV zeroV input)
             want = pairV zeroV output
-        check "parser agrees with reference and has sufficient fuel"
-          (interp (cIR c) x == Right want && evalWith True (cStep c) x == want) (show tokens)
-      fuel c count = do
-        (groups,_) <- either fail pure (runtimeGroups IS.empty (cErased c))
-        let consuming = [i | (i,Group _ KConsume{}) <- IM.toList groups]
-        check "sequential fuel classification" (length consuming == count) (show consuming)
-        check "overlap fallback" (any (isInfixOf "exponential") (cWarnings c) == (count == 0))
-          (show (cWarnings c))
+        check "parser agrees with reference"
+          (interp (cIR c) x == Right want && prepare c x == want) (show (tokens,interp (cIR c) x,prepare c x,want))
       step name = "step (_,(_,i)) = (0," ++ name ++ " (map spine (forest i)))"
-  fuel parser 1
-  -- Inspect the fuel actually passed to the parser machine, before
-  -- early stopping can hide an unnecessarily large bound.
-  let T.Body env body = cBody parser
-      counter (Let x rhs rest) = (Let x rhs <$> counter rest) <|> case rhs of
-        Ap (Repeat _) (bound :& _) -> Just bound
-        _ -> Nothing
-      counter _ = Nothing
-  Just bound <- pure (counter body)
-  let evaluateFuel = evalWith True (T.emit (T.Body env bound))
-      limit n = spineLen (evaluateFuel (pairV (pairV zeroV (N n)) (pairV zeroV (N n))))
-      perCall = limit 0
-  forM_ [0,1,2,7,12] $ \n ->
-    check "binary parser fuel is linear" (perCall > 0 && limit n == perCall * (2*n+1)) (show n)
   forM_ (concatMap (\n -> replicateM n [0,1]) [0..7] ++
          [[0,2,0,3,4,5,6],replicate 64 0 ++ replicate 65 1,replicate 64 0 ++ replicate 64 1]) $
     \tokens -> run parser tokens (reference tokens)
@@ -82,8 +55,7 @@ parserChecks check = do
     , "tree xs ensures shorter xs decreasing length xs"
     , "tree (0:xs) = bindParse tree (\\a -> mapParse (PairOf a) tree) xs"
     , "tree (x:xs) = Parsed (Leaf x) xs", "tree [] = Rejected 0", step "tree" ]
-  fuel measured 1
-  check "the explicit contract erases to the same linear machine" (cStep measured == cStep parser) ""
+  run measured [0,1,2,3] (reference [0,1,2,3])
 
   -- The failure payload can be longer than the input. Only the success
   -- tag lets the caller use the strict suffix, even on an empty input.
@@ -106,7 +78,6 @@ parserChecks check = do
         [ "skip (0:xs) = skip (skip " ++ first ++ ")"
         , "skip (x:xs) = " ++ base, "skip [] = []", step "skip" ]
   skip <- accept (bare "xs" "xs")
-  fuel skip 1
   run skip [0,0,1,2,3,4,5] (listV [N 4,N 5])
   reject "first call needs independent descent" (bare "(0:xs)" "xs")
   reject "every return must establish the hypothesis" (bare "xs" "(x:x:x:xs)")
@@ -117,7 +88,6 @@ parserChecks check = do
     , "b [] = Rejected 0"
     , "b (0:xs) = bindParse a (\\x -> mapParse (\\y -> x+y) b) xs"
     , "b (x:xs) = Parsed x xs", step "a" ]
-  fuel mutual 2
   run mutual [0,0,1,2,3,4] (pairV zeroV (pairV (N 6) (listV [N 4])))
 
   -- A separate recursive helper can advance the remainder between
@@ -128,10 +98,9 @@ parserChecks check = do
         , "tree (0:xs) = bindParse tree (\\a rest -> tree (drop 1 " ++ arg ++ ")) xs"
         , "tree (x:xs) = Parsed x xs", step "tree" ]
   sequential <- delimiter "rest"
-  fuel sequential 1
   run sequential [0,1,9,2,3] (pairV zeroV (pairV (N 2) (listV [N 3])))
   replay <- delimiter "xs"
-  fuel replay 0
+  run replay [0,1,2,3] (pairV zeroV (pairV (N 2) (listV [N 3])))
 
   -- Termination still holds when an earlier suffix is reused. A linear
   -- charge fails either at the next call or at the enclosing return.
@@ -141,5 +110,4 @@ parserChecks check = do
     overlap <- accept
       [ "tree [] = Rejected 0", "tree (0:xs) = " ++ body
       , "tree (x:xs) = Parsed x xs", step "tree" ]
-    fuel overlap 0
     run overlap [0,1,2] (pairV zeroV (pairV (N 1) (listV [N 2])))

@@ -71,7 +71,7 @@ atPath types p (Arg t value) (side:rest) = case selectField p side (Arg (root ty
 pair (Arg a x) (Arg b y) = Arg (TPair a b) (embed (VPair x y))
 
 -- Keep a constructed tail visible to subsequent shape checks. For
--- unknown lists both Core projections still return zero on empty input.
+-- unknown lists both projections still return zero on empty input.
 listField side item xs =
   let projection = case xs of
         PackFix (VPair x rest) -> choose side x rest

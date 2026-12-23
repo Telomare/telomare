@@ -17,7 +17,7 @@ import Work
 
 data Task = Size Linear Atom | Bound Nat Nat Atom | Run (Fix Statement) | Check Pos Claim Atom | Refine Atom
           | Save Bool Atom | Alias Nat Atom
-data Path = Path Facts (Maybe (Atom,Linear)) (Maybe Atom) (List Task)
+data Path = Path Facts (Maybe Atom) (Maybe Atom) (List Task)
 
 -- Only a call within the group needs to distinguish the two proofs.
 -- Carry that choice in the accumulator so specialization shares the
@@ -34,21 +34,14 @@ reason Precondition = 97
 reason Postcondition = 98
 reason TheoremHolds = 99
 
--- The running sum belongs to a single path. Count only calls into
--- this component. Strict descent is mandatory even when a zero sibling
--- leaves the sum unchanged. An unproved sum only loses linear fuel.
+-- Each callee must decrease from the caller, independently of siblings.
 edge facts source dest actuals own incoming =
-  let record pairs = EdgeOf (instanceId source) (instanceId dest) pairs
-  in case (own,incoming) of
-    (Just (x,spent),Just y) ->
-      let parent = measure facts x
-          child = measure facts y
-          total = plus spent child
-          pairs = if not (proven facts (strictly parent child)) then []
-                  else if proven facts (minus parent total) then [(Split,Split),(Stated,Stated)]
-                  else [(Stated,Stated)]
-      in (Just (x,total),record pairs)
-    _ -> (own,record (compatibleRanks facts source dest actuals))
+  let pairs = case (own,incoming) of
+        (Just x,Just y) ->
+          if proven facts (strictly (measure facts x) (measure facts y))
+          then [(Stated,Stated)] else []
+        _ -> compatibleRanks facts source dest actuals
+  in EdgeOf (instanceId source) (instanceId dest) pairs
 
 -- In the trial, a branch with no check and no local recursive edge
 -- may produce any value. Keep all proof expressions intact. The full
@@ -79,7 +72,7 @@ advance ((trial,listsChecked),group,summary) source facts own incoming task rest
       if holds facts x || all (compose refutedByCases constraints) (branch facts False x)
          then assume x else Left (Invalid p (reason claim) [])
     Refine x -> assume x
-    Save True x -> Right (Path facts (Just (x,zeroSize)) incoming rest:paths,evidence)
+    Save True x -> Right (Path facts (Just x) incoming rest:paths,evidence)
     Save False x -> Right (Path facts own (Just x) rest:paths,evidence)
     Run (PackFix stmt) -> case stmt of
       Require p claim xs x ->
@@ -99,13 +92,12 @@ advance ((trial,listsChecked),group,summary) source facts own incoming task rest
            else Right (branchOn True test (arm yes a) other,evidence)
       Assign i (Invoke p j args) ->
         let next = summarize facts i summary j args
-            resume budget more = Right (Path next budget Nothing rest:paths,more)
+            resume more = Right (Path next own Nothing rest:paths,more)
         in case find (\inst -> instanceId inst == j) group of
-          Nothing -> resume own evidence
+          Nothing -> resume evidence
           Just dest -> case evidence of
-            Flows xs -> resume own (Flows (flow facts source dest args:xs))
-            Edges xs -> case edge facts source dest args own incoming of
-              (budget,proof) -> resume budget (Edges (proof:xs))
+            Flows xs -> resume (Flows (flow facts source dest args:xs))
+            Edges xs -> resume (Edges (edge facts source dest args own incoming:xs))
       Assign i op -> go (assign facts i op) rest
 
 walk _ _ _ [] evidence = Right evidence

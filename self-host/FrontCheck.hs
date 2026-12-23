@@ -4,7 +4,7 @@ import Control.Monad (forM_, unless, when)
 import Data.List (intercalate)
 import System.Environment (getArgs)
 import System.IO (BufferMode(..),hSetBuffering,stdout)
-import Core.Value
+import Runtime.Value
 import FrontReply
 import SourceBundle
 import StepChecks
@@ -115,14 +115,12 @@ main = do
         putStrLn src
         program <- run (input src) >>= checked
         execute program value
-      -- A small input can give the right answer even with the wrong
-      -- loop bound. Inspect the sum certificate for each stated measure.
       measured src expected value = do
         reply <- run (input src)
         program <- checked reply
-        let flags = [flag | (100,payload) <- map row (fromListV (sndV reply)),
-                            (_:N 3:flag:_) <- [fromListV payload]]
-        unless (flags == map N expected) (fail (src ++ " unexpected sum flags " ++ show flags))
+        let orders = [slot | (100,payload) <- map row (fromListV (sndV reply)),
+                            (_:N 3:slot:_) <- [fromListV payload]]
+        unless (orders == replicate expected zeroV) (fail (src ++ " unexpected stated ranks " ++ show orders))
         execute program value
       reject k src = do
         reply <- run (input src)
@@ -241,26 +239,26 @@ main = do
                           (_:N 4:slot:_) <- [fromListV payload]]
       unless (length outer == 2) (fail ("unexpected nested orders " ++ show outer))
       execute nestedProgram (pair 125 0)
-      measured (split "2") [1] (pair 3 0)
+      measured (split "2") 1 (pair 3 0)
       -- At one, the two children still sum to the parent but the
       -- second call does not decrease.
       reject 90 (split "1")
       measured (unlines
         [ "f n decreasing n"
         , "f n = if n < 3 then n else f (n/3) + f (n-n/3)"
-        , "step ((n,_),_) = (f n,0)" ]) [1] (pair 3 0)
+        , "step ((n,_),_) = (f n,0)" ]) 1 (pair 3 0)
       -- Exclusive arms share the same continuation. Count one call
       -- in the selected arm and another after the join.
       measured (unlines
         [ "f n decreasing n"
         , "f n = if n < 2 then 1 else (if n == 2 then f 1 else f (n-1)) + f 1"
-        , "step ((n,_),_) = (f n,0)" ]) [1] (pair 3 0)
+        , "step ((n,_),_) = (f n,0)" ]) 1 (pair 3 0)
       measured (unlines
         [ "f n decreasing n"
         , "f n = if n < 2 then n else g (n/2) + g (n-n/2)"
         , "g n decreasing n"
         , "g n = if n < 2 then n else f (n-1) + f (n-1)"
-        , "step ((n,_),_) = (f n,0)" ]) [0,0] (pair 3 0)
+        , "step ((n,_),_) = (f n,0)" ]) 2 (pair 3 0)
       expect "step ((n,_),_) = (f n,0); f 0 = 1; f n = g (n-1); g 0 = 2; g n = f (n-1)" (pair 2 0)
       expect "step ((n,_),_) = let f x = x+1 in (f n,f (f n))" (pair 4 5)
       expect "step ((n,m),_) = (f n (m+1),0); f x y requires y > 0; f x y = x/y" (pair 0 0)

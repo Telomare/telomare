@@ -1,4 +1,4 @@
--- Verification and specialization are shared by inspection and Core emission.
+-- Verification and specialization are shared by inspection and native emission.
 export (compileBundle)
 import Bundle
 import CheckModules

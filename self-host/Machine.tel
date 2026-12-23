@@ -1,9 +1,8 @@
 -- A recursive component gets one loop. A tick executes a whole basic
 -- block, then jumps to another member, resumes a caller or finishes.
-export (machine, nativePlan)
+export (nativePlan)
 import Bundle
 import Bulk
-import CallBound
 import IR
 import MachineCode
 import Map
@@ -12,7 +11,6 @@ import RuntimeBlock
 import Verify
 
 -- This intermediate form still distinguishes a tail call from a return.
--- Only the portable interpretation constructs a flag or computes a rank.
 data Tail = Return Code | Call Nat (List Code) | BindTail Code Tail
           | ChooseTail Code Tail Tail
           | Suspend Nat (List Code) Tail | Restore Nat Tail | Signal Event Tail
@@ -20,11 +18,11 @@ data Parts = Value Code | Transfer Tail
 data Labels = Labels Nat (List (Nat,Parts))
 data Member = Member Instance Body
 
--- Both layouts number local bindings from the newest slot.
+-- Number local bindings from the newest slot.
 offset _ [] _ = Nothing
 offset v (x:xs) n = if v == x then Just n else offset v xs (n+1)
-get layout _ (Constant n) = regBounded layout (literal n) (literal n)
-get _ env (Register v) = case offset v env 0 of
+get _ (Constant n) = literal n
+get env (Register v) = case offset v env 0 of
   Just i -> ReadSlot i
   Nothing -> BadCode
 
@@ -36,16 +34,16 @@ opcode EqNat = 4
 opcode DivMod = 5
 opcode _ = 0
 
-effect layout env op =
-  let arg = get layout env
+effect env op =
+  let arg = get env
       apply j args = Seq (fields (map arg args)) (Use (entryKey j))
   in case op of
     Copy a -> arg a
-    Project side a -> regChild layout side (arg a)
-    PairOf a b -> regPair layout (arg a) (arg b)
+    Project side a -> Seq (arg a) (if side then Second else First)
+    PairOf a b -> Fan (arg a) (arg b)
     Primitive Same a b -> apply 1 [a,b]
-    Primitive Numeral a _ -> regNumeral layout (arg a)
-    Primitive p a b -> Seq (Fan (arg a) (arg b)) (regPrimitive layout (opcode p))
+    Primitive Numeral a _ -> Seq (arg a) IsNumeral
+    Primitive p a b -> Seq (Fan (arg a) (arg b)) (Use (opcode p))
     Invoke _ j args -> apply j args
     Abstract _ _ -> BadCode
 
@@ -67,21 +65,18 @@ save False captured suffix body (Labels n entries) =
 jump group (Invoke _ j args) = fmapMaybe (\i -> (i,args)) (lookup j group)
 jump _ _ = Nothing
 
--- The portable machine shares its environment list. The native stack
--- holds just the suffix's free variables. Popping each into a fresh
--- local reverses their order above the returned value.
-capture Sized env i _ = (i:env,[])
-capture Plain env i live =
+-- Restore the live suffix in reverse slot order above the return value.
+capture env i live =
   let names = mapKeys live
-  in (append (reverse names) [i],map (\v -> get Plain env (Register v)) names)
+  in (append (reverse names) [i],map (\v -> get env (Register v)) names)
 
 -- Both / and % emit a checked division followed by a projection.
 -- Eliminate the pair only at its last use, before assigning slots.
-projected Plain env i (Primitive DivMod a b) (Project side (Register v)) after =
+projected env i (Primitive DivMod a b) (Project side (Register v)) after =
   if i == v && not (memberMap compare i after)
-  then Just (DivPart side (get Plain env a) (get Plain env b))
+  then Just (DivPart side (get env a) (get env b))
   else Nothing
-projected _ _ _ _ _ _ = Nothing
+projected _ _ _ _ _ = Nothing
 
 -- A fork brackets the same two calls as the sequential plan. Both
 -- continuations still run, even when a worker supplies the second value.
@@ -92,7 +87,7 @@ begin (Spawn j args local) group env (body,labels) =
         Just _ -> True
         Nothing -> False
       target = if internal && length group > 1 then 0 else entryKey j
-      event = Offer target internal (map (get Plain env) args) (map (get Plain env) local)
+      event = Offer target internal (map (get env) args) (map (get env) local)
   in (signal event body,labels)
 begin _ _ _ result = result
 end Sync body = signal Joined body
@@ -102,92 +97,45 @@ request _ body = body
 receive Sync child = ChooseTail Ready (Return Taken) child
 receive _ child = child
 
-translate layout _ env (Yield a) labels = (Value (get layout env a),labels)
-translate layout group env (Bind (SiteOf i live phase) op rest) labels =
-  let ordinary _ = case translate layout group (i:env) rest labels of
+translate _ env (Yield a) labels = (Value (get env a),labels)
+translate group env (Bind (SiteOf i live phase) op rest) labels =
+  let ordinary _ = case translate group (i:env) rest labels of
         (suffix,more) ->
-          let code = request phase (effect layout env op)
+          let code = request phase (effect env op)
           in begin phase group env (bindCode (final i rest) code (end phase suffix),more)
   in case jump group op of
     Nothing -> case rest of
-      Bind (SiteOf j after _) next body -> case projected layout env i op next after of
-        Just value -> case translate layout group (j:env) body labels of
+      Bind (SiteOf j after _) next body -> case projected env i op next after of
+        Just value -> case translate group (j:env) body labels of
           (suffix,more) -> (bindCode (final j body) value suffix,more)
         Nothing -> ordinary ()
       _ -> ordinary ()
-    Just (label,args) -> case capture layout env i live of
-      (names,captured) -> case translate layout group names rest labels of
+    Just (label,args) -> case capture env i live of
+      (names,captured) -> case translate group names rest labels of
         (suffix,more) ->
-          let child = receive phase (Call label (map (get layout env) args))
+          let child = receive phase (Call label (map (get env) args))
           in begin phase group env (save (final i rest) captured (end phase suffix) child more)
-translate layout group env (Decide (SiteOf i live _) test yes no rest) labels =
-  let p = valueOf layout (get layout env test)
+translate group env (Decide (SiteOf i live _) test yes no rest) labels =
+  let p = get env test
       tailCall = final i rest
-  in case translate layout group env yes labels of
-    (a,l) -> case translate layout group env no l of
+  in case translate group env yes labels of
+    (a,l) -> case translate group env no l of
       (b,m) -> case (a,b) of
-        (Value x,Value y) -> case translate layout group (i:env) rest m of
+        (Value x,Value y) -> case translate group (i:env) rest m of
           (suffix,n) -> (bindCode tailCall (Test p x y) suffix,n)
-        _ -> case capture layout env i live of
-          (names,captured) -> case translate layout group names rest m of
+        _ -> case capture env i live of
+          (names,captured) -> case translate group names rest m of
             (suffix,n) -> save tailCall captured suffix (ChooseTail p (tick a) (tick b)) n
 
-straight layout params body = asValue (fst (translate layout [] params body (Labels 0 [])))
-slice Sized = runtimeBlock
-slice Plain = nativeBlock
-readBody layout fuel inst = mapRight (Member inst) (slice layout fuel (bodyOf inst))
+straight params body = asValue (fst (translate [] params body (Labels 0 [])))
+readBody fuel inst = mapRight (Member inst) (nativeBlock fuel (bodyOf inst))
 
-pieces layout group (Labels n entries) (Member inst body) =
+pieces group (Labels n entries) (Member inst body) =
   let i = instanceId inst
-  in case translate layout group (parameters inst) body (Labels n entries) of
+  in case translate group (parameters inst) body (Labels n entries) of
     (result,Labels m updated) ->
       let label = fromMaybe 0 (lookup i group)
       in Labels m ((label,result):updated)
-
-boundedCall label args stack = go (Fan (literal label) (Fan (fields args) stack))
-bounded (Return x) = Seq (Fan x Second) (Use 9)
-bounded (Call label args) = boundedCall label args Second
-bounded (BindTail x y) = LetSlot x (bounded y)
-bounded (ChooseTail p a b) = Test p (bounded a) (bounded b)
-bounded (Restore _ body) = bounded body
-bounded (Signal _ _) = BadCode
-bounded (Suspend n _ body) =
-  let stack = Fan (Fan (literal n) First) Second
-  in case body of
-    Call label args -> boundedCall label args stack
-    _ -> Seq (Fan First stack) (bounded body)
-
-dispatch [] = BadCode
-dispatch [(_,body)] = Seq Second (bounded (tick body))
-dispatch ((i,body):rest) =
-  Test (Seq (Fan First (literal i)) (Use 4)) (Seq Second (bounded (tick body))) (dispatch rest)
-
-rankValue fuel inst rank =
-  let layout = Sized
-      params = parameters inst
-      load i = get layout params (Register i)
-  in case rank of
-    Stated -> mapRight (straight layout params) (rankBlock fuel inst)
-    Split -> mapRight (straight layout params) (rankBlock fuel inst)
-    SpineOf i -> Right (load i)
-    ChildOf i -> Right (load i)
-    Nested i tree live parts loops ->
-      let outer = if tree then sizeOf layout (load i) else valueOf layout (load i)
-          longer x y = Seq (Fan x y) (Test (Use 3) Second First)
-          limit = foldl longer nil (map (compose (valueOf layout) load) live)
-      in Right (nestedDepth layout outer limit parts loops)
-
--- Each direct call can visit each continuation site at most once.
--- Including all labels is conservative for members of a mutual group.
-entry fuel orders run bounds factor (label,inst) =
-  let i = instanceId inst
-      key = entryKey i
-      begin n = Seq (Fan Pass nil) (Seq (Fan n (Fan (literal label) Pass)) run)
-  in case lookup i orders of
-    Nothing -> Right (key,begin (literal factor))
-    Just rank -> case rankValue fuel inst rank of
-      Left e -> Left e
-      Right x -> Right (key,begin (fuelFor Sized bounds factor rank x))
 
 -- Every label in a component uses the same physical frame. The first
 -- width slots hold arguments (or one returned value), followed by the
@@ -242,7 +190,7 @@ nativeGroup summarize key numbered members labels = case members of
     in case recognize i params body of
       Just (Each index item slots kernel) ->
         let captures = item:map snd slots
-            callback = Framed (Arguments (length captures) []) (Finish (straight Plain captures kernel))
+            callback = Framed (Arguments (length captures) []) (Finish (straight captures kernel))
             caller = batched key (length params) index (map fst slots)
         in Right ([(key,callback),(entryKey i,caller)],facts (Just key))
       Nothing -> mapRight (\defs -> (defs,facts Nothing)) (regular key numbered labels)
@@ -266,43 +214,32 @@ regular key numbered (Labels count blocks) =
       let size = width + (if stacked then 2 else 1)
       in Right ((key,Framed (Arguments size []) run):map wrap numbered)
 
-portableGroup fuel orders key numbered members (Labels count blocks) =
-  let group = map snd numbered
-      analyseOne b (Member d body) = mergeBounds b (analyse orders group d body)
-      bounds = foldl analyseOne emptyBounds members
-      make = entry fuel orders (Use key) bounds (1+count-length numbered)
-  in mapRight (Cons (key,Repeat (dispatch blocks))) (traverseEither make numbered)
-
-component _ _ _ [] = Left Limit
-component emit layout fuel (inst:more) =
+component _ _ [] = Left Limit
+component emit fuel (inst:more) =
   let group = inst:more
       n = length group
       numbered = zip (indices n) group
       labels = map (\(i,m) -> (instanceId m,i)) numbered
-  in case traverseEither (readBody layout fuel) group of
+  in case traverseEither (readBody fuel) group of
     Left e -> Left e
     Right members -> emit (loopKey (instanceId inst)) numbered members
-                       (foldl (pieces layout labels) (Labels n []) members)
+                       (foldl (pieces labels) (Labels n []) members)
 
 -- The opaque certificate fixes both specialization and order assignment.
 -- Grouping precedes erasure, including edges in proofs and rank expressions.
-lower layout emit pack fuel certified = case inspectCertified certified of
-  (Program instances main,orders) ->
+nativePlan summarize fuel certified = case inspectCertified certified of
+  (Program instances main,_) ->
     let builtin d = instanceId d < 2
         kernels = filter builtin instances
         others = filter (compose not builtin) instances
-        build = traverseEither (component (emit fuel orders) layout fuel)
+        build = traverseEither (component (nativeGroup summarize) fuel)
     in case proofGroups fuel others of
       Left e -> Left e
       Right groups -> case build (append (map singleton kernels) groups) of
         Left e -> Left e
-        Right defs -> case slice layout fuel main of
+        Right defs -> case nativeBlock fuel main of
           Left e -> Left e
           Right body ->
-            let root = valueOf layout (straight layout [0,1,2,3] body)
-            in Right (pack defs root)
-
-machine = lower Sized portableGroup
-  (\defs root -> Object (append (library Sized) (concat defs)) (Seq (initial Sized) root))
-nativePlan summarize = lower Plain (\_ _ -> nativeGroup summarize)
-  (\groups root -> (NativePlan (concatMap fst groups) (Framed Boundary (Finish root)),concatMap snd groups))
+            let root = straight [0,1,2,3] body
+                plan = NativePlan (concatMap fst defs) (Framed Boundary (Finish root))
+            in Right (plan,concatMap snd defs)

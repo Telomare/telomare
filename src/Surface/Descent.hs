@@ -40,7 +40,7 @@ inferMeasures ranks (Descent prog _ failed) = do
       where
         i = instId inst
         walk (Block ss a) = Block (concatMap insert ss) a
-        insert s@(SLet _ (RCall j args _ _)) | i == j =
+        insert s@(SLet _ (RCall j args _)) | i == j =
           [SDecr (instPos inst) i j (args !! k) parent, s]
         insert (SLet x (RIf c a b)) = [SLet x (RIf c (walk a) (walk b))]
         insert (SOblig ob b) = [SOblig ob (walk b)]
@@ -182,9 +182,9 @@ binding env x rhs = case rhs of
     Direct -> unknown
     Guards _ -> primitive p (value env a) (value env b)
   RIf c t f -> branch env x c t f
-  RCall g args _ fuel ->
+  RCall g args _ ->
     let vs = map (value env) args
-        call = RCall g (zipWith argument args vs) (map (origin (facts env)) vs) fuel
+        call = RCall g (zipWith argument args vs) (map (origin (facts env)) vs)
         result = case mode env of
           Guards known | Just summary <- IM.lookup g known -> instantiate summary vs
           _ -> unknown

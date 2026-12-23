@@ -2,18 +2,14 @@
 -- names in the tree, so derive projection paths independently below.
 module Main (main) where
 
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, forM_, unless)
 import Data.List (intercalate)
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
-import System.Environment (getArgs)
 
-import qualified Backend.Arena as Arena
-import Core.Term (Term, termSize)
-import Core.Value
+import Runtime.Value
 import StepChecks
-import Surface.Compile (cStep)
 import Surface.Parser (parseTyped, typedBody)
 import Surface.Resolve (Resolved(..), resolveProgram)
 import Surface.Syntax
@@ -237,29 +233,6 @@ checkBudget = do
       , "  in (0,(result,0))" ]
   forM_ [0..7] $ \n -> verify client ("budget " ++ show n) (N n) (if n < 6 then 4 else 0) zeroV
 
--- Compare a wide pattern used once with one that returns every binding.
-probeArena :: Term -> IO ()
-probeArena term = do
-  (program,forecast) <- either (fail . show) pure (Arena.prepareForecast term)
-  session <- Arena.open Arena.defaultLimits program >>= either (fail . show) pure
-  let measure label src = do
-        let input = request src
-            count = Arena.dispatchInstructions (forecast zeroV input)
-        expected <- reference src
-        result <- Arena.advanceVal session input
-        case result of
-          Left refusal -> putStrLn (label ++ " hit " ++ show refusal)
-          Right (output,step) -> do
-            unless (Arena.statePairs step == 0 && output == pairV zeroV expected) $
-              fail (label ++ " disagrees with reference paths")
-            putStrLn (label ++ " matched at " ++ show count ++ " forecast instructions")
-  measure "swap" "step (_, (s, i)) = (i, s)"
-  forM_ [8,16,32,64,128 :: Int] $ \n -> do
-    let tuple = "(" ++ intercalate "," ["x" ++ show i | i <- [1..n]] ++ ")"
-        prefix = "step " ++ tuple ++ " = "
-    measure (show n ++ " binders, one use") (prefix ++ "x1")
-    measure (show n ++ " binders, all used") (prefix ++ tuple)
-
 main :: IO ()
 main = do
   compiled <- loadStep "self-host/ResolveMain.tel"
@@ -283,6 +256,4 @@ main = do
   check "string pattern" (request "step \"a\" = x") 2 (listV [record (Pos "" 1 12) 14 (text "x")])
   checkBudget
   putStrLn ("Matched " ++ show (length programs) ++ " resolved trees and " ++ show (length invalid)
-            ++ " name errors. Core tree size " ++ show (termSize (cStep compiled)))
-  args <- getArgs
-  when ("--arena" `elem` args) (probeArena (cStep compiled))
+            ++ " name errors.")

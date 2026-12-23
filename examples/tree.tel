@@ -1,4 +1,4 @@
--- Tree recursion: fuel comes from the size of the input (spec 11.2, 11.7).
+-- Both children are strict subtrees of the input (spec 11.2).
 data Tree = Leaf | Node Tree Nat Tree
 
 size :: Tree -> Nat

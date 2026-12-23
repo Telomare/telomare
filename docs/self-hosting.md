@@ -1,99 +1,30 @@
 # Self-hosting Telomare
 
-The compiler in [self-host](../self-host/README.md) is written in ordinary
-`.tel` modules. It can rebuild its [Core step and predictor](#core-self-build)
-from source and [emit its own native object](#reproducing-the-native-self-build).
-The CLI uses it by default for native compilation of `.tel` files.
-The Haskell compiler remains the bootstrap seed and independent reference.
-
-For everyday use, see [CLI examples, request formats and test commands](../self-host/README.md).
-For changes to the compiler, start with the [module front end](#the-module-front-end)
-and follow the verified program into [Core](#from-verified-calls-to-core)
-or [native code](#native-loop-sharing).
-
 ## How the CLI gets its compiler
 
-When Cabal builds the CLI, [BundledCompiler](../app/BundledCompiler.hs)
-asks the seed to check `self-host/BuildMain.tel` and embeds its
-erased program. GHC tracks the compiler and library sources as build
-dependencies. The installed CLI needs no compiler files in the working
-directory. A broken BuildMain can now prevent the CLI from building.
+The Haskell seed checks [BuildMain](../self-host/BuildMain.tel) and
+its dependencies during the Cabal build. [BundledCompiler](../app/BundledCompiler.hs)
+embeds the resulting first-order [image](../src/Surface/Image.hs).
+At runtime the host supplies the entry module, its siblings and the
+bundled library as one request. BuildMain performs all the steps from
+parsing through x86-64 emission. The host validates the reply, packages
+ELF objects and invokes a C compiler to link the runtime.
 
-[CompilerImage](../app/CompilerImage.hs) resolves local names to slots
-at build time and evaluates this private image in the CLI process.
-In a local trial, running BuildMain in the seed's test interpreter to
-compile `step (_, (s,i)) = (i,s)` took about 43 seconds. A prototype
-with resolved slots took about 3 seconds on the same request. Both
-times exclude loading the compiler. Embedding the erased program also avoids
-building a native first stage on every clean build. BuildMain itself
-handles the source bundle, verification, machine plan, forecast and
-x86-64 emission. The host packages the reply as ELF and links the runtime.
-
-The main cost for users is compilation time and memory. In one local
-run on x86-64 Linux, compiling `step (_, (s,i)) = (s,i)` to an object
-took 3.27 seconds with the bundled compiler and 0.12 seconds with
-`--seed`. GHC reported 482 MiB and 11 MiB of total memory in use,
-respectively. These figures describe the compiler process. The generated
-program runs independently of GHC.
-
-Use `compile --seed` for the previous native backend or
-[`--compiler PATH`](../self-host/README.md#using-the-cli) to choose
-a trusted executable or saved Core compiler. A compiler failure ends
-the command. The CLI never retries with another compiler. Saved Core
-input, Core and assembly listings, `check`, `build` and `stream` keep
-their previous defaults.
+`compile`, `build` and `stream` use this compiler. `check` normally uses
+the seed. All four accept `--compiler PATH` to run a particular trusted
+executable. Protocol errors, invalid replies and child failures stop the
+command. There is no automatic fallback. The seed also handles `test`,
+`types`, `ir`, the terminal host and binding schemas.
 
 ## What counts as success?
 
-Freeze a source bundle `S` containing the compiler, its libraries and
-the language definitions it needs. Fix the entry module, options and
-work limits. Run each build in a fresh process with the store disabled.
-
-| Stage | How to produce it |
-| --- | --- |
-| 0 | Build today's Haskell compiler from a recorded revision. |
-| 1 | Compile the compiler sources with stage 0. |
-| 2 | Run the stage 1 Core step on `S`. Save the compiler it emits. |
-| 3 | Run the stage 2 Core step on the same `S`. Save its output independently. |
-
-For the **first self-build**, stages 2 and 3 must have the same canonical step
-ID. Both must also compile other programs correctly and reject bad ones.
-Change a compiler diagnostic in `S`, rebuild with stage 2 and exercise
-the changed diagnostic. This checks that the source actually drives the
-build. Stage 1 may differ because the seed can lower the same program
-differently.
-
-For **build parity**, repeat with the full checked prelude and both emitted
-artifacts. Compare the stage 2 and 3 step IDs, predictor IDs, model and
-schema. [Core.Content](../src/Core/Content.hs) ignores printer names and
-temporary node numbers. [Core.Report](../src/Core/Report.hs) carries the
-metadata separately. A stable compiler can still miscompile programs, so
-also compare programs against independent results.
-
-The host supplies files and exact boundary sizes, runs the compiler,
-validates its reply and writes artifacts. A failed request must reach
-the caller without retrying the source with the seed.
-
-## Core self-build
-
-Run the [bundle checks](../self-host/README.md#bundle-checks) from the
-repository root. Use a fresh stages directory for each rebuild.
-
-```sh
-work=$(mktemp -d)
-cabal test build-test --test-options="--rebuild $work/stages" --test-show-details=direct
-```
-
-The rebuild checks the step and its digits predictor together. Running the
-result in the reference evaluator can take minutes per case. Pass
-`--compiler $work/stages/two.core --cases` as the test options to exercise
-that path. On x86-64 Linux, compile the saved step to run the same checks
-faster.
-
-```sh
-telomare compile "$work/stages/two.core" -o "$work/build-main" +RTS -M7G -A128m
-cabal test build-test --test-options="--compiler $work/build-main --cases"
-```
+Freeze one source bundle. Use the embedded compiler to build an executable
+from it, then use that executable to compile the same bundle and repeat
+once more. With a fixed linker and runtime all three executables should
+be byte-identical. Rebuild a modified source tree and check that a changed
+diagnostic reaches the running compiler. A fixed point alone could still
+reproduce a compiler bug. Exercise positive and negative sources against
+an independent reference as well.
 
 ## The module front end
 
@@ -102,8 +33,7 @@ from a [source bundle](../self-host/README.md#bundle-protocol) to
 verified first-order code. It shares the lexer and expression parser
 with the single-file bootstrap. It has its own module, inference,
 specialization and verification passes. [BuildMain](../self-host/BuildMain.tel)
-takes the same verified program through [Core emission](#from-verified-calls-to-core)
-or [native lowering](#native-loop-sharing).
+takes the same verified program through [native lowering](#native-loop-sharing).
 
 | Boundary | What the next pass can rely on |
 | --- | --- |
@@ -132,166 +62,14 @@ ordinary recursive helper gets checked through its callers. A nullary
 cycle still needs checking on entry to the store. The driver checks the
 specialized `step` separately.
 
-## From verified calls to Core
-
-[BuildMain](../self-host/BuildMain.tel) and
-[FrontMain](../self-host/FrontMain.tel) share the
-[pipeline](../self-host/Pipeline.tel) through verification. The
-inspection stream omits measure code. Reconstructing it from a rank tag
-would lose, for example, the projections that bind a pattern variable
-in a header. The backend takes the program and selected orders together
-at the point where verification succeeds.
-
-| Pass | What it settles |
-| --- | --- |
-| [RuntimeBlock](../self-host/RuntimeBlock.tel) | Walk backwards from each result, keeping needed definitions. Slice a stated measure separately, including the header bindings it reads. |
-| [CallBound](../self-host/CallBound.tel) | Count possible calls along one path. Distinguish suffix walks, disjoint walks over a tree and overlapping calls. |
-| [Machine](../self-host/Machine.tel) | Separate calls from returns. Give each pending computation a resume label and save its environment. For Core, turn these transfers into a bounded loop over a label, environment and stack. |
-| [MachineCode](../self-host/MachineCode.tel) | Express the resulting program as primitive recursion and references to earlier definitions. Values carry size information for later loop entries. |
-| [Assemble](../self-host/Assemble.tel) | Share each distinct machine instruction before expanding it. Emit two roots in one table of ordinary Core terms. |
-
-If a path can call the group at most once, a rank of m admits at most
-m+1 invocations. With branching factor b greater than one, a disjoint
-tree walk has at most m nonempty parents and at most 1+b·m invocations,
-including empty children. Incomparable projection paths justify this
-count. Calls in separate arms can use the same path. For branching
-without disjoint paths or a sum proof, use b^(m+1). Multiply each
-bound by one plus the number of continuation sites, since one invocation
-can resume each site at most once. A loop can always stop early.
-
-### Bounded nested recursion
-
-Both the depth and the repeat count in this example are runtime inputs.
-The result is `m^n`.
-
-```haskell
-repeatN 0 f x = x
-repeatN j f x = repeatN (j-1) f (f x)
-
-walk 0 m x = x+1
-walk k m x = repeatN m (walk (k-1) m) x
-step ((n,m),_) = (walk n m 0,0)
-```
-
-Specialization gives `repeatN` a parameter for the captured `k-1`.
-The call from `walk` consumes an outer level. Both the call back into
-`walk` and the loop in `repeatN` preserve that level. Removing the
-first edge leaves just one cycle, the countdown in `repeatN`.
-
-[Verify](../self-host/Verify.tel) uses one symbolic walk for both
-proofs. The accumulator determines what to record at a call within
-the group. The ordinary check collects decreasing rank pairs and
-tracks any explicit running sum on that path. A nested retry starts
-with fresh evidence and records both strict and non-strict comparisons.
-Each walk consumes the same fuel per task and completed path. Passing
-the recording function as a callback used to specialize the entire
-walk twice.
-
-[Nested](../self-host/Nested.tel) tries outer spine lengths and
-subtree sizes. For the remaining cycles it searches for strictly
-decreasing spines. If an outer assignment leaves an unsolved cycle,
-the search can try another assignment.
-An explicit `decreasing` clause still has to succeed on its own.
-
-There is a second obligation. Every reset of the countdown must fit a
-common entry bound. Here the count comes from the unchanged `m`. The
-same rule accepts a fold over the current tail of a list. Replacing
-`m` with the evolving accumulator `x` breaks the invariant and can
-exceed primitive recursion.
-
-At a fixed outer level a call path visits `repeatN` at most `m+1` times
-and `walk` at most once. There are at most `n+1` levels. The resulting
-[path bound](../proofs/termination-and-fuel.md#bounded-nested-recursion)
-of `(n+1)*(m+2)` feeds the Core loop generator. Branching still
-uses geometric fuel, which can be expensive even when the loop stops
-early. For short known inputs the compiler continues to prefer
-specialization.
-
-### Split recursion
-
-In [spread](../test/cases/ok_split.tel) the children have ranks
-`q = n / 2` and `n - q` when `n >= 2`. The inequality `2*q <= n`
-proves that the first child is smaller. It also allows `q = 0`, which
-would leave the second child unchanged. For a positive constant divisor
-k, [Symbolic](../self-host/Symbolic.tel) keeps both bounds on the
-remainder, `0 <= n - k*q < k`. Now `n >= k` implies `q >= 1`.
-
-[Verify](../self-host/Verify.tel) checks strict descent at each
-recursive call. Independently, it sums the child ranks seen so far on
-that path. Each branch inherits the same partial sum, then carries its
-own total through the continuation. Calls to other groups spend nothing.
-Checking every prefix suffices because ranks are nonnegative. Changing
-the base case to `n < 1` still conserves the sum, but fails strict descent
-at one. Duplicating `n - 1` has the opposite behavior.
-
-[Ranks](../self-host/Ranks.tel) tries the sum certificate for the
-entire group at once. With at most b children per invocation and b >= 2,
-[CallBound](../self-host/CallBound.tel) can then use `1 + 2*b*m`
-calls for entry rank m. The [counting argument](../proofs/termination-and-fuel.md#2-count-invocations-including-zero-arguments)
-includes zero-rank siblings. One overlapping path in any member keeps
-the general exponential bound for the group.
-
-### Predicting the emitted step
-
-[MachineCost](../self-host/MachineCost.tel) computes the result,
-digits time and cumulative allocation of each instruction. The standard
-report gives time and a space bound equal to inherited storage plus all
-fresh allocation. This covers peak live space even if no cells are
-reclaimed. It can be loose for long runs that discard most of their
-intermediate results.
-
-Bit widths alone would undercharge an ordinary list. For example, a spine
-of eight ordinary pairs costs eight units to inspect, while the numeral
-eight has the same spine length and costs four.
-
-Each intermediate value now travels with a second tree, its **shape**.
-Replace every numeral, including zero, by zero and retain each ordinary
-pair. Even a pair of two zero shapes is nonzero. Hence the shape's
-spine length p counts exactly the ordinary cells in the original spine.
-For a value of spine length n the work to inspect it is
-`p + digits(n − p)`. The predictor computes widths by doubling a
-threshold. It never has to traverse a computed numeral one unit at a time.
-
-* At the boundary, equal node count and spine length identify a numeral
-  immediately. For other trees a stack traversal computes the shape and
-  inherited storage together. A zero head can belong to an ordinary pair.
-  The last nonzero head identifies the end of the ordinary prefix.
-  Finding it can still require scanning a large numeral nested in the
-  input. Computed results inherit their shapes directly.
-* A pair compresses exactly when its first value and its second shape
-  are both zero. Projections work directly on shapes. Splitting a numeral
-  allocates its predecessor, whereas an ordinary pair shares its tail.
-* Addition to a numeral keeps shape zero. Addition to a tree with an
-  ordinary prefix prepends the same number of zero heads to its shape.
-  Dropping k cells also drops k from the shape, walking `min(k,p)`
-  ordinary cells. Only a drop past that prefix can allocate a new
-  numeral. Division uses the same rule for the remainder and prices the
-  quotient and outer pair separately.
-* The predictor takes the same branches and loop trips as the step.
-  It accounts for the saved input and zero tags in a conditional, each
-  fuel test, each split and each rebuilt loop state. The final test on
-  exhausted fuel has a different cost from an early stop.
-
-The [build checks](../self-host/BuildCheck.hs) compare client outputs
-with independent answers and the Haskell seed. They require equality
-with measured time and inherited storage plus cumulative allocation.
-Client tests also trace peak live storage. The full rebuild reads both
-files back, compares their canonical IDs, checks model and schema, and
-repeats a rejection after changing the compiler source.
-
 ## Native loop sharing
 
-When compiling saved Core, the [seed backend](compiler.md#native-loop-bodies)
-shares repeated loop bodies and emits large private bodies separately.
-Inlining every private body can still produce a single function large
-enough to dominate compilation time and memory.
-
-For `compile App.tel`, [Machine](../self-host/Machine.tel)
-lowers the verified program directly to a [native plan](../self-host/MachineCode.tel).
-The same transfer that feeds a bounded iteration in Core becomes a jump
-or a return in [x86-64](../self-host/X86.tel). This removes the rank
-computation, fuel counter, size metadata and continue flag. The termination
-checks, including the common bound on nested resets, still apply.
+[Machine](../self-host/Machine.tel) lowers a verified program to a
+[native plan](../self-host/MachineCode.tel). Calls and resumes become
+jumps or returns in [x86-64](../self-host/X86.tel). Ranks justify
+termination during checking. The loop itself does no rank computation.
+See the [nested recursion argument](../proofs/termination.md#bounded-nested-recursion)
+for the treatment of inner resets.
 
 [Sharing](../self-host/Sharing.tel) extracts repeated conditional
 expressions from that plan. It runs once before the choice of native
@@ -334,8 +112,7 @@ in one immediate numeral. See the [liveness argument](../proofs/native-recursion
 Walking the plan's
 definitions backwards from the entry discards unreachable code and
 gives every caller a smaller index than its callees. Two references to
-one recursive group therefore share its loop without rediscovering
-sharing in a Core tree.
+one recursive group therefore share its loop.
 
 The [emitter](../self-host/X86.tel) uses RAX for expression results.
 It records frame reads, writes, helper calls and control flow in a tree
@@ -374,8 +151,7 @@ into an executable recurrence for the [native meter and cell bounds](execution.m
 See the [termination and accounting argument](../proofs/native-recursion.md)
 for its invariants and limitations. To pick up changes to BuildMain,
 rebuild the CLI and recompile the application. Recalculate native
-budgets for the new executable. Source programs, saved Core artifacts
-and the digits predictor format require no migration.
+budgets for the new executable.
 
 [NativeEquation](../self-host/NativeEquation.tel) extracts equations from the
 live register body while recursive calls and their continuations are
@@ -608,7 +384,7 @@ with `SETcc` and `MOVZX`. Only zero has an empty right spine. An
 ordinary pair and a wide numeral always have nonzero representations.
 This keeps a list match constant time even when the program tests each
 successive tail. Comparing the lengths of every suffix would take
-quadratic time. The optimization leaves Core and predictor rules unchanged.
+quadratic time.
 
 For `/` and `%`, the verifier still checks the positive divisor and
 sees the full division followed by a projection. When the projection
@@ -718,75 +494,7 @@ and [execution options](execution.md#automatic-parallelism-within-a-record).
 
 ### Reproducing the native self-build
 
-On x86-64 Linux you can reproduce the object comparison from source
-using just the CLI. The first command builds the compiler with the seed.
-The second lets that compiler emit its own machine code.
-
-```sh
-work=$(mktemp -d)
-src=self-host/BuildMain.tel
-telomare compile "$src" --seed -o "$work/start" +RTS -A384m -M23G -K1G
-telomare compile "$src" --compiler "$work/start" --compiler-cells 240000000 \
-  -o "$work/BuildMain" +RTS -A128m -M4G -K1G
-for compiler in start BuildMain
-do
-  telomare compile "$src" --compiler "$work/$compiler" --compiler-cells 240000000 \
-    --emit obj --name nl_main -o "$work/$compiler.o" +RTS -A128m -M4G -K1G
-done
-cmp "$work/start.o" "$work/BuildMain.o"
-telomare compile "$src" -o "$work/default" +RTS -A64m -M14G -K1G
-cmp "$work/default" "$work/BuildMain"
-cabal test build-test --test-options="--native-examples $work/BuildMain"
-```
-
-The seed build can require over 20 GiB. The compiler arena size in these
-commands applies to compiling BuildMain itself. Small applications usually
-fit the CLI default. Compare objects with the same exported name to keep
-linker metadata out of the comparison.
-
-With direct zero tests, BuildMain reproduced its own object byte for
-byte with 765 functions and 34,889,153 instruction bytes. All 41 native
-examples passed. These are reference results for revision `6f9d830`.
-With fixed frames and projection forwarding, the bundled, seed-built
-and self-built compilers produced identical executables with 787
-functions and 27,042,215 instruction bytes. With compact continuations
-the compiler reproduced its executable with 796 functions and
-22,621,264 instruction bytes. With live root maps and slot reuse it
-reproduced its executable with 803 functions and 22,512,376 instruction
-bytes. With inline arithmetic, the bundled and self-built compilers
-produced identical executables with 803 functions and 23,711,777
-instruction bytes. With single-result division, the self-build reproduced
-803 functions and 24,120,156 instruction bytes. Sharing adjacent quotient
-and remainder bindings brought the total to 24,355,169 instruction bytes
-with the same function count. With parallel scheduling and the span
-forecast the compiler reproduced 807 functions and 25,922,666
-instruction bytes.
-
-## Regression policy
-
-Use the [fixture comparison](../self-host/README.md#bundle-checks) for
-the untyped kernel and [typed CLI comparison](../self-host/README.md#typed-cli-comparison)
-for modules. Keep minimal regressions with the suite that checks the rule.
-
-The typed comparison has matched 112 accepted programs, 268 rejections
-in the expected module and 73 streams across 905 steps. A rejection in
-the right module can still mask a different error. For example, diagnostic
-99 covers both an ill-typed law result and failure to prove a law.
-
-### Criteria for switching compilers
-
-* Run [positive and negative cases](../test/cases), [typed CLI tests](../test/cli/Typed.hs),
-  examples and the compiler sources through both compilers. Track unsupported
-  cases separately. A negative test passes only if it reaches the intended
-  check. When the reasons appear to differ, vary the example to isolate
-  the rule. Check a valid neighbor as well. Matching diagnostic wording
-  or numbering is unnecessary.
-* Compare output **and next state** over streams, resumed states and
-  malformed trees with exact sizes. For costs, run the existing
-  [measurement checks](../test/Main.hs) against the emitted step under
-  its own model. Different valid lowerings can have different costs.
-* For each blocker, save a failing example, the rule or resource involved,
-  a workaround and its measured cost. Try a library or compiler fix first.
-  If the language must change, update the specification, proof arguments
-  affected, seed compiler and positive and negative tests together.
-  Rebuild from the seed and repeat the last passing milestone.
+Run the [rebuild script and differential tests](../self-host/README.md)
+from a checkout on x86-64 Linux. Record the linker, runtime and compiler
+sources alongside the results. Re-run these checks for changes to the
+source protocol, verifier, native plan, emitter or runtime.

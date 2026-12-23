@@ -1,24 +1,12 @@
 # Compiler internals, testing and limits
 
-[Telomare](../README.md) · [Running and hosting](execution.md) · [Resource bounds](optimization.md) · [Tests and reuse](store.md)
+The Haskell seed verifies and specializes source into first-order
+functions. `telomare check App.tel` runs the seed checks. Use
+`telomare ir App.tel` to inspect the program. The seed also builds the
+embedded compiler from the [Telomare sources](../self-host/BuildMain.tel).
+That compiler has its own [front end and native lowering](self-hosting.md).
 
-Use [the counter](../README.md#run-a-counter) to inspect the stages of a build.
-Run these commands from the repository root with `telomare` on your path.
-
-```sh
-telomare types examples/counter.tel
-telomare ir examples/counter.tel
-out=$(mktemp -d)
-telomare build examples/counter.tel --model digits -o "$out"
-```
-
-The first command shows the public interface. The second shows what
-remains after specialization and proof. The last writes two Core terms
-to the same directory. The compiler derives `counter.cost.core` from the
-optimized step in `counter.core`. A rewrite can change the resources
-needed to run a step even when it preserves the step's result.
-
-## From source to Core
+## Seed compilation
 
 ### Checking a program
 
@@ -100,7 +88,7 @@ the rows with that literal. Keep variables and wildcards in both branches
 in their original order. The rest of a row can still fail.
 
 This works only for columns whose refutable patterns are all checked
-numeric literals. Core equality compares right-spine lengths, so it would
+numeric literals. The equality primitive compares right-spine lengths, so it would
 accept the raw tree `(1,1)` as the numeral `2`. Tree patterns and constructor
 encodings still use structural tests.
 
@@ -330,7 +318,7 @@ f n xs = if nonempty xs then 1 + f n (drop n (tailOrEmpty xs)) else 0
 
 The first step into the tail is strict. The call to `drop` can only
 move further along that tail or leave it unchanged. This justifies
-right-spine fuel for `f`, even when `n` is zero.
+structural descent for `f`, even when `n` is zero.
 
 The same rule applies to a recursive argument computed locally.
 For `if length xs > 1 then f (tail (tail xs)) else xs`, the first
@@ -377,19 +365,6 @@ The checker uses only earlier calls and tests available at each call
 site. Left recursion that passes the original input straight back to
 the same parser still fails.
 
-After proof erasure, fuel planning checks whether each child starts on
-the preceding child's remainder or a suffix of it. The returned remainder
-must account for the last child too. This lets the compiler charge each
-invocation with children to a distinct token and reserve at most
-`2*n + 1` calls for this grammar. Continuation dispatch adds a fixed
-multiplier. Replaying an earlier input can still terminate, but may
-need exponential fuel. The linear bound covers calls into the recursive
-group. Other work, including calls to separate helpers, has its own cost.
-
-This analysis has finite search limits. Large branching bodies or deep
-result layouts may still need an explicit contract. An inconclusive
-consumption check retains the ordinary fuel plan.
-
 ### Choosing among children
 
 A recursive argument can have several possible paths. Each must lead
@@ -410,18 +385,12 @@ assumptions stay local.
 
 [Surface.Termination](../src/Surface/Termination.hs) checks for a
 consistent decreasing parameter across every call in the recursive
-group. The compiler can use right-spine fuel only when **every** path
-goes exclusively right. For the example above it uses a bound on the
-whole tree. The overlap check takes the pointwise maximum of the
-possible subtrees for one call and adds the contributions of separate
-calls. A second visit to `l` could overlap the first call, so it would
-require the conservative exponential bound.
+group.
 
 In the Haskell IR, `RCall` carries `[Maybe CallOrigin]`. An `Origin`
 denotes one exact projection. A path in a `CallOrigin` identifies a
 strict subtree containing the argument on its right spine, possibly
-at the root of that subtree. The overlap check reserves the whole
-subtree. Only exact projections can be substituted into code.
+at the root of that subtree. Only exact projections can be substituted into code.
 After proving each path's parent is a pair, use `callOrigin` to combine
 them into evidence for one argument. It rejects an empty list, an
 empty path or mixed parameters, and removes duplicates.
@@ -453,7 +422,7 @@ child, the analysis keeps both paths for the call. Replacing a value
 with an existing projection still requires agreement on one exact
 path. A join or projection with more than 32
 alternatives falls back to facts true across all of them. See the
-[argument for field tracking](../proofs/termination-and-fuel.md#following-constructed-fields).
+[argument for field tracking](../proofs/termination.md#following-constructed-fields).
 
 ### Specializing matches and callbacks
 
@@ -476,405 +445,28 @@ allows 32 expansions including base cases and 1,024 IR statements emitted
 during expansion, shared across the entire elaboration. It uses the
 ordinary clause matcher and preserves checks in the arguments and body.
 If neither retry produces a program that passes termination checking,
-verification sees the original program. All ordinary proof and fuel
+verification sees the original program. All ordinary proof and termination
 checks apply to the selected program.
 
-### Lowering recursion
+### Execution after verification
 
-The Haskell [lowering API](../src/Surface/Lower.hs) accepts the first-order
-`Program` produced by specialization. To run the stages without a store,
-use the following function with `Surface.Lower` and `Surface.IR` imported.
+[Surface.Compile](../src/Surface/Compile.hs) checks the full program.
+[Surface.Image](../src/Surface/Image.hs) accepts a verified entry, erases
+proof statements and drops functions unreachable after erasure. It
+resolves each lexical reference to a slot and ties recursive calls once
+per session. The CLI embeds a serialized image of BuildMain at build time.
+The encoding is private. Only the compiler reads images it created.
 
-```haskell
-compileEntry :: Program -> Either String LoweredProgram
-compileEntry program = do
-  checked <- verifyProgram program
-  fueled <- planFuel (eraseVerified checked)
-  lower fueled
-```
+The independent [interpreter](../src/Surface/Interp.hs) executes the
+original named bindings, checking assertions and assumptions as it goes.
+Differential tests compare complete transitions, including the saved
+state, against both erased evaluation and emitted native code. These
+comparisons allow two programs to use different helper functions or
+guards while agreeing at the boundary.
 
-* `VerifiedProgram` keeps the original IR and the proof of which instances
-  qualify for linear measured fuel together. A proof cache hit goes through
-  the same interface. Checking a synthetic signature host produces no
-  executable program.
-* `ErasedProgram` retains the verified source alongside the IR after removal
-  of obligations and dead bindings. The prover also uses raw erasure for
-  analysis. That operation alone cannot produce a lowering input.
-* `FueledProgram` contains the reachable recursive groups and their size
-  bounds. Erasure can split a group, so the compiler checks termination
-  before erasure and classifies the runtime groups again afterwards.
-* `LoweredProgram` keeps the emitted step, warnings, traversal bodies and
-  optional recurrence plan together. Use `loweredStep` to get the Core term.
-
-These types have private constructors. The old `lower linear program`,
-`lowerWithFunctions` and `lowerWithBody` entry points are replaced by this
-pipeline. The standalone `checkTermination` now takes just a program.
-For ordinary builds, import accessors directly, for example
-`import Surface.Compile (Compiled, compileFile, cStep, cIR, cErased)`.
-`Compiled` is read-only. To run a modified Core term, pass it to
-`Backend.Arena.prepare` so the arena uses only information from that term.
-
-The seven Core forms are `id`, `zero`, `fst`, `snd`, pairing, composition
-and `iter(f)`. On `(fuel, state)`, the iterator applies `f` to the state
-once per right-spine node of fuel. For example, `iter(<zero,id>)`
-maps `(3,5)` to `8`. The body needs no continuation flag.
-
-Branches and early exit are [derived forms](../src/Core/Term.hs). The compiler
-recognizes their canonical expansions and uses the same short-circuit
-instructions for evaluation and prediction (spec §6.0). A stopped state
-is a fixed point, so further iterations can be skipped. Core files use
-unary `iter`. Rebuild cost artifacts together with programs.
-
-Each group of mutually recursive functions becomes one `repeat`
-running a small machine, one transition per iteration. If every recursive
-call is a tail call there is no stack. Otherwise frames hold the live
-variables of each continuation. With N a bound on the number of calls and c
-transitions per call, the fuel is c·N, including the base case.
-
-| Accepted by | N |
-| --- | --- |
-| 11.2, single call along the right spine | length of the argument + 1 (the argument with one extra spine node is the fuel when all calls are tail calls) |
-| 11.2, other single or disjoint calls | 2·bound + 1, where the bound on the argument's node count is threaded from the boundary sizes (11.7) |
-| 11.3, one call per path | m + 1 |
-| 11.3a, proven automatically | 2·B·m + 1 |
-| 11.2 overlapping calls, or 11.3b | B^(m+1), with a warning |
-
-The [termination and fuel argument](../proofs/termination-and-fuel.md) derives
-these bounds and accounts for the transitions used by continuation frames.
-
-### Eliminating local bindings
-
-Before emitting point-free Core, [`optE`](../src/Core/Build.hs) summarizes
-free variable uses in each optimized subtree. It drops unused definitions
-and inlines single uses. Only variables, zero and direct projections of
-variables may be duplicated. A free use in a loop body counts as repeated,
-so the compiler keeps shared work outside the loop. Fuel and initial state
-are evaluated once.
-
-Recording only whether a use is single or repeated prevents overflow in
-nested loops. Applying substitutions together avoids repeated scans of
-long binding chains.
-
-### Working on shared Core
-
-The interpreter consumes lazy `Term` values so it can skip unused branches.
-Whole-program passes import terms into [Core.Dag](../src/Core/Dag.hs).
-The interner assigns one local ID to each constructor and ordered list
-of child IDs. Stable names save visits to shared Haskell inputs during
-import. Only structural equality determines which nodes are shared.
-
-Use `foldNodes` for a result determined by a node and its children, such
-as a content hash or a logical tree size. Use `memoNodes` for a rewrite
-that inspects a chain and interns its result. Each projection rewrite in
-[Core.Opt](../src/Core/Opt.hs) can use this simpler cache because it
-works with a fixed pair of operands.
-
-Use `memoContexts` when the same node can receive different inputs.
-Canonicalization, for example, keys a composition by both its node ID
-and the suffix to append. The driver can make several queries and the
-visitor can query children with new inputs. They share a cache for the
-duration of the call. Keep the ID table and any parameters omitted from
-the key fixed throughout that call. Effects in the visitor run only
-on the first visit to a given key.
-
-For compiled instructions, use `memoPlan`. It supplies the instruction
-to the visitor and keeps the IDs local to the traversal. It uses
-`memoWhen` to skip lookups for zero, projections and the empty sequence.
-These operations can run on every visit. Pairs, loops, primitives and
-nonempty sequences share results for equal inputs.
-
-When a term contains only projections, zero and identities along a
-right-associated chain, `simplePath` reads it directly. Growth analysis
-pulls weights backwards along the path. Instruction lowering drops
-identities and preserves the order of all other steps, including
-projections after zero. A composition on the left can be a shared
-prefix, so it goes through the general graph traversal.
-
-[Core.Growth](../src/Core/Growth.hs) keys each certificate by node ID
-and output weights. A pair adds the contributions of both children even
-when the second lookup returns the same certificate. Stream analysis
-keeps a separate cache of successor bounds so it can take the maximum
-of the two branch bounds before combining them with other results.
-See [weighted input paths](../proofs/weighted-paths.md).
-
-When walking a composition backwards, use `splitComp` to keep a derived
-conditional or loop together and retain the ID of the remaining chain.
-This lets the analysis reuse a shared suffix across different prefixes.
-
-[Core.Recurrence](../src/Core/Recurrence.hs) uses `compilePlan` to run
-forwards on the same instructions as the predictor. Each summary depends
-on the instruction ID, the input's logical shape and the magnitude bound
-inherited from its parent. Admission and universal pricing use separate
-caches. Each execution contributes its charges and contract uses, even
-when two executions reuse the same summary.
-
-An entry can prove a transfer for the loop that follows it. That proof
-stays with the sequence, as does the second test of a conditional. Loop
-bodies can still share summaries. Within one compiled plan, compare IDs
-to check that two expressions agree. Across a caller and a separately
-compiled contract, compare the instructions structurally with `CodePlan`
-equality because the two plans assign IDs independently.
-
-Use [`Backend.Arena.Graph.lowerTerm`](../src/Backend/Arena/Graph.hs) to
-lower a Core step for execution. It preserves sharing through intrinsic
-selection. Within each block, lowering looks up an instruction by its
-plan ID, input reference and the most recent loop or choice result.
-This lets a pair reuse a straight-line operand without walking it twice.
-Each loop or choice starts a new segment, so a repeated control still
-gets its own dispatch and allocation sites. Branch arms and loop bodies
-inherit dominating simple operations but keep their own lookup tables.
-The ordinary arena, checked arena, C bindings and compiled predictor
-helpers all use this path.
-
-### Native loop bodies
-
-Native compilation of `.tel` files defaults to the
-[self-hosted emitter](self-hosting.md#native-loop-sharing).
-Saved Core, `--seed` and assembly listings use the Haskell x86-64
-backend, which calls `lowerModule` in the same module. Each loop
-owns its fuel, initial state and continuation. Its body is a closed
-function of one state, returning the flag and next state. Lower each
-distinct body once with calls at all nested loops, prune dead code,
-then count call sites across the surviving functions. A body used
-twice gets one definition, even if its two callers are themselves
-shared. A private body with at most 1,024 local SSA definitions
-(including parameters) can be inlined. This lets the optimizer remove
-intermediate pairs in small loops and keeps large functions separate
-during machine code generation.
-
-The call target is a function number, separate from SSA references.
-Closed graphs for the arena use `Void` as their target type. Native
-functions are numbered in reverse Core plan order, with the entry at
-zero. Each call goes to a higher index. The runtime reserves the sum
-of all frame and fuel sizes per session and gives active functions
-disjoint slices. Before a call, generated code publishes its remaining
-instruction budget and the live registers at the call site. Collection
-visits these suspended frames as well as the active frame. The caller
-resumes with the remaining budget, or unwinds on a refusal.
-
-The [x86 tests](../test/x86/Main.hs) include nested calls during collection,
-wide fuel, rollback and a chain where each body calls the next twice.
-Eighteen levels in that example compile to 20 functions with 39 loop
-sites. See [native loop sharing](self-hosting.md#native-loop-sharing)
-for the two paths through the compiler.
-
-The optimizer keeps its IDs through up to three passes. An unchanged
-root ends the pass sequence early. The printer numbers reachable nodes
-in postorder with library definitions preloaded. The content store hashes
-constructor tags and ordered child digests, so local IDs never affect
-stored object names.
-
-## Predicting resources
-
-See [cost reports](optimization.md#cost-reports) for the fields in a
-saved predictor and [plan selection](optimization.md#resource-ceilings)
-for how the compiler compares alternatives.
-
-### Intrinsic prediction
-
-The `digits` predictor uses the same longest matching library terms as the
-evaluator. It prices `add`, `monus`, `mul`, `lt`, `eq` and `divmod` using
-`Core.Cost.primCV`. The generated file is still ordinary core. In Haskell,
-use `Core.Report.predictor Digits WithAllocation step` for the extended
-report.
-
-The host prepares either predictor once with `Core.Eval.preparePredictor`.
-It computes initial storage by walking compressed cells directly. The
-portable core definition uses a worklist with logical node count as fuel.
-The host also recognizes the complete `spineInfo` definition and walks ordinary pairs
-until it reaches the terminal numeral. It then computes the remaining
-length and work directly. Long ordinary lists still require a traversal.
-
-The interpreter also recognizes the fixed Core helpers that construct
-and project storage descriptions and combine the reports from a pair or
-sequence. At build time, [Core.PredictorHelper](../src/Core/PredictorHelper.hs)
-uses the arena backend's graph lowering to remove redundant projections
-and recover conditional branches. Template Haskell then generates
-functions over Core values from those graphs. The helper definitions
-in [Core.CostProgram](../src/Core/CostProgram.hs) supply both the portable
-program and these functions. No arena session or runtime compilation is
-required.
-
-For a repeat, the interpreter recognizes fixed groups of bindings that
-account for the fuel test, the body result and the next loop state. It
-matches each group independently, so an unfamiliar storage refinement
-can still use the common accounting that follows. The program-specific
-body runs only when the fuel test succeeds. The interpreter also
-recognizes complete conditional expansions and computes digit thresholds
-directly from the right-spine length.
-
-`telomare eval` uses this path for saved predictors with valid metadata.
-In Haskell, apply `preparePredictor` to the result of `parsePredictor` or
-`predictor` and reuse the resulting function across input boundaries.
-Ordinary step evaluation and measurement are unchanged. When the helper
-is unrecognized the portable core scan still runs, which can be expensive
-for large numerals.
-
-### Generating large predictors
-
-[Core.Library](../src/Core/Library.hs) uses the same lowering rules for
-the interpreter and for predictor generation. The predictor computes
-the instructions and report together for each distinct Core subprogram.
-Different subprograms can lower to the same instruction sequence.
-The compiler interns instructions by their child IDs and shares the
-code that trims loop descriptions for identical demand masks.
-If a pair uses the same child twice, both operands refer to that report
-and both executions still contribute to the cost. The printer likewise
-counts both edges. The CLI reuses the printer's counts for the logical
-size and number of distinct nodes.
-
-`foldTermPlans` and `compilePlan` start fresh intrinsic-enabled builds
-from the same immutable table of primitive definitions. When a caller
-already has a graph, `foldPlans` adds the definitions to that graph's
-ID space. Both approaches keep the instruction IDs available to
-[Core.Demand](../src/Core/Demand.hs). For each loop, the backward pass
-caches the input demand by instruction ID and the full output mask.
-Two masks with the same number of splits can demand different fields.
-All refinements of the loop share these results, including failures.
-Primitive definitions use separate tables because their IDs are local.
-
-Field demand can grow exponentially while moving backwards through nested
-loops. The compiler permits up to 4,096 field splits in an intermediate
-demand. If a refinement exceeds this limit, the last complete mask stands.
-If the first pass exceeds it, the predictor retains the aggregate caps for
-fuel and state. This can loosen the space bound (Appendix B.6).
-
-### Collective storage in loops
-
-Both predictors can bound a collection of elements once while a loop
-moves them between fields. The compiler checks which cells can come from
-the initial group and which can be newly allocated. For example, `monus`
-can create a fresh numeral tail while retaining only existing elements.
-A missing proof leaves the conservative field bounds in place.
-
-The `digits` predictor uses the Recurrent policy. It skips group setup
-for repeats whose body always returns a literal zero flag, including the
-one-shot branches used to implement conditionals. Those branches still
-contribute to the proof for any enclosing loop. The reference predictor
-also considers one-shot bodies with fewer than 4,096 instruction nodes.
-Beyond that size it skips the optional group proof for those bodies,
-which can also loosen the space bound.
-
-## Module guide
-
-Clause numbers refer to the [specification](../spec.txt). The [Surface](../src/Surface)
-modules check the source and lower it to [Core](../src/Core). The
-[backends](../src/Backend) prepare it for execution.
-
-| Module | Spec | What it does |
-| --- | --- | --- |
-| `Core.Term`, `Core.Value` | 2, 3 | terms, values with zero-spines stored as integers |
-| `Core.Syntax`, `Core.Dag` | 3, 6.6a | shared control encodings, structural interning and graph traversals |
-| `Core.Eval` | 3 | value semantics, optionally with intrinsics |
-| `Core.Library` | 7, A | defining terms, intrinsic recognition and native meanings |
-| `Core.Cost` | 6, 7 | the reference machine (exact time and space), and the `digits` model |
-| `Core.CostProgram` | 14, B | the reference and intrinsic cost translations |
-| `Core.Report` | 14.1 | model metadata, report layouts and named bounds |
-| `Core.Selection` | 16.1–16.4, 16.7 | compare reports, check ceilings and certify finite domains and inductive stream contracts |
-| `Core.Symbolic`, `Core.Recurrence` | 16.5–16.6 | prove bounds for all inputs and reuse traversal contracts |
-| `Core.Content`, `Surface.ProofCache` | 17 | identify Core terms and reuse checked artifacts |
-| `Core.Demand` | B.6, B.7 | loop descriptions and storage shared across fields |
-| `Core.Build`, `Core.Opt` | | variables to point-free terms, peephole simplifier |
-| `Core.Text` | 3.5 | `.core` files, with repeated subterms named |
-| `Surface.Parser`, `Lexer` | | [surface syntax](../surface-language.md) |
-| `Surface.Resolve` | 13 | lexical resolution, shadowing and unused warnings, recursion detection |
-| `Surface.Typed.Optimize` | 4.1–4.3, 9.13, 9.16 | recognize checked mapping laws and propose a rewritten step |
-| `Surface.Plans`, `Surface.EGraph` | 4.4–4.6, 17.4 | reuse and combine checked equivalences |
-| `Surface.Elab` | 9, 10, 13 | specialization by partial evaluation, match compilation, contracts as obligations |
-| `Surface.Prove` | 12 | symbolic execution with linear arithmetic, the six floor rules |
-| `Surface.Linear` | 12.2 rule 5 | exact feasibility of linear inequalities over naturals |
-| `Surface.Descent` | 11.2 | track projection paths and branch facts at recursive calls |
-| `Surface.Transition` | 9, 11 | recursive calls, fixed environments and parameter assignments |
-| `Surface.Termination` | 11 | measure dependencies, recursive groups and structural descent |
-| `Surface.Lower` | 11 | recursion to `repeat` with fuel, explicit stacks, threaded size bounds |
-| `Surface.Interp` | | direct interpreter of the intermediate form, for testing |
-
-## Testing
-
-Select suites by name for routine changes, for example
-`cabal test arena-test checked-test`. The full `cabal test` run includes
-the slow `report-test`. The [module test runner](store.md) checks tests
-written in Telomare itself.
-
-| Cabal suite | What it checks |
-| --- | --- |
-| [telomare-test](../test/Main.hs) | Core evaluation, simplification, intrinsic definitions, serialization, cost bounds and [surface cases](../test/cases) |
-| [lexer-test](../self-host/Check.hs) | Token and layout agreement with the seed, Unicode classes and raw requests |
-| [parser-test](../self-host/ParserCheck.hs) | Bootstrap modules, list patterns, applications, nested cases and conditionals, positions and diagnostics |
-| [resolver-test](../self-host/ResolverCheck.hs) | Forward references, case arm scope, argument paths, duplicate and unbound names |
-| [typecheck-test](../self-host/TypeCheckTest.hs) | Step signatures, helper specialization, branch types, list traversal, diagnostics and work limits |
-| [inference-test](../self-host/InferenceCheck.hs) | Module interfaces, inference and outstanding obligations |
-| [frontend-test](../self-host/FrontCheck.hs) | Verified first-order programs, execution, rejection and rebuilding the front end |
-| [build-test](../self-host/BuildCheck.hs) | Module bundles to Core, predictor bounds, example comparisons and the full compiler rebuild |
-| [coregen-test](../self-host/CoreGenTest.hs) | Bootstrap Core tables, sharing, file round trips, tail recursion and execution against the seed |
-| [report-test](../self-host/ReportTest.hs) | Bootstrap digits reports, step and predictor headers, agreement with seed translation and measured bounds |
-| [linear-test](../test/linear/LinearChecks.hs) | Solver feasibility against exhaustive search in bounded integer boxes |
-| [arena-test](../test/arena/Main.hs) | Collection, slot reuse, resource limits and rollback on read, write and flush failures |
-| [obligation-test](../test/proofs/Main.hs) | Proof obligations against the interpreter and arithmetic checks |
-| [checked-test](../test/checked/Main.hs) | Admission, prediction and state recovery in checked sessions |
-| [cli-test](../test/cli/Main.hs) | Backend selection, record handling, [prelude examples](../test/prelude) and cache invalidation |
-| [bindgen-test](../test/bindgen/Main.hs) | Generated host interfaces and codecs |
-| [x86-test](../test/x86/Main.hs) | Native code generation and execution against the evaluator |
-
-For random Core terms and [surface programs](../test/cases), the tests
-compare the cost program's bounds with measurements under both models.
-The direct interpreter checks obligations at runtime and serves as a
-reference for the compiled step. Storage tests include shared cells
-and separately allocated equal elements.
-
-The [resource prediction proof](../proofs/resource-prediction.md) explains why
-the Reference and Digits rules bound a whole step and lists the assumptions
-behind the implementation. Run `sh test/proofs/run-description-checks.sh`
-to check intermediate descriptions and peak storage with retained inputs.
-
-On x86-64 Linux, `nix flake check` also runs the [Bend proofs](../proofs/bend/README.md).
-These cover a model of iteration, branching, loop fusion, structural
-lowering and Reference time and allocation. Separate checks compare
-the model with the Haskell compiler and arena.
-
-## Language and cost conventions
-
-* **Annotations** use `::` to check a domain or refinement. Use
-  `assert p e` to prove a local condition and return `e`.
-* **Equality** uses `==` for naturals and `same` for raw trees. For
-  declared data, `deriveEq` takes a description and explicit field
-  comparisons. See [Change](../examples/surface/Change.tel).
-* **Constructor layout** at the host boundary uses `(tag, [fields])`
-  for tagged sums. The [game](../examples/tictactoe.tel) decodes host
-  inputs and encodes outputs explicitly.
-* **The step's parameter** is taken to have the shape `((ns, ni), (s, i))`
-  with `ns` and `ni` numerals, since the host guarantees it (8.2, 8.4).
-  Nothing is assumed about `s` and `i`.
-* **A `let` is recursive** (13.7), so `let i = i + 1 in ...` is a cyclic
-  definition and an error.
-* **The `digits` cost model** (7.3) charges each intrinsic one unit plus
-  its work and allocation. The work table in `Core.Cost` counts ordinary
-  pairs on a spine and binary digits in its terminal numeral.
-
-* **The simplifier can change space slightly** in either direction, because
-  frames hold different values. It never increases reference time in the
-  tests, and it runs before the cost program is derived, so bounds stay
-  sound.
-
-## Current limits
-
-* First-class modules. Use imports and pass individual operations as
-  static arguments.
-* General inference for computed measures. After structural descent and
-  specialization retries, the seed tries the `Nat` and `Positive`
-  parameters of an unbounded, directly recursive instance. It
-  adds a decrease check before every self-call, including proof-only
-  calls. A trial checks the body on arbitrary arguments. The ordinary
-  prover checks the chosen program again before lowering. For computed
-  ranks or measured mutual recursion, use `decreasing`.
-* Proofs of partial operations (9.5) can use facts from unfolded callers
-  and one level of recursive function. A recursive caller that
-  relies on a callee's partial match needs a stated contract.
-* Rule 6 tries one folded result at a time. Arithmetic predicates may
-  capture the function's arguments and use primitives and prelude
-  `length`. Unrelated captures, arbitrary recursive helpers in arithmetic
-  expressions and stronger invariants can still require a stated contract.
-* The interpreter offers a best-effort prediction timeout. A proven
-  cutoff relating prediction work to the step budget remains open (14.6).
-* Physical time and memory guarantees (§15.1) for the arena and native backends.
-* Local `where` bindings, pattern guards and as-patterns.
+The self-hosted [native plan](self-hosting.md#native-loop-sharing)
+represents recursive calls as transfers and pending work as frames.
+The compiler shares the plan before emitting the step and its forecast.
+The [resource argument](../proofs/native-recursion.md) describes their
+relationship. See the [test commands](../README.md#development) and
+[rebuild procedure](../self-host/README.md) for reproduction.

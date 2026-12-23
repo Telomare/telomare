@@ -1,4 +1,4 @@
-/* Standalone C99 arena runtime for executing compiled Telomare flat tapes. */
+/* Standalone C99 arena runtime for native Telomare programs. */
 #ifndef NEWLANG_ARENA_H
 #define NEWLANG_ARENA_H
 
@@ -33,19 +33,6 @@ typedef enum {
 } nl_status;
 
 typedef enum {
-  NL_OP_HALT = 0,
-  NL_OP_SET_ZERO,
-  NL_OP_GET_LEFT,
-  NL_OP_GET_RIGHT,
-  NL_OP_MAKE_PAIR,
-  NL_OP_COMPUTE,
-  NL_OP_TEST,
-  NL_OP_MOVE,
-  NL_OP_ENTER,
-  NL_OP_BACK
-} nl_opcode;
-
-typedef enum {
   NL_PRIM_ADD = 0,
   NL_PRIM_MONUS,
   NL_PRIM_MUL,
@@ -53,28 +40,6 @@ typedef enum {
   NL_PRIM_EQ,
   NL_PRIM_DIVMOD
 } nl_prim;
-
-typedef struct {
-  uint8_t op;
-  uint8_t prim;
-  int32_t a;
-  int32_t b;
-  int32_t c;
-  int32_t d;
-  int32_t e;
-  int32_t f;
-  int32_t g;
-} nl_instr;
-
-typedef struct {
-  int32_t slots;
-  int32_t sites;
-  int32_t fuel_slots;
-  int32_t instr_count;
-  const nl_instr *code;
-  const uint8_t *bitmap;
-  const uint16_t *indices;
-} nl_program;
 
 typedef struct {
   int32_t cells;
@@ -94,7 +59,7 @@ typedef struct {
   nl_val *first;        /* offset  0 */
   nl_val *second;       /* offset  8 */
   nl_val *frame;        /* offset 16 */
-  nl_val *fuels;        /* offset 24 */
+  uint64_t reserved;        /* offset 24 */
   int64_t instructions; /* offset 32 */
   int32_t next_free;    /* offset 40 */
   int32_t upper;        /* offset 44 */
@@ -107,12 +72,12 @@ typedef nl_status (*nl_native_dispatch_fn)(nl_session *s, nl_val boundary, nl_va
 typedef struct {
   int32_t slots;
   int32_t sites;
-  int32_t fuel_slots;
+  int32_t reserved;
   /* Number of additional descriptors following the entry in this object.
      Occupies the old zero padding. Keep the entire object live per session. */
   int32_t body_count;
   const uint8_t *bitmap;
-  const uint16_t *indices;
+  uint64_t reserved_ptr;
   nl_native_dispatch_fn dispatch;
 } nl_native_program;
 
@@ -130,7 +95,6 @@ typedef enum {
 nl_limits nl_default_limits(void);
 const char *nl_status_name(nl_status st);
 
-nl_status nl_session_open(const nl_program *prog, const nl_limits *limits, nl_session **out);
 nl_status nl_session_open_native(const nl_native_program *prog, const nl_limits *limits, nl_session **out);
 void nl_session_close(nl_session *s);
 
@@ -150,14 +114,12 @@ nl_status nl_x86_offer(nl_session *s, uint64_t site, uint32_t target,
 nl_status nl_x86_join(nl_session *s, uint64_t site, nl_val *ready);
 
 /* Slow-path runtime helpers invoked directly by compiled x86-64 machine code. */
-nl_status nl_x86_call(nl_session *s, uint64_t site_depth, uint32_t target, nl_val state, nl_val *out);
-nl_status nl_x86_alloc_pair(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out);
-nl_status nl_x86_cons(nl_session *s, uint64_t site_depth, nl_val x, nl_val y, nl_val *out);
-nl_status nl_x86_tail(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out);
-nl_status nl_x86_nodes(nl_session *s, uint64_t site_depth, nl_val v, nl_val *out);
-nl_status nl_x86_back_tail(nl_session *s, uint64_t site_depth, nl_val fuel, nl_val state, nl_val *out);
-nl_status nl_x86_prim1(nl_session *s, uint64_t site_depth, uint32_t prim, nl_val x, nl_val *out);
-nl_status nl_x86_prim2(nl_session *s, uint64_t site_depth, uint32_t prim2, nl_val a, nl_val b, nl_val *out);
+nl_status nl_x86_call(nl_session *s, uint64_t site, uint32_t target, nl_val state, nl_val *out);
+nl_status nl_x86_cons(nl_session *s, uint64_t site, nl_val x, nl_val y, nl_val *out);
+nl_status nl_x86_tail(nl_session *s, uint64_t site, nl_val v, nl_val *out);
+nl_status nl_x86_nodes(nl_session *s, uint64_t site, nl_val v, nl_val *out);
+nl_status nl_x86_prim1(nl_session *s, uint64_t site, uint32_t prim, nl_val x, nl_val *out);
+nl_status nl_x86_prim2(nl_session *s, uint64_t site, uint32_t prim2, nl_val a, nl_val b, nl_val *out);
 
 /* Canonical text boundary helpers for standalone native hosts. */
 nl_status nl_session_seed_str(nl_session *s, const char *utf8, size_t len, int32_t parse_slots);

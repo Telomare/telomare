@@ -2,7 +2,7 @@ module Completeness (checkCases) where
 
 import Control.Monad (forM, forM_, unless, when)
 import Data.List (isInfixOf)
-import Core.Value
+import Runtime.Value
 import ProverProbe (probe)
 import Surface.Interp
 import Surface.Parser
@@ -50,7 +50,7 @@ checkCases = do
         case compiled of
           Left e | "cannot prove" `isInfixOf` e -> pure False
                  | otherwise -> fail (src ++ "\n" ++ e)
-          Right (ir,_) -> do
+          Right ir -> do
             when (not valid) (fail ("accepted false obligation\n" ++ src))
             let vals = map natV [0..4] ++ [pairV (natV 2) (natV 1)]
             forM_ vals $ \s -> forM_ vals $ \i -> do
@@ -75,9 +75,11 @@ checkCases = do
     ok <- check valid src
     when (valid && not ok) (fail ("missed induction\n" ++ src))
     when ok $ do
-      (_,annotated) <- compile src >>= either fail pure
-      (_,bare) <- compile plain >>= either fail pure
-      when (annotated /= bare) (fail ("changed step\n" ++ src))
+      annotated <- compile src >>= either fail pure
+      bare <- compile plain >>= either fail pure
+      forM_ [0..8] $ \i -> do
+        let input = boundary zeroV (N i)
+        when (interp annotated input /= interp bare input) (fail ("changed step\n" ++ src))
   putStrLn ("Affine induction checks passed: " ++ show (length affine))
   -- Refine either operand in both directions after testing the result.
   let refinements =

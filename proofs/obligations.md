@@ -2,7 +2,7 @@
 
 For a finite specialized program, suppose each assumption is justified
 at its point of use and recursive dependencies meet the
-[termination conditions](termination-and-fuel.md). A derivation by §12
+[termination conditions](termination.md). A derivation by §12
 then establishes that the goal evaluates to a nonzero tree for every
 input satisfying the premises. In particular an unreachable branch
 requires premises with no concrete model. This is a partial correctness
@@ -107,8 +107,8 @@ Omitting proved facts enlarges the set of possibilities. Every remaining
 obligation, including nested checks and decreases, must hold throughout
 that set. Each callee still needs its own verification.
 
-Accept this attempt only if it finishes within its statement budget,
-records no failure and establishes any required sum of child measures.
+Accept this attempt only if it finishes within its statement budget
+and records no failure.
 Ending a branch on a missed obligation records a failure even inside a
 predicate. If any condition fails, start the ordinary proof of the same
 slice from the incoming state. Discard trial worlds, diagnostics and
@@ -188,13 +188,11 @@ ways to discharge work.
 
 Thus the remaining checks occur on the same concrete paths under the
 same observations. In particular, keeping each decrease statement,
-both measures and the conditions controlling it preserves the sum of
-child measures along each path. Dropping a computation can still remove
-a useful symbolic case split. If the ordinary proof of the slice fails,
-exhausts its budget or misses the linear sum bound, retry the original body from
-the same incoming lemma cache with a fresh world and budgets. Select
-one complete result. If only the reduced attempt succeeds, it supplies
-its own linearity evidence. A failed retry supplies none.
+both measures and the conditions controlling it preserves the strict
+comparison at each call. Dropping a computation can still remove a
+useful symbolic case split. If the ordinary proof of the slice fails or
+exhausts its budget, retry the original body from the same incoming
+lemma cache with a fresh world and budgets.
 
 Before either standalone or entry verification, scan both arms of every
 conditional for a remaining goal. These include calls to instances
@@ -202,7 +200,7 @@ currently requiring caller facts, failure and decrease statements, and
 obligations outside the positive-literal rule above. An assumption only
 supplies facts to other checks. Recursively scan its computation for
 goals even when its value is unused. If there are no goals, no symbolic
-execution is needed. In particular there are no child measures to sum.
+execution is needed.
 Rescan on each verification pass as new caller duties emerge. The entry
 uses the final set of duties. Independent instance failures still reject
 the program and the full graph still goes through termination checking.
@@ -438,19 +436,10 @@ one, so their completed checks remain valid. A declared contract always
 requires independent verification. Keep every failure in the final
 attempt and check the entry block with the final set of duties.
 
-Only the initial independent pass can establish a linear bound. Remove
-all instances requiring caller facts from that evidence. In particular,
-the measure of a helper checked inside another invocation cannot pay for
-the enclosing invocation's children. In the [regression test](../test/Main.hs),
-`f 5` calls `helper 100` and two copies of `f 4`. The child measures sum
-to 8, exceeding the parent's 5. Letting the helper replace the parent
-measure with 100 would grant an unsound linear fuel bound.
-
 ## Rule 5
 
 Lengths are naturals on every tree. On numerals they give the whole
-value. The [intrinsic argument](resource-prediction.md#5-digits-instructions)
-gives the operations on general trees as well. Addition prefixes zeros.
+value. [Rule 3.3](../spec.txt) gives the operations on general trees as well. Addition prefixes zeros.
 Monus drops heads. Thus preserving only the exact result length is a safe
 weakening for unknown shape. For nonnumeric left operands the prover
 expands constant prefixes up to 4096 and uses length constraints beyond
@@ -564,7 +553,7 @@ A caller-dependent safety proof for a recursive group can instead fix
 part of the environment. [Surface.Transition](../src/Surface/Transition.hs)
 selects one parameter per member for each fixed value. On every edge the
 selected actual must be the selected formal of the source, passed verbatim.
-The [incoming edge search](termination-and-fuel.md) includes branches,
+The [incoming edge search](termination.md) includes branches,
 repeated calls and calls in proof code. Induction on any sequence of edges
 then shows that the selected values are exactly those at entry. Equal
 arguments at entry alone give no such guarantee.
@@ -619,7 +608,7 @@ The cache key includes both the expression and the binding map.
 At an induction edge substitute the child arguments and its result.
 At a return substitute the current invocation's arguments and returned
 value. Thus a changing accumulator is rebound on every edge. The predicate
-itself runs without the candidate hypothesis. Replay admits core operations
+itself runs without the candidate hypothesis. Replay admits primitive operations
 and the total prelude function `length`. The original verification pass
 remains responsible for obligations inside the predicate. In particular,
 proving its value nonzero cannot cancel a nested failure. The fallback

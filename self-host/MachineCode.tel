@@ -1,8 +1,5 @@
 import Map
 
--- Core with named, closed subterms, control forms and local bindings.
--- References can only name earlier definitions. No recursive reference
--- is left at this boundary.
 -- On (environment,stack), LetSlot x y runs y with the result of x
 -- prepended to the environment. ReadSlot counts from zero at the head.
 -- NatCode keeps a constant intact until the backend chooses its encoding.
@@ -13,8 +10,7 @@ data Code = Pass | First | Second | Use Nat | Skip Nat | CountNodes | IsNumeral 
           | Before Event Code | Ready | Taken | Workers
           | LetSlot Code Code | ReadSlot Nat | NatCode Nat
           | DivPart Bool Code Code
-          | Fan Code Code | Seq Code Code | Test Code Code Code | Repeat Code | BadCode
-data Object = Object (List (Nat,Code)) Code
+          | Fan Code Code | Seq Code Code | Test Code Code Code | BadCode
 
 -- All paths in a recursive block end with a return or a transfer to the
 -- same component. No back edge can occur in a value expression. A local
@@ -40,8 +36,7 @@ literal = NatCode
 
 plus x y = Seq (Fan x y) (Use 0)
 times x y = Seq (Fan x y) (Use 2)
-go x = Fan unit x
-stop x = Fan nil x
+sizeOf x = Seq x CountNodes
 fields xs = foldr Fan nil xs
 -- Keep the environment offset compact until assembly. Rebuilding
 -- every prefix here makes a block with many live registers quadratic.
@@ -58,76 +53,6 @@ callee _ = Nothing
 -- skips over the incoming argument list. Frame reads need no skip.
 skipDebit k = if k < 2 then 0 else k
 
--- Only the portable lowering needs size evidence for recursion fuel.
-data RegisterLayout = Sized | Plain
-
-valueOf Sized x = raw x
-valueOf Plain x = x
-sizeOf Sized x = cap x
-sizeOf Plain x = Seq x CountNodes
-regNumber Sized x = number x
-regNumber Plain x = x
-regBounded Sized x n = bounded x n
-regBounded Plain x _ = x
-
-regChild Sized side x = Seq x (Use (if side then 8 else 7))
-regChild Plain side x = Seq x (if side then Second else First)
-regPair Sized a b = Seq (Fan a b) (Use 6)
-regPair Plain a b = Fan a b
-regPrimitive Sized i = Use (10+i)
-regPrimitive Plain i = Use i
-regNumeral Sized x = Seq (fields [x]) (Use (entryKey 0))
-regNumeral Plain x = Seq x IsNumeral
-
--- A sized register holds (value,(node bound,optional child metadata)).
--- Without children the parent bound is valid for either projection.
--- Saving children on constructed pairs prevents repeated destructuring
--- and rebuilding from doubling the same bound at every iteration.
-raw = fs
-meta = sn
-cap x = fs (meta x)
-bounded x n = Fan x (Fan n nil)
-number x = Seq x (Fan Pass (Fan Pass nil))
-sizedPair =
-  let a = First
-      b = Second
-  in Fan (Fan (raw a) (raw b)) (Fan (inc (plus (cap a) (cap b))) (Fan (meta a) (meta b)))
-child side =
-  let kids = sn (meta Pass)
-  in Fan (Seq (raw Pass) side) (Test kids (Seq kids side) (meta Pass))
-
--- Add prefixes zeros. Subtraction returns a suffix. Division returns
--- a quotient and a suffix of the dividend. The comparisons and product
--- always return numerals, even when the operands are arbitrary trees.
-arithmetic i =
-  let a = First
-      b = Second
-      answer = Seq (Fan (raw a) (raw b)) (Use i)
-  in if i == 0 then bounded answer (plus (cap a) (raw b))
-     else if i == 1 then bounded answer (cap a)
-     else if i == 5 then Seq (Fan answer (cap a))
-        (Fan First (Fan (inc (plus Second (fs First))) nil))
-     else number answer
-
--- Stack entries store (resume label,environment) above the caller's
--- stack. Every resume receives the returned value at slot zero.
-resumeState =
-  let frame = fs Second
-      saved = sn frame
-  in Fan (fs frame) (Fan (Fan First saved) (sn Second))
-resumeCode = Test Second (go resumeState) (stop First)
-
-library Plain = []
-library Sized = append [(6,sizedPair),(7,child First),(8,child Second),(9,resumeCode)]
-                 (map (\i -> (10+i,arithmetic i)) (indices 6))
-
-initial layout =
-  let n = fs First
-      m = sn First
-      args = fields [regNumber layout n,regNumber layout m,
-                     regBounded layout (fs Second) n,regBounded layout (sn Second) m]
-  in Fan args nil
-
 -- Collect direct callees and count expression leaves for scheduling.
 codeUses (Use i) (n,m) = (n+1,if i < 6 || i == 17 then m else insertMap compare i () m)
 codeUses (Before _ x) m = codeUses x m
@@ -136,7 +61,6 @@ codeUses (Fan a b) m = codeUses a (codeUses b m)
 codeUses (DivPart _ a b) m = codeUses a (codeUses b m)
 codeUses (Seq a b) m = codeUses a (codeUses b m)
 codeUses (Test p a b) m = codeUses p (codeUses a (codeUses b m))
-codeUses (Repeat x) m = codeUses x m
 codeUses _ (n,m) = (n+1,m)
 flowUses (Finish x) m = codeUses x m
 flowUses (Notify _ x) m = flowUses x m

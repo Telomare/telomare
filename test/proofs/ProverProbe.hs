@@ -2,15 +2,12 @@
 module ProverProbe (probe) where
 
 import qualified Data.Map as M
-import Core.Term (Term)
 import Surface.Elab (elaborate)
 import Surface.IR (Program)
-import Surface.Lower (verifyProgram, eraseVerified, planFuel, lower, loweredStep)
+import qualified Surface.ProofCache as Proof
 import Surface.Syntax (Module)
 
-probe :: Module -> String -> Module -> Either String (Program, Term)
+probe :: Module -> String -> Module -> Either String Program
 probe pre name m = do
   (ir,_) <- elaborate pre (M.singleton name m) name
-  checked <- verifyProgram ir
-  result <- planFuel (eraseVerified checked) >>= lower
-  pure (ir,loweredStep result)
+  Proof.verifiedIR <$> Proof.checkProgram Proof.verify "step" ir

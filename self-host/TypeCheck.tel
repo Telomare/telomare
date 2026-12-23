@@ -1,4 +1,4 @@
-export (CheckedStep, checkedBody, checkedPlans, resultType, resolveType, checkModule)
+export (CheckedStep, checkedBody, resultType, resolveType, checkModule)
 import Elaborate
 import FirstOrder
 import ProofCore
@@ -6,16 +6,14 @@ import Resolve
 import Syntax
 import Tokens
 
--- The only interface from specialization to code generation. The proof
--- trace is discarded here. Its choice of rank survives until erasure.
-data CheckedStep = CheckedStep (Fix Value) Type Types Plans
-checkedBody (CheckedStep body _ _ _) = body
-checkedPlans (CheckedStep _ _ _ plans) = plans
-resultType (CheckedStep _ t _ _) = t
-resolveType (CheckedStep _ _ types _) = root types
+-- Only a successful verification exposes the specialized body.
+data CheckedStep = CheckedStep (Fix Value) Type Types
+checkedBody (CheckedStep body _ _) = body
+resultType (CheckedStep _ t _) = t
+resolveType (CheckedStep _ _ types) = root types
 
 certify (p,(body,t,types,trace)) =
-  mapRight (\plans -> (p,CheckedStep body t types plans)) (verify trace)
+  mapRight (\_ -> (p,CheckedStep body t types)) (verify trace)
 
 checkModule :: List a -> List (Definition (Fix Resolved)) -> Either TypeError (Pos,CheckedStep)
 checkModule fuel defs = bindRight (elaborate fuel defs) certify

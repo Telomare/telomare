@@ -20,7 +20,7 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
-import Core.Library (Prim, primName)
+import Runtime.Primitive (Prim, primName)
 import Surface.Syntax (Pos)
 
 type Name = String
@@ -61,9 +61,7 @@ data Rhs
   | RSnd Atom
   | RPrim Prim Atom Atom
   | RIf Atom Block Block                    -- ^ nonzero: first block
-  | RCall Int [Atom] [Maybe CallOrigin] (Maybe Atom)
-    -- ^ instance, arguments, their origins, and (after the size pass) a
-    -- node-count bound for the argument that fuels the callee
+  | RCall Int [Atom] [Maybe CallOrigin]      -- ^ instance, arguments and their origins
   deriving (Eq, Ord, Show, Generic, Binary)
 
 data Oblig = Oblig { obPos :: Pos, obWhat :: String }
@@ -116,7 +114,7 @@ erase (Block ss r) = dce (Block (concatMap stmt ss) r)
 eraseProgram :: Program -> Program
 eraseProgram p = p
   { progInsts = IM.map (\i -> i { instBody = erase (instBody i)
-                                , instMeasure = erase <$> instMeasure i }) (progInsts p)
+                                , instMeasure = Nothing }) (progInsts p)
   , progMain = erase (progMain p) }
 
 -- | Dead code elimination. Everything is pure and total, so any unused
@@ -155,7 +153,7 @@ rhsAtoms rhs = case rhs of
   RSnd a -> [a]
   RPrim _ a b -> [a, b]
   RIf c _ _ -> [c]
-  RCall _ as _ fb -> as ++ maybe [] pure fb
+  RCall _ as _ -> as
 
 freeVarsBlock :: Block -> S.Set Name
 freeVarsBlock (Block ss r) = freeVarsStmts ss r
@@ -189,7 +187,7 @@ blockCalls (Block ss _) = IS.unions (map calls ss)
 
 rhsCalls :: Rhs -> IS.IntSet
 rhsCalls rhs = case rhs of
-  RCall i _ _ _ -> IS.singleton i
+  RCall i _ _ -> IS.singleton i
   RIf _ a b -> IS.union (blockCalls a) (blockCalls b)
   _ -> IS.empty
 
@@ -220,8 +218,7 @@ ppBlock ind (Block ss r) = concatMap stmt ss ++ pad ++ "=> " ++ ppAtom r ++ "\n"
       RFst a -> "fst " ++ ppAtom a
       RSnd a -> "snd " ++ ppAtom a
       RPrim p a b -> primName p ++ " " ++ ppAtom a ++ " " ++ ppAtom b
-      RCall i as _ fb -> "#" ++ show i ++ "(" ++ commas (map ppAtom as) ++ ")"
-                           ++ maybe "" (\a -> " fuel-bound " ++ ppAtom a) fb
+      RCall i as _ -> "#" ++ show i ++ "(" ++ commas (map ppAtom as) ++ ")"
       RIf {} -> "if"
     commas [] = ""
     commas xs = foldr1 (\a b -> a ++ ", " ++ b) xs

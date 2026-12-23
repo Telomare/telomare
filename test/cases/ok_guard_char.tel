@@ -1,0 +1,13 @@
+-- input: 55295
+-- output: 55295
+-- input: 55296
+-- output: 63
+-- input: 57343
+-- output: 63
+-- input: 57344
+-- output: 57344
+-- input: 1114111
+-- output: 1114111
+-- input: 1114112
+-- output: 63
+step ((_,n),_) = (0,if isChar n then (n :: Char) else (63 :: Char))

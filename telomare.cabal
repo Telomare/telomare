@@ -7,17 +7,16 @@ extra-source-files: lib/*.tel
                     self-host/*.tel
                     self-host/GenerateClasses.hs
                     self-host/MeasureNative.c
+                    self-host/TraceNative.c
                     self-host/README.md
+                    self-host/rebuild.sh
                     runtime/c/*.h
                     runtime/c/*.c
                     test/cases/*.tel
-                    test/proofs/DescriptionChecks.hs
-                    test/proofs/run-description-checks.sh
                     test/bindgen/*.tel
                     test/prelude/*.tel
                     examples/*.tel
                     examples/surface/*.tel
-                    examples/surface/*.domain
                     examples/tictactoe-hs/*.hs
                     examples/tictactoe-c/*.h
                     examples/tictactoe-c/*.c
@@ -30,59 +29,21 @@ common shared
 library internal
     import:           shared
     hs-source-dirs:   src
-    other-modules:    Core.LowerBound
-                      Core.Sharing
-                      Core.Syntax
-                      Core.PredictorHelper
-                      Surface.Descent.Domain
+    other-modules:    Surface.Descent.Domain
                       Surface.Descent.Returns
-                      Surface.Transition
     build-depends:    array, binary, bytestring, process, transformers
-    exposed-modules:  Backend.Arena
-                      Backend.Arena.Checked
-                      Backend.Arena.ArithmeticRule
-                      Backend.Arena.Boundary
-                      Backend.Arena.Cost
-                      Backend.Arena.Graph
-                      Backend.Arena.Machine
-                      Backend.Arena.Prediction
-                      Backend.Arena.Recursive
-                      Backend.Arena.Recursive.Analysis
-                      Backend.Arena.Requirements
-                      Backend.Arena.Roots
-                      Backend.Arena.ScalarMap
-                      Backend.Arena.Session
-                      Backend.Arena.Workspace
-                      Backend.X86
-                      Backend.X86.IR
-                      Backend.X86.Opt
-                      Backend.X86.RegAlloc
-                      Backend.X86.Encode
-                      Backend.X86.Codegen
+    exposed-modules:  Backend.X86
                       Backend.X86.ELF
                       Backend.X86.Runtime
+                      Runtime.Value
+                      Runtime.Session
+                      Surface.Image
+                      Runtime.Primitive
+                      Store.Artifact
+                      Store.SHA256
                       Bindgen.Schema
                       Bindgen.Haskell
                       Bindgen.C
-                      Core.Term
-                      Core.Content
-                      Core.Dag
-                      Core.SHA256
-                      Core.Growth
-                      Core.Value
-                      Core.Library
-                      Core.Eval
-                      Core.Cost
-                      Core.Build
-                      Core.CostProgram
-                      Core.Demand
-                      Core.Report
-                      Core.Selection
-                      Core.Recurrence
-                      Core.Potential
-                      Core.Symbolic
-                      Core.Opt
-                      Core.Text
                       Surface.Typed
                       Surface.Typed.Types
                       Surface.Typed.Family
@@ -93,7 +54,6 @@ library internal
                       Surface.Typed.Calculus
                       Surface.Typed.Proof
                       Surface.Typed.Mapping
-                      Surface.Typed.Optimize
                       Surface.Typed.Product
                       Surface.Typed.Symbolic
                       Surface.Typed.Interface
@@ -110,44 +70,25 @@ library internal
                       Surface.Elab
                       Surface.Prelude
                       Surface.Compile
-                      Surface.Plans
-                      Surface.Traversal
-                      Surface.EGraph
-                      Surface.Lower
+                      Surface.Transition
                       Surface.Termination
                       Surface.Descent
                       Surface.Prove
                       Surface.Shape
                       Surface.ProofCache
                       Surface.Linear
-                      Surface.Recursion
                       Surface.Interp
 
 library
     default-language: GHC2021
     build-depends:    telomare:internal
     reexported-modules:
-                      Backend.Arena
-                    , Backend.Arena.Checked
-                    , Backend.X86
+                      Runtime.Value
+                    , Runtime.Session
+                    , Runtime.Primitive
                     , Bindgen.Schema
                     , Bindgen.Haskell
                     , Bindgen.C
-                    , Core.Term
-                    , Core.Content
-                    , Core.Growth
-                    , Core.Value
-                    , Core.Library
-                    , Core.Eval
-                    , Core.Cost
-                    , Core.Build
-                    , Core.CostProgram
-                    , Core.Report
-                    , Core.Selection
-                    , Core.Recurrence
-                    , Core.Symbolic
-                    , Core.Opt
-                    , Core.Text
                     , Surface.Syntax
                     , Surface.Lexer
                     , Surface.Parser
@@ -156,35 +97,25 @@ library
                     , Surface.Elab
                     , Surface.Prelude
                     , Surface.Compile
-                    , Surface.Plans
-                    , Surface.Lower
                     , Surface.Prove
                     , Surface.Interp
 
 executable telomare
     import:           shared
     hs-source-dirs:   app, self-host
-    other-modules:    BundledCompiler, CompilerImage, CompilerHost, SourceBundle, CoreReply, NativeReply,
-                      Options, TerminalHost, ArenaHost, ParallelHost, ProofHost, StoreHost
+    other-modules:    BundledCompiler, CompilerHost, SourceBundle, NativeReply,
+                      Options, TerminalHost, StoreHost
     -- Allow a larger nursery for compiling BuildMain without changing
     -- the memory defaults for small programs and interactive sessions.
     ghc-options:      -threaded -rtsopts
     main-is:          Main.hs
     build-depends:    telomare:internal, binary, bytestring, directory, filepath, process, text, stm
 
-executable telomare-bootstrap
-    import:           shared
-    scope:            private
-    hs-source-dirs:   self-host
-    main-is:          Bootstrap.hs
-    other-modules:    CompilerHost, SourceBundle, CoreReply, FrontReply, NativeReply, StepChecks
-    build-depends:    telomare:internal, bytestring, process
-
 test-suite telomare-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test
-    other-modules:    Literal, ParserDescent, ShapeChecks
+    other-modules:    ParserDescent, ShapeChecks
     main-is:          Main.hs
     build-depends:    telomare:internal, bytestring, directory
 
@@ -209,7 +140,7 @@ test-suite build-test
     ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host, test/cli
     main-is:          BuildCheck.hs
-    other-modules:    StepChecks, SourceBundle, CoreReply, NativeReply, CompilerHost, Typed, TypedParity
+    other-modules:    StepChecks, SourceBundle, NativeReply, CompilerHost, Typed, TypedParity
     build-tool-depends: telomare:telomare
     build-depends:    telomare:internal, bytestring, process
 
@@ -242,31 +173,10 @@ test-suite resolver-test
 test-suite typecheck-test
     import:           shared
     type:             exitcode-stdio-1.0
-    -- The proof trace produces short-lived values like the Core generator.
     ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host
     main-is:          TypeCheckTest.hs
     other-modules:    StepChecks, StepCases
-    build-depends:    telomare:internal
-
-test-suite coregen-test
-    import:           shared
-    type:             exitcode-stdio-1.0
-    -- Keep short-lived values from triggering frequent collections of the compiler.
-    ghc-options:      -rtsopts -with-rtsopts=-A64m
-    hs-source-dirs:   self-host
-    main-is:          CoreGenTest.hs
-    other-modules:    StepChecks, StepCases, CoreReply
-    build-depends:    telomare:internal
-
-test-suite report-test
-    import:           shared
-    type:             exitcode-stdio-1.0
-    -- Report generation creates many short-lived values.
-    ghc-options:      -rtsopts -with-rtsopts=-A64m
-    hs-source-dirs:   self-host
-    main-is:          ReportTest.hs
-    other-modules:    StepChecks, CoreReply
     build-depends:    telomare:internal
 
 test-suite linear-test
@@ -276,43 +186,13 @@ test-suite linear-test
     main-is:          LinearChecks.hs
     build-depends:    telomare:internal
 
-test-suite arena-test
-    import:           shared
-    type:             exitcode-stdio-1.0
-    hs-source-dirs:   test/arena
-    other-modules:    MachineChecks
-                      ControlChecks
-                      ScratchChecks
-                      ArithmeticChecks
-                      DivisionChecks
-                      ReuseChecks
-                      DecimalChecks
-                      BoundaryChecks
-                      SessionChecks
-                      ScalarMapChecks
-                      RecursiveChecks
-                      GateChecks
-                      ReclaimChecks
-                      ConformanceChecks
-    main-is:          Main.hs
-    build-depends:    telomare:internal, transformers
-
 test-suite obligation-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/proofs
     main-is:          Main.hs
     other-modules:    ProverProbe, Completeness
-    build-depends:    telomare
-
-test-suite checked-test
-    import:           shared
-    type:             exitcode-stdio-1.0
-    hs-source-dirs:   test/checked
-    main-is:          Main.hs
-    other-modules:    DispatchFamilies, PredictionCases
-    build-depends:    telomare
-    ghc-options:      -threaded
+    build-depends:    telomare:internal
 
 test-suite cli-test
     import:           shared
@@ -327,14 +207,7 @@ test-suite bindgen-test
     import:           shared
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/bindgen, examples/tictactoe-hs
+    build-tool-depends: telomare:telomare
     other-modules:    TicTacToe
     main-is:          Main.hs
     build-depends:    telomare:internal, text, process
-
-test-suite x86-test
-    import:           shared
-    type:             exitcode-stdio-1.0
-    hs-source-dirs:   test/x86
-    main-is:          Main.hs
-    build-tool-depends: telomare:telomare
-    build-depends:    telomare:internal, bytestring, process

@@ -7,14 +7,11 @@ import Data.List (sort)
 import qualified Data.Map as M
 import Numeric.Natural (Natural)
 import System.Directory (listDirectory)
-import System.Environment (getArgs)
 import System.FilePath ((</>), takeDirectory, takeExtension)
 
-import qualified Backend.Arena as Arena
-import Core.Eval (evalWith)
-import Core.Term (termSize)
-import Core.Value
-import Surface.Compile (Compiled, cIR, cStep, Loaded(..), compileFile, compileLoaded, fromSources, loadTyped)
+import Surface.Image (prepare)
+import Runtime.Value hiding (boundary)
+import Surface.Compile (Compiled, cIR, Loaded(..), compileFile, compileLoaded, fromSources, loadTyped)
 import Surface.Interp (interp)
 import qualified Surface.Lexer as L
 import Surface.Parser (parseTyped)
@@ -103,8 +100,6 @@ main = do
   compiled <- compileFile "self-host/Main.tel" >>= either fail pure
   checkLexer compiled
   checkClients compiled
-  args <- getArgs
-  when ("--arena" `elem` args) $ probeArena (Arena.prepare (cStep compiled))
 
 checkClients :: Compiled -> IO ()
 checkClients lexer = do
@@ -113,14 +108,14 @@ checkClients lexer = do
         m <- parseTyped "Client.tel" src
         (loaded,_) <- fromSources (M.insert "Client" m (ldSources modules)) "Client"
         c <- compileLoaded loaded
-        pure (evalWith True (cStep c) . boundary)
+        pure (prepare c . boundary)
   -- Exercise the parser entry directly, with the same reply encoding.
   typed <- client $ unlines
     [ "import Main", "import Lexer", "import Tokens"
     , "step (_,(_,i)) = (0,case lexSource (map spine (forest i)) of"
     , "  Left (Diagnostic (Pos l col) p) -> failure l col p"
     , "  Right tokens -> (0,map located tokens))" ]
-  let run = evalWith True (cStep lexer) . boundary . request
+  let run = prepare lexer . boundary . request
   forM_ (fixtures ++ [src | (src,_,_,_,_,_) <- errors]) $ \src ->
     check ("lexSource " ++ show src) (run src) (typed (text src))
 
@@ -140,11 +135,11 @@ checkClients lexer = do
 
 checkLexer :: Compiled -> IO ()
 checkLexer compiled = do
-  let run = evalWith True (cStep compiled)
+  let run = prepare compiled
       verify label input reply = do
         let x = boundary input
             expected = pairV zeroV reply
-        check (label ++ " Core") expected (run x)
+        check (label ++ " erased image") expected (run x)
         result <- either fail pure (interp (cIR compiled) x)
         check (label ++ " IR") expected result
       success label src = do
@@ -188,22 +183,4 @@ checkLexer compiled = do
         _ -> fail ("expected unterminated comment in edited " ++ file)
     pure n
   putStrLn ("Matched " ++ show (sum counts) ++ " tokens across " ++ show (length files)
-            ++ " files. Core tree size " ++ show (termSize (cStep compiled)))
-
--- Capacity observations are machine-specific. Every completed run must agree.
-probeArena :: Arena.Program -> IO ()
-probeArena program = do
-  let defaults = Arena.defaultLimits
-  forM_ [Arena.instructions defaults,7000000] $ \limit -> do
-    session <- Arena.open defaults{Arena.instructions = limit} program >>= either (fail . show) pure
-    forM_ ["examples/counter.tel","examples/tictactoe.tel","lib/Prelude.tel"] $ \file -> do
-      src <- readFile file
-      let label = file ++ " at " ++ show limit ++ " instructions"
-      result <- Arena.advanceVal session (request src)
-      case result of
-        Left refusal -> putStrLn (label ++ " hit " ++ show refusal)
-        Right (output,step) -> do
-          tokens <- either fail pure (L.lexSource file src)
-          unless (Arena.statePairs step == 0 && output == pairV zeroV (listV (map encode tokens))) $
-            fail (label ++ " disagrees with the seed")
-          putStrLn (label ++ " matched")
+            ++ " files.")

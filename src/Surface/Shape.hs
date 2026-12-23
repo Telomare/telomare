@@ -33,7 +33,7 @@ lower = IM.map (\i -> (instParams i, block (instBody i)))
     rhs (RFst _) = Unknown
     rhs (RSnd _) = Unknown
     rhs (RPrim _ _ _) = Unknown
-    rhs (RCall f args _ _) = Call f (map atom args)
+    rhs (RCall f args _) = Call f (map atom args)
     -- A nonzero test selects yes. Otherwise we need both alternatives.
     rhs (RIf c yes no) = Both (block yes) (EitherOf (atom c) (block no))
 

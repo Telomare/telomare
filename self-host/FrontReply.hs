@@ -7,8 +7,8 @@ import Data.Char (chr)
 import qualified Data.IntMap as IM
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
-import Core.Library (allPrims)
-import Core.Value
+import Runtime.Primitive (allPrims)
+import Runtime.Value
 import SourceBundle (diagnostic)
 import Surface.IR
 import Surface.Syntax (Pos(..))
@@ -48,7 +48,7 @@ rhs 105 (i:xs) | i < fromIntegral (length allPrims) =
   RPrim (allPrims !! fromIntegral i) <$> atom (take 2 xs) <*> atom (drop 2 xs)
 rhs 106 (i:xs) = do
   args <- atoms xs
-  pure (RCall (fromIntegral i) args (map (const Nothing) args) Nothing)
+  pure (RCall (fromIntegral i) args (map (const Nothing) args))
 rhs k _ = Left ("invalid instruction " ++ show k)
 
 block :: [Stmt] -> [Record] -> Either String (Block,[Record])
@@ -76,7 +76,7 @@ decodeProgram v
           k = fromIntegral i
           validOrder = case rank of
             0 -> slot == 0
-            3 -> slot <= 1
+            3 -> slot == 0
             _ -> (rank <= 2 || rank == 4) && slot `elem` params
       unless (IM.notMember k defs && length params == fromIntegral n &&
               validOrder && all (<= 0x10ffff) name) (Left "invalid instance header")
@@ -89,7 +89,7 @@ decodeProgram v
       let validate args b@(Block ss _) = do
             unless (freeVarsBlock b `S.isSubsetOf` S.fromList args) (Left "unbound register")
             mapM_ check ss
-          check (SLet _ (RCall i args _ _)) =
+          check (SLet _ (RCall i args _)) =
             unless (fmap (length . instParams) (IM.lookup i defs) == Just (length args)) (Left "bad call")
           check (SLet _ (RIf _ (Block a _) (Block b _))) = mapM_ check (a ++ b)
           check _ = pure ()

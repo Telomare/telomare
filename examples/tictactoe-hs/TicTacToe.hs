@@ -13,14 +13,12 @@ module TicTacToe
   , step
   ) where
 
-import qualified Backend.Arena as A
-import Core.Text (parseTerm)
-import Core.Value (Val, asNat, fstV, isZero, listV, natV, pairV, sndV)
+import qualified Runtime.Session as S
+import Runtime.Value (Val, asNat, fstV, isZero, listV, natV, pairV, sndV)
 import Data.Char (chr, ord)
-import Data.List (isSuffixOf)
 import qualified Data.Text as T
 import Numeric.Natural (Natural)
-import Surface.Compile (compileFile)
+import Surface.Compile (Compiled, compileFile)
 
 data Input
   = Start
@@ -131,22 +129,15 @@ decodePair decA decB v
 decodeText :: Val -> Either String T.Text
 decodeText v = T.pack <$> decodeList decodeChar v
 
-data Error = ArenaError A.Failure | DecodeError String
-  deriving (Eq, Show)
+newtype Error = DecodeError String deriving (Eq, Show)
 
-newtype Session = Session A.Session
+newtype Session = Session S.Session
 
-loadProgram :: FilePath -> IO (Either String A.Program)
-loadProgram path
-  | ".tel" `isSuffixOf` path = fmap A.prepareCompiled <$> compileFile path
-  | otherwise = fmap A.prepare . parseTerm <$> readFile path
+loadProgram :: FilePath -> IO (Either String Compiled)
+loadProgram = compileFile
 
-open :: A.Limits -> A.Program -> IO (Either Error Session)
-open limits prog = either (Left . ArenaError) (Right . Session) <$> A.open limits prog
+open :: Compiled -> IO Session
+open prog = Session <$> S.open prog
 
 step :: Session -> Input -> IO (Either Error Output)
-step (Session s) inp = do
-  res <- A.advanceVal s (encodeInput inp)
-  pure $ case res of
-    Left err -> Left (ArenaError err)
-    Right (v, _) -> either (Left . DecodeError) Right (decodeOutput v)
+step (Session s) inp = S.advance s (encodeInput inp) (either (Left . DecodeError) Right . decodeOutput)

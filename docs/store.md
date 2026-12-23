@@ -1,21 +1,19 @@
 # Testing and incremental compilation
 
-[Telomare](../README.md) · [Running and hosting](execution.md) · [Resource bounds](optimization.md) · [Compiler internals](compiler.md)
+[Telomare](../README.md) · [Running and hosting](execution.md) · [Compiler internals](compiler.md)
 
 Use `telomare test` to run a module's Boolean examples. The compiler also
 checks the module's laws, even those that no test calls. It can reuse
-three different results across invocations.
+two different results across invocations.
 
 | What can be reused? | What determines a hit? |
 | --- | --- |
 | [Test outcome](#content-addressed-tests) | The closed test program and evaluation convention |
 | [Compiler work](#incremental-proof-checking) | The dependencies of the individual type, specialization or proof |
-| [Resource analysis](#sharing-analysis-across-builds) | The specialized code, model and analysis used |
 
 **Choose a trusted local store.** Checksums detect accidental damage.
 Anyone with write access can influence proof acceptance and execution.
-`test`, `hash` and `show` default to `.telomare/store`. Give `check`, `build`
-or `stream --backend interpreter` an explicit `--store DIR` to enable reuse.
+`test` defaults to `.telomare/store`. Use `check --store DIR` for incremental checks.
 
 Run the examples from the repository root after [building Telomare](../README.md#run-a-terminal-app).
 
@@ -37,7 +35,7 @@ module, including private definitions. A test module can import helpers and
 doesn't need a `step`. An empty suite is an error.
 
 Each run checks the source and imports and compiles each test to a
-closed Core term. The runner caches [compiler work](#incremental-proof-checking)
+closed first-order program. The runner caches [compiler work](#incremental-proof-checking)
 and evaluation results separately. The summary counts evaluations.
 Change `1 + tally xs` to `2 + tally xs` in the copy of
 [Counts.tel](../examples/surface/Counts.tel) under `$work`. Run the same
@@ -45,7 +43,7 @@ test command again. The two tests that call `tally` rerun. `testThree` fails and
 Reverting the edit recovers the original results. Even two different
 tests that compile to the same constant can share one result.
 
-The runner prints each test's name, outcome, cache status and Core ID.
+The runner prints each test's name, outcome, cache status and result key.
 Cached test failures still cause a nonzero exit. Use `--no-cache` to
 check every proof and evaluate every test without reading or writing
 the store.
@@ -97,7 +95,7 @@ prelude has a separate versioned entry tied to its embedded sources.
 
 The compiler constructs a separate proof program for each interface
 obligation, including its reachable definitions. It checks a module's
-closed bindings together and checks each test, step and rewrite proposal
+closed bindings together and checks each test and step
 separately. The [specializer](../src/Surface/Elab.hs) keys the first-order
 program by a [graph of definition hashes](../src/Surface/Semantic.hs).
 References use graph indices so cycles and shared dependencies survive
@@ -114,85 +112,10 @@ The [proof key](../src/Surface/ProofCache.hs) covers the complete
 specialized program **before erasure**, including assumptions, assertions,
 recursive measures and the prover version. Moving a definition to a
 different line preserves its key. Adding an assertion can change the key
-even if the emitted Core stays identical.
+even if the erased program stays identical.
 
-Only successful symbolic checks enter the cache, along with the set of
-recursive instances proved to have a linear path bound. On a hit, the
+Only successful symbolic checks enter the cache. On a hit, the
 compiler still checks measure dependencies and termination for the
 current program. It parses the source and checks module exports and
 equations on each invocation. A failed proof reports the current source
 location.
-
-`check`, `build` and `stream --backend interpreter` share these artifacts when
-given the same `--store DIR`. The test runner uses its usual store.
-Use a **trusted local directory**. Checksums detect damaged records,
-but anyone who can write valid records can influence proof acceptance
-and the program that runs.
-
-## Inspecting stored terms
-
-```sh
-work=$(mktemp -d)
-id=$(telomare hash examples/surface/DualCount.tel --store "$work/store")
-telomare show "$id" --store "$work/store" > "$work/recovered.core"
-telomare hash "$work/recovered.core" --store "$work/store"  # prints the same ID
-```
-
-`hash` accepts a Core file or the step of a surface program. You can also
-give `show` an ID printed by `test`. The store drops identities in
-composition and associates composition to the right. Each canonical node
-gets a SHA-256 ID from a version prefix, its constructor and the ordered
-IDs of its children. Names and formatting disappear. Equivalent programs
-with different canonical trees can still have different IDs.
-
-[Core.Content](../src/Core/Content.hs) keys derived artifacts by a versioned
-operation and its input IDs. For tests, the operation specifies the
-evaluator, zero input and Boolean result convention. The store checks
-each recovered node and binds result checksums to their keys. A damaged
-test result triggers fresh evaluation. Use a trusted local directory
-because the checksums only detect accidental damage.
-
-## Sharing analysis across builds
-
-Pass `--store DIR` to `build` or `stream --backend interpreter` to reuse
-analysis from a trusted local directory. Omit it to recompute everything.
-The store can influence resource decisions, so only use a directory whose
-writers you trust.
-
-```sh
-work=$(mktemp -d)
-for program in DualCount Length DualCount; do
-  telomare build "examples/surface/$program.tel" --model digits \
-    --all-inputs --contracts --store "$work/store" -o "$work"
-done
-printf '[1,2]\n' | telomare stream "$work/DualCount.core" --state '[7]' \
-  --backend interpreter --model digits --cost --store "$work/store"
-```
-
-Watch the `store:` lines on stderr. The imported `Counts.tally` and the
-prelude's `length` compile to the same standalone traversal. Their callers
-construct different results, so they need separate cost programs.
-
-| Invocation | Traversal contract | Step predictor |
-| --- | --- | --- |
-| Build `DualCount` | Miss | Miss |
-| Build `Length` | Cached | Miss |
-| Rebuild `DualCount` | Cached | Cached |
-| Run `DualCount.core` with `--cost` | Unused | Cached |
-
-Predictor keys include the canonical step ID, model, report schema and
-generator version. Changing to `--schema allocation` generates a new
-predictor. The contract key uses the specialized traversal ID, model and
-analysis version, so it survives a schema change. A change to the model
-requires fresh analysis of both.
-
-The compiler also [reuses source proofs](#incremental-proof-checking),
-matches each traversal in its caller and checks the current ceilings.
-A finite-domain build also checks
-state closure and compares plan outputs on every invocation. The
-interpreter checks the current budget on each boundary and can
-[skip prediction](optimization.md#skipping-prediction-with-a-time-bound)
-when bounds settle all requested limits. Damaged entries trigger recomputation.
-
-For reuse across different callers, see [checked equivalences](optimization.md#reusing-checked-rewrites)
-and [traversal substitution](optimization.md#reusing-a-traversal-in-another-caller).

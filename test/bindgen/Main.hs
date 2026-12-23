@@ -1,14 +1,12 @@
 module Main (main) where
 
-import qualified Backend.Arena as A
-import qualified Backend.Arena.Graph as G
-import qualified Backend.Arena.Machine as M
+import qualified Runtime.Session as Session
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (generateHaskell)
 import Bindgen.Schema
 import Control.Exception (bracket)
-import Control.Monad (unless)
-import Core.Value (Val(..), listV, pairV)
+import Control.Monad (unless, when)
+import Runtime.Value (Val(..))
 import Data.Char (isSpace)
 import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Map.Strict as Map
@@ -16,6 +14,7 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 import Surface.Compile
 import Surface.Parser (parseTyped)
+import System.Info (arch, os)
 import System.Directory (createDirectory, findExecutable, removeDirectoryRecursive, removeFile, getTemporaryDirectory)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..))
@@ -131,16 +130,13 @@ schemaTests = do
 
   putStrLn "Schema IR tests passed"
 
-directArenaAndHaskellTests :: IO ()
-directArenaAndHaskellTests = do
-  -- Direct advanceVal rollback on InstructionLimit.
+portableSessionTests :: IO ()
+portableSessionTests = do
   c <- compileFile "examples/counter.tel" >>= either fail pure
-  let prog = A.prepareCompiled c
-  s <- A.open A.defaultLimits{A.instructions = 200} prog >>= either (fail . show) pure
-  Right (N 5, _) <- A.advanceVal s (N 5)
-  sTight <- A.open A.defaultLimits{A.instructions = 1} prog >>= either (fail . show) pure
-  Left A.InstructionLimit <- A.advanceVal sTight (N 5)
-  Right (N 12, _) <- A.advanceVal s (N 7)
+  s <- Session.open c
+  Right (N 5) <- Session.advance s (N 5) Right
+  Left () <- Session.advance s (N 5) (const (Left ()))
+  Right (N 12) <- Session.advance s (N 7) Right
 
   -- Verify generated TicTacToe.hs matches current generator output.
   loaded <- loadProgram "examples/tictactoe.tel" >>= either fail pure
@@ -151,7 +147,7 @@ directArenaAndHaskellTests = do
 
   -- Play a full game (X win + invalid + taken + reset + draw + quit) via generated Haskell API.
   tProg <- TTT.loadProgram "examples/tictactoe.tel" >>= either fail pure
-  sess <- TTT.open A.defaultLimits tProg >>= either (fail . show) pure
+  sess <- TTT.open tProg
   let run inp = TTT.step sess inp >>= either (fail . show) pure
       hasText needle acts = any (\a -> case a of
         TTT.Print t -> T.pack needle `T.isInfixOf` t
@@ -181,21 +177,22 @@ directArenaAndHaskellTests = do
   aQuit <- run TTT.Quit
   unless (aQuit == [TTT.Print (T.pack "Goodbye!\n"), TTT.Exit 0]) (fail (show aQuit))
 
-  -- Also check pair/list Val round-trip on direct advanceVal.
-  let _ = pairV (N 1) (listV [N 2, N 3])
   putStrLn "Haskell direct marshalling and TicTacToe bindings passed"
 
 cRuntimeAndBindingsTests :: IO ()
 cRuntimeAndBindingsTests = withScratch $ \dir -> do
   cc <- findCC
+  let bind file = do
+        (status,_,err) <- readProcessWithExitCode "telomare" ["bindgen",file,"--lang","c","-o",dir] ""
+        unless (status == ExitSuccess) (fail err)
+  bind "examples/tictactoe.tel"
+  bind "test/bindgen/Rich.tel"
   let ccFlags = ["-std=c99", "-pthread", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2"]
 
   -- 1. Verify checked-in C bindings match generator output and compile/run identically to Haskell.
   loaded <- loadProgram "examples/tictactoe.tel" >>= either fail pure
   sc <- either fail pure (extractSchema loaded)
-  comp <- either fail pure (compileLoaded loaded)
-  plan <- either (fail . show) pure (M.prepare (G.lowerTerm (cStep comp)))
-  let (wantH, wantC) = generateC (defaultPrefix "tictactoe") "tictactoe.h" sc (Just (M.flatten plan))
+  let (wantH, wantC) = generateC (defaultPrefix "tictactoe") "tictactoe.h" sc
   gotH <- readFile "examples/tictactoe-c/tictactoe.h"
   gotC <- readFile "examples/tictactoe-c/tictactoe.c"
   unless (gotH == wantH && gotC == wantC) $
@@ -205,7 +202,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   (code1, _, err1) <- readProcessWithExitCode cc
     (ccFlags ++ ["-Iruntime/c", "-Iexamples/tictactoe-c",
                  "examples/tictactoe-c/main.c", "examples/tictactoe-c/tictactoe.c",
-                 "runtime/c/newlang_arena.c", "-o", tttBin]) ""
+                 dir </> "tictactoe.native.o", "runtime/c/newlang_arena.c", "-o", tttBin]) ""
   unless (code1 == ExitSuccess) (fail ("C compile failed:\n" ++ err1))
 
   let transcript = unlines ["5", "1", "foo", "5", "3", "7", "9", "4", "0", "1", "2", "3", "5", "4", "7", "6", "9", "8", "1", "q"]
@@ -214,7 +211,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
 
   -- Compare C host stdout against running the exact same transcript through the Haskell bindings.
   tProg <- TTT.loadProgram "examples/tictactoe.tel" >>= either fail pure
-  sess <- TTT.open A.defaultLimits tProg >>= either (fail . show) pure
+  sess <- TTT.open tProg
   let parseLine raw = case reverse (dropWhile isSpace (reverse (dropWhile isSpace raw))) of
         "q" -> TTT.Quit
         s | not (null s) && all (`elem` ['0'..'9']) s -> TTT.Play (read s)
@@ -230,9 +227,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   -- 2. Rich schema test in C: enums, Bool, Char, UTF-8 Text, Pair, List, recursive Tree, wide arithmetic, GC & rollback.
   richLoaded <- loadProgram "test/bindgen/Rich.tel" >>= either fail pure
   richSc <- either fail pure (extractSchema richLoaded)
-  richComp <- either fail pure (compileLoaded richLoaded)
-  richPlan <- either (fail . show) pure (M.prepare (G.lowerTerm (cStep richComp)))
-  let (richH, richC) = generateC "rich" "rich.h" richSc (Just (M.flatten richPlan))
+  let (richH, richC) = generateC "rich" "rich.h" richSc
   writeFile (dir </> "rich.h") richH
   writeFile (dir </> "rich.c") richC
   writeFile (dir </> "driver.c") $ unlines
@@ -328,7 +323,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   (code3, _, err3) <- readProcessWithExitCode cc
     (ccFlags ++ ["-Iruntime/c", "-I" ++ dir,
                  dir </> "driver.c", dir </> "rich.c",
-                 "runtime/c/newlang_arena.c", "-o", richBin]) ""
+                 dir </> "rich.native.o", "runtime/c/newlang_arena.c", "-o", richBin]) ""
   unless (code3 == ExitSuccess) (fail ("rich C compile failed:\n" ++ err3))
 
   (code4, out4, err4) <- readProcessWithExitCode richBin [] ""
@@ -340,5 +335,5 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
 main :: IO ()
 main = do
   schemaTests
-  directArenaAndHaskellTests
-  cRuntimeAndBindingsTests
+  portableSessionTests
+  when (arch == "x86_64" && os == "linux") cRuntimeAndBindingsTests

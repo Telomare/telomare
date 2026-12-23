@@ -174,9 +174,7 @@ wins and references to absent keys are ignored. Order within a cycle
 and between unrelated groups is unspecified.
 
 The operation counts above describe the data structures. The cost of
-comparing keys, computing recursion bounds and evaluating arithmetic
-also matters. For larger examples use the arena or
-`--backend interpreter --model digits`. See the
+comparing keys and evaluating arithmetic also matters. See the
 [collection checks](test/prelude/Collections.tel) and
 [graph checks](test/prelude/GraphChecks.tel) for executable examples.
 

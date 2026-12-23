@@ -1,6 +1,6 @@
 -- System V x86-64. A function maps RAX to RAX. The next scratch
 -- slot and the set of roots at a call are independent.
-export (native, emitPlan)
+export (emitPlan)
 import MachineCode
 import Map
 
@@ -50,7 +50,6 @@ charge = debit 1
 save d = write [73,137,132,36] d
 load d = slot [73,139,132,36] d
 exchange d = block [bytes [72,137,193],load d,write [73,137,140,36] d]
-isEmpty d = join (slot [73,131,188,36] d) (bytes [0])
 
 -- Only an ordinary pair (top bits 10) can have a nonzero first child.
 -- Clear bit 63 and index the first array through the session ABI.
@@ -145,16 +144,6 @@ constant d n =
 choose test yes no =
   block [test,immediate [15,132] (size yes+5),
          arms (join yes (immediate [233] (size no))) no]
-
--- Split RAX into frame[d] and RAX. For Repeat these are first
--- (fuel,state), then (continue,next). Both exits leave the state in RAX.
-splitAtSlot d = block [save d,left,exchange d,right (d+1)]
-loop d body =
-  let decrease = block [exchange d,right (d+1),exchange d]
-      tick = block [charge,body,splitAtSlot (d+1),isEmpty (d+1),
-                    immediate [15,132] (size decrease+5),decrease]
-      cycleCode = block [isEmpty d,immediate [15,132] (size tick+5),tick]
-  in block [splitAtSlot d,cycleCode,back [233] (size cycleCode+5),edge (d+1)]
 
 applyName env d i =
   if i < 6 then apply d 2 i
@@ -293,7 +282,6 @@ compile env locals d code = case code of
   Seq a b -> join (compile env locals d a) (compile env noLocals d b)
   Test p a b -> choose (predicate locals d (\j -> compile env locals j p))
                         (compile env locals d a) (compile env locals d b)
-  Repeat body -> join (state d locals) (loop d (compile env noLocals (d+1) body))
   BadCode -> Invalid
 
 -- Walk the measured tree backwards before assigning homes. Each arm
@@ -498,7 +486,6 @@ reachable ((i,c):xs) m =
     (weight,next) -> (i,(weight,c)):reachable xs next
   else reachable xs m
 
-native (Object defs root) = emitPlan (NativePlan (map (\(i,c) -> (i,Straight c)) defs) (Straight root))
 
 -- Number bodies before scheduling. Group similar amounts of work so
 -- that a single long job rarely holds up a batch of short ones. Put

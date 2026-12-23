@@ -1,5 +1,5 @@
 -- Host adapter for the source-bundle protocol used by BuildMain.
-module CompilerHost (Compiler, Selection(..), maxCells, load, fromCore, fromStep, sources, check, build, native, forecast, profile, time, digitsFile) where
+module CompilerHost (Compiler, Selection(..), maxCells, load, fromStep, sources, check, build, native, forecast, profile, time) where
 
 import Control.Concurrent (forkFinally, killThread, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, finally, throwIO)
@@ -10,16 +10,11 @@ import System.IO (hClose)
 import System.IO.Error (catchIOError)
 import System.Process (CreateProcess(..), StdStream(CreatePipe), proc, waitForProcess, withCreateProcess)
 import System.FilePath (takeBaseName, takeDirectory, takeExtension)
-import Core.Eval (evalWith)
-import Core.Selection (boundary)
-import Core.Term (Term)
-import Core.Text (Rendered(..), parseTermAt, renderTerm)
-import Core.Value
+import Runtime.Value
 import Backend.X86.ELF (ElfInput)
 import Data.List.NonEmpty (NonEmpty)
-import NativeReply (decodeNative)
-import CoreReply (decodeBuild)
-import SourceBundle (diagnostic, readSources, bundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles)
+import NativeReply (decodeNative, decodeBuild)
+import SourceBundle (diagnostic, readSources, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles)
 
 data Selection = Selection FilePath (Maybe Int)
 type Compiler = Val -> IO Val
@@ -38,9 +33,7 @@ load (Selection path cells) = do
     then do
       absolute <- makeAbsolute path
       pure (fromExecutable absolute (maybe 3000000 id cells))
-    else case cells of
-      Just _ -> die "--compiler-cells requires an executable compiler"
-      Nothing -> fromCore <$> (readFile path >>= either die pure . parseTermAt path)
+    else die "--compiler requires a native executable"
 
 sources :: (String -> [(String,String)] -> [(String,String)] -> Val) -> FilePath -> IO Val
 sources requestFiles file = do
@@ -49,9 +42,6 @@ sources requestFiles file = do
     else die ("expected an existing .tel file, got " ++ file)
   files <- readSources (takeDirectory file)
   pure (requestFiles (takeBaseName file) files libraryFiles)
-
-fromCore :: Term -> Compiler
-fromCore = fromStep . evalWith True
 
 fromStep :: (Val -> Val) -> Compiler
 fromStep evaluate input = do
@@ -94,25 +84,13 @@ runCompiler compiler input = do
   reply <- compiler input
   case fstV reply of
     N 0 -> pure reply
-    N 1 | fstV input == N 7 ->
-      die "compiler rejected native time request 7. Rebuild BuildMain.core or its executable."
-    N 1 | fstV input == N 6 ->
-      die "compiler rejected native span request 6. Rebuild BuildMain.core or its executable."
-    N 1 | fstV input == N 5 ->
-      die "compiler rejected native forecast request 5. Rebuild BuildMain.core or its executable."
-    N 1 | fstV input == N 4 ->
-      die "compiler rejected native request 4. Rebuild BuildMain.core or its executable, or use --emit core and compile the saved Core."
+    N 1 -> die ("compiler rejected request " ++ showVal (fstV input) ++ ". Rebuild the compiler executable.")
     _ -> die (diagnostic reply)
 
 check :: Compiler -> FilePath -> IO ()
 check compiler file = do
   reply <- sources checkBundle file >>= runCompiler compiler
   if reply == pairV zeroV zeroV then pure () else die "invalid check reply"
-
-build :: Compiler -> FilePath -> IO (Term,Term)
-build compiler file = do
-  reply <- sources bundle file >>= runCompiler compiler
-  either die pure (decodeBuild reply)
 
 native, forecast, profile, time :: Compiler -> FilePath -> String -> IO (NonEmpty ElfInput)
 native = object nativeBundle
@@ -125,8 +103,9 @@ object request compiler file prefix = do
   reply <- sources request file >>= runCompiler compiler
   either die pure (decodeNative prefix reply)
 
--- Tag 9 carries a standard digits report. Do not treat this externally
--- supplied pair as a host-certified PredictedStep.
-digitsFile :: Term -> Rendered
-digitsFile clock = result { renderedText = "-- newlang-cost 1 digits standard\n" ++ renderedText result }
-  where result = renderTerm "cost" clock
+-- The outer envelope holds two complete native modules. Check the
+-- split before narrowing and validate each module independently.
+build :: Compiler -> FilePath -> IO (NonEmpty ElfInput,NonEmpty ElfInput)
+build compiler file = do
+  reply <- sources buildBundle file >>= runCompiler compiler
+  either die pure (decodeBuild reply)

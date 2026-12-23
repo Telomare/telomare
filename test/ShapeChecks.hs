@@ -4,8 +4,7 @@ import Control.Monad (forM_)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
 
-import Core.Selection (boundary)
-import Core.Value
+import Runtime.Value
 import Surface.Interp (interp)
 import Surface.IR
 import qualified Surface.Shape as Shape
@@ -62,7 +61,7 @@ result :: Rhs -> Block
 result rhs = Block [SLet "r" rhs] (AVar "r")
 
 call :: Int -> Atom -> Atom -> Rhs
-call i a xs = RCall i [a,xs] [Nothing,Nothing] Nothing
+call i a xs = RCall i [a,xs] [Nothing,Nothing]
 
 -- Vary the base case and both updates independently. Every recursive
 -- call consumes a tail, even when the update discards the accumulator.

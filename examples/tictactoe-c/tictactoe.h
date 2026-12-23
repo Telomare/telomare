@@ -61,7 +61,7 @@ nl_status tictactoe_step_session(nl_session *s, const tictactoe_Input *in, ticta
 
 typedef struct tictactoe_session tictactoe_session;
 
-const nl_program *tictactoe_program(void);
+const nl_native_program *tictactoe_program(void);
 nl_status tictactoe_open(const nl_limits *limits, tictactoe_session **out);
 nl_status tictactoe_step(tictactoe_session *s, const tictactoe_Input *in, tictactoe_Output *out);
 void tictactoe_close(tictactoe_session *s);

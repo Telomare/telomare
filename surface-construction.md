@@ -143,8 +143,7 @@ step (_, (s,i)) = (s, summarize (map (readNat 0) (forest i)))
 
 ```sh
 telomare ir Summary.tel
-printf '[2,3,4]\n' | telomare stream Summary.tel --backend interpreter --cost --measure
+printf '[2,3,4]\n' | telomare stream Summary.tel
 ```
 
-The output is `((9, 24), 3)`. The interpreter reports the bound and
-measured cost of the whole step, including decoding the input.
+The output is `((9, 24), 3)`.

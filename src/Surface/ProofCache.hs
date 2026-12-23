@@ -3,9 +3,9 @@
 -- lemmas and caller assumptions never escape their proof program.
 module Surface.ProofCache
   ( Goal(..), Checker, checkProgram, checkPromise, enabled, memo, fingerprint, verify, cached, runChecks
-  , VerifiedProgram, verifiedIR, linearInstances ) where
+  , VerifiedProgram, verifiedIR ) where
 
-import Control.Monad (unless, void, when)
+import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT, MonadError, liftEither, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Writer.Strict (WriterT, runWriterT, tell)
@@ -13,11 +13,9 @@ import Data.Binary (Binary, decodeOrFail, encode)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as L
 import qualified Data.IntMap as IM
-import qualified Data.IntSet as IS
-import Text.Read (readMaybe)
 
-import Core.Content
-import Core.SHA256 (sha256)
+import Store.Artifact
+import Store.SHA256 (sha256)
 import Surface.IR
 import Surface.Termination (checkMeasureDependencies, checkTermination)
 import Surface.Prove (prove, totalLength)
@@ -26,25 +24,21 @@ import Surface.Syntax (noPos)
 
 data Goal = Promise String | Entry String
 
--- Instance numbers are local to one specialization. Never expose a way to
--- attach the proof of one program to another, even on a cache hit.
-data VerifiedProgram = VerifiedProgram Program IS.IntSet
+-- Only a checked entry can be used to build an executable image.
+newtype VerifiedProgram = VerifiedProgram Program
 
 verifiedIR :: VerifiedProgram -> Program
-verifiedIR (VerifiedProgram prog _) = prog
-
-linearInstances :: VerifiedProgram -> IS.IntSet
-linearInstances (VerifiedProgram _ linear) = linear
+verifiedIR (VerifiedProgram prog) = prog
 
 data Checker m = Checker
   { enabled :: Bool
-  , checkEvidence :: Goal -> Program -> m IS.IntSet
+  , checkEvidence :: Goal -> Program -> m ()
   , memo :: forall k a. (Binary k, Binary a) => String -> String -> k -> m a -> m a
   }
 
 -- A synthetic signature host proves a promise but cannot authorize a step.
-checkPromise :: Functor m => Checker m -> String -> Program -> m ()
-checkPromise checker label = void . checkEvidence checker (Promise label)
+checkPromise :: Checker m -> String -> Program -> m ()
+checkPromise checker label = checkEvidence checker (Promise label)
 
 checkProgram :: MonadError String m => Checker m -> String -> Program -> m VerifiedProgram
 checkProgram checker label prog = do
@@ -52,7 +46,7 @@ checkProgram checker label prog = do
   -- from one of these could leave an unbound variable in the executable.
   when (symbolic (progMain prog) || any hasInput (progInsts prog)) $
     throwError "cannot execute an interface proof"
-  VerifiedProgram prog <$> checkEvidence checker (Entry label) prog
+  VerifiedProgram prog <$ checkEvidence checker (Entry label) prog
   where
     hasInput inst = symbolic (instBody inst) || any symbolic (instMeasure inst)
     symbolic (Block ss _) = any stmt ss
@@ -68,11 +62,8 @@ runChecks :: Checks a -> IO (Either String (a,[String]))
 runChecks = runExceptT . runWriterT
 
 -- Positions are diagnostic except for the prelude privilege in rule 6.
--- Keep every specialization, even calls and assumptions erased before
--- lowering. Instance IDs must agree because the result uses those IDs.
--- Bump the version for changes to the prover, IR or linearity evidence.
 proofKey :: Program -> Digest
-proofKey prog = artifactKey (B.pack "surface-proof/31/" <> fingerprint input) []
+proofKey prog = artifactKey (B.pack "surface-proof/32/" <> fingerprint input) []
   where
     input = (IM.map totalLength (progInsts prog),
              mapProgram (const noPos) (const "") (const "") prog)
@@ -80,16 +71,15 @@ proofKey prog = artifactKey (B.pack "surface-proof/31/" <> fingerprint input) []
 verify :: Checker (Either String)
 verify = Checker False proveProgram (\_ _ _ action -> action)
 
-proveProgram :: Goal -> Program -> Either String IS.IntSet
+proveProgram :: Goal -> Program -> Either String ()
 proveProgram goal prog = do
   checkMeasureDependencies prog
-  let (failures,linear) = prove prog
+  let failures = prove prog
       suffix = case goal of
         Promise _ -> ""
         Entry _ -> "(spec 9.4: an obligation the compiler cannot prove is an error)"
   unless (null failures) (Left (unlines (map show failures) ++ suffix))
   checkTermination prog
-  pure linear
 
 cached :: Maybe FilePath -> Checker Checks
 cached Nothing = Checker False (\goal -> liftEither . proveProgram goal) (\_ _ _ action -> action)
@@ -114,7 +104,7 @@ reuse dir label version input action = do
       tell [label ++ " [miss]"]
       pure output
 
-checkStored :: FilePath -> Goal -> Program -> Checks IS.IntSet
+checkStored :: FilePath -> Goal -> Program -> Checks ()
 checkStored dir goal prog = do
   let key = proofKey prog
       label = case goal of
@@ -122,16 +112,12 @@ checkStored dir goal prog = do
         Entry name -> name
       note result = tell ["proof " ++ label ++ " [" ++ result ++ "]"]
   record <- liftIO (loadArtifact dir key)
-  case record >>= readMaybe . B.unpack of
-    Just ids | let linear = IS.fromList ids
-             , IS.toAscList linear == ids
-             , linear `IS.isSubsetOf` IM.keysSet (progInsts prog) -> do
-        liftEither (checkMeasureDependencies prog)
-        liftEither (checkTermination prog)
-        note "cached"
-        pure linear
-    _ -> do
-      linear <- liftEither (proveProgram goal prog)
-      liftIO (storeArtifact dir key (B.pack (show (IS.toAscList linear))))
+  if record == Just (B.pack "verified")
+    then do
+      liftEither (checkMeasureDependencies prog)
+      liftEither (checkTermination prog)
+      note "cached"
+    else do
+      liftEither (proveProgram goal prog)
+      liftIO (storeArtifact dir key (B.pack "verified"))
       note "miss"
-      pure linear
