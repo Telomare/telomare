@@ -900,3 +900,37 @@ step. The ordinary list occupies 1,000 additional inherited cells.
 Measuring the input still visits those cells, and the runtime
 arithmetic helper scans the ordinary part of the spine. For a numeral,
 the entire spine length is already available.
+
+### Predicting list sums
+
+[SumList](../../examples/surface/SumList.tel) adds each head to its
+accumulator. The [sum summary](../../proofs/native-recursion.md#summing-list-heads)
+visits each ordinary link once and handles a numeric suffix as a
+single run of zeros. These are the predictors' own instruction debits
+with state 42 and four workers.
+
+| Input | Step debits | Cost at `40cb6de` | Cost now | Span at `40cb6de` | Span now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Numeral 1,000 | 1,003 | 42,085 | 19 | 42,149 | 134 |
+| `(7,1000)` | 1,004 | 42,128 | 22 | 42,192 | 137 |
+| List of 1,000 ones | 1,003 | 43,085 | 3,019 | 43,149 | 3,134 |
+| Numeral 1 trillion | 1,000,000,000,003 | unmeasured | 19 | unmeasured | 134 |
+
+```sh
+work=$(mktemp -d)
+printf '1000\n(7,1000)\n' > "$work/lists"
+awk 'BEGIN { printf "[1"; for (i=1; i<1000; i++) printf ",1"; print "]" }' >> "$work/lists"
+printf '1000000000000\n' >> "$work/lists"
+for mode in native-cost native-span; do
+  telomare compile examples/surface/SumList.tel --emit "$mode" -o "$work/run"
+  "$work/run" --state 42 --jobs 4 --parallel-stats --instructions 3500 < "$work/lists"
+done
+```
+
+On the list of ones, counting inherited cells costs two extra visits
+per ordinary link. The sum itself adds one visit per link. For a
+wide accumulator the predictor also measures each new sum's width.
+Adding zero still incurs the ordinary forecast's limb charge, even
+when the step reuses the value. With input `(9223372036854775808,1000000000000)`
+and one worker, `native-cost` reports a reserve of ten cells and a
+cumulative bound of 1,000,000,000,003.

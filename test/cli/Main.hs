@@ -1150,10 +1150,12 @@ nativeTimeTests compile = do
       checkCost = forecast "Two" "128"
   -- The same spine contributes one transfer per link, plus a resume
   -- only for the unary fold. Ordinary heads affect inherited storage.
-  let lengths name source ticks = do
+  let compileSpine name source = do
         writeFile (name ++ ".tel") (unlines source)
         forM_ ["native-cost","native-span"] $ \mode ->
           compile ["compile",name ++ ".tel","--emit",mode]
+      lengths name source ticks = do
+        compileSpine name source
         let inputs = ["0","8","[7]","[1,2,2]","1000000000000","(1,1000000000000)"]
             rows = zip3 ticks ["4","5","6","8","5","6"] ["1","2","2","2","2","2"]
         forecast name "300" "42" "1" inputs
@@ -1179,6 +1181,29 @@ nativeTimeTests compile = do
   -- Retain the length as the next record's countdown.
   compareTime "SavedLength" (spinLoop ++
     ["step ((s,_),(_,i)) = (length (forest i),spin s 0)"]) "2"
+  -- A numeric suffix contributes zero to the sum, but each addition
+  -- still pays for the result's limbs. Wide predecessors cost extra.
+  compileSpine "SumList" ["total [] a = a","total (x:xs) a = total xs (extendTree a x)",
+                          "step (_, (s,i)) = (s,total (forest i) emptyTree)"]
+  let sums = ["1000000000000","(7,1000000000000)","[9223372036854775807,1,0,1]",
+              "(9223372036854775808,1000000000000)","9223372036854775811"]
+  forecast "SumList" "60" "42" "1" sums
+    ["(1000000000003, 5, 2)","(1000000000004, 6, 2)","(7, 12, 5)",
+     "(1000000000004, 10, 1000000000003)","(9223372036854775814, 9, 5)"]
+  checkSpan "SumList" "300" sums
+    ["(1000000000003, 1000000000003, 0, 0, 2, 5, 2)",
+     "(1000000000004, 1000000000004, 0, 0, 2, 6, 2)",
+     "(7, 7, 0, 0, 5, 13, 5)",
+     "(1000000000004, 1000000000004, 0, 0, 1000000000003, 1000000000009, 1000000000003)",
+     "(9223372036854775814, 9223372036854775814, 0, 0, 5, 10, 5)"]
+  let ones = "[" ++ concat (replicate 999 "1,") ++ "1]"
+  forecast "SumList" "3500" "42" "4" [ones] ["(1003, 1005, 2)"]
+  checkSpan "SumList" "3500" [ones] ["(1003, 1003, 0, 0, 2, 1005, 2)"]
+  -- With the cursor second, retain the exact sum for the next record.
+  compareTime "SavedSum" (spinLoop ++
+    ["total a [] = a","total a (x:xs) = total (extendTree a x) xs",
+     "step ((s,_),(_,i)) = (total emptyTree (forest i),spin s 0)"]) "12"
+  cheap "SavedSum" "12" "(7,1000000000000)\n[[1,2,3],7]\n0" "1000000000006\n14\n15"
   -- Either argument can be the counter. With the accumulator first,
   -- a zero seed still needs two argument links for a positive rank.
   compile ["compile","Count.tel","--emit","native-cost"]

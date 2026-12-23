@@ -415,6 +415,17 @@ also overcharge a list like `(1,9223372036854775811)`. Its first tail
 projection shares the entire numeral. The summary uses the full length
 for additions and resumes, and the numeric suffix for predecessors.
 
+For [SumList](../examples/surface/SumList.tel) the increment depends
+on the head. Writing `foldl extendTree emptyTree (forest i)` gives
+the same kind of loop. NativeEquation records a [carried sum](../proofs/native-recursion.md#summing-list-heads)
+with just the cursor position. Each visit takes the right projection
+and adds the head before the tail call. NativeRange computes
+each ordinary sum once and tracks the last two result widths for
+serial space. A numeric suffix leaves the value unchanged, so the
+predictor can price all its additions together. The numeric seed
+guard and operand order matter because `extendTree` can build
+ordinary pairs when its left operand is a tree.
+
 [NativePeak](../self-host/NativePeak.tel) reuses the countdown equation
 and rolling window for binary sums. The compiler measures each
 continuation before lowering, while the set of saved registers is

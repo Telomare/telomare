@@ -106,8 +106,8 @@ prepare defs facts =
             let result n ticks height cells peak = report n ticks cells nil peak
             in save 1 (treeSummary (name+1) result) ((name+1,treeShape rightFirst):helpers)
             else skip
-          Just (Count walk mode stride) -> if allowed [] target then
-            case countSummary (name+1) walk mode stride report of
+          Just (SpineFold fold) -> if allowed [] target then
+            case foldSummary (name+1) limbs fold report of
               (arity,body,cells) -> save arity body ((name+1,cells):helpers)
             else skip
           Just (Arithmetic rank) -> case immediateLoop rank target of

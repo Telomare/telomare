@@ -1,7 +1,8 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
 export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
-        Schedule, BinarySum, Additive, BothChildren, Count, Arithmetic, guarded,
+        Schedule, BinarySum, Additive, BothChildren, SpineFold, Arithmetic, guarded,
+        Fold, Uniform, SumHeads,
         Traversal, Countdown, RightSpine, Accumulation, Carry, OnReturn)
 import Bulk
 import Descent
@@ -101,14 +102,16 @@ equation batch self params (Bind (SiteOf i _ _) op
             in Just (Plan index eq batch (map describe calls))
 equation _ _ _ _ = Nothing
 
--- A count adds a fixed amount for each link. Carry records the rank
+-- A uniform fold adds a fixed amount for each link. Carry records the rank
 -- slot in a two-argument tail call. OnReturn records the base literal
 -- of a unary call whose addition runs when its empty frame resumes.
+-- A head contribution requires a list cursor and a carried sum.
 data Traversal = Countdown | RightSpine
 data Accumulation = Carry Nat | OnReturn Nat
+data Fold = Uniform Traversal Accumulation Nat | SumHeads Nat
 data Schedule = BinarySum (Nat,Nat) (Nat,Nat) (Nat,Nat) Bool
               | Additive (List (Nat,Nat)) | BothChildren Bool
-              | Count Traversal Accumulation Nat | Arithmetic Nat
+              | SpineFold Fold | Arithmetic Nat
 
 -- The visit equation proves that the only transfer takes a unit
 -- step from the tested parameter. Keep its representation for pricing.
@@ -118,36 +121,56 @@ traversal _ = Nothing
 
 increment walk mode acc (SiteOf i _ _) (Primitive Add a b) (Register next) =
   let check x n = if x == acc && i == next && n > 0 && n < wide
-                  then Just (Count walk mode n) else Nothing
+                  then Just (Uniform walk mode n) else Nothing
   in case (a,b) of
     (Register x,Constant n) -> check x n
     (Constant n,Register x) -> check x n
     _ -> Nothing
 increment _ _ _ _ _ _ = Nothing
 
-count [a,b] (Bind _ _ (Decide _ _ base
-    (Bind first x (Bind second y (Bind _ (Invoke _ _ [u,v]) _))) _))
-    (Plan rank (Equation Spine 1 1 1 []) Nothing []) =
-  let acc = if rank == 0 then b else a
-      next = if rank == 0 then v else u
+-- Addition on trees prefixes leaves to its left operand. Only a
+-- numeric accumulator on the left guarantees a numeric result for
+-- every head. Check both projections against the original cursor.
+headSum rank cursor acc next (SiteOf item _ _) (Project False (Register v))
+    (SiteOf i _ _) (Primitive Add (Register x) (Register y)) =
+  if v == cursor && x == acc && y == item && sameAtom (Register i) next
+  then Just (SumHeads rank) else Nothing
+headSum _ _ _ _ _ _ _ _ = Nothing
+
+carried rank cursor acc (Bind first x (Bind second y (Bind _ (Invoke _ _ [u,v]) _))) =
+  let next = if rank == 0 then v else u
       check walk site op = increment walk (Carry rank) acc site op next
-  in if not (final acc base) then Nothing else case (traversal x,traversal y) of
+  in case (traversal x,traversal y) of
     (Just walk,_) -> check walk second y
     (_,Just walk) -> check walk first x
     _ -> Nothing
-count [_] (Bind _ _ (Decide _ _ (Yield (Constant seed))
+carried rank cursor acc (Bind a x (Bind b y (Bind c z (Bind _ (Invoke _ _ [u,v]) _)))) =
+  let check = headSum rank cursor acc (if rank == 0 then v else u)
+  in case (x,y,z) of
+    (Project True _,_,_) -> check b y c z
+    (_,Project True _,_) -> check a x c z
+    (_,_,Project True _) -> check a x b y
+    _ -> Nothing
+carried _ _ _ _ = Nothing
+
+spineFold [a,b] (Bind _ _ (Decide _ _ base more _))
+    (Plan rank (Equation Spine 1 1 1 []) Nothing []) =
+  let cursor = if rank == 0 then a else b
+      acc = if rank == 0 then b else a
+  in if final acc base then carried rank cursor acc more else Nothing
+spineFold [_] (Bind _ _ (Decide _ _ (Yield (Constant seed))
     (Bind _ step (Bind (SiteOf i live _) (Invoke _ _ [_]) (Bind site op (Yield x)))) _))
     (Plan 0 (Equation Spine 1 2 1 []) Nothing []) =
   case traversal step of
     Just walk -> if seed < wide && mapSize live == 0
       then increment walk (OnReturn seed) i site op x else Nothing
     Nothing -> Nothing
-count _ _ _ = Nothing
+spineFold _ _ _ = Nothing
 
 -- A discarded call needs only the visit equation. Keep the exact
--- count too for calls supplying state or a later operand.
+-- fold too for calls supplying state or a later operand.
 summarize enabled batch self params body =
-  let describe plan = (plan,count params body plan)
+  let describe plan = (plan,fmapMaybe SpineFold (spineFold params body plan))
   in if enabled then fmapMaybe describe (equation batch self params body) else Nothing
 
 leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing

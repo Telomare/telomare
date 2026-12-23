@@ -427,7 +427,9 @@ or supplies a later countdown, the predictor may need its actual value.
 For a countdown or list traversal that adds a fixed positive immediate
 literal `c` at each step, the predictor can compute the exact value as
 `seed + count*c`. This also works when each addition runs on return
-from the recursive call. When it lacks a suitable summary it follows the
+from the recursive call. For a [sum of list heads](../proofs/native-recursion.md#summing-list-heads),
+the predictor can carry the exact sum across records after visiting
+only the ordinary links. When it lacks a suitable summary it follows the
 ordinary native recurrence. This can cost more than execution.
 Other calls in the same step can still take the shortcut.
 
@@ -638,6 +640,12 @@ The first forecast prints `(2000000000003, 2000000000003, 0, 0, 2, 5, 2)`.
 The second prints `(1000000000003, 1000000000003, 0, 0, 2, 5, 2)`.
 Both traversals are serial. The first resumes once per link to add one.
 The second updates its accumulator before each tail call.
+
+[SumList](../bench/native/README.md#predicting-list-sums) also makes
+one tail call per link. For `(7,1000000000000)` it adds seven once
+and zero a trillion times. With the same settings, its span forecast
+prints `(1000000000004, 1000000000004, 0, 0, 2, 6, 2)`. The predictor
+skips the run of zeros even when the sum needs wide arithmetic.
 
 When an additive loop repeats the same calls, the forecast can reuse
 one iteration's schedule. For example, [FibBatches](../bench/native/FibBatches.tel)

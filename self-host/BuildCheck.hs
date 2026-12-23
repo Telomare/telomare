@@ -958,6 +958,20 @@ forecastChecks run = do
     "18446744073709551608" "40" "15"
     [("2","18446744073709551618","(5, 11, 6)"),("[1,2,2]","18446744073709551623","(6, 15, 8)"),
      ("1000","18446744073709556608","(1003, 12, 2002)")]
+  let sumHeads args = ["extendTree a (PackFix xs) = prependLeaves a xs",
+                       "go (PackFix []) a = a",
+                       "go (PackFix (x:xs)) a = go (PackFix xs) (extendTree " ++ args ++ ")",
+                       "step (_, (s,i)) = (s,go i s)"]
+  composed "carried sum" (sumHeads "a x") "18446744073709551608" "80" "14"
+    [("0","18446744073709551608","(3, 8, 3)"),("[8]","18446744073709551616","(4, 11, 5)"),
+     ("[1,2,5]","18446744073709551616","(6, 14, 7)"),
+     ("(9,1)","18446744073709551617","(5, 13, 7)"),
+     ("(9,1000)","18446744073709551617","(1004, 13, 2005)")]
+  -- A tree on the left makes addition build ordinary pairs.
+  composed "tree seed" (sumHeads "a x") "[1]" "200" "9"
+    [("[1]","[0, 1]","(4, 9, 4)")]
+  composed "head on the left" (sumHeads "x a") "2" "200" "11"
+    [("[[1,2]]","[0, 0, 1, 2]","(4, 11, 5)")]
   -- Crossing 2^64 increases the live bound once for each of two
   -- successive sums. Later trips reuse that same serial reserve.
   composed "wide counter"

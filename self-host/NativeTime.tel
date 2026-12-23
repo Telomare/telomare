@@ -99,8 +99,8 @@ slice known d packed want code live =
 
 predictTime facts (NativePlan defs entry) = case entry of
   Framed Boundary (Finish x) ->
-    let counts = mapMaybe (\(i,(_,fast)) -> fmapMaybe (\s -> (i,s)) fast) facts
-        bodies = meterDefinitions counts defs
+    let folds = mapMaybe (\(i,(_,fast)) -> fmapMaybe (\s -> (i,s)) fast) facts
+        bodies = meterDefinitions folds defs
     in case prepare defs facts bodies of
       (known,helpers) ->
         let root = fst (slice known (length boundaryFields) emptyMap StateOnly x emptyMap)

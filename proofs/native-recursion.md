@@ -781,6 +781,50 @@ one limb and a second with two. The [native checks](../self-host/BuildCheck.hs)
 also exercise wide decrements, long runs under collection and an
 update that adds to the wrong parameter.
 
+### Summing list heads
+
+Start with the same visit equation as a carried [constant increment](#constant-increments).
+Require the base to return the accumulator and the recursive arm to
+project both children of the tested cursor, add the head to the
+accumulator and tail-call itself with the tail and the sum. Check the
+operands and both destinations before lowering. The tail projection
+can run before, between or after the other two operations. Check again
+after sharing that the routine calls no helpers.
+
+Guard the initial accumulator as a numeral and require it on the left
+of `extendTree`. This operation prepends one empty tree for each link
+of the right operand's spine. A numeric left operand therefore stays
+numeric and grows by the head's spine length, even for a branching
+head. Operand order matters. Starting at two with head `[1,2]` gives
+four, while reversing the operands gives `[0,0,1,2]`. A tree seed
+can also keep ordinary pairs alive. Both cases use the full recurrence.
+
+Let the cursor contain `p` ordinary links followed by the numeral `m`.
+Each ordinary step shares both projections and uses the target addition
+to obtain the exact next sum. The remaining `m` heads are all zero.
+The sum after the prefix is therefore the return value. Work and span
+are each `2+p+m` with no forks or resumes. A discarded result needs
+only the visit equation.
+
+Write `w(a)` for the number of wide limbs in a numeral, zero for an
+immediate. The ordinary forecast charges `w(a)` for every addition
+returning `a`, even when the runtime reuses an operand. Accumulate the
+widths of the prefix sums as they are produced. For final sum `s`,
+add `m*w(s)` for the suffix. Only the numeric cursor takes predecessors.
+At each [limb threshold](#constant-increments) `L`, exactly
+`D = max(0,m-L)` of these predecessors reach it. Charge `D` fresh
+cells and allow `min(2,D)` temporary cells for simultaneous cursor
+versions. A large cursor can have a zero sum, so stop when `L >= m`.
+
+The sum never decreases. Only consecutive sums can coexist, so the
+last two widths bound every such pair. Retain the last and allow the
+penultimate as temporary space. Missing widths contribute zero because
+the caller already covers the seed. A suffix of one contributes one
+copy of `w(s)`, and a longer suffix fills both positions. Each prefix
+transfer shortens the ordinary spine and each threshold transfer
+strictly increases `L`. No transfer depends on enumerating the
+compressed links.
+
 ### Bounded arithmetic loops
 
 The [visit equation](#countdown-equations) must establish one unit

@@ -1,5 +1,5 @@
--- Exact counts and bounded arithmetic loops.
-export (immediateLoop, countSummary, nextLimit)
+-- Exact spine folds and bounded arithmetic loops.
+export (immediateLoop, foldSummary, nextLimit)
 import MachineCode
 import NativeEquation
 
@@ -7,6 +7,7 @@ import NativeEquation
 -- The first limb starts at 2^63, all subsequent limbs at powers of 2^64.
 less a b = Seq (Fan a b) (Use 3)
 minus a b = Seq (Fan a b) (Use 1)
+live x = Test (less x (literal 2)) x (literal 2)
 nextLimit limit =
   let radix = literal (2*wide)
   in Test (less limit radix) radix (times limit radix)
@@ -28,7 +29,6 @@ countCells resume stride =
       sums = minus n below
       steps = minus cursor limit
       frames = if resume then plus (minus (inc n) limit) (minus n limit) else nil
-      live x = Test (less x (literal 2)) x (literal 2)
       charge f = let pair = plus (f sums) (f steps)
                  in if resume then plus pair (f frames) else pair
       more = Recur [n,seed,value,nextLimit limit,cursor,plus total (charge id),
@@ -37,6 +37,42 @@ countCells resume stride =
       suffix = Recur [n,seed,value,limit,sn cursor,total,kept,peak]
       price = Branch (less value limit) done more
   in Framed (Arguments 5 [0,0,0]) (Branch (Seq cursor IsNumeral) price suffix)
+
+-- One addition per ordinary link. A numeral stands for a run of
+-- zero heads, so the sum stays fixed for every remaining addition.
+-- The last two sum widths bound all live sums by monotonicity.
+sumHeads limbs result =
+  let xs = ReadSlot 0
+      acc = ReadSlot 1
+      ticks = ReadSlot 2
+      fresh = ReadSlot 3
+      held = ReadSlot 4
+      prior = ReadSlot 5
+      limit = ReadSlot 6
+      scratch = ReadSlot 7
+      width = Test (Seq acc IsWide) (Seq acc limbs) nil
+      remember next = Store 5 held (Store 4 width next)
+      advance = Recur [sn xs,acc,inc ticks,plus fresh held,held,prior,nil,nil]
+      step = Store 1 (plus acc (fs xs)) (remember advance)
+      done = Finish (result acc ticks fresh held prior)
+      -- Price wide predecessors by threshold. Even adding zero to a
+      -- wide value pays its limb count in the ordinary forecast.
+      steps = minus xs limit
+      more = Recur [xs,acc,ticks,plus fresh steps,held,prior,
+                    nextLimit limit,plus scratch (live steps)]
+      total = plus fresh (times xs held)
+      extra = plus scratch (Test (less unit xs) held prior)
+      suffix = remember (Finish (result acc (plus ticks xs) total held extra))
+      price = Store 6 (Test limit limit (literal wide)) (Branch (less limit xs) more suffix)
+      numeric = Branch xs price done
+  in Framed (Arguments 2 [2,0,0,0,0,0]) (Branch (Seq xs IsNumeral) numeric step)
+
+foldSummary key limbs (SumHeads rank) result =
+  let seed = ReadSlot (1-rank)
+      run = Seq (fields [ReadSlot rank,seed]) (Use key)
+  in (2,(Nothing,Seq seed IsNumeral,run),sumHeads limbs result)
+foldSummary key _ (Uniform walk mode stride) result =
+  countSummary key walk mode stride result
 
 -- Bind the trip count once above the original arguments. A positive
 -- stride bounds every suffix, frame stack and sum by the final value.
