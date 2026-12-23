@@ -394,12 +394,26 @@ See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
 and [instruction forecast example](execution.md#predicting-instruction-debits).
 
 All three forecasts share the [constant increment rule](../proofs/native-recursion.md#constant-increments).
-NativeEquation checks both arguments of the tail call. For a numeric
-seed and countdown, [NativeRange](../self-host/NativeRange.tel) computes
-the exact final sum and counts additions and decrements reaching each
-limb threshold. NativeTime can still use the cheaper visit equation
-when it discards the result. A call inside a map uses the same summary
-as a call supplying the next record's state.
+NativeEquation records how each call advances and where it adds to
+the count. A numeric countdown or a right-spine walk can carry an
+accumulator or add on return. These choices are independent. For
+example, `length` and its tail-recursive version use the same traversal
+and produce the same value, but only the first pushes empty frames.
+
+[NativeRange](../self-host/NativeRange.tel) computes the exact sum,
+charges transfers and resumes, and counts the additions, predecessors
+and stack operations reaching each limb threshold. The caller can
+use the value inside a map or as the next record's state. NativeTime
+can still use the cheaper visit equation when it discards the result.
+NativePeak and NativeSpan use the same schedule, each selecting the
+fields it needs from the summary.
+
+The previous length shortcut required an immediate final sum. Reusing
+that guard for span would miss a two-link list with an accumulator
+starting at `2^63-1`. Counting every link as a numeric decrement would
+also overcharge a list like `(1,9223372036854775811)`. Its first tail
+projection shares the entire numeral. The summary uses the full length
+for additions and resumes, and the numeric suffix for predecessors.
 
 [NativePeak](../self-host/NativePeak.tel) reuses the countdown equation
 and rolling window for binary sums. The compiler measures each

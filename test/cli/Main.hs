@@ -1120,13 +1120,13 @@ nativeTimeTests compile = do
     , "step (_, (s,i)) = (s,count i)" ])
   compile ["compile","Tree.tel","--emit","native-span"]
   let balanced = iterate (\x -> "(" ++ x ++ "," ++ x ++ ")") "0" !! 10
-      checkTree limit inputs expected = do
-        result <- readProcessWithExitCode "./Tree.native-span"
+      checkSpan name limit inputs expected = do
+        result <- readProcessWithExitCode ("./" ++ name ++ ".native-span")
           ["--state","42","--jobs","4","--instructions",limit] (unlines inputs)
-        unless (result == (ExitSuccess,unlines expected,"")) (fail (show result))
-  checkTree "3000" [balanced,"1023"]
+        unless (result == (ExitSuccess,unlines expected,"")) (fail (show (name,result)))
+  checkSpan "Tree" "3000" [balanced,"1023"]
     ["(4095, 23, 1023, 10, 4602, 4608, 4094)","(4095, 2049, 1023, 1023, 2555, 2050, 2047)"]
-  checkTree "500" ["1000000000000","(1,1000000000000)"]
+  checkSpan "Tree" "500" ["1000000000000","(1,1000000000000)"]
     [ "(4000000000003, 2000000000003, 1000000000000, 1000000000000, 2000000000509, 2000000000004, 2000000000001)"
     , "(4000000000011, 2000000000005, 1000000000002, 1000000000001, 4000000000518, 4000000000014, 4000000000010)" ]
   -- Both calls descend, but neither visits the right child.
@@ -1148,6 +1148,37 @@ nativeTimeTests compile = do
           ["--state",state,"--jobs",jobs,"--instructions",limit] (unlines inputs)
         unless (result == (ExitSuccess,unlines expected,"")) (fail (show (name,result)))
       checkCost = forecast "Two" "128"
+  -- The same spine contributes one transfer per link, plus a resume
+  -- only for the unary fold. Ordinary heads affect inherited storage.
+  let lengths name source ticks = do
+        writeFile (name ++ ".tel") (unlines source)
+        forM_ ["native-cost","native-span"] $ \mode ->
+          compile ["compile",name ++ ".tel","--emit",mode]
+        let inputs = ["0","8","[7]","[1,2,2]","1000000000000","(1,1000000000000)"]
+            rows = zip3 ticks ["4","5","6","8","5","6"] ["1","2","2","2","2","2"]
+        forecast name "300" "42" "1" inputs
+          ["(" ++ t ++ ", " ++ r ++ ", " ++ f ++ ")" | (t,r,f) <- rows]
+        checkSpan name "300" inputs
+          ["(" ++ t ++ ", " ++ t ++ ", 0, 0, " ++ f ++ ", " ++ r ++ ", " ++ f ++ ")" | (t,r,f) <- rows]
+  lengths "Length" ["step (_, (s,i)) = (s,length (forest i))"]
+    ["3","19","5","9","2000000000003","2000000000005"]
+  lengths "TailLength" ["go [] n = n","go (_:xs) n = go xs (n+1)",
+                        "step (_, (s,i)) = (s,go (forest i) 0)"]
+    ["3","11","4","6","1000000000003","1000000000004"]
+  -- An ordinary prefix adds a sum, a push and a pop. The tail
+  -- projection shares the wide suffix, so it adds no decrement charge.
+  let wideLists = ["9223372036854775811","(1,9223372036854775811)"]
+  forecast "Length" "40" "42" "1" wideLists
+    ["(18446744073709551625, 13, 16)","(18446744073709551627, 14, 19)"]
+  checkSpan "Length" "300" wideLists
+    ["(18446744073709551625, 18446744073709551625, 0, 0, 16, 21, 16)",
+     "(18446744073709551627, 18446744073709551627, 0, 0, 19, 25, 19)"]
+  checkSpan "TailLength" "300" wideLists
+    ["(9223372036854775814, 9223372036854775814, 0, 0, 9, 14, 9)",
+     "(9223372036854775815, 9223372036854775815, 0, 0, 10, 16, 10)"]
+  -- Retain the length as the next record's countdown.
+  compareTime "SavedLength" (spinLoop ++
+    ["step ((s,_),(_,i)) = (length (forest i),spin s 0)"]) "2"
   -- Either argument can be the counter. With the accumulator first,
   -- a zero seed still needs two argument links for a positive rank.
   compile ["compile","Count.tel","--emit","native-cost"]

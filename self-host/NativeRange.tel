@@ -1,6 +1,7 @@
--- Numeric tail loops with exact increments or bounded intermediates.
-export (immediateLoop, counterSummary, counterCells, nextLimit)
+-- Exact counts and bounded arithmetic loops.
+export (immediateLoop, countSummary, nextLimit)
 import MachineCode
+import NativeEquation
 
 -- A wide numeral pays one cell for every threshold it reaches.
 -- The first limb starts at 2^63, all subsequent limbs at powers of 2^64.
@@ -10,41 +11,63 @@ nextLimit limit =
   let radix = literal (2*wide)
   in Test (less limit radix) radix (times limit radix)
 
--- Count the additions and decrements reaching each threshold. At most
--- two successive versions of either parameter coexist. Only the last
--- sum escapes. The positive stride makes the final sum at least n,
--- so it bounds both sequences. Zero trips bypass this routine.
-counterCells stride =
+-- Each threshold through the final sum contributes one retained limb.
+-- Only the numeric suffix of the cursor pays for decrements. An empty
+-- resume frame increments the compressed stack on descent, then its
+-- pop takes a predecessor. At most two versions of each value coexist.
+countCells resume stride =
   let n = ReadSlot 0
       seed = ReadSlot 1
       value = ReadSlot 2
       limit = ReadSlot 3
-      total = ReadSlot 4
-      kept = ReadSlot 5
-      peak = ReadSlot 6
+      cursor = ReadSlot 4
+      total = ReadSlot 5
+      kept = ReadSlot 6
+      peak = ReadSlot 7
       below = DivPart False (minus (sn limit) seed) (literal stride)
       sums = minus n below
-      steps = minus n limit
+      steps = minus cursor limit
+      frames = if resume then plus (minus (inc n) limit) (minus n limit) else nil
       live x = Test (less x (literal 2)) x (literal 2)
-      more = Recur [n,seed,value,nextLimit limit,plus total (plus sums steps),
-                    Test sums (inc kept) kept,plus peak (plus (live sums) (live steps))]
+      charge f = let pair = plus (f sums) (f steps)
+                 in if resume then plus pair (f frames) else pair
+      more = Recur [n,seed,value,nextLimit limit,cursor,plus total (charge id),
+                    inc kept,plus peak (charge live)]
       done = Finish (Fan total (Fan kept (minus peak kept)))
-  in Framed (Arguments 4 [0,0,0]) (Branch (less value limit) done more)
+      suffix = Recur [n,seed,value,limit,sn cursor,total,kept,peak]
+      price = Branch (less value limit) done more
+  in Framed (Arguments 5 [0,0,0]) (Branch (Seq cursor IsNumeral) price suffix)
 
-counterSummary key rank stride result =
-  let n = ReadSlot rank
-      seed = ReadSlot (1-rank)
-      safe = Test (Seq n IsNumeral) (Seq seed IsNumeral) nil
-      value = plus seed (times n (literal stride))
+-- Bind the trip count once above the original arguments. A positive
+-- stride bounds every suffix, frame stack and sum by the final value.
+countSummary key walk mode stride result = case mode of
+  Carry i -> countFrom key walk stride result i False (\d -> ReadSlot (d+2-i))
+  OnReturn x -> countFrom key walk stride result 0 True (\_ -> literal x)
+
+countFrom key walk stride result rank resume seed =
+  let arity = if resume then 1 else 2
+      input = ReadSlot rank
+      n = ReadSlot 0
+      numeric = if resume then unit else Seq (seed 0) IsNumeral
+      measure = case walk of
+        Countdown -> input
+        RightSpine -> times unit input
+      safe = case walk of
+        Countdown -> Test (Seq n IsNumeral) numeric nil
+        RightSpine -> numeric
+      value = plus (seed 0) (times n (literal stride))
       final = ReadSlot 0
-      count = ReadSlot (rank+1)
-      args = fields [count,ReadSlot (2-rank),final,literal wide]
+      count = ReadSlot 1
+      cursor = Test (Seq count IsWide) (ReadSlot (rank+2)) nil
+      args = fields [count,seed 1,final,literal wide,cursor]
       cells = Test (Seq final IsWide) (Seq args (Use key)) nil
       row = ReadSlot 0
-      ticks = plus (literal 2) (ReadSlot (rank+2))
+      trips = ReadSlot 2
+      ticks = plus (literal 2) (if resume then times (literal 2) trips else trips)
       answer = result (ReadSlot 1) ticks (fs row) (fs (sn row)) (sn (sn row))
       run = LetSlot value (LetSlot cells answer)
-  in (Nothing,safe,Test n run (result seed (literal 2) nil nil nil))
+      body = Test n run (result (seed 0) (literal 2) nil nil nil)
+  in (arity,(Just measure,safe,body),countCells resume stride)
 
 -- Bound other straight-line updates twice. Static bounds find an
 -- invariant for the back edge. The generated guard checks every

@@ -1,7 +1,8 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
 export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
-        Schedule, BinarySum, Additive, BothChildren, Counter, OneResume, TailStep, guarded, sumOf)
+        Schedule, BinarySum, Additive, BothChildren, Count, Arithmetic, guarded,
+        Traversal, Countdown, RightSpine, Accumulation, Carry, OnReturn)
 import Bulk
 import Descent
 import IR
@@ -100,39 +101,53 @@ equation batch self params (Bind (SiteOf i _ _) op
             in Just (Plan index eq batch (map describe calls))
 equation _ _ _ _ = Nothing
 
--- A binary sum also needs both leaf values, the largest and total
--- frame sizes and, for span, a scheduled pair with known captures.
+-- A count adds a fixed amount for each link. Carry records the rank
+-- slot in a two-argument tail call. OnReturn records the base literal
+-- of a unary call whose addition runs when its empty frame resumes.
+data Traversal = Countdown | RightSpine
+data Accumulation = Carry Nat | OnReturn Nat
 data Schedule = BinarySum (Nat,Nat) (Nat,Nat) (Nat,Nat) Bool
-              | Additive (List (Nat,Nat)) | BothChildren Bool | Counter Nat Nat
-              | OneResume | TailStep Nat
+              | Additive (List (Nat,Nat)) | BothChildren Bool
+              | Count Traversal Accumulation Nat | Arithmetic Nat
 
--- The equation proves a single tail transfer on rank minus one.
--- Require precisely that subtraction and one addition, in either
--- order. Both returned and transferred accumulator slots matter.
-increment acc (SiteOf i _ _) (Primitive Add a b) (Register next) =
-  let check x n = if x == acc && i == next && n > 0 && n < wide then Just n else Nothing
+-- The visit equation proves that the only transfer takes a unit
+-- step from the tested parameter. Keep its representation for pricing.
+traversal (Primitive Sub _ (Constant 1)) = Just Countdown
+traversal (Project True _) = Just RightSpine
+traversal _ = Nothing
+
+increment walk mode acc (SiteOf i _ _) (Primitive Add a b) (Register next) =
+  let check x n = if x == acc && i == next && n > 0 && n < wide
+                  then Just (Count walk mode n) else Nothing
   in case (a,b) of
     (Register x,Constant n) -> check x n
     (Constant n,Register x) -> check x n
     _ -> Nothing
-increment _ _ _ _ = Nothing
+increment _ _ _ _ _ _ = Nothing
 
-counter [a,b] (Bind _ _ (Decide _ _ base
+count [a,b] (Bind _ _ (Decide _ _ base
     (Bind first x (Bind second y (Bind _ (Invoke _ _ [u,v]) _))) _))
     (Plan rank (Equation Spine 1 1 1 []) Nothing []) =
   let acc = if rank == 0 then b else a
       next = if rank == 0 then v else u
-      stride = case (x,y) of
-        (Primitive Sub _ _,_) -> increment acc second y next
-        (_,Primitive Sub _ _) -> increment acc first x next
-        _ -> Nothing
-  in if final acc base then fmapMaybe (Counter rank) stride else Nothing
-counter _ _ _ = Nothing
+      check walk site op = increment walk (Carry rank) acc site op next
+  in if not (final acc base) then Nothing else case (traversal x,traversal y) of
+    (Just walk,_) -> check walk second y
+    (_,Just walk) -> check walk first x
+    _ -> Nothing
+count [_] (Bind _ _ (Decide _ _ (Yield (Constant seed))
+    (Bind _ step (Bind (SiteOf i live _) (Invoke _ _ [_]) (Bind site op (Yield x)))) _))
+    (Plan 0 (Equation Spine 1 2 1 []) Nothing []) =
+  case traversal step of
+    Just walk -> if seed < wide && mapSize live == 0
+      then increment walk (OnReturn seed) i site op x else Nothing
+    Nothing -> Nothing
+count _ _ _ = Nothing
 
 -- A discarded call needs only the visit equation. Keep the exact
--- counter schedule too for calls supplying state or a later operand.
+-- count too for calls supplying state or a later operand.
 summarize enabled batch self params body =
-  let describe plan = (plan,counter params body plan)
+  let describe plan = (plan,count params body plan)
   in if enabled then fmapMaybe describe (equation batch self params body) else Nothing
 
 leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
@@ -218,14 +233,17 @@ additive self [rank,acc] (Bind _ _ (Decide _ _ base more _)) =
   if final acc base then loop rank self [acc] [] more else Nothing
 additive _ _ _ = Nothing
 
-closedSchedule self params body = case summarize True Nothing self params body of
+closedSchedule Nothing self params body = case summarize True Nothing self params body of
   Just (_,Just fast) -> Just fast
   Just (Plan 0 (Equation Spine 2 4 d [e]) _ [],_) -> binary params e d body
   Just (Plan 0 (Equation Nodes 1 4 _ _) _ [],_) -> treeOrder params body
-  Just (Plan 0 (Equation Spine 1 2 1 []) _ [],_) -> Just OneResume
-  Just (Plan i (Equation Spine 1 1 1 []) _ [],_) -> Just (TailStep i)
+  Just (Plan i (Equation Spine 1 1 1 []) _ [],_) -> case (params,body) of
+    ([a,b],Bind _ _ (Decide _ _ base _ _)) ->
+      if final (if i == 0 then b else a) base then Just (Arithmetic i) else Nothing
+    _ -> Nothing
   Just (Plan 0 (Equation Spine 1 1 1 []) _ (_:_),_) -> additive self params body
   _ -> Nothing
+closedSchedule _ _ _ _ = Nothing
 
 -- Count non-base invocations. The rolling window starts with zeroes,
 -- then A(n) = 1 + sum A(n-d). This works for any invariant price.
@@ -276,11 +294,14 @@ binaryWindow (a,b) (zeroLeaf,oneLeaf) charges =
       in build [0,0,0] [total,ReadSlot 6,ReadSlot (3+a)] answer
 
 -- Bind a structural measure once for both the guard and the report.
--- The original arguments remain available to the fallback.
+-- With an unconditional proof, leave the fallback unreachable so
+-- the emitter drops it. Otherwise preserve the original arguments.
 guarded key arity (measure,safe,fast) =
   let offset = if isJust measure then 1 else 0
       args = map (\i -> ReadSlot (i+offset)) (indices arity)
-      body = Test safe fast (Seq (fields args) (Use key))
+      body = case safe of
+        NatCode 1 -> fast
+        _ -> Test safe fast (Seq (fields args) (Use key))
   in Framed (Arguments arity []) (Finish (maybe body (\n -> LetSlot n body) measure))
 
 solve (Basic trips fixed) n _ = plus (literal 2) (times (literal fixed) (visits trips n))

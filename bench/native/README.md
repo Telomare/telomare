@@ -864,3 +864,39 @@ all eight lanes. At zero the argument tuples compress further and
 the fresh charge falls from 59 to 51 cells. All the additions in
 these runs stay immediate. With wider results the summary visits
 one threshold per limb.
+
+### Predicting list lengths
+
+[Length](../../examples/surface/Length.tel) adds one as each recursive
+call returns. [TailLength](TailLength.tel) adds one before each transfer.
+Both use the [same count summary](../../proofs/native-recursion.md#constant-increments)
+as MapCalls. With state 42 and four workers, the following table
+measures the predictors' own instruction debits.
+
+| Step | Input | Step debits | Span at `05a690c` | Span now | Cost now |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Length | Numeral 1,000 | 2,003 | 104,157 | 126 | 17 |
+| Length | List of 1,000 ones | 2,003 | 105,157 | 2,126 | 2,017 |
+| Length | Numeral 1 trillion | 2,000,000,000,003 | unmeasured | 126 | 17 |
+| TailLength | Numeral 1,000 | 1,003 | 35,149 | 132 | 17 |
+| TailLength | List of 1,000 ones | 1,003 | 36,149 | 2,132 | 2,017 |
+| TailLength | Numeral 1 trillion | 1,000,000,000,003 | unmeasured | 132 | 17 |
+
+```sh
+work=$(mktemp -d)
+printf '1000\n' > "$work/lists"
+awk 'BEGIN { printf "[1"; for (i=1; i<1000; i++) printf ",1"; print "]" }' >> "$work/lists"
+printf '1000000000000\n' >> "$work/lists"
+for src in examples/surface/Length.tel bench/native/TailLength.tel; do
+  for mode in native-span native-cost; do
+    telomare compile "$src" --emit "$mode" -o "$work/run"
+    "$work/run" --state 42 --jobs 4 --parallel-stats --instructions 3000 < "$work/lists"
+  done
+done
+```
+
+The two inputs of length 1,000 each cost two fresh cells in either
+step. The ordinary list occupies 1,000 additional inherited cells.
+Measuring the input still visits those cells, and the runtime
+arithmetic helper scans the ordinary part of the spine. For a numeral,
+the entire spine length is already available.

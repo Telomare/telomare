@@ -2,7 +2,7 @@
 -- continuation transfers. Keep ordinary stretches as a single numeral.
 -- Tags 1,2,3 delimit the two children. Tag 4 concatenates traces.
 -- Tag 5 is a complete subcomputation with no open forks.
-export (traceHelpers, spanReport, summarizeSpan, spanDefinitions)
+export (traceHelpers, spanReport, spanDefinitions)
 import MachineCode
 import Map
 import NativeEquation
@@ -17,9 +17,6 @@ concatTime =
 
 less x y = Seq (Fan x y) (Use 3)
 larger x y = Test (less x y) y x
-
-summarizeSpan Nothing self params body = closedSchedule self params body
-summarizeSpan _ _ _ _ = Nothing
 
 event work path forks depth = Fan (literal 5) (Fan work (Fan path (Fan forks depth)))
 minus x y = Seq (Fan x y) (Use 1)
@@ -119,10 +116,10 @@ spanDefinitions limbs translate facts defs =
               let entry = guarded slow arity body
               in (key,entry):(helper,routine):(slow,original):prior
         in case lookupMap compare key candidates of
-          Just (Counter rank stride) -> if allowed [] target then
+          Just (Count walk mode stride) -> if allowed [] target then
             let result x ticks cells _ _ = Fan x (Fan ticks cells)
-                body = counterSummary helper rank stride result
-            in (known,save 2 body (counterCells stride))
+            in case countSummary helper walk mode stride result of
+              (arity,body,cells) -> (known,save arity body cells)
             else skip
           Just (BinarySum lags seeds _ True) -> if allowed [] target then
             let fast = binaryTrace helper lags (fst seeds)

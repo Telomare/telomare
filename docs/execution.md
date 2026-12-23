@@ -424,9 +424,10 @@ different charge for each element.
 
 If a call supplies the next state, controls a branch that affects cost,
 or supplies a later countdown, the predictor may need its actual value.
-For a countdown that adds a fixed positive immediate literal `c` to
-an accumulator, the predictor can compute the exact value as
-`seed + count*c`. When it lacks a suitable summary it follows the
+For a countdown or list traversal that adds a fixed positive immediate
+literal `c` at each step, the predictor can compute the exact value as
+`seed + count*c`. This also works when each addition runs on return
+from the recursive call. When it lacks a suitable summary it follows the
 ordinary native recurrence. This can cost more than execution.
 Other calls in the same step can still take the shortcut.
 
@@ -620,6 +621,23 @@ height as well as size. A balanced tree of 1,023 pairs and the numeral
 `1023` both cost 4,095 debits and expose 1,023 forks. Their spans are
 23 and 2,049. The predictor handles each numeric subtree as a chain of
 known length, even [inside an ordinary pair](../bench/native/README.md#predicting-tree-shapes).
+
+For [list lengths](../bench/native/README.md#predicting-list-lengths),
+the predictor measures the right spine. A numeral represents a list
+of empty trees, so a trillion links can fit in one input word.
+
+```sh
+work=$(mktemp -d)
+for src in examples/surface/Length.tel bench/native/TailLength.tel; do
+  telomare compile "$src" --emit native-span -o "$work/span"
+  echo 1000000000000 | "$work/span" --state 42 --jobs 4 --instructions 300
+done
+```
+
+The first forecast prints `(2000000000003, 2000000000003, 0, 0, 2, 5, 2)`.
+The second prints `(1000000000003, 1000000000003, 0, 0, 2, 5, 2)`.
+Both traversals are serial. The first resumes once per link to add one.
+The second updates its accumulator before each tail call.
 
 When an additive loop repeats the same calls, the forecast can reuse
 one iteration's schedule. For example, [FibBatches](../bench/native/FibBatches.tel)

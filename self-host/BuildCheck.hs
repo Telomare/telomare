@@ -598,6 +598,19 @@ parallelChecks run = do
       (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
   profile dependent "8\n" "(15, 15, 0, 0, 3, 6, 3)\n"
   profile independent "0\n8\n" "(6, 4, 1, 1, 260, 9, 6)\n(22, 12, 1, 1, 260, 9, 6)\n"
+  -- The resumed sum becomes the next record's countdown. Taking the
+  -- left child instead reaches zero in one visit on a numeric input.
+  let savedCount child = unlines
+        [ "go (PackFix []) = 7", "go (PackFix (x:xs)) = go " ++ child ++ " + 5"
+        , "spin 0 x = x", "spin n x = spin (n-1) (x+1)"
+        , "step ((s,_),(_,i)) = (go i,spin s 0)" ]
+      spines = "1000000000000\n[7]\n0\n"
+  profileWithin "350" (savedCount "(PackFix xs)") spines
+    (unlines ["(2000000000012, 2000000000003, 1, 1, 257, 6, 3)",
+              "(5000000000014, 5000000000010, 1, 1, 257, 7, 3)",
+              "(17, 15, 1, 1, 256, 5, 2)"])
+  profile (savedCount "x") spines
+    (unlines ["(14, 10, 1, 1, 257, 6, 3)", "(21, 15, 1, 1, 257, 7, 3)", "(22, 20, 1, 1, 256, 5, 2)"])
   -- Either parameter can count down. The first sum fits below
   -- 2^128 and the second crosses it. A wide countdown also allocates
   -- for every decrement whose result is at least 2^63.
@@ -937,8 +950,14 @@ forecastChecks run = do
     [("1000","1000","(2003, 5, 2)"),("[1,2,2]","3","(9, 8, 2)")]
   composed "tail spine" (tailLinks "0") "42" "32" "8"
     [("1000","1000","(1003, 5, 2)"),("[1,2,2]","3","(6, 8, 2)")]
-  composed "tail spine crosses immediate limit" (tailLinks "s") "9223372036854775807" "150" "8"
+  composed "tail spine crosses immediate limit" (tailLinks "s") "9223372036854775807" "32" "8"
     [("2","9223372036854775809","(5, 8, 5)")]
+  composed "wide tail spine"
+    ["go x (PackFix []) = x","go x (PackFix (_:xs)) = go (5+x) (PackFix xs)",
+     "step ((s,_),(_,i)) = (s,go s i)"]
+    "18446744073709551608" "40" "15"
+    [("2","18446744073709551618","(5, 11, 6)"),("[1,2,2]","18446744073709551623","(6, 15, 8)"),
+     ("1000","18446744073709556608","(1003, 12, 2002)")]
   -- Crossing 2^64 increases the live bound once for each of two
   -- successive sums. Later trips reuse that same serial reserve.
   composed "wide counter"

@@ -645,28 +645,23 @@ Start with a [structural visit equation](#structural-recursion) for a
 single component with no outside calls, and check the shared routine
 for added helpers. The schedule alone gives no result or space bound.
 For example, replacing an increment of one by two preserves every
-visit. To verify the arithmetic, start with the child results and one
-literal unit. Each addition consumes two distinct available operands
-and replaces them with the result. Require the final operand to be
-the return value. This admits either association of the sum.
+visit but can change the width of a result.
 
-For a list of right-spine length `n`, the base returns zero and a
-nonempty list adds one to the tail count. Check that the sole
-suspension saves no registers. Its tag is zero, so its stack is a
-numeral bounded by `n`. The accumulator version instead adds one to
-the incoming count, transfers directly to the tail and returns the
-accumulator at the base. Require a numeric seed and an immediate
-final sum. In either version the spine length, every numeric suffix,
-all intermediate sums and any compressed stack fit in immediate
-numerals. The two routines cost `2 + 2*n` and `2 + n` debits respectively
-and allocate no cells inside the call. The caller still pays for
-arguments and output. When the guard fails, use the ordinary recurrence.
+For a list of right-spine length `n`, both versions of length use
+the [constant increment rule](#constant-increments) with seed zero
+and stride one. Adding on return costs `2 + 2*n` debits. Carrying
+an accumulator costs `2 + n`. For immediate `n` both allocate zero
+cells inside the call. The caller pays for arguments and output.
 
 #### Tree height and live frames
 
 For a tree count, require a zero base and a scheduled pair of calls
-on opposite immediate children. The first suspension saves just the
-second child, the second just the first result. Both save a label.
+on opposite immediate children. Start with the child results and one
+literal unit. Each addition consumes two distinct available operands
+and replaces them with its result. Require the last operand to be
+the return value. This admits either association of the sum.
+The first suspension saves just the second child, the second just
+the first result. Both save a label.
 Record the order chosen by the scheduler. For `N` nodes the guard
 `2*N < 2^63` ensures that all numeric subtrees, partial counts and
 compressed stacks are immediate. Otherwise use the ordinary recurrence.
@@ -719,43 +714,64 @@ caller charges its own tuple and the step entry as usual.
 
 ### Constant increments
 
-Take the unit countdown equation with one tail transfer, no resumes
-and no other calls. Require two parameters, a base case returning the
-accumulator and exactly two operations before the transfer. One
-subtracts one from the counter. The other adds a literal `0 < c < 2^63`
-to the accumulator. Check that both results occupy the corresponding
-argument positions on the back edge. Either parameter order, addition
-order or evaluation order works. Reject additional calls after sharing.
-Guard both inputs as numerals since addition on trees can build pairs.
+Use the [visit equation](#countdown-equations) to prove one recursive
+edge per non-base visit, a unit decrease, cutoff one and no other
+calls. Recheck for added calls after sharing. A countdown subtracts
+one from a numeral. A list traversal takes the right projection of
+any nonempty input. In either case the initial right-spine length
+`k` gives the exact number of transfers. Multiplication by one
+measures this length once, including a compressed numeric suffix.
 
-Starting at counter `k` and seed `x`, after `i` transfers the parameters
-are `k-i` and `x+i*c`. Thus the exact result is `x+k*c`, even when used
-as another call's argument or the next state. Work and span are both
-`2+k` with no forks. The caller pays for the argument tuple. The
-comparison and immediate literals allocate nothing. At zero trips
+Require one addition of a literal `0 < c < 2^63` in either operand
+order. Check its input and destination according to the schedule.
+
+* **Carry** has two parameters. The recursive arm computes exactly
+  the unit decrease and the addition to the accumulator. Both results
+  must occupy the corresponding argument positions on the back edge.
+  Either parameter or evaluation order works. The base returns the
+  accumulator. Guard its initial value `x` as a numeral because
+  addition on trees can build pairs.
+* **On return** has one parameter and an immediate base literal `x`.
+  The recursive arm takes the unit step, calls itself, adds `c` to
+  that result and returns the sum. Its only suspension saves no
+  registers. The tag is zero, so each push increments a compressed
+  stack and each pop decrements it.
+
+After `i` additions the value is `x+i*c`. Both schedules give exactly
+`x+k*c`, including when it supplies a later call or state. Work and
+span are both `2+k` with a tail transfer or `2+2*k` with a resume per
+link. There are no forks. The caller pays for the argument tuple.
+The comparison and immediate literals allocate nothing. At zero trips
 the original seed escapes with no new cells.
 
 For each threshold `L = 2^63, 2^64, 2^128, 2^192, ...`, count one cell
 for each arithmetic result at least `L`. Write subtraction as monus
 (clamped at zero). Among the `k` additions, exactly
-`min(k, floor((L-1-x)/c))` results lie below `L`. The decrements produce
-each number from `k-1` down through zero once. Hence the contributions
-at this threshold are
+`min(k, floor((L-1-x)/c))` results lie below `L`. Let `m` be the
+length of the numeric suffix, equal to `k` for a countdown. Ordinary
+tail projections share storage, even the projection returning the
+first wide numeral. Only the remaining predecessors `m-1` through
+zero can allocate. If `k` is immediate these are free. Otherwise
+skip the ordinary prefix to obtain `m`. The stack visits sizes
+`1..k` on descent and `k-1..0` on return. Write `S = 0` for a tail
+transfer. The per-threshold charges are
 
 ```text
 A = k - floor((L-1-x)/c)
-D = k - L
-fresh    = A + D
-retained = 1 if A > 0, otherwise 0
-peak     = min(2,A) + min(2,D)
+D = m - L
+S = ((k+1) - L) + (k - L)    with a resume
+fresh    = A + D + S
+retained = 1
+peak     = min(2,A) + min(2,D) + min(2,S)
 ```
 
-The sums increase, so only the final sum can retain a newly allocated
-limb at return. During a transfer the old and new versions of each
-parameter can coexist. Earlier versions have no remaining references.
+Visit thresholds up to and including the final sum. Each leaves one
+limb of that sum at return. During a transfer the old and new versions
+of the sum, cursor and stack can coexist. Earlier versions have no
+remaining references because the suspended frames save no registers.
 The initial arguments are already covered by the caller. Sum these
 bounds over thresholds and use `peak - retained` as the temporary
-allowance. With positive `c`, the final sum bounds both sequences.
+allowance. With positive `c`, the final sum bounds all three sequences.
 Stop at the first threshold above it. For immediate results the
 predictor skips the threshold loop altogether.
 

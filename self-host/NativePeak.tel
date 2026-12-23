@@ -1,7 +1,6 @@
 -- Keep the value as well as its resource bounds whenever the step
 -- needs it. For the final output only its representation matters.
-export (Pattern, summarizePeak, predictPeak)
-import IR
+export (predictPeak)
 import MachineCode
 import Map
 import NativeCost
@@ -9,32 +8,6 @@ import NativeEquation
 import NativeRange
 import NativeTree
 import Order
-import RuntimeBlock
-
-data Pattern = Binary (Nat,Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
-             | Length Bool | CountTree Bool | CountUp Nat Nat | Arithmetic Nat
-
-closed _ (BinarySum lags seeds sizes _) _ _ = Just (Binary lags seeds sizes)
-closed _ (Additive calls) _ _ = Just (Accumulate calls)
-closed _ (BothChildren rightFirst) _ _ = Just (CountTree rightFirst)
-closed _ (Counter rank stride) _ _ = Just (CountUp rank stride)
-closed [_] OneResume (Yield (Constant 0))
-    (Bind _ (Project True _) (Bind (SiteOf i live _) (Invoke _ _ [_]) rest)) =
-  if mapSize live == 0 && sumOf [Constant 1,Register i] rest then Just (Length False) else Nothing
-closed [_,acc] (TailStep 0) base
-    (Bind _ (Project True _) (Bind site op (Bind _ (Invoke _ _ [_,x]) _))) =
-  if final acc base && sumOf [Constant 1,Register acc] (Bind site op (Yield x))
-  then Just (Length True) else Nothing
-closed [a,b] (TailStep rank) base _ =
-  if final (if rank == 0 then b else a) base then Just (Arithmetic rank) else Nothing
-closed _ _ _ _ = Nothing
-
-summarizePeak Nothing self params body = case body of
-  Bind _ _ (Decide _ _ base more _) -> case closedSchedule self params body of
-    Just schedule -> closed params schedule base more
-    Nothing -> Nothing
-  _ -> Nothing
-summarizePeak _ _ _ _ = Nothing
 
 thenReport a b = Seq (Fan a b) (Use 30)
 charge cells = report nil nil cells cells nil
@@ -57,17 +30,6 @@ binary table zeroLeaf (largest,total) =
       tooLarge = Seq (times n (literal largest)) IsWide
       safe = Test (Seq n IsNumeral) (Test tooLarge nil unit) nil
   in (Nothing,safe,LetSlot count (LetSlot width result))
-
--- A right-spine count either transfers directly or pushes an empty
--- frame with tag zero. The stack and every suffix stay immediate.
-listCount tailCall =
-  let n = ReadSlot 0
-      seed = ReadSlot 2
-      value = if tailCall then plus seed n else n
-      ticks = plus (literal 2) (if tailCall then n else times (literal 2) n)
-      small = Test (Seq value IsWide) nil unit
-      safe = if tailCall then Test (Seq seed IsNumeral) small nil else small
-  in (Just (times unit (ReadSlot 0)),safe,report value ticks nil nil nil)
 
 -- A suffix of zero arguments compresses into its length. The last
 -- nonzero argument and all links preceding it are ordinary cells.
@@ -136,26 +98,24 @@ prepare defs facts =
               Just (Exact 1) -> Just (i,n)
               _ -> Nothing
         in case lookupMap compare key candidates of
-          Just (Binary lags (a,b) sizes) ->
+          Just (BinarySum lags (a,b) sizes _) ->
             if allowed [] target then
               save 1 (binary (name+1) a sizes) ((name+1,binaryWindow lags (a,b) Nothing):helpers)
             else skip
-          Just (Length tailCall) -> if allowed [] target
-            then save (if tailCall then 2 else 1) (listCount tailCall) helpers else skip
-          Just (CountTree rightFirst) -> if allowed [] target then
+          Just (BothChildren rightFirst) -> if allowed [] target then
             let result n ticks height cells peak = report n ticks cells nil peak
             in save 1 (treeSummary (name+1) result) ((name+1,treeShape rightFirst):helpers)
             else skip
-          Just (CountUp rank stride) -> if allowed [] target then
-            save 2 (counterSummary (name+1) rank stride report)
-              ((name+1,counterCells stride):helpers)
+          Just (Count walk mode stride) -> if allowed [] target then
+            case countSummary (name+1) walk mode stride report of
+              (arity,body,cells) -> save arity body ((name+1,cells):helpers)
             else skip
           Just (Arithmetic rank) -> case immediateLoop rank target of
             Just safe ->
               let entry = (name,guarded key 2 (arithmetic rank safe))
               in (insertMap compare key (OutputOnly name) known,entry:prior)
             Nothing -> skip
-          Just (Accumulate calls) -> case traverseMaybe resolve calls of
+          Just (Additive calls) -> case traverseMaybe resolve calls of
             Just xs -> if allowed (map fst calls) target then save 2 (accumulate xs) helpers else skip
             Nothing -> skip
           _ -> skip
