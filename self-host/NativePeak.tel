@@ -7,39 +7,16 @@ import Map
 import NativeCost
 import NativeEquation
 import NativeRange
+import NativeTree
 import Order
 import RuntimeBlock
 
 data Pattern = Binary (Nat,Nat) (Nat,Nat) (Nat,Nat) | Accumulate (List (Nat,Nat))
              | Length Bool | CountTree Bool | Arithmetic Nat
 
--- A count adds one to exactly the child results. Consume operands
--- once, allowing either evaluation order and either association.
-sumOf [x] (Yield y) = sameAtom x y
-sumOf terms (Bind (SiteOf i _ _) (Primitive Add a b) more) =
-  let other x = not (sameAtom a x || sameAtom b x)
-  in not (sameAtom a b) && any (sameAtom a) terms && any (sameAtom b) terms &&
-     sumOf (Register i:filter other terms) more
-sumOf _ _ = False
-
--- The schedule has already proved that both immediate children are
--- visited once. On a numeral, descending right with only the left
--- child saved pushes two zeroes. The second frame holds the result.
-treeFrames (Bind (SiteOf i _ _) (Project side _)
-    (Bind (SiteOf j _ _) (Project _ _)
-      (Bind (SiteOf a first _) (Invoke _ _ [Register child])
-        (Bind (SiteOf b second _) (Invoke _ _ [_]) rest)))) =
-  let left = if side then j else i
-      right = if side then i else j
-      compact = child == right && memberMap compare left first
-  in if mapSize first == 1 && mapSize second == 1 && memberMap compare a second &&
-        sumOf [Constant 1,Register a,Register b] rest
-     then Just (CountTree compact) else Nothing
-treeFrames _ = Nothing
-
 closed _ (BinarySum lags seeds sizes _) _ _ = Just (Binary lags seeds sizes)
 closed _ (Additive calls) _ _ = Just (Accumulate calls)
-closed [_] BothChildren (Yield (Constant 0)) more = treeFrames more
+closed _ (BothChildren rightFirst) _ _ = Just (CountTree rightFirst)
 closed [_] OneResume (Yield (Constant 0))
     (Bind _ (Project True _) (Bind (SiteOf i live _) (Invoke _ _ [_]) rest)) =
   if mapSize live == 0 && sumOf [Constant 1,Register i] rest then Just (Length False) else Nothing
@@ -90,21 +67,6 @@ listCount tailCall =
       small = Test (Seq value IsWide) nil unit
       safe = if tailCall then Test (Seq seed IsNumeral) small nil else small
   in (Just (times unit (ReadSlot 0)),safe,report value ticks nil nil nil)
-
--- For arbitrary trees allow two two-link frames per node, only one
--- per level live. On a compressed right spine the first frame costs
--- nothing and the second is popped before the next second frame.
-treeCount compact =
-  let n = ReadSlot 0
-      depth = times (literal 2) n
-      pushes = times (literal 4) n
-      ticks = plus (literal 2) pushes
-      general = report n ticks pushes nil depth
-      links = sn depth
-      peak = Test (Seq (Fan links (literal 2)) (Use 3)) links (literal 2)
-      unary = report n ticks links nil peak
-      result = if compact then Test (Seq (ReadSlot 1) IsNumeral) unary general else general
-  in (Just (sizeOf Plain (ReadSlot 0)),Test (Seq depth IsWide) nil unit,result)
 
 -- A suffix of zero arguments compresses into its length. The last
 -- nonzero argument and all links preceding it are ordinary cells.
@@ -179,8 +141,10 @@ prepare defs facts =
             else skip
           Just (Length tailCall) -> if allowed [] target
             then save (if tailCall then 2 else 1) (listCount tailCall) helpers else skip
-          Just (CountTree compact) -> if allowed [] target
-            then save 1 (treeCount compact) helpers else skip
+          Just (CountTree rightFirst) -> if allowed [] target then
+            let result n ticks height cells peak = report n ticks cells nil peak
+            in save 1 (treeSummary (name+1) result) ((name+1,treeShape rightFirst):helpers)
+            else skip
           Just (Arithmetic rank) -> case immediateLoop rank target of
             Just safe ->
               let entry = (name,guarded key 2 (arithmetic rank safe))

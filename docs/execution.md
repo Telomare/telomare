@@ -563,10 +563,11 @@ done
 ```
 
 Length follows only the right spine and predicts 19, 5 and 9 debits.
-Tree predicts 35 debits for each input. Its live bounds are 7, 22
-and 24 cells. The numeral `8` lets the runtime compress a chain of
-empty left children. For ordinary trees the predictor allows both
-links of each pending frame. Walking the input and measuring inherited
+Tree predicts 35 debits for each input. Its serial reserves are 7, 21
+and 18 cells. The numeral `8` lets the runtime compress a chain of
+empty left children. The list `[7]` has the same height, but the root
+saves a nonempty child. The shorter paths in `[1,2,2]` need fewer
+simultaneous stack cells. Walking the input and measuring inherited
 values can still take time, even with a small instruction debit.
 
 ### Reading the parallel forecast
@@ -594,6 +595,12 @@ For [binary sums](../proofs/native-recursion.md#summarizing-a-complete-fork-tree
 like the one in [Fib.tel](../bench/native/Fib.tel), the forecast can
 compute an entire call tree's contribution in one pass over the ranks
 from zero to the argument. This also works [inside a map](../bench/native/README.md#predicting-parallelism-inside-a-map).
+
+For a [tree count](../bench/native/Tree.tel), the predictor measures
+height as well as size. A balanced tree of 1,023 pairs and the numeral
+`1023` both cost 4,095 debits and expose 1,023 forks. Their spans are
+23 and 2,049. The predictor handles each numeric subtree as a chain of
+known length, even [inside an ordinary pair](../bench/native/README.md#predicting-tree-shapes).
 
 When an additive loop repeats the same calls, the forecast can reuse
 one iteration's schedule. For example, [FibBatches](../bench/native/FibBatches.tel)

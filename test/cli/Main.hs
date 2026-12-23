@@ -1113,6 +1113,22 @@ nativeTimeTests compile = do
     , "walk (PackFix (x:xs)) a = walk x (walk (PackFix xs) (a+1))"
     , "step (_, (s,i)) = (i,count s + walk i 0)" ] "1"
   cheap "Folds" "1" "1000000000000" "3000000000005"
+  -- Same node count, different height. A numeral anywhere in a
+  -- tree must be measured without expanding its chain of pairs.
+  writeFile "Tree.tel" (unlines
+    [ "count (PackFix []) = 0", "count (PackFix (x:xs)) = 1 + count x + count (PackFix xs)"
+    , "step (_, (s,i)) = (s,count i)" ])
+  compile ["compile","Tree.tel","--emit","native-span"]
+  let balanced = iterate (\x -> "(" ++ x ++ "," ++ x ++ ")") "0" !! 10
+      checkTree limit inputs expected = do
+        result <- readProcessWithExitCode "./Tree.native-span"
+          ["--state","42","--jobs","4","--instructions",limit] (unlines inputs)
+        unless (result == (ExitSuccess,unlines expected,"")) (fail (show result))
+  checkTree "3000" [balanced,"1023"]
+    ["(4095, 23, 1023, 10, 4602, 4608, 4094)","(4095, 2049, 1023, 1023, 2555, 2050, 2047)"]
+  checkTree "500" ["1000000000000","(1,1000000000000)"]
+    [ "(4000000000003, 2000000000003, 1000000000000, 1000000000000, 2000000000509, 2000000000004, 2000000000001)"
+    , "(4000000000011, 2000000000005, 1000000000002, 1000000000001, 4000000000518, 4000000000014, 4000000000010)" ]
   -- Both calls descend, but neither visits the right child.
   compareTime "Overlap"
     [ "f (PackFix []) = 0", "f (PackFix (x:_)) = 1 + f x + f x"

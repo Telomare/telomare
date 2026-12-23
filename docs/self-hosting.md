@@ -446,6 +446,15 @@ the compiler checks the returned sum and saved registers in addition
 to the visit schedule. This distinguishes an empty list continuation
 from a tree continuation holding a pending sibling.
 
+For a tree count, [NativeTree](../self-host/NativeTree.tel) generates
+one traversal shared by the span and memory predictors. Each pending
+subtree carries its fork depth and the live cell count of its incoming
+stack. These can differ even on paths of the same length because some
+frames compress. A numeric subtree contributes its entire chain at
+once. The span predictor uses height for the critical path and fork
+depth. The memory predictor uses the largest live stack on any path
+for the serial reserve. Both use the same cumulative allocation.
+
 The following measurements compare the self-hosted compiler sources
 at `6f9d830` and the direct lowering, both built with the new compiler.
 The executables ran on a Ryzen 9 9950X with the same runtime and 65,536

@@ -1,0 +1,62 @@
+-- Measure the two child paths of a scheduled tree count. A path has
+-- both a fork depth and a number of live continuation cells. A zero
+-- live count means the whole stack is still a compressed numeral.
+export (treeShape, treeSummary)
+import MachineCode
+
+two = literal 2
+twice x = times two x
+four x = times (literal 4) x
+maximumOf a b = Test (Seq (Fan a b) (Use 3)) b a
+
+-- A numeral represents a right chain. Above a nonnumeric stack every
+-- frame costs two links. Otherwise, visiting right first compresses
+-- the whole descent. Visiting left first saves only the first result
+-- at the root, except at a singleton where both children are empty.
+chain rightFirst x live =
+  let down = sn (twice x)
+      fresh = if rightFirst then down else Test (sn x) (sn (four x)) x
+      high = if rightFirst then Test (sn x) two x else down
+  in (Test live (four x) fresh,Test live (plus live (twice x)) high)
+
+treeShape rightFirst =
+  let x = ReadSlot 0
+      todo = ReadSlot 1
+      depth = ReadSlot 2
+      live = ReadSlot 3
+      nodes = ReadSlot 4
+      height = ReadSlot 5
+      fresh = ReadSlot 6
+      peak = ReadSlot 7
+      first = if rightFirst then sn x else fs x
+      second = if rightFirst then fs x else sn x
+      -- Tag zero and a saved empty sibling compress together. Tag
+      -- one always allocates, even when the first count is zero.
+      firstCost = Test live two (Test second two nil)
+      secondCost = Test live two (Test first two unit)
+      later = Fan second (Fan (inc depth) (plus live secondCost))
+      push = Recur [first,Fan later todo,inc depth,plus live firstCost,
+                    inc nodes,height,plus fresh (plus firstCost secondCost),peak]
+      pending = fs todo
+      start = Arguments 1 [0,0,0,0,0,0,0]
+  in case chain rightFirst x live of
+    (cells,high) ->
+      let n = plus nodes x
+          h = maximumOf height (plus depth x)
+          f = plus fresh cells
+          p = maximumOf peak high
+          pop = Recur [fs pending,sn todo,fs (sn pending),sn (sn pending),n,h,f,p]
+          done = Finish (Fan n (Fan h (Fan f p)))
+      in Framed start (Branch (Seq x IsNumeral) (Branch todo pop done) push)
+
+-- Both forecasts require immediate counts, sums and compressed stacks.
+-- A path can contain at most two stack links per node.
+treeSummary key result =
+  let measure = Seq (fields [ReadSlot 0]) (Use key)
+      row = ReadSlot 0
+      n = fs row
+      height = fs (sn row)
+      fresh = fs (sn (sn row))
+      peak = sn (sn (sn row))
+      small = Test (Seq (twice n) IsWide) nil unit
+  in (Just measure,small,result n (plus two (four n)) height fresh peak)

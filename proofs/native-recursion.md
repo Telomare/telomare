@@ -661,24 +661,60 @@ numerals. The two routines cost `2 + 2*n` and `2 + n` debits respectively
 and allocate no cells inside the call. The caller still pays for
 arguments and output. When the guard fails, use the ordinary recurrence.
 
-For a tree with `N` nodes, require a zero base and one call on each
-child. The result is `N` and the call costs `2 + 4*N` debits. Each
-suspension saves one register plus its label. Require `2*N < 2^63`
-so every numeric subtree, partial count and compressed stack is
-immediate. Allow four fresh links per node and two live links per
-level, using `N` as an upper bound on depth. These bounds can overcount
-compression and are conservative for shallow trees.
+#### Tree height and live frames
 
-There is a tighter case for a numeral input. Check that the first call
-descends right and saves the left child, and the second saves the first
-result. The first push has tag zero and saves zero. All such pushes
-compress. The second child is empty, so at most one second frame is
-live. Its positive tag costs one cell. Its saved value costs another
-except at the deepest node, where zero compresses onto the remaining
-numeric stack. Thus for `N > 0` the fresh charge is `2*N - 1` and the
-live charge is at most two, capped by the fresh charge. Both charges
-are zero for an empty tree. Reversing the child order can keep many
-second frames live and requires the general bound.
+For a tree count, require a zero base and a scheduled pair of calls
+on opposite immediate children. The first suspension saves just the
+second child, the second just the first result. Both save a label.
+Record the order chosen by the scheduler. For `N` nodes the guard
+`2*N < 2^63` ensures that all numeric subtrees, partial counts and
+compressed stacks are immediate. Otherwise use the ordinary recurrence.
+
+[NativeTree](../self-host/NativeTree.tel) visits each pending subtree
+with its nesting depth and the number `L` of ordinary stack cells
+above its caller's empty stack. A stack is numeric exactly when
+`L = 0`. A pair on an ordinary stack always allocates. On a numeric
+stack, a zero field compresses and a positive field allocates. This
+gives the two edge costs at each node.
+
+| Edge | Cost on a numeric stack | Cost on an ordinary stack |
+| --- | --- | --- |
+| First call, tag zero | 0 if the second child is empty, otherwise 2 | 2 |
+| Second call, tag one | 1 if the first child is empty, otherwise 2 | 2 |
+
+The first result is zero exactly when its subtree is empty. The first
+frame has been popped before the second is built. Thus each child
+inherits `L` plus its own edge cost, and both edge costs contribute to
+cumulative allocation. Each edge increments fork depth by one. All
+edge costs are nonnegative, so the maxima at empty children cover
+every intermediate stack, including partially constructed frames.
+The result is immediate, so no stack cells escape.
+
+A numeral `m` represents a chain of `m` right edges. Add `m` to the
+node count and consider the incoming depth plus `m` for height. At
+`m = 0` the peak is `L` and no cells are allocated. For `m > 0` the
+same edge rules give the following totals in one step.
+
+| Incoming stack and order | Fresh cells | Peak including incoming stack |
+| --- | ---: | ---: |
+| Ordinary, either order | `4*m` | `L + 2*m` |
+| Numeric, right first | `2*m - 1` | `min(2, 2*m - 1)` |
+| Numeric, left first | `1` if `m = 1`, otherwise `4*m - 1` | `2*m - 1` |
+
+Right first compresses the entire descent. The second frames run
+one at a time and the deepest saves zero. Left first visits an empty
+child before each descent. At the root the saved zero compresses
+under tag one, leaving an ordinary stack for the rest of the chain.
+For a singleton both orders have two empty children.
+
+Expanding an ordinary pair replaces it with two strict subtrees.
+Consuming a numeral finishes its whole subtree. Each occurrence of
+a shared value contributes separately. The walk yields size `N`,
+height `H`, fresh cells and serial peak. The result is `N`. The
+[closed event](#summarizing-a-complete-fork-tree) is
+`(2 + 4*N, 2 + 2*H, N, H)` since each node contributes two transfers
+and two resumes, and each path takes one of each per level. The
+caller charges its own tuple and the step entry as usual.
 
 ### Bounded arithmetic loops
 

@@ -1,7 +1,7 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
 export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
-        Schedule, BinarySum, Additive, BothChildren, OneResume, TailStep, guarded)
+        Schedule, BinarySum, Additive, BothChildren, OneResume, TailStep, guarded, sumOf)
 import Bulk
 import Descent
 import IR
@@ -106,7 +106,7 @@ summarize enabled batch self params body =
 -- A binary sum also needs both leaf values, the largest and total
 -- frame sizes and, for span, a scheduled pair with known captures.
 data Schedule = BinarySum (Nat,Nat) (Nat,Nat) (Nat,Nat) Bool
-              | Additive (List (Nat,Nat)) | BothChildren | OneResume | TailStep Nat
+              | Additive (List (Nat,Nat)) | BothChildren Bool | OneResume | TailStep Nat
 
 leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
 leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
@@ -142,6 +142,30 @@ binary [rank] first second (Bind _ _ (Decide _ _ base more _)) =
     _ -> Nothing
 binary _ _ _ _ = Nothing
 
+-- A count adds one to exactly the child results. Consume operands
+-- once, allowing either evaluation order and either association.
+sumOf [x] (Yield y) = sameAtom x y
+sumOf terms (Bind (SiteOf i _ _) (Primitive Add a b) more) =
+  let other x = not (sameAtom a x || sameAtom b x)
+  in not (sameAtom a b) && any (sameAtom a) terms && any (sameAtom b) terms &&
+     sumOf (Register i:filter other terms) more
+sumOf _ _ = False
+
+-- The node equation establishes a call on each immediate child.
+-- Record which child runs first, and check the saved sibling and
+-- result against the same scheduled pair as a binary sum.
+treeOrder [_] (Bind _ _ (Decide _ _ (Yield (Constant 0)) more _)) = case more of
+  Bind (SiteOf i _ _) (Project side _)
+    (Bind (SiteOf j _ _) (Project _ _)
+      (Bind first (Invoke _ _ [Register child])
+        (Bind second (Invoke _ _ [sibling]) rest))) -> case (first,second) of
+    (SiteOf a _ _,SiteOf b _ _) ->
+      let right = if side then i else j
+      in if paired first second sibling && sumOf [Constant 1,Register a,Register b] rest
+         then Just (BothChildren (child == right)) else Nothing
+  _ -> Nothing
+treeOrder _ _ = Nothing
+
 -- A tail loop can add invariant calls to an accumulator. Each available
 -- register represents a disjoint part of the sum. Consume both operands
 -- of an addition so no contribution can be duplicated or dropped.
@@ -169,7 +193,7 @@ additive _ _ _ = Nothing
 
 closedSchedule self params body = case equation Nothing self params body of
   Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> binary params e d body
-  Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> Just BothChildren
+  Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> treeOrder params body
   Just (Plan 0 (Equation Spine 1 2 1 []) _ []) -> Just OneResume
   Just (Plan i (Equation Spine 1 1 1 []) _ []) -> Just (TailStep i)
   Just (Plan 0 (Equation Spine 1 1 1 []) _ (_:_)) -> additive self params body

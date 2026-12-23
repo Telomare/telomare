@@ -478,9 +478,9 @@ and the number printed by `native-time`. All three agreed in these runs.
 
 | Step | Input | Step debits | Debits spent by native-cost | Debits spent by native-time |
 | --- | ---: | ---: | ---: | ---: |
-| Mix | 1,000 | 1,003 | 19 | 1 |
-| Fib | 24 | 300,099 | 45 | 26 |
-| Fib | 28 | 2,056,915 | 49 | 30 |
+| Mix | 1,000 | 1,003 | 17 | 1 |
+| Fib | 24 | 300,099 | 43 | 26 |
+| Fib | 28 | 2,056,915 | 47 | 30 |
 
 ```sh
 work=$(mktemp -d)
@@ -508,7 +508,7 @@ per debit.
 
 At `f7e9329`, predicting both time and space for Mix took 52,121
 debits for 1,000 updates and 520,121 for 10,000. The [range check](../../proofs/native-recursion.md#bounded-arithmetic-loops)
-reduces both to 19 debits with state 42. Try a larger count using
+reduces both to 17 debits with state 42. Try a larger count using
 only the forecast executable.
 
 ```sh
@@ -517,7 +517,7 @@ echo 1000000000000 | "$work/Mix-native-cost" --state 42 --jobs 1 \
 echo 10 | "$work/Mix-native-cost" --state 9223372036854775807 --jobs 1
 ```
 
-The first run also takes 19 debits and prints `(1000000000003, 6, 3)`.
+The first run also takes 17 debits and prints `(1000000000003, 6, 3)`.
 The second run falls back to the recurrence and prints `(13, 10, 7)`.
 The first product and sum each need two limbs despite the small modulus.
 
@@ -564,19 +564,19 @@ column measures the predictor's own instruction debits.
 
 | Output or step | Input | Serial reserve | Smallest arena | Fresh bound | Predictor debits |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib n` | 18 | 39 | 34 | 16,722 | 39 |
-| `1 + fib n` | 18 | 39 | 34 | 16,722 | 42 |
-| `let k = fib n in (k,k)` | 18 | 40 | 34 | 16,723 | 41 |
-| `fib n + fib (n+1)` | 18 | 42 | 36 | 43,779 | 69 |
-| FibBatches | 1 | 41 | 34 | 33,444 | 43 |
-| FibBatches | 10 | 41 | 34 | 334,422 | 43 |
-| FibBatches | 48 | 41 | 34 | 1,605,218 | 43 |
+| `fib n` | 18 | 39 | 34 | 16,722 | 37 |
+| `1 + fib n` | 18 | 39 | 34 | 16,722 | 40 |
+| `let k = fib n in (k,k)` | 18 | 40 | 34 | 16,723 | 39 |
+| `fib n + fib (n+1)` | 18 | 42 | 36 | 43,779 | 67 |
+| FibBatches | 1 | 41 | 34 | 33,444 | 41 |
+| FibBatches | 10 | 41 | 34 | 334,422 | 41 |
+| FibBatches | 48 | 41 | 34 | 1,605,218 | 41 |
 
 At `589a32b`, the first row took 36 predictor debits. Computing the
-actual result alongside visits and combining reports adds three debits
+actual result alongside visits and combining reports now adds one debit
 there. The second and fourth rows used to take 1,166,335 and 3,053,550
 debits. Computing a batch summary once also reduces prediction for ten
-batches from 23,325,871 debits to 43. [Serial composition](../../proofs/native-recursion.md#composing-serial-calls)
+batches from 23,325,871 debits to 41. [Serial composition](../../proofs/native-recursion.md#composing-serial-calls)
 keeps the temporary allowance independent of the number of batches
 while the accumulator is immediate.
 
@@ -594,18 +594,18 @@ columns bound live cells in the step.
 
 | Step | Input | Debits at `5768d48` | Debits now | Old reserve | New reserve |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Conditional Fib | 18 | 1,166,336 | 41 | 16,725 | 39 |
-| [Length](../../examples/surface/Length.tel) | 1,000 | 104,095 | 19 | 5 | 5 |
-| [TailLength](TailLength.tel) | 1,000 | 35,087 | 19 | 5 | 5 |
+| Conditional Fib | 18 | 1,166,336 | 39 | 16,725 | 39 |
+| [Length](../../examples/surface/Length.tel) | 1,000 | 104,095 | 17 | 5 | 5 |
+| [TailLength](TailLength.tel) | 1,000 | 35,087 | 17 | 5 | 5 |
 | [Tree](Tree.tel) | 1,000 | 288,095 | 19 | 2,004 | 7 |
 
 The conditional and direct Fibonacci steps both fit in 34 cells.
 The [tree rule](../../proofs/native-recursion.md#space-for-structural-counts)
 uses the compressed continuation stack on this numeral input. Its
 fresh bound remains 2,001. With `--jobs 4` the reserve remains 2,004.
-On ordinary trees the bound allows two full frames per node and
-can overestimate fresh allocation. The meter also omits time spent
-scanning a spine or counting nodes inside a runtime helper.
+The [tree shape measurements](#predicting-tree-shapes) below cover
+ordinary trees. The meter omits time spent scanning a spine or counting
+nodes inside a runtime helper.
 
 ### Composing calls
 
@@ -703,8 +703,8 @@ The step debits and cumulative fresh bounds agree across versions.
 
 | Input | Step debits | Previous predictor debits | Predictor debits | Previous reserve | Reserve |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 18 | 158,417 | 11,048,672 | 521 | 158,421 | 65 |
-| 24 | 2,842,593 | 198,269,948 | 545 | 2,842,597 | 77 |
+| 18 | 158,417 | 11,048,672 | 519 | 158,421 | 65 |
+| 24 | 2,842,593 | 198,269,948 | 543 | 2,842,597 | 77 |
 
 ```sh
 work=$(mktemp -d)
@@ -716,7 +716,7 @@ done
 ```
 
 For a smaller example, replace the list with `[n]`. At input 18 the
-predictor went from 1,166,396 to 167 debits and the reserve fell from
+predictor went from 1,166,396 to 165 debits and the reserve fell from
 16,730 to 44 cells. Even a single element benefits because the map
 callback uses the same summary as a direct call.
 
@@ -734,10 +734,10 @@ measure the predictor's own instruction debits.
 
 | Step | Input | Work | Span | Full trace | Summarized trace |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fib | 18 | 16,723 | 37 | 2,095,896 | 200 |
-| Fib | 24 | 300,099 | 49 | 37,615,737 | 206 |
-| MapFib | 18 | 158,417 | 52 | 19,855,449 | 1,342 |
-| MapFib | 24 | 2,842,593 | 64 | 356,304,737 | 1,366 |
+| Fib | 18 | 16,723 | 37 | 2,095,896 | 198 |
+| Fib | 24 | 300,099 | 49 | 37,615,737 | 204 |
+| MapFib | 18 | 158,417 | 52 | 19,855,449 | 1,340 |
+| MapFib | 24 | 2,842,593 | 64 | 356,304,737 | 1,364 |
 
 ```sh
 work=$(mktemp -d)
@@ -764,13 +764,13 @@ gives the following predictor debits with state 42 and four workers.
 
 | Batches | Previous predictor | Repeated schedule |
 | ---: | ---: | ---: |
-| 0 | 166 | 167 |
-| 1 | 525 | 526 |
-| 2 | 858 | 605 |
-| 10 | 3,522 | 605 |
-| 48 | 16,176 | 605 |
-| 1,000 | 333,192 | 605 |
-| 1,000,000,000,000 | unmeasured | 605 |
+| 0 | 166 | 165 |
+| 1 | 525 | 524 |
+| 2 | 858 | 603 |
+| 10 | 3,522 | 603 |
+| 48 | 16,176 | 603 |
+| 1,000 | 333,192 | 603 |
+| 1,000,000,000,000 | unmeasured | 603 |
 
 ```sh
 work=$(mktemp -d)
@@ -781,14 +781,55 @@ printf '0\n1\n2\n10\n48\n1000\n1000000000000\n' |
 
 All seven fields agree for the six inputs tested on both versions.
 To check those rows with the previous compiler, omit the last input
-and raise the limit to 500,000. The guard costs one extra debit for
-zero and one batch.
+and raise the limit to 500,000. Checking the two inherited numerals inline
+saves two debits per record, including those with zero or one batch.
 For the larger inputs shown here the accumulator stays below `2^63`,
 so the first batch also supplies the allocation cost for every trip.
 Each batch contributes 8,361 forks. A trillion batches still have
 maximum fork depth 18.
 
 With input `9223372036854775807` and an instruction limit of 1,500,
-the predictor uses 1,316 debits. The accumulator now crosses both
+the predictor uses 1,314 debits. The accumulator now crosses both
 `2^63` and `2^64`. The predictor takes extra samples around those
 crossings to price the two additions in each batch.
+
+### Predicting tree shapes
+
+[Tree](Tree.tel) counts both children of every pair. With state 42,
+the first two inputs below both cost 4,095 step debits and expose
+1,023 forks. The [shape summary](../../proofs/native-recursion.md#tree-height-and-live-frames)
+counts a numeric subtree as a right chain of known height. Ordinary
+pairs add one level to each child's path.
+
+| Input | Depth | Span | Span predictor debits at `b8341af` | Span predictor debits now | Old serial reserve | Serial reserve now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Balanced, 1,023 nodes | 10 | 23 | 519,348 | 2,211 | 2,562 | 536 |
+| Numeral 1,023 | 1,023 | 2,049 | 521,918 | 167 | 7 | 7 |
+| Numeral 1 trillion | 1 trillion | 2,000,000,000,003 | unmeasured | 167 | 7 | 7 |
+
+Use four workers for `native-span` and one for the `native-cost`
+reserve. The predictor's own debit count appears in `--parallel-stats`.
+
+```sh
+work=$(mktemp -d)
+awk 'BEGIN { x = "0"; for (i=0; i<10; i++) x = "(" x "," x ")"; print x }' > "$work/trees"
+printf '1023\n1000000000000\n' >> "$work/trees"
+telomare compile bench/native/Tree.tel --emit native-span -o "$work/span"
+telomare compile bench/native/Tree.tel --emit native-cost -o "$work/cost"
+"$work/span" --state 42 --jobs 4 --parallel-stats --instructions 3000 < "$work/trees"
+"$work/cost" --state 42 --jobs 1 --parallel-stats --instructions 3000 < "$work/trees"
+```
+
+To compare with the previous compiler, omit the trillion-node input
+and raise the instruction limit to 600,000. The seven span fields
+agree for both smaller inputs. For the balanced tree the tighter
+serial reserve costs more to predict. The memory predictor now
+spends 2,063 debits instead of 1,552. The linked step runs in the
+predicted 536 cells, including 511 ordinary input cells and at most
+20 live stack cells.
+
+Size and height alone cannot determine allocation. The numeral `3`
+and `(0,(1,0))` both have three nodes and height three, but their
+fresh charges are 7 and 11 cells. The inner pair in the second
+input must save a nonempty sibling, preventing the two frame links
+from compressing on that descent.

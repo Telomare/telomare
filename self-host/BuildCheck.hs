@@ -650,6 +650,21 @@ parallelChecks run = do
     "(63, 21, 15, 5, 563, 58, 55)\n(13, 7, 3, 3, 520, 15, 12)\n"
   profile (loopWith "x + x + f 4" stream) "2\n0\n"
     "(43, 21, 9, 4, 545, 40, 37)\n(9, 5, 2, 2, 388, 10, 7)\n"
+  -- Same node count and height can hide different compression. Check
+  -- both visit orders, including the single-node case and a numeric
+  -- subtree entered with an ordinary continuation already pending.
+  let countTree expr = unlines
+        [ "walk (PackFix []) = 0", "walk (PackFix (x:xs)) = " ++ expr
+        , "step (_, (s,i)) = (s,walk i)" ]
+      trees = "0\n1\n3\n(0,(1,0))\n(1,1)\n[7]\n"
+  profileWithin "200" (countTree "1 + walk x + walk (PackFix xs)") trees
+    (unlines ["(3, 3, 0, 0, 1, 4, 1)", "(7, 5, 1, 1, 257, 6, 3)",
+              "(15, 9, 3, 3, 515, 10, 7)", "(15, 9, 3, 3, 519, 16, 11)",
+              "(15, 7, 3, 2, 522, 18, 14)", "(35, 19, 8, 8, 541, 37, 33)"])
+  profileWithin "200" (countTree "walk (PackFix xs) + walk x + 1") trees
+    (unlines ["(3, 3, 0, 0, 1, 4, 1)", "(7, 5, 1, 1, 257, 6, 3)",
+              "(15, 9, 3, 3, 521, 16, 13)", "(15, 9, 3, 3, 521, 18, 13)",
+              "(15, 7, 3, 2, 522, 18, 14)", "(35, 19, 8, 8, 539, 35, 31)"])
   noFork :| noDefs <- compile nativeBundle dependent
   when ("nl_x86_offer" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
     (fail "fork across a transitive data dependency")
@@ -894,10 +909,14 @@ forecastChecks run = do
                         "step ((s,_),(_,i)) = (s,go i " ++ seed ++ ")"]
   composed "compressed tree stack" tree "42" "24" "7"
     [("0","0","(3, 4, 1)"),("1","1","(7, 6, 3)"),("1000","1000","(4003, 7, 2001)")]
-  composed "ordinary tree stack" tree "42" "32" "24"
-    [("[7]","8","(35, 22, 34)"),("[1,2,2]","8","(35, 24, 34)")]
-  composed "opposite child order" (countBody "walk (PackFix xs) + walk x + 1") "42" "24" "21"
-    [("8","8","(35, 21, 34)")]
+  composed "ordinary tree stack" tree "42" "32" "21"
+    [("[7]","8","(35, 21, 33)"),("[1,2,2]","8","(35, 18, 34)")]
+  composed "opposite child order" (countBody "walk (PackFix xs) + walk x + 1") "42" "24" "20"
+    [("8","8","(35, 20, 33)")]
+  -- Ten levels of two-link frames above 511 ordinary input cells.
+  let balanced = iterate (\x -> "(" ++ x ++ "," ++ x ++ ")") "0" !! 10
+  composed "balanced tree stack" tree "42" "2200" "536"
+    [(balanced,"1023","(4095, 536, 4094)")]
   composed "empty frames" links "42" "32" "8"
     [("1000","1000","(2003, 5, 2)"),("[1,2,2]","3","(9, 8, 2)")]
   composed "tail spine" (tailLinks "0") "42" "32" "8"

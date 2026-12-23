@@ -6,6 +6,7 @@ export (traceHelpers, spanReport, summarizeSpan, spanDefinitions)
 import MachineCode
 import Map
 import NativeEquation
+import NativeTree
 
 concatTime =
   let pair = Fan (literal 4) Pass
@@ -123,6 +124,12 @@ spanDefinitions limbs translate facts defs =
                 body = (Nothing,immediate (ReadSlot 0),fast)
                 table = binaryWindow lags seeds (Just limbs)
             in (insertMap compare key () known,save 1 body table)
+            else skip
+          Just (BothChildren rightFirst) -> if allowed [] target then
+            let result n ticks height cells peak =
+                  let path = plus (literal 2) (times (literal 2) height)
+                  in Fan n (Fan (event ticks path n height) cells)
+            in (known,save 1 (treeSummary helper result) (treeShape rightFirst))
             else skip
           Just (Additive calls) ->
             let keys = map fst calls

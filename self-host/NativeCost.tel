@@ -59,6 +59,10 @@ digitCount =
       next = Restart (Fan quotient (inc Second))
   in Recursive (Fan Pass nil) (Branch First next (Finish Second))
 
+-- Inline this test in the inherited tree walk. Every ordinary pair
+-- adds another numeric leaf, usually an immediate with no limb cost.
+numberCells = Test IsWide (Use 26) nil
+
 -- Unfold sharing once per occurrence. Pending trees have weight
 -- 2*nodes+1 each. Replacing a pair by its children removes one unit,
 -- and a numeral (including zero) drops the entire remaining weight.
@@ -66,7 +70,7 @@ treeCells =
   let todo = First
       x = fs todo
       rest = sn todo
-      pop = Restart (Fan rest (plus Second (Seq x limbs)))
+      pop = Restart (Fan rest (plus Second (Seq x numberCells)))
       push = Restart (Fan (Fan (fs x) (Fan (sn x) rest)) (inc Second))
       visit = Branch (Seq x IsNumeral) pop push
   in Recursive (Fan (Fan Pass nil) nil) (Branch todo visit (Finish Second))
@@ -83,7 +87,7 @@ helpers peak =
       divide = answer (Use 5) (plus (Seq First root)
                  (plus (Seq (fs First) limbs) (Seq (sn First) limbs)))
       tail = answer Second (Test (Seq Second IsNumeral) (Seq First limbs) nil)
-  in [base 18 merged,(26,digitCount),base 20 (Test IsWide (Use 26) nil),
+  in [base 18 merged,(26,digitCount),base 20 numberCells,
       base 19 (Test IsNumeral limbs unit),base 21 add,
       base 22 (pay peak Pass root),base 23 divide,base 24 tail,(25,treeCells)]
 
