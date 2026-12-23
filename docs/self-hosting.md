@@ -393,6 +393,13 @@ recurrence at another, even for calls to the same function.
 See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
 and [instruction forecast example](execution.md#predicting-instruction-debits).
 
+[NativePeak](../self-host/NativePeak.tel) reuses the countdown equation
+and rolling window for binary sums. The compiler measures each
+continuation before lowering, while the set of saved registers is
+explicit. Its [serial reserve](../proofs/native-recursion.md#serial-peak-space)
+charges one pending frame per level. The cumulative bound charges both
+pushes at every internal node.
+
 The following measurements compare the self-hosted compiler sources
 at `6f9d830` and the direct lowering, both built with the new compiler.
 The executables ran on a Ryzen 9 9950X with the same runtime and 65,536

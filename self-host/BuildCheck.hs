@@ -708,6 +708,38 @@ forecastChecks run = do
     result <- predict ["--instructions","23"] "0\n1\n2\n10\n20\n"
     unless (result == (ExitSuccess,"3\n3\n14\n971\n120398\n",""))
       (fail ("nested visit count " ++ show result))
+  -- Reverse the children, change the leaf and take the rank directly
+  -- from the size header. The no-GC host measures occupied space,
+  -- including garbage, so compare it to the cumulative reserve. Test
+  -- the serial peak separately by forcing collections in the real step.
+  let additive = ["g n decreasing n","g n = if n < 2 then 1 else g (n-2) + g (n-1)"]
+      counted = unlines (additive ++ ["step ((_,n),(s,_)) = (s,g n)"])
+      ranks = ["0","1","2","6","12","18"]
+  additiveStep@(sumRoot :| sumBodies) <- compile nativeBundle counted >>= decode
+  sumCost :| sumHelpers <- compile forecastBundle counted >>= decode
+  linked sumCost sumHelpers $ \predict -> do
+    let report jobs = predict ["--state","42","--jobs",jobs,"--instructions","64"] (unlines ranks)
+    serial <- report "1"
+    let expected = ["(3, 4, 1)","(3, 5, 2)","(7, 7, 6)","(51, 15, 50)",
+                    "(931, 27, 930)","(16723, 39, 16722)"]
+    unless (serial == (ExitSuccess,unlines expected,"")) (fail (show serial))
+    (status,out,err) <- report "2"
+    unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
+    checkDispatch additiveStep "42" ranks out
+  linked sumRoot sumBodies $ \execute -> do
+    result <- execute ["--state","42","--jobs","1","--cells","39"] (unlines ranks)
+    unless (result == (ExitSuccess,"1\n1\n2\n13\n233\n4181\n","")) (fail (show result))
+  -- Both calls have the same lag. Resetting state compresses the next
+  -- boundary. At rank 64 the sum and the compressed output need a limb.
+  let repeated = unlines
+        ["g n decreasing n","g n = if n < 2 then 1 else g (n-1) + g (n-1)",
+         "step ((_,n),_) = (0,g n)"]
+  resetRoot :| resetHelpers <- compile forecastBundle repeated >>= decode
+  linked resetRoot resetHelpers $ \predict -> do
+    result <- predict ["--state","42","--instructions","96"] "6\n6\n64\n"
+    let expected = ["(127, 14, 125)","(127, 12, 125)",
+                    "(36893488147419103231, 195, 46116860184273879037)"]
+    unless (result == (ExitSuccess,unlines expected,"")) (fail (show result))
   -- At state zero, the size header and the payload both compress.
   -- Cross the immediate threshold and two limb boundaries. The reserve
   -- includes operands hidden by compression and stays logarithmic.
@@ -768,6 +800,14 @@ forecastChecks run = do
     unless (length bodies == countBodies) (fail ("unexpected sharing for " ++ show (term,arm)))
   suspended "shared decision" (sharingProgram "+1" "n") "6"
     [("1","1"),("5","29"),("11","135")] (Just (replicate 3 "(2, 6, 3)"))
+  -- A visit equation alone cannot bound values or discard the result
+  -- when it becomes the next state. Both cases need the full recurrence.
+  suspended "result becomes state" (additive ++ ["step ((_,n),(s,_)) = (g n,s)"])
+    "64" [("6","2"),("7","13"),("8","21")] Nothing
+  suspended "unbounded leaf"
+    ["g n decreasing n","g n = if n < 2 then 9223372036854775808 else g (n-2) + g (n-1)",
+     "step ((_,n),(s,_)) = (s,g n)"]
+    "64" [("2","18446744073709551616"),("6","119903836479112085504")] Nothing
   -- Only the result is live. Repeated empty frames compress into a
   -- numeral, so a thousand pending additions fit in the same five cells.
   suspended "empty continuation"

@@ -2,7 +2,7 @@
 -- (value,(instruction debits,fresh arena cells)). Only the first field is
 -- visible to the program. Definitions keep their identities, so a call
 -- invokes the corresponding recurrence, even across a shared component.
-export (forecast, profile, meter, meterDefinitions)
+export (forecast, profile, meter, meterDefinitions, reserve, limbs, wide)
 import MachineCode
 import NativeSpan
 
@@ -159,6 +159,10 @@ routine (Framed input body) = case incoming input of
 
 -- Preserve the successor state for streams. Include both operands of
 -- compressed header and payload pairs, even when hidden by compression.
+reserve = foldl plus unit [Seq First root,Seq Second root,
+  Seq (fs First) limbs,Seq (sn First) limbs,
+  Seq (fs Second) inherited,Seq (sn Second) inherited]
+
 data Report = Debits | Cells | Span
 forecast = describe Cells
 profile = describe Span
@@ -171,9 +175,6 @@ describe mode (NativePlan defs entry) =
   let tracing = case mode of
         Span -> True
         _ -> False
-      reserve = foldl plus unit [Seq First root,Seq Second root,
-        Seq (fs First) limbs,Seq (sn First) limbs,
-        Seq (fs Second) inherited,Seq (sn Second) inherited]
       described = case routine entry of
         Straight code -> code
         _ -> BadCode

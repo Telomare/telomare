@@ -479,8 +479,8 @@ and the number printed by `native-time`. All three agreed in these runs.
 | Step | Input | Step debits | Debits spent by native-cost | Debits spent by native-time |
 | --- | ---: | ---: | ---: | ---: |
 | Mix | 1,000 | 1,003 | 52,121 | 1 |
-| Fib | 24 | 300,099 | 20,931,803 | 26 |
-| Fib | 28 | 2,056,915 | 143,469,719 | 30 |
+| Fib | 24 | 300,099 | 42 | 26 |
+| Fib | 28 | 2,056,915 | 46 | 30 |
 
 ```sh
 work=$(mktemp -d)
@@ -501,10 +501,44 @@ measure_step Fib 24
 measure_step Fib 28
 ```
 
-These counts measure the native meter. The full forecast also estimates
-cells and follows the recursive call tree. The [instruction predictor](../../docs/execution.md#predicting-instruction-debits)
-uses a closed formula for Mix and a rolling pair of visit counts for Fib.
-As the counts grow, arithmetic can take longer per debit.
+These counts measure the native meter. The [instruction predictor](../../docs/execution.md#predicting-instruction-debits)
+uses a closed formula for Mix. Both predictors use a rolling pair of
+visit counts for Fib. As the counts grow, arithmetic can take longer
+per debit.
+
+### Serial peak space
+
+At `7b10080`, predicting cells for Fib 24 and 28 took 20,931,803 and
+143,469,719 debits. The reserve included every push in the call tree.
+The [serial bound](../../proofs/native-recursion.md#serial-peak-space)
+counts only pending suspensions. With state 42, each level adds two
+cells. The cumulative bound still covers both pushes per internal node.
+
+| Input | Predicted reserve | Smallest successful arena | Predicted fresh cells |
+| ---: | ---: | ---: | ---: |
+| 6 | 15 | 10 | 50 |
+| 12 | 27 | 22 | 930 |
+| 18 | 39 | 34 | 16,722 |
+| 24 | 51 | 46 | 300,098 |
+| 28 | 59 | 54 | 2,056,914 |
+
+Use the binaries above and start each trial with a fresh arena. The
+minimum includes staging and printing. The reserve covers dispatch and
+allows the boundary, argument and output to coexist with the deepest
+stack. Their lifetimes can be shorter in the generated step.
+
+```sh
+for n in 6 12 18 24 28; do
+  echo "$n" | "$work/Fib-native-cost" --jobs 1 --state 42 --instructions 64
+  for cells in $(seq 1 64); do
+    if echo "$n" | "$work/Fib-exe" --jobs 1 --state 42 --cells "$cells" \
+         --instructions 3000000 >/dev/null 2>&1; then
+      echo "input $n fits in $cells cells"
+      break
+    fi
+  done
+done
+```
 
 ### Composing calls
 

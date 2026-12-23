@@ -1,6 +1,6 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
-export (Plan, Summary, summarize, prepare, estimate)
+export (Plan, Summary, summarize, prepare, estimate, binaryLags, window, allowed)
 import Bulk
 import Descent
 import IR
@@ -101,6 +101,12 @@ equation _ _ _ _ = Nothing
 
 summarize enabled batch self params body =
   if enabled then equation batch self params body else Nothing
+
+-- Two edges and two resumes, with no external calls. The space
+-- analysis checks the arithmetic and the contents of each suspension.
+binaryLags self rank body = case equation Nothing self [rank] body of
+  Just (Plan 0 (Equation Spine 2 4 d [e]) _ []) -> Just [d,e]
+  _ -> Nothing
 
 -- Count non-base invocations. The rolling window starts with zeroes,
 -- then A(n) = 1 + sum A(n-d). This works for any invariant price.

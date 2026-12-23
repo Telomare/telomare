@@ -467,9 +467,31 @@ step. It excludes input staging, result splitting, output, arithmetic
 scratch storage and host memory. A cell forecast alone cannot guarantee
 that a whole record will fit `--cells`. It is independent of Core reports.
 
-Use identical initial states and inputs. Each successful forecast advances
+Use identical initial states, inputs and `--jobs` settings. Each successful forecast advances
 its own state as if the step succeeded. If execution refuses a record,
 resume forecasting from the actual committed state before continuing.
+
+For [Fibonacci](../bench/native/Fib.tel), the serial forecast counts
+pending continuations along one path. Try a record that allocates far
+more cells than the arena can hold at once.
+
+```sh
+telomare compile bench/native/Fib.tel -o "$work/fib"
+telomare compile bench/native/Fib.tel --emit native-cost -o "$work/fib-cost"
+echo 24 | "$work/fib-cost" --state 42 --jobs 1 --instructions 64
+echo 24 | "$work/fib" --state 42 --jobs 1 --instructions 300099 --cells 51
+```
+
+The forecast prints `(300099, 51, 300098)`. The step prints `46368`.
+With several workers the two branches can overlap, so the forecast
+reserves all 300,098 fresh cells plus three inherited cells. **Use the
+single-worker reserve only for serial execution.**
+
+This [shortcut](../proofs/native-recursion.md#serial-peak-space) applies
+to a single output call that sums two recursive results on smaller
+numerals. It accounts for wide arithmetic separately. The predictor
+falls back to the full recurrence if it cannot establish the required
+shape, for example when the recursive result determines the next state.
 
 ### Reading the parallel forecast
 
@@ -487,8 +509,9 @@ resume forecasting from the actual committed state before continuing.
   mark. With `k = min(P, forks + 1)`, it adds `127 * k` cells to **fresh**
   when `k > 1`, for partially used allocation regions. Supply `--jobs P`
   to the forecast executable to select this allowance. The last two
-  fields match the reserve and fresh bounds from `native-cost`. Tail
-  and reserve describe different quantities and overlap in fresh cells.
+  fields bound live and cumulative cells using the full recurrence.
+  They can differ from `native-cost` when it uses a shortcut. Tail and
+  reserve describe different quantities and overlap in fresh cells.
 
 The forecast builds a trace and can require much more space than the
 step. Give it its own limits. A zero final field can cause list printing.

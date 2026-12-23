@@ -1,0 +1,105 @@
+-- A serial suspension stays live along one path. Count every push for
+-- allocation, and only the largest frame per level for the peak.
+export (summarizePeak, predictPeak)
+import IR
+import MachineCode
+import Map
+import NativeCost
+import NativeEquation
+import RuntimeBlock
+
+-- The countdown equation already checks the guard, the two recursive
+-- arguments and both returns. Additionally require a sum of the two
+-- distinct results. Each leaf then contributes at most one.
+smallLeaf rank (Yield (Register i)) = rank == i
+smallLeaf _ (Yield (Constant n)) = n < 2
+smallLeaf _ _ = False
+frames rank calls (Bind (SiteOf i live _) op rest) = case op of
+  Primitive Sub (Register v) (Constant d) ->
+    if v == rank && d <= 2 then frames rank calls rest else Nothing
+  Invoke _ _ [_] -> frames rank ((i,1 + mapSize live):calls) rest
+  Primitive Add (Register a) (Register b) -> case calls of
+    [(x,m),(y,n)] -> if final i rest && ((a == x && b == y) || (a == y && b == x))
+      then Just (max m n,m+n) else Nothing
+    _ -> Nothing
+  _ -> Nothing
+frames _ _ _ = Nothing
+
+summarizePeak Nothing self [rank] body = case binaryLags self rank body of
+  Nothing -> Nothing
+  Just lags -> case body of
+    Bind _ _ (Decide _ _ base more _) -> if smallLeaf rank base
+      then fmapMaybe (\sizes -> (lags,sizes)) (frames rank [] more)
+      else Nothing
+    _ -> Nothing
+summarizePeak _ _ _ _ = Nothing
+
+-- Retain a free input decoder and an independent successor state.
+-- Anything that could allocate, dispatch or inspect the returned
+-- value needs the ordinary described computation.
+free (ReadSlot _) = True
+free (NatCode n) = n < wide
+free (Seq x IsNumeral) = free x
+free (Test p x y) = free p && free x && free y
+free _ = False
+
+-- Move the state operand outside the binding of the recursive result.
+prior (ReadSlot i) = if i == 0 then Nothing else Just (ReadSlot (i-1))
+prior (NatCode n) = if n < wide then Just (literal n) else Nothing
+prior _ = Nothing
+
+-- Slots are [rank,state,inherited,boundary split]. Bind A(n), then
+-- the limb bound for A(n)+1 leaves and a possible final increment.
+summary (largest,total) =
+  let count = Seq (fields [sn (ReadSlot 0)]) (Use 30)
+      width = Seq (plus (ReadSlot 0) (literal 2)) limbs
+      digits = ReadSlot 0
+      visits = ReadSlot 1
+      n = ReadSlot 2
+      state = ReadSlot 3
+      initial = ReadSlot 4
+      split = ReadSlot 5
+      time = plus (literal 3) (times (literal 4) visits)
+      outside = plus split (plus (Test n unit nil) (Test state unit digits))
+      allocated = times visits (plus (literal total) digits)
+      fresh = plus outside allocated
+      depth = sn n
+      stack = times depth (plus (literal largest) digits)
+      peak = plus outside (plus stack (times (literal 3) digits))
+      live = plus initial (Test (Seq (Fan unit Workers) (Use 3)) fresh peak)
+      result = Fan state (Fan time (Fan live fresh))
+  in Framed (Arguments 4 []) (Finish (LetSlot count (LetSlot width result)))
+
+-- Reconstruct the original boundary for the fallback and inherited
+-- charge. Splitting a compressed wide header or payload can allocate.
+entry defs facts fallback d (LetSlot (Seq (Fan arg (Use 17)) (Use key))
+    (Fan state (ReadSlot 0))) =
+  if not (free arg) then Nothing else
+  case (lookup key facts,lookup key defs,prior state) of
+    (Just (lags,sizes),Just target,Just next) ->
+      let slot k = ReadSlot (d+k)
+          header = Fan (slot 0) (slot 1)
+          payload = Fan (slot 2) (slot 3)
+          boundary = Fan header payload
+          split = plus (Seq header limbs) (Seq payload limbs)
+          args = fields [arg,next,Seq boundary reserve,split]
+          -- Even an all-zero stack must fit in an immediate numeral.
+          tooLarge = Seq (times arg (literal (fst sizes))) IsWide
+          safe = Test (Seq arg IsNumeral) (Test tooLarge nil unit) nil
+          result = Test safe (Seq args (Use 31)) (Seq boundary fallback)
+      in if allowed [] target then Just (result,[(30,window lags 2),(31,summary sizes)])
+         else Nothing
+    _ -> Nothing
+entry defs facts fallback d (LetSlot x y) =
+  if free x then fmapMaybe (\(body,helpers) -> (LetSlot x body,helpers))
+    (entry defs facts fallback (d+1) y) else Nothing
+entry _ _ _ _ _ = Nothing
+
+predictPeak facts plan =
+  let ordinary = forecast plan
+  in case (plan,ordinary) of
+    (NativePlan defs (Framed Boundary (Finish x)),NativePlan priced (Straight fallback)) ->
+      case entry defs facts fallback 0 x of
+        Just (body,helpers) -> NativePlan (append priced helpers) (Framed Boundary (Finish body))
+        Nothing -> ordinary
+    _ -> ordinary

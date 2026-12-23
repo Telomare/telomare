@@ -283,7 +283,7 @@ The first result occupies a local distinct from the second call's output
 slot and stays rooted across that call if the suffix needs it. Thus the
 sum of the two original single-result charges covers both paths.
 
-For the live-cell bound add fresh allocation to an upper bound on the
+For the general live-cell bound add fresh allocation to an upper bound on the
 initial roots. Count the boundary pair, its size and payload pairs, the
 two size numerals and both trees. Include the operands even if a pair
 compressed. Count sharing once per occurrence. This covers any subset
@@ -473,7 +473,67 @@ Induction over the entry expression gives the exact successor state and
 debit count. Induction over records then gives the stream result for
 matching initial states and inputs. The [CLI tests](../test/cli/Main.hs)
 compare predictions with runtime debits under tight predictor limits.
-The cell and span forecasts still use the full native plan.
+The span forecast uses the full native plan. The cell forecast can
+also use the following specialization.
+
+### Serial peak space
+
+[NativePeak](../self-host/NativePeak.tel) uses the countdown equation
+for a single-parameter component with cutoff two, two self-calls, two
+resumes and no external calls. The base returns the parameter, zero or
+one. The other arm only subtracts small constants from the parameter,
+makes the calls and adds their two distinct results. Check again after
+sharing for new calls. An equation for visits alone would also accept
+a product or an arbitrarily large base constant. Neither would justify
+the following bound on result width.
+
+The entry can bind slots, immediate literals, numeral tests and
+conditionals over these operations at no cost. It calls the component
+once and pairs a prior slot or immediate state with its result. Keep the
+decoder and the state expression, including the choice of default for
+a malformed input. Use the full recurrence if these checks fail or if
+the decoded argument fails the numeral or size check below.
+
+Write `A` for the non-base visit count from the [rolling window](#countdown-equations).
+There are `A+1` leaves, so every result is at most `A+1`. Let `L` be the
+limb count of `A+2`, zero for an immediate numeral. This covers each
+addition and the possible increment when pairing the result with
+state zero. For a nonzero state the output costs one ordinary cell.
+Let `E` include this output charge, one argument link for a nonzero
+argument, and the limb counts of the two boundary pairs for splitting
+compressed wide values. Let `I` be the inherited bound above.
+
+Each suspension pushes a label and one link per live register. Let
+`p` and `q` be these two frame sizes, `M = max(p,q)` and
+`D = max(0,n-1)`. Require `n*M < 2^63`. This makes the rank
+and all decrements immediate. Even if every pushed field is zero,
+a compressed stack of at most `D*M` links and all its tails are
+immediate too. Count every link as a cell to allow for ordinary pairs.
+
+```text
+step debits       = 3 + 4*A
+fresh cells      <= E + A*(p + q + L)
+serial live cells <= I + E + D*(M + L) + 3*L
+```
+
+The three fixed debits cover the step, the component entry and its
+first visit. Each internal node pays for both children, both resumes,
+both pushes and one sum. At most one child is active at a time in
+serial execution. Each edge decreases the rank by at least one and
+rank one saves nothing. The first frame is popped before the second
+is pushed. During construction its new links share the previous
+stack, and restoring a capture advances the stack pointer in place.
+Only the transferred slots survive a jump. Thus even a partial push
+fits in the path bound. A pending frame can retain at most one wide
+child result. Three more limb allowances cover the current addition's
+operands and result while it is being built.
+
+For immediate results with `L = 0` the stack term is linear in the
+rank. Wide values can require more. With multiple workers the two
+children can be live together, so use `I` plus the cumulative bound.
+The [measurements](../bench/native/README.md#serial-peak-space) exercise
+the serial bound under collection. An occupied-cell counter in an
+arena without collection would include unreachable frames.
 
 ## Independent calls
 

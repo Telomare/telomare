@@ -1124,6 +1124,22 @@ nativeTimeTests compile = do
   fibStep "Two" "(s,f n)" "22"
   cheap "Two" "26" "24" "300099"
   cheap "Two" "102" "100" "2292591376055268336403"
+  -- The serial reserve follows the deepest chain of suspended calls.
+  -- The predictor must finish even when the step would take 10^21 debits.
+  compile ["compile","Two.tel","--emit","native-cost"]
+  let checkCost state jobs inputs expected = do
+        result <- readProcessWithExitCode "./Two.native-cost"
+          ["--state",state,"--jobs",jobs,"--instructions","128"] (unlines inputs)
+        unless (result == (ExitSuccess,unlines expected,"")) (fail (show result))
+  checkCost "42" "1" ["0","1","2","[7]","12","24","100"]
+    ["(3, 4, 1)","(3, 5, 2)","(7, 7, 6)","(3, 5, 1)","(931, 27, 930)",
+     "(300099, 51, 300098)","(2292591376055268336403, 407, 3438887064082902504602)"]
+  checkCost "0" "1" ["0","24"] ["[3, 1]","(300099, 48, 300097)"]
+  checkCost "42" "4" ["24"] ["(300099, 300101, 300098)"]
+  forM_ [("42","51"),("0","48")] $ \(state,cells) -> do
+    result <- readProcessWithExitCode "./Two"
+      ["--state",state,"--jobs","1","--cells",cells,"--instructions","300099"] "24\n"
+    unless (result == (ExitSuccess,"46368\n","")) (fail (show result))
   -- Output arithmetic and duplicating a value add no visits. Two
   -- independent calls share one window routine but pay for both runs.
   fibStep "Wrapped" "(s,1 + f n)" "22"
