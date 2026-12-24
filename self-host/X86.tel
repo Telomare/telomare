@@ -64,7 +64,16 @@ invoke d symbol args =
   block [args,bytes [72,137,223,190],Fragment 9 (External symbol d),
          bytes [133,192,116,size leave],leave,load d]
 unary d symbol = invoke d symbol (output [72,137,194,73,141,140,36] d)
-right d = project (bytes [72,139,75,8]) (unary d 0)
+-- A nonnegative word is a numeral. SUB borrows only at zero and ADC
+-- restores it. Otherwise bit 62 separates limbs from ordinary pairs.
+-- Only the predecessor of a wide numeral needs the runtime.
+right d =
+  let wideTail = unary d 0
+      read = block [bytes [72,15,186,240,63],bytes [72,139,75,8],
+                    bytes [72,139,4,193,235,size wideTail]]
+      linked = block [bytes [72,15,186,224,62,114,size read],read,wideTail]
+      small = block [bytes [72,131,232,1],bytes [72,131,208,0],bytes [235,size linked]]
+  in block [bytes [72,133,192,120,size small],small,linked]
 
 -- Canonical zero spines have immediate or limb tags. Shifting leaves
 -- only the tag in AL, so SETNE writes the entire result.
@@ -82,7 +91,16 @@ rax = move [] [73,139,132,36] [184]
 rdx = move [72,137,194] [73,139,148,36] [186]
 rcx = move [72,137,193] [73,139,140,36] [185]
 r8 = move [73,137,192] [77,139,132,36] [65,184]
-pair d a b = invoke d 1 (block [rdx a,rcx b,output [77,141,132,36] d])
+cons d a b = invoke d 1 (block [rdx a,rcx b,output [77,141,132,36] d])
+-- A literal zero above an immediate numeral is its successor. The
+-- largest immediate becomes negative and takes the call. RCX survives.
+-- Parallel records call too, since a detached worker counts these links.
+-- LEA RAX,[RCX+1] / CMP [RBX+56],0 / JNE slow / TEST RAX,RAX / JNS done
+pair d (Immediate 0) b =
+  let slow = invoke d 1 (block [rdx (Immediate 0),output [77,141,132,36] d])
+  in block [rcx b,bytes [72,141,65,1],bytes [131,123,56,0,117,5],
+            bytes [72,133,192,121,size slow],slow]
+pair d a b = cons d a b
 consFrom d i = pair d (InFrame i) Accumulator
 apply d symbol i = invoke d symbol (join (immediate [186] i) (output [72,137,193,77,141,132,36] d))
 

@@ -199,6 +199,65 @@ improvement requires adjacent bindings with matching resident operands.
 Wide values still use the two single-result helpers so the fallback
 keeps its original allocation and refusal behavior.
 
+## Allocation and continuation frames
+
+We compared the compiler and runtime at `10d556a` with three changes.
+Both columns ran the baseline link on CPU 4 of the same machine. Times
+are median nanoseconds per dispatch. Debits and fresh cells match.
+
+| Step | `10d556a` | Revised runtime | Revised runtime and emitter | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Gcd | 128.6 | 57.4 | 54.8 | 2.3× |
+| Length | 43,991 | 7,221 | 5,150 | 8.5× |
+| Tree | 99,599 | 24,286 | 21,013 | 4.7× |
+| Fib | 86,386 | 23,094 | 20,147 | 4.3× |
+
+SumList, TailLength, Mix and Split allocate two or three cells per
+dispatch. Their differences were within the variation between runs.
+
+1. **Allocation context.** Every `nl_x86_cons` built a 64-byte record
+   for a possible collection and copied it twice. The copies read
+   16 bytes at a time what had just been written in smaller pieces,
+   which defeats store forwarding. The context now fits in two registers
+   and refers to extra roots by address. This accounts for most of the gain
+   and requires no change to generated code.
+2. **Numerals.** The emitter computes the predecessor of an immediate
+   numeral inline, along with its successor in serial sessions. Length
+   went from 2,002 calls to `cons` and `tail` per dispatch to two.
+3. **Implied resume labels.** A group with one resume point and a saved
+   field no longer pushes a tag.
+
+The third change saves space. We searched for the smallest `--cells`
+that completes one record of 1,000 ones with one worker. The forecast
+columns show the reserve printed by `native-cost`.
+
+| Step | Smallest arena before | After | Forecast before | After |
+| --- | ---: | ---: | ---: | ---: |
+| `inc (x:xs) = (x+1) : inc xs` | 3,000 | 2,000 | 8,006 | 6,006 |
+| `foldr (\x a -> x + 2*a) 0` | 3,000 | 2,000 | 23,536 | 21,536 |
+
+Both steps first apply `map (readNat 0)` to the input list. Tree and Fib
+have two resume points and keep their tags.
+
+Opening a session used to link every free cell, touching half of the
+arena. A free cell now stores the distance from its successor to the next
+free cell, so zeroed memory is already a valid list. SumList on input `0`
+with `--cells 100000000` peaked at 765 MiB before and 14 MiB after.
+
+Both compilers then read the same serialized request to compile the
+BuildMain sources at `10d556a`, with 260 million cells. Times are the mean
+of two runs, whose results differed by less than 2%.
+
+| Workers | `10d556a` | Revised | Time saved |
+| ---: | ---: | ---: | ---: |
+| 1 | 43.6 s | 20.9 s | 52% |
+| 4 | 44.6 s | 21.8 s | 51% |
+
+Peak memory stayed at 5.2 GiB because this request fills the arena
+before collecting. Instruction bytes for the compiler itself grew from
+29.9 to 30.7 million (2.8%) with the inline sequences, and compiling with
+the revised emitter takes 1.2% more debits.
+
 ## Parallel records
 
 Run `python3 bench/native/parallel.py` from the repository root. Set
@@ -975,4 +1034,4 @@ Each ordinary link costs one visit to save the head and one to
 consume it, plus the two visits for inherited storage. On the last
 input, `foldr` takes 24 cost predictor debits and 138 span predictor
 debits. Saving seven first makes all trillion subsequent frames
-ordinary. Those frames alone require two trillion cells in the step.
+ordinary. Those frames alone require a trillion cells in the step.

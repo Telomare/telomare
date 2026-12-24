@@ -77,7 +77,7 @@ static nl_val stage(nl_session *s, const fixture *f) {
 static void rewind_arena(nl_vm_state *vm, int start) {
     if (vm->upper >= vm->cap || vm->upper != vm->in_use || vm->next_free != vm->upper + 1)
         abort();
-    for (int i = start; i <= vm->upper; i++) vm->second[i] = i+1;
+    for (int i = start; i <= vm->upper; i++) vm->second[i] = 0;
     vm->next_free = start;
     vm->upper = vm->in_use = start-1;
 }

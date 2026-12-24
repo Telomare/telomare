@@ -65,9 +65,9 @@ sumHeads resume limbs result =
       remember next = Store 5 held (Store 4 width next)
       add items next = Store 1 (plus acc (fs items)) (remember next)
       advance = add xs (Recur [sn xs,acc,inc n,plus fresh held,held,prior,nil,nil])
-      -- The target pushes the head and a zero tag. Both links
-      -- allocate from the first nonempty head until descent ends.
-      links = Test (Test plain unit (fs xs)) (plus plain two) nil
+      -- The target pushes just the head. The links allocate from
+      -- the first nonempty head until descent ends.
+      links = Test (Test plain unit (fs xs)) (inc plain) nil
       push = Recur [sn xs,acc,inc n,nil,nil,nil,nil,nil,Fan (fs xs) saved,links,nil]
       pop = add saved (Recur [nil,acc,n,plus fresh held,held,prior,nil,scratch,sn saved,nil,unit])
       -- A numeric suffix adds zero repeatedly. Price it before
@@ -75,8 +75,8 @@ sumHeads resume limbs result =
       count = plus n xs
       -- If any ordinary frames exist, every remaining push is
       -- ordinary too. Otherwise the whole stack is compressed.
-      ordinary = Test plain (plus plain (twice xs)) nil
-      height = Test plain (minus (twice n) plain) (twice count)
+      ordinary = Test plain (plus plain xs) nil
+      height = Test plain (minus n plain) count
       steps = minus xs limit
       frames = if resume then stackCells height limit else nil
       charge f = if resume then plus (f steps) (f frames) else f steps

@@ -527,9 +527,9 @@ parallelChecks run = do
   profile (unlines (sharingProgram "+1" "n")) "1\n5\n11\n"
     (unlines (replicate 3 "(2, 2, 0, 0, 3, 6, 3)"))
   profile (mapping "k") "0\n3\n4\n8\n9\n" (unlines
-    ["(6, 6, 0, 0, 2, 5, 2)", "(30, 30, 0, 0, 29, 32, 29)",
-     "(38, 26, 3, 3, 546, 41, 38)", "(89, 50, 6, 3, 582, 77, 74)",
-     "(105, 66, 6, 3, 591, 86, 83)"])
+    ["(6, 6, 0, 0, 2, 5, 2)", "(30, 30, 0, 0, 26, 29, 26)",
+     "(38, 26, 3, 3, 542, 37, 34)", "(89, 50, 6, 3, 574, 69, 66)",
+     "(105, 66, 6, 3, 582, 77, 74)"])
   ordered :| kernels <- compile nativeBundle (mapping "k")
   linked ordered kernels $ \execute -> do
     let inputs = "0\n3\n4\n8\n9\n"
@@ -948,17 +948,17 @@ forecastChecks run = do
   -- resumes. The stack compresses only up to its first saved nonzero.
   composed "saved heads"
     [extend,"go (PackFix []) = PackFix []","go (PackFix (x:xs)) = extendTree (go (PackFix xs)) x",
-     "step (_, (s,i)) = (s,go i)"] "42" "80" "17"
-    [("1000","0","(2003, 5, 2)"),("[0,1]","1","(7, 9, 4)"),("[1,0]","1","(7, 10, 6)"),
-     ("[9223372036854775807,1,1]","9223372036854775809","(9, 16, 9)"),
-     ("[1,1,9223372036854775807]","9223372036854775809","(9, 17, 10)")]
-  composed "invariant right seed" rightSum "18446744073709551608" "80" "20"
-    [("0","18446744073709551608","(3, 8, 3)"),("[1,2,5]","18446744073709551616","(9, 20, 13)"),
-     ("[8,0]","18446744073709551616","(7, 16, 10)"),("[0,8]","18446744073709551616","(7, 16, 9)")]
-  composed "right fold tree seed" rightSum "[1]" "300" "11"
-    [("[1]","[0, 1]","(5, 11, 6)")]
-  composed "changing right seed" (foldHeads "extendTree (go (PackFix xs) x) x") "2" "300" "13"
-    [("[[1,2]]","[0, 0, 1, 2]","(5, 13, 7)")]
+     "step (_, (s,i)) = (s,go i)"] "42" "80" "14"
+    [("1000","0","(2003, 5, 2)"),("[0,1]","1","(7, 8, 3)"),("[1,0]","1","(7, 8, 4)"),
+     ("[9223372036854775807,1,1]","9223372036854775809","(9, 13, 6)"),
+     ("[1,1,9223372036854775807]","9223372036854775809","(9, 14, 7)")]
+  composed "invariant right seed" rightSum "18446744073709551608" "80" "17"
+    [("0","18446744073709551608","(3, 8, 3)"),("[1,2,5]","18446744073709551616","(9, 17, 10)"),
+     ("[8,0]","18446744073709551616","(7, 14, 8)"),("[0,8]","18446744073709551616","(7, 15, 8)")]
+  composed "right fold tree seed" rightSum "[1]" "300" "10"
+    [("[1]","[0, 1]","(5, 10, 5)")]
+  composed "changing right seed" (foldHeads "extendTree (go (PackFix xs) x) x") "2" "300" "12"
+    [("[[1,2]]","[0, 0, 1, 2]","(5, 12, 6)")]
   -- Crossing 2^64 increases the live bound once for each of two
   -- successive sums. Later trips reuse that same serial reserve.
   composed "wide counter"
@@ -1039,8 +1039,8 @@ forecastChecks run = do
     , "  let x = a + n", "      y = b + n"
     , "      child = if n < 3 then go (n-1) x b else go (n-1) a y"
     , "  in child + x + 2*y", "step ((s,n),_) = (s,go n s 3)" ]
-    "43" [("1","11"),("3","56"),("12","1472")]
-    (Just ["(5, 10, 7)","(9, 16, 13)","(27, 43, 40)"])
+    "31" [("1","11"),("3","56"),("12","1472")]
+    (Just ["(5, 9, 6)","(9, 13, 10)","(27, 31, 28)"])
   suspended "different member arities"
     [ "f n decreasing n", "f 0 = 1", "f n = g (n-1) n + n"
     , "g n a decreasing n", "g 0 a = a", "g n a = f (n-1) + a"
@@ -1049,7 +1049,7 @@ forecastChecks run = do
   suspended "wide captures under collection"
     [ "f 0 x = x", "f n x = let p = x + n in f (n-1) p + p"
     , "step ((s,n),_) = (s,f n 18446744073709551617)" ]
-    "52" [("12","239807672958224171749")] Nothing
+    "40" [("12","239807672958224171749")] Nothing
   -- Consecutive inputs are the two operands. Include a product that
   -- crosses only bit 63 and one whose low 64 bits are zero.
   let half = 2^(32::Int) :: Natural

@@ -436,6 +436,10 @@ register and save the remainder in register order. A branch with a
 shared suffix saves it once before entering either arm. The stack
 holds the resume tag, those fields and the previous stack in a single
 spine. The resume block knows how many fields to pop into local slots.
+A group with a single resume point leaves out the tag whenever it saves
+a field, since a nonempty stack can only mean that resume point. Each
+pending element of a `map` or `foldr` then costs one cell instead of two.
+With nothing to save, the tag itself records the pending call.
 For example, `length` only needs the returned count to add one. Its
 sole resume tag is zero. Thousands of pending additions therefore fit
 in one immediate numeral. See the [liveness argument](../proofs/native-recursion.md#fixed-frames-and-parallel-assignment).
@@ -540,8 +544,7 @@ either an immediate base literal or an unchanged seed parameter.
 NativeRange saves the ordinary heads, prices the numeric suffix at
 the seed's width, then processes those heads in reverse order.
 The [stack calculation](../proofs/native-recursion.md#summing-on-return)
-counts the target's two links per frame even though the predictor
-stores just one head per ordinary link.
+counts the links on the target's stack, which holds one head per frame.
 
 [NativePeak](../self-host/NativePeak.tel) reuses the countdown equation
 and rolling window for binary sums. The compiler measures each
@@ -716,6 +719,16 @@ ordinary pair and a wide numeral always have nonzero representations.
 This keeps a list match constant time even when the program tests each
 successive tail. Comparing the lengths of every suffix would take
 quadratic time.
+
+The second projection of an immediate numeral is its predecessor, so
+`SUB` and `ADC` compute it in place. Only a wide numeral calls the
+runtime. A pair whose first field is a literal zero and whose second is
+an immediate numeral is the successor, computed with `LEA`. The latter
+still calls the runtime when a record can run in parallel, because a
+detached worker must count the links it compresses. Every other pair
+calls `nl_x86_cons`, whose common path takes a cell without building any
+collector state. We kept that call out of line since the compiler
+contains many construction sites.
 
 For `/` and `%`, the verifier still checks the positive divisor and
 sees the full division followed by a projection. When the projection

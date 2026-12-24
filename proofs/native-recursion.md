@@ -35,7 +35,10 @@ needed by the suffix.
   save that suffix just as a call can.
 * A tail call replaces the arguments and keeps the pending suffixes.
   A non-tail call saves its label and live registers first. The callee
-  executes under the same invariant.
+  executes under the same invariant. A group with a single resume label
+  omits it from frames that save at least one register. Every frame
+  still has a link, so an empty stack remains distinct, and a nonempty
+  stack can only resume at that label.
 * A return to an empty stack finishes. Otherwise it consumes the top
   frame, installs the result and resumes the saved suffix exactly once.
 
@@ -502,8 +505,8 @@ Let `E` include this output charge, one argument link for a nonzero
 argument, and the limb counts of the two boundary pairs for splitting
 compressed wide values. Let `I` be the inherited bound above.
 
-Each suspension pushes a label and one link per live register. Let
-`p` and `q` be these two frame sizes, `M = max(p,q)` and
+Two suspensions need distinct labels. Each pushes its label and one
+link per live register. Let `p` and `q` be these two frame sizes, `M = max(p,q)` and
 `D = max(0,n-1)`. Require `n*M < 2^63`. This makes the rank
 and all decrements immediate. Even if every pushed field is zero,
 a compressed stack of at most `D*M` links and all its tails are
@@ -842,26 +845,25 @@ for numeric heads. With a zero seed, `[2^63-1,1,1]` produces one wide
 sum and the reversed list produces two. Each replay removes one saved
 head, so this part takes exactly `p` visits.
 
-The target pushes a head, then the sole resume tag zero. Let `z` count
-leading empty heads. Those frames form a compressed stack of height
-`h = 2*z`. The first nonempty head makes an ordinary pair, so its tag
-and both fields of every subsequent frame also allocate. All
-`b = 2*(k-z)` ordinary links coexist at the base and disappear during
+The target pushes only the head, since the sole resume label is
+implied. Let `z` count leading empty heads. Those frames form a
+compressed stack of height `h = z`. The first nonempty head makes an
+ordinary pair, so every subsequent frame also allocates its link. All
+`b = k-z` ordinary links coexist at the base and disappear during
 resumption. Charge `b` to both fresh and temporary space. The heads
 themselves remain shared with the input. A numeric suffix contributes
 entirely to `h` if all earlier heads were empty, and entirely to `b`
 otherwise.
 
-Each compressed push increments twice and each pop takes two
-predecessors. At threshold `L` the compressed stack therefore costs
+Each compressed push is one increment and each pop one predecessor. At threshold `L` the compressed stack therefore costs
 `S = max(0,h+1-L) + max(0,h-L)` fresh cells, just as for a stack of
 `h` empty frames. At most two consecutive stack numerals coexist.
 While any ordinary frames remain, their bottom link shares the final
 compressed stack. Popping that link exposes the same numeral. Add
 `min(2,S)` to temporary space, independently of the cursor and sum
-allowances. Stop when both `L > h` and `L >= m`. For example, a
-cursor of `2^62` already reaches the first wide stack threshold while
-all cursor predecessors and sums are still immediate.
+allowances. Stop when both `L > h` and `L >= m`. The stack can reach a
+threshold that the cursor's predecessors miss. For example, a cursor of
+`2^63` has only immediate predecessors, while its stack becomes wide.
 
 ### Bounded arithmetic loops
 
