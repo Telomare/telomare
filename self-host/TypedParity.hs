@@ -84,7 +84,9 @@ compareReply file expected reply = case expected of
     | not accepted -> rejected
     | otherwise -> do
       seed <- compileFile file >>= either fail pure
-      compareStream seed reply (lines input) (lines output)
+      let xs = lines input; ys = lines output
+      if length xs == length ys then compareStream seed reply (zip xs ys)
+        else pure (Left "different numbers of inputs and outputs")
   where
     accepted = not (isZero reply) && isZero (fstV reply)
     rejected = pure (Left (diagnostic reply))
@@ -105,17 +107,17 @@ traceNative reply initial inputs = withTempDir $ \dir -> do
       pairs _ = Left "incomplete native trace"
   either fail pure (traverse parseVal (lines out) >>= pairs)
 
-compareStream :: Compiled -> Val -> [String] -> [String] -> IO (Either String Int)
-compareStream seed reply inputs outputs = do
-  trace <- traceNative reply zeroV inputs
-  pure (replay zeroV inputs outputs trace)
+compareStream :: Compiled -> Val -> [(String,String)] -> IO (Either String Int)
+compareStream seed reply steps = do
+  trace <- traceNative reply zeroV (map fst steps)
+  pure (replay zeroV steps trace)
   where
-    replay state (raw:xs) (want:ys) (got:rest) = do
+    replay state ((raw,want):xs) (got:rest) = do
       x <- boundary state <$> parseVal raw
       ref <- interp (cIR seed) x
       unless (got == ref && showVal (sndV got) == want)
         (Left ("on " ++ raw ++ " got " ++ showVal got ++ ", seed " ++ showVal ref ++
                ", expected output " ++ want))
-      replay (fstV got) xs ys rest
-    replay _ [] [] [] = Right (length inputs)
-    replay _ _ _ _ = Left "different numbers of inputs and outputs"
+      replay (fstV got) xs rest
+    replay _ [] [] = Right (length steps)
+    replay _ _ _ = Left "unexpected native trace length"

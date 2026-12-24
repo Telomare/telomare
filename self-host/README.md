@@ -81,6 +81,12 @@ streams with a resumed state. See [BuildCheck](BuildCheck.hs) and
 [TypedParity](TypedParity.hs). Running `cabal test build-test` exercises
 the queries and native emission through the portable evaluator directly.
 
+Both runners use [Fixtures](../test/Fixtures.hs) to read `test/cases`.
+Start case names with a lowercase letter and imported module names with
+an uppercase letter. Give each case either one `-- expect-error: ` substring
+or one or more `-- input: ` and `-- output: ` pairs. The runners pair the
+directives in order and carry state between steps.
+
 ## Bundle protocol
 
 The input is `(request, entryName, [(origin, moduleName, source)])`.

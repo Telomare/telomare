@@ -7,7 +7,7 @@ import Data.Either (isLeft)
 import qualified Data.ByteString.Char8 as Bytes
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
-import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort)
+import Data.List (intercalate, isInfixOf, isSuffixOf, sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import System.Directory (listDirectory)
@@ -16,6 +16,7 @@ import Numeric (showHex)
 import System.Exit (exitFailure)
 
 import Store.SHA256 (sha256)
+import qualified Fixtures
 import ParserDescent (parserChecks)
 import ShapeChecks (shapeChecks)
 import Runtime.Primitive
@@ -289,11 +290,19 @@ main = do
         m <- parseTyped "Recursive.tel" (unlines src)
         (loaded,_) <- fromSources (M.singleton "Recursive" m) "Recursive"
         compileLoaded loaded
-      checkResult c i result = do
-        let x = pairV (pairV zeroV (N (nodeCount i))) (pairV zeroV i)
-            expected = pairV zeroV (N result)
-        check "recursive proof preserved execution"
-          (interp (cIR c) x == Right expected && prepare c x == expected) (show i)
+      rejectedFor reason label result = case result of
+        Left msg -> check label (isInfixOf reason msg) msg
+        Right _ -> check label False ("accepted, expected " ++ reason)
+      rejected = rejectedFor "must satisfy its annotation"
+      unbounded = rejectedFor "cannot bound the recursion"
+      checkTransition label c s i expected = do
+        let x = boundary s i
+            actual = prepare c x
+            reference = interp (cIR c) x
+        check label (reference == Right expected && actual == expected)
+          (show (s,i) ++ " expected " ++ show expected ++ ", got " ++ show (actual,reference))
+      checkLoop c s i result = checkTransition "loop agrees with checked IR" c s i (pairV s result)
+      checkResult c i result = checkLoop c zeroV i (N result)
       -- Four independent matches on the last constructor used to exhaust
       -- the proof budget. Only the first contributes to the assertion.
       counter first = compileInstance
@@ -354,9 +363,8 @@ main = do
         ] $ \body -> do
     c <- either fail pure (walk body)
     forM_ [0..7] $ \n -> checkResult c (N n) (n `div` 2)
-  case walk "if nonempty xs then 1 + f (tail (tail xs)) else 0" of
-    Left msg -> check "second tail still needs a proof" ("cannot prove" `isInfixOf` msg) msg
-    Right _ -> check "second tail still needs a proof" False "accepted a singleton"
+  rejectedFor "cannot prove" "second tail still needs a proof" $
+    walk "if nonempty xs then 1 + f (tail (tail xs)) else 0"
   -- Total tails can overshoot the end. An alias, a join or a search
   -- can establish just the first strict step.
   forM_ [ "let ys = tailOrEmpty xs in if nonempty xs then 1 + f (tailOrEmpty ys) else 0"
@@ -437,51 +445,49 @@ main = do
     "if any isPair (tailOrEmpty xs) then 1 + f (tailOrEmpty (tailOrEmpty xs)) else 0"
   checkResult skip (listV [N 1]) 0
   checkResult skip (listV [N 0,N 1,N 0,N 1]) 2
-  forM_ [ "if length xs > 0 then 1 + f (tailOrEmpty xs) else 0"
-        , "if length xs == 0 then 0 else 1 + f (tailOrEmpty xs)"
-        , "if length xs >= 1 then 1 + f (tail xs) else 0"
-        , "if length xs < 1 then 0 else 1 + f (tailOrEmpty xs)"
-        ] $ \body -> do
-    c <- either fail pure (walk body)
-    check "length guard agrees with a list match" (agree c original) body
-    checkResult c zeroV 0
-    checkResult c (N 4) 4
-  -- A one-way implication proves descent without replacing the comparison.
-  forM_ [ ("length xs > 1", [0,0,1,2])
-        , ("length xs >= 2", [0,0,1,2])
-        , ("length xs == 1", [0,1,0,0])
-        , ("2 == length xs", [0,0,1,0])
-        ] $ \(guard,expected) -> do
-    c <- either fail pure $ walk ("if " ++ guard ++ " then 1 + f (tail xs) else 0")
-    forM_ (zip [0..] expected) $ \(n,result) -> checkResult c (N n) result
+  -- The recursive edge must exclude zero. For each safe edge count the
+  -- consecutive lengths that take it, including guards that stop early.
+  let branch test edge call stop =
+        let (yes,no) = if edge then (call,stop) else (stop,call)
+        in "if " ++ test ++ " then " ++ yes ++ " else " ++ no
+      relations = [("<",(<)),("<=",(<=)),("==",(==)),("/=",(/=)),(">=",(>=)),(">",(>))]
+      compileGuard compile body = either (fail . ((body ++ "\n") ++)) pure (compile body)
+      rejectGuard compile body = unbounded body (compile body)
+      counts test p yes = do
+        let recur n = p n == yes
+            body arg = branch test yes ("1 + f " ++ arg) "0"
+        if recur 0 then rejectGuard walk (body "(tailOrEmpty xs)")
+        else forM_ ["(tail xs)","(tailOrEmpty xs)"] $ \arg -> do
+          let src = body arg
+          c <- compileGuard walk src
+          -- Above the largest literal (2), every comparison is constant.
+          when (all recur [1..3]) $
+            check "length guard agrees with a list match" (agree c original) src
+          forM_ [0..7] $ \n -> do
+            let steps = length (takeWhile recur (reverse [1..n]))
+            checkTransition src c zeroV (N (fromIntegral n)) (pairV zeroV (N (fromIntegral steps)))
+  forM_ relations $ \(op,cmp) -> forM_ [0..2 :: Int] $ \k -> forM_ [False,True] $ \yes -> do
+    counts ("length xs " ++ op ++ " " ++ show k) (`cmp` k) yes
+    counts (show k ++ " " ++ op ++ " length xs") (cmp k) yes
   let keep body = compileInstance
         [ "step ((n,_),(_,i)) = ((),keep n (forest i))", "keep n xs = " ++ body ]
-  forM_ [ "if n < length xs then keep n (tail xs) else xs"
-        , "if length xs >= n + 1 then keep n (tail xs) else xs"
-        , "if length xs < 1 + n then xs else keep n (tailOrEmpty xs)"
-        , "if length xs > n then keep n (tailOrEmpty xs) else xs"
-        , "if length xs <= n then xs else keep n (tail xs)"
-        ] $ \body -> do
-    c <- either fail pure (keep body)
-    forM_ [[],[N 4,N 0,N 7]] $ \xs -> forM_ [0..4] $ \n -> do
-      let i = listV xs
-          input = pairV (pairV (N (fromIntegral n)) (N (nodeCount i))) (pairV (N (fromIntegral n)) i)
-          expected = pairV zeroV (listV (drop (length xs - n) xs))
-      check "variable length guard keeps the requested suffix"
-        (interp (cIR c) input == Right expected && prepare c input == expected)
-        (show (body,n,xs))
-  forM_ [ "if n < length xs then keep n xs else xs"
-        , "if length xs >= n + 1 then keep n xs else xs"
-        , "if length xs >= n + n then keep n (tailOrEmpty xs) else xs"
-        , "if n <= length xs then keep n (tailOrEmpty xs) else xs"
-        , "if length xs < n then keep n (tailOrEmpty xs) else xs"
-        , "if n < length xs + 1 then keep n (tailOrEmpty xs) else xs"
-        ] $ \body -> case keep body of
-    Left msg -> check "reject nondecreasing variable guard" ("cannot bound the recursion" `isInfixOf` msg) msg
-    Right _ -> check "reject nondecreasing variable guard" False body
-  case walk "if length xs > 0 then assert (\\_ -> False) 1 + f (tailOrEmpty xs) else 0" of
-    Left msg -> check "summarized guard keeps obligations" ("cannot prove" `isInfixOf` msg) msg
-    Right _ -> check "summarized guard keeps obligations" False "discarded a failing assertion"
+  -- Equivalent spellings of "longer than n" must keep the last n cells.
+  -- Swapping the arms or passing xs unchanged destroys strict descent.
+  forM_ [("n < length xs",True),("length xs >= n + 1",True),("length xs < 1 + n",False),
+         ("length xs > n",True),("length xs <= n",False)] $ \(test,yes) -> do
+    let body edge arg = branch test edge ("keep n " ++ arg) "xs"
+    forM_ [body yes "xs",body (not yes) "(tailOrEmpty xs)"] (rejectGuard keep)
+    forM_ ["(tail xs)","(tailOrEmpty xs)"] $ \arg -> do
+      let src = body yes arg
+      c <- compileGuard keep src
+      forM_ [0..3] $ \len -> forM_ [0..4] $ \n -> do
+        let xs = take len [N 4,N 0,N 7]
+            want = pairV zeroV (listV (drop (len - n) xs))
+        checkTransition src c (N (fromIntegral n)) (listV xs) want
+  forM_ ["length xs >= n + n","n <= length xs","length xs < n","n < length xs + 1"] $ \test ->
+    rejectGuard keep (branch test True "keep n (tailOrEmpty xs)" "xs")
+  rejectedFor "cannot prove" "summarized guard keeps obligations" $
+    walk "if length xs > 0 then assert (\\_ -> False) 1 + f (tailOrEmpty xs) else 0"
   -- A projection is total even on zero. No evidence from another
   -- branch, a finished match or a caller can justify that step.
   forM_ [ "f (tailOrEmpty xs)"
@@ -490,11 +496,7 @@ main = do
         , "if nonempty xs then f (if isPair (firstOrLeaf xs) then xs else []) else 0"
         , "if any isPair xs then 0 else f (tailOrEmpty xs)"
         , "if all isPair xs then f (tailOrEmpty xs) else 0"
-        , "if length xs == 0 then f (tailOrEmpty xs) else 0"
         , "if length xs >= 1 then f xs else 0"
-        , "if length xs < 2 then f (tailOrEmpty xs) else 0"
-        , "if length xs > 1 then 0 else f (tailOrEmpty xs)"
-        , "if length xs /= 1 then f (tailOrEmpty xs) else 0"
         , "if null (filter isPair xs) then f (tailOrEmpty xs) else 0"
         , "if any isPair xs then f (filter isPair xs) else 0"
         , "let ys = tailOrEmpty xs in assert (\\_ -> if f ys == 0 then True else True) 1"
@@ -511,57 +513,43 @@ main = do
         , "case xs of [] -> f (tailOrEmpty xs); _ -> 0"
         , "let n = case xs of [] -> 0; _ -> 1 in n + f (tailOrEmpty xs)"
         , "case xs of [] -> 0; _ -> let g ys = g (tailOrEmpty xs) in g xs"
-        ] $ \body -> case walk body of
-    Left msg -> check "reject unguarded descent" (isInfixOf "cannot bound the recursion" msg) msg
-    Right _ -> check "reject unguarded descent" False body
+        ] (rejectGuard walk)
   -- A nonempty list can still be a singleton. Reusing its cons must
   -- preserve deeper pattern checks and obligations in the helper.
   forM_ [ ("dropOne (_:_:ys) = ys", "no clause of")
         , ("dropOne (_:ys) = assert (\\_ -> False) ys", "must satisfy its annotation")
         ] $ \(helper,reason) ->
-    case walk ("if nonempty xs then 1 + f (dropOne xs) else 0; " ++ helper) of
-      Left msg -> check "guarded helper obligation" (isInfixOf reason msg) msg
-      Right _ -> check "guarded helper obligation" False helper
+    rejectedFor reason helper (walk ("if nonempty xs then 1 + f (dropOne xs) else 0; " ++ helper))
   -- Recovering an origin must preserve checks on the projection and guard.
-  case walk "let ys = assert (\\_ -> False) (tailOrEmpty xs) in if nonempty xs then f ys else 0" of
-    Left msg -> check "projection assertion" (isInfixOf "must satisfy its annotation" msg) msg
-    Right _ -> check "projection assertion" False "discarded a failing check"
-  case compileInstance
+  rejected "projection assertion" $
+    walk "let ys = assert (\\_ -> False) (tailOrEmpty xs) in if nonempty xs then f ys else 0"
+  rejected "guard assertion" $ compileInstance
     [ "step (_, (s,i)) = (s,f (forest i))"
     , "f :: List (Fix List) -> Nat"
-    , "f xs = if assert (\\_ -> False) (nonempty xs) then 1 + f (tailOrEmpty xs) else 0" ] of
-    Left msg -> check "guard assertion" (isInfixOf "must satisfy its annotation" msg) msg
-    Right _ -> check "guard assertion" False "discarded a failing check"
+    , "f xs = if assert (\\_ -> False) (nonempty xs) then 1 + f (tailOrEmpty xs) else 0" ]
 
   section "structural descent through returned suffixes"
   let stride body = compileInstance
         [ "step (_, (s,i)) = (s,f (spine s) (forest i))", "f n xs = " ++ body ]
-      rejectSuffix label program = case program of
-        Left msg -> check label ("cannot bound the recursion" `isInfixOf` msg) msg
-        Right _ -> check label False "unexpected descent evidence"
       -- Compare the machine (including its inferred fuel) with the IR
       -- and a closed form, including zero and a stride past the end.
       strides body count = do
         c <- either fail pure (stride body)
         forM_ [0,1,2,7] $ \n -> forM_ [0,1,2,5,8] $ \len -> do
-          let input = pairV (pairV (N n) (N len)) (pairV (N n) (N len))
-              expected = pairV (N n) (N (count n len))
-          check "suffix stride execution"
-            (interp (cIR c) input == Right expected && prepare c input == expected)
-            (show (body,n,len))
+          checkTransition body c (N n) (N len) (pairV (N n) (N (count n len)))
   forM_ ["drop n (tailOrEmpty xs)", "drop n (drop 1 xs)", "tailOrEmpty (drop n xs)"] $ \arg ->
     strides ("if nonempty xs then 1 + f n (" ++ arg ++ ") else 0")
       (\n len -> (len+n) `div` (n+1))
   strides "let ys = drop n xs in if nonempty xs then (if n > 0 then 1 + f n ys else 0) else 0"
     (\n len -> if n == 0 then 0 else (len+n-1) `div` n)
-  rejectSuffix "stride may be zero" (stride "if nonempty xs then 1 + f n (drop n xs) else 0")
+  unbounded "stride may be zero" (stride "if nonempty xs then 1 + f n (drop n xs) else 0")
   forM_ [ "if nonempty xs then f (drop 0 xs) else 0"
         , "f (drop 1 xs)"
         , "if nonempty xs then f (dropWhile isPair xs) else 0"
         , "if nonempty xs then f (drop 1 (firstOrLeaf xs : xs)) else 0"
         , "if nonempty xs then f (drop 1 xs) else 0; drop n ys = ys"
         , "if nonempty xs then f (filter isPair (tailOrEmpty xs)) else 0"
-        ] $ \body -> rejectSuffix body (walk body)
+        ] $ \body -> unbounded body (walk body)
   let skipping helper = walk ("if nonempty xs then 1 + f (skip (tailOrEmpty xs)) else 0; " ++ helper)
       mutual end = skipping ("skip [] = []; skip (x:ys) = hop ys; hop [] = []; " ++
         "hop (x:ys) = if isPair x then skip ys else " ++ end)
@@ -576,10 +564,10 @@ main = do
   -- another if present. An odd length requires one final iteration.
   checkResult both (N 6) 3
   checkResult both (N 7) 4
-  rejectSuffix "invalid mutual hypothesis" (mutual "x:x:ys")
-  rejectSuffix "rebuilt fields differ" $
+  unbounded "invalid mutual hypothesis" (mutual "x:x:ys")
+  unbounded "rebuilt fields differ" $
     skipping "skip [] = []; skip (x:ys) = if isPair x then skip ys else firstOrLeaf ys:ys"
-  rejectSuffix "rebuilding an unguarded zero creates a pair" $
+  unbounded "rebuilding an unguarded zero creates a pair" $
     skipping "skip [] = []; skip (x:ys) = if isPair x then skip ys else firstOrLeaf ys:tailOrEmpty ys"
   prefix <- either fail pure $ walk "if isPair (firstOrLeaf xs) then 1 + f (dropWhile isPair xs) else 0"
   checkResult prefix (listV [N 1,N 2,N 0,N 1]) 1
@@ -641,10 +629,8 @@ main = do
   forM_ ["Client","ZClient"] $ \name -> do
     c <- either fail pure (imported name counting)
     checkResult c (N 4) 4
-    case imported name ["count 0 = 0", "count n = count n"] of
-      Left msg -> check "reject non-decreasing provider"
-        ("cannot bound the recursion of @Grow.count" `isInfixOf` msg) msg
-      Right _ -> check "reject non-decreasing provider" False name
+    rejectedFor "cannot bound the recursion of @Grow.count" name $
+      imported name ["count 0 = 0", "count n = count n"]
   forM_ [caller ++ counting,counting ++ caller] $ \src -> do
     c <- either fail pure (compileInstance src)
     checkResult c (N 4) 4
@@ -665,13 +651,10 @@ main = do
   checkResult mixed (N 21) 4
   -- A projection that works on the executable path still has to
   -- decrease at a recursive call used only in an assertion.
-  case compileInstance
+  unbounded "proof-only calls constrain inferred ranks" $ compileInstance
     [ "run a 0 = a"
     , "run a b = assert (\\_ -> const True (run a b)) (run b (a % b))"
-    , "step (_, (s,i)) = (s,run (spine i) 6)" ] of
-    Left msg -> check "proof-only calls constrain inferred ranks"
-      ("cannot bound the recursion" `isInfixOf` msg) msg
-    Right _ -> check "proof-only calls constrain inferred ranks" False "accepted nondecrease"
+    , "step (_, (s,i)) = (s,run (spine i) 6)" ]
 
   section "arbitrary inputs in signature proofs"
   -- The recursive call to length keeps each match in the ordinary main
@@ -695,22 +678,16 @@ main = do
       Right _ -> check "live signature inputs" False "checked only the actual call"
 
   -- The second pass must check unsafe even though outer discards its result.
-  case compileInstance
+  rejected "unused caller-dependent call" $ compileInstance
     [ "step (_, (s,i)) ="
     , "  let unsafe [] = 0"
     , "      unsafe (x:xs) = assert (\\n -> n < 4) x + unsafe xs"
     , "      outer [] = 0"
     , "      outer (x:xs) = let v = unsafe x in outer xs"
-    , "  in (s,outer [map (readNat 0) (forest i)])" ] of
-    Left msg -> check "unused caller-dependent call" (isInfixOf "must satisfy its annotation" msg) msg
-    Right _ -> check "unused caller-dependent call" False "dropped a required call"
+    , "  in (s,outer [map (readNat 0) (forest i)])" ]
 
   section "caller facts through nested recursive helpers"
-  let rejectedFor reason label result = case result of
-        Left msg -> check label (isInfixOf reason msg) msg
-        Right _ -> check label False "accepted without proving the obligation"
-      rejected = rejectedFor "must satisfy its annotation"
-      nestedLists contract bound lists = compileInstance $
+  let nestedLists contract bound lists = compileInstance $
         [ "step (_, (s,i)) ="
         , "  let bounded [] = 0"
         , "      bounded (x:xs) = assert (\\n -> n < 4) x + bounded xs" ] ++
@@ -742,11 +719,6 @@ main = do
         [ "step ((a,b),(s,i)) = if a < b"
         , "  then (s,foldl (\\x _ -> " ++ update ++ " (assert (\\y -> y > 0 && a < b) x)) 1 (forest s))"
         , "  else (s,0)" ]
-      checkLoop c s i result = do
-        let x = pairV (pairV (N (nodeCount s)) (N (nodeCount i))) (pairV s i)
-            expected = pairV s result
-        check "loop agrees with checked IR"
-          (interp (cIR c) x == Right expected && prepare c x == expected) (show x)
   sizes <- either fail pure (loop "a < b" compareSizes)
   checkLoop sizes (N 2) (N 3) (listV [N 2,N 2])
   rejected "equality is possible" (loop "a <= b" compareSizes)
@@ -928,12 +900,22 @@ main = do
         , "  in if " ++ guard ++ " then (s,f " ++ start ++ " (forest s)) else (s,[])" ]
       increment = "f (x+1) (y+1) zs"
       ordered = counters "a < b" "x < y" "a b"
-  both <- either fail pure (ordered increment)
-  checkLoop both (N 3) (N 4) (listV [N 3,N 4,N 5])
-  checkLoop both (N 4) (N 4) zeroV
+  -- The gap y - k*x must start positive and cannot shrink on a back edge.
+  forM_ [(k,dx,dy) | k <- [1,2], dx <- [1,2], dy <- [1..4]] $ \(k,dx,dy) -> do
+    let scale x = if k == 1 then x else show k ++ "*" ++ x
+        next = "f (x+" ++ show dx ++ ") (y+" ++ show dy ++ ") zs"
+        program op = counters (scale "a" ++ op ++ "b") (scale "x" ++ " < y") "a b" next
+        label = "counter rates " ++ show (k,dx,dy)
+    rejected (label ++ " allow equality at entry") (program " <= ")
+    if k*dx > dy then rejected (label ++ " close the gap") (program " < ")
+    else do
+      c <- either (fail . ((label ++ "\n") ++)) pure (program " < ")
+      forM_ [3,4] $ \n -> do
+        let output = listV [N (n+j*dx) | j <- [0..n-1]]
+        checkTransition label c (N n) (N (k*n+1)) (pairV (N n) output)
+        checkTransition label c (N n) (N (k*n)) (pairV (N n) zeroV)
   literal <- either fail pure (counters "True" "x < y" "0 1" increment)
   checkLoop literal (N 3) zeroV (listV [N 0,N 1,N 2])
-  rejected "entry must establish the inequality" (counters "a <= b" "x < y" "a b" increment)
   rejected "one edge closes the gap" (ordered ("if isPair z then " ++ increment ++ " else f (x+1) y zs"))
   rejected "failure after several visits" (counters "a+2 < b" "x < y" "a b" "f (x+2) (y+1) zs")
   -- The comparison alone is not inductive under a swap. Its two
@@ -942,10 +924,6 @@ main = do
   checkLoop swapped (N 3) (N 3) (listV [N 3,N 3,N 3])
   rejected "swap requires equality" (counters "a <= b" "x <= y" "a b" "f y x zs")
   rejected "equal actuals can diverge" (counters "True" "x == y" "a a" "f (x+1) (y+2) zs")
-  let scaled = counters "2*a < b" "2*x < y" "a b"
-  twice <- either fail pure (scaled "f (x+1) (y+2) zs")
-  checkLoop twice (N 3) (N 7) (listV [N 3,N 4,N 5])
-  rejected "different rates" (scaled increment)
   -- x starts at the state's node count. Only a nonempty state visits f.
   visited <- either fail pure (counters "a <= b" "x > 0" "a b" increment)
   checkLoop visited zeroV zeroV zeroV
@@ -1041,10 +1019,7 @@ main = do
         , mutual "a" ] $ \example -> do
     c <- either fail pure example
     checkResult c (N 2) 1
-    let input = pairV (pairV (N 2) (N 1)) (pairV (N 2) (N 1))
-        expected = pairV (N 2) (N 2)
-    check "nonempty input skips the guarded callback"
-      (interp (cIR c) input == Right expected && prepare c input == expected) ""
+    checkLoop c (N 2) (N 1) (N 2)
   -- One bad base invalidates the implication through the entire cycle.
   rejectedFor "no clause of @Recursive.pick matches" "mutual reset" (mutual "[]")
   rejectedFor "no clause of @Recursive.pick matches" "zero projection"
@@ -1212,7 +1187,6 @@ main = do
         , "size t = let v = view t in case v of " ++ cases
         , "step (_, (s,i)) = (s,size i)" ]
       more producer = view "More (Fix List)" producer "Done -> 0; More x -> 1 + size x"
-      rejectView = rejectedFor "cannot bound the recursion"
       paths (IR.CallOrigin i ps) = (i,map NE.toList (NE.toList ps))
       origins c = sort [fmap paths o | f <- IM.elems (IR.progInsts (cIR c))
                                      , (_, [o]) <- groupCalls (IS.singleton (IR.instId f)) (IR.instBody f)]
@@ -1245,8 +1219,8 @@ main = do
         ] $ \program -> do
     twice <- either fail pure program
     checkResult twice (N 4) 16
-  rejectView "constructed parent" (more "More (treeCons l (PackFix r))")
-  rejectView "unknown payload" (more "if isPair l then More (natTree 5) else More (PackFix r)")
+  unbounded "constructed parent" (more "More (treeCons l (PackFix r))")
+  unbounded "unknown payload" (more "if isPair l then More (natTree 5) else More (PackFix r)")
   rejected "assertion inside a named view" (more "More (assert (\\_ -> False) (PackFix r))")
 
   section "structural descent along alternative paths"
@@ -1293,7 +1267,7 @@ main = do
   check "both arms stay under the first tail" (origins total == [Just (0,[[True]])]) (show (origins total))
   checkResult total (N 1) 1
   checkResult total (N 5) 5
-  rejectView "different caller parameters" $ compileInstance
+  unbounded "different caller parameters" $ compileInstance
     [ "size (PackFix (l:r)) (PackFix (x:y)) = size (if isPair l then l else x) (PackFix (x:y))"
     , "size _ _ = 0"
     , "step (_, (s,i)) = (s,size i s)" ]
@@ -1305,7 +1279,6 @@ main = do
       walk = walkWith []
       foldOn xs = "foldl (\\r _ -> walk ys r) n " ++ xs
       units k = "[" ++ intercalate "," (replicate k "()") ++ "]"
-      unbounded = rejectedFor "cannot bound the recursion"
   directWalk <- either fail pure (walk "walk ys n")
   forM_ [foldOn "[()]", "foldr (\\_ r -> walk ys r) n [()]"] $ \body -> do
     folded <- either fail pure (walk body)
@@ -1438,11 +1411,8 @@ main = do
   stats <- compileFile "examples/surface/Stats.tel" >>= either fail pure
   let saved count total = listV [N count, N total]
       malformed = pairV (N 1) zeroV
-      resume state input next output = do
-        let arg = pairV (pairV (N (nodeCount state)) (N (nodeCount input))) (pairV state input)
-            expected = pairV next (N output)
-        check "typed resume" (prepare stats arg == expected &&
-                              interp (cIR stats) arg == Right expected) (showVal arg)
+      resume state input next output =
+        checkTransition "typed resume" stats state input (pairV next (N output))
   resume zeroV (N 3) (saved 1 3) 1
   resume (saved 1 3) (N 4) (saved 2 7) 2
   resume (saved 2 7) malformed (saved 2 7) 2
@@ -1488,22 +1458,14 @@ main = do
   check "static pair" (agree namedStep pairedStep) "parent projection changed result"
 
   section "surface programs (test/cases, examples)"
-  -- capitalized files are modules that the cases import
-  cases <- sort . filter (\f -> ".tel" `isSuffixOf` f && take 1 f >= "a")
-             <$> listDirectory "test/cases"
-  forM_ cases $ \file -> do
-    src <- readFile ("test/cases/" ++ file)
-    let directive d = [ drop (length d) l | l <- lines src, d `isPrefixOf` l ]
-        inputs = directive "-- input: "
-        outputs = directive "-- output: "
-        errors = directive "-- expect-error: "
-    r <- compileFile ("test/cases/" ++ file)
-    case (r, errors) of
-      (Left e, [want]) -> check file (want `isInfixOf` e) ("wrong error: " ++ e)
-      (Left e, _) -> check file False ("does not compile: " ++ e)
-      (Right _, _ : _) -> check file False "compiled, but an error was expected"
-      (Right c, []) -> do
-        check file (length inputs == length outputs && not (null inputs)) "bad test directives"
+  (_,cases) <- Fixtures.loadFixtures []
+  forM_ cases $ \fixture@(Fixtures.Fixture name src _) -> do
+    let file = name ++ ".tel"
+    result <- Fixtures.compileFixture fixture
+    case result of
+      Left err -> check file False err
+      Right Fixtures.Rejection -> pure ()
+      Right (Fixtures.Program c steps) -> do
         let execute = prepare c
             loop _ [] = pure ()
             loop state ((raw,want):more) = do
@@ -1513,7 +1475,7 @@ main = do
               check (file ++ " on " ++ raw) (showVal (sndV result) == want && interp (cIR c) x == Right result)
                 ("got " ++ showVal result ++ ", expected output " ++ want)
               loop (fstV result) more
-        loop zeroV (zip inputs outputs)
+        loop zeroV (NE.toList steps)
         when (file == "ok_match_retry.tel") $ do
           -- Compiling a second callback for walk must not split the match
           -- in the first specialization, which already has a bound.
@@ -1532,8 +1494,8 @@ main = do
             rounds 0 _ _ = pure ()
             rounds k s g = do
               let (i, g') = genInput g
-                  x = pairV (pairV (natV (nodeCount s)) (natV (nodeCount i))) (pairV s i)
-                  got = prepare c x
+                  x = boundary s i
+                  got = execute x
               case interp (cIR c) x of
                 Left e -> check (file ++ " on " ++ showVal i) False e
                 Right want -> check (file ++ " on " ++ showVal i ++ " in state " ++ showVal s)

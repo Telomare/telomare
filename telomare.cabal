@@ -132,8 +132,8 @@ common reference-test
 test-suite telomare-test
     import:           reference-test
     type:             exitcode-stdio-1.0
-    hs-source-dirs:   test
-    other-modules:    ParserDescent, ShapeChecks
+    hs-source-dirs:   test, self-host
+    other-modules:    ParserDescent, ShapeChecks, Fixtures, SourceBundle
     main-is:          Main.hs
     build-depends:    bytestring, directory
 
@@ -154,9 +154,9 @@ test-suite build-test
     import:           reference-test
     type:             exitcode-stdio-1.0
     ghc-options:      -rtsopts -with-rtsopts=-A64m
-    hs-source-dirs:   self-host, test/cli
+    hs-source-dirs:   self-host, test/cli, test
     main-is:          BuildCheck.hs
-    other-modules:    StepChecks, SourceBundle, NativeReply, CompilerHost, Typed, TypedParity, GraphReply
+    other-modules:    StepChecks, SourceBundle, NativeReply, CompilerHost, Typed, TypedParity, GraphReply, Fixtures
     build-tool-depends: telomare:telomare
     build-depends:    telomare:bootstrap, bytestring, process
 

@@ -9,9 +9,10 @@ import Backend.X86.ELF (ElfInput, buildElfModule, elfRelocs, elfBitmap, elfSlots
 import Backend.X86.ELF (relSymbol)
 import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty(..))
-import Data.Char (isLower)
+import qualified Data.List.NonEmpty as NE
+import qualified Fixtures
 import Data.Either (isLeft)
-import Data.List (intercalate, isInfixOf, isPrefixOf, mapAccumL, stripPrefix)
+import Data.List (intercalate, isInfixOf, isPrefixOf, mapAccumL)
 import Numeric.Natural (Natural)
 import System.Directory (getTemporaryDirectory, removeFile)
 import System.Environment (getArgs)
@@ -1208,31 +1209,22 @@ data CaseResult = Matched Int | Rejected
 
 cases :: Runner -> [String] -> IO ()
 cases run names = do
-  let dir = "test/cases"
-  files <- readSources dir
-  let allCases = [n | (n@(c:_),_) <- files, isLower c]
-  results <- forM (if null names then allCases else names) $ \name -> do
+  (files,fixtures) <- Fixtures.loadFixtures names
+  results <- forM fixtures $ \fixture@(Fixtures.Fixture name _ _) -> do
     putStrLn name
-    src <- maybe (fail ("unknown case " ++ name)) pure (lookup name files)
-    let directive prefix = [s | line <- lines src, Just s <- [stripPrefix prefix line]]
-        inputs = directive "-- input: "
-        outputs = directive "-- output: "
-        problem msg = fail (name ++ " " ++ msg)
-    seed <- compileFile (dir </> name <.> "tel")
+    let problem msg = fail (name ++ " " ++ msg)
+    seed <- Fixtures.compileFixture fixture >>= either problem pure
     reply <- run (nativeBundle name files libraryFiles)
     let accepted = isZero (fstV reply)
         rejected = case (lookup name negativeTags, map row (fromListV (sndV reply))) of
           (Just tag,[(80,owner),(k,_)]) | fstV reply == N 2 && decodeText owner == name && tag == k -> pure ()
           _ -> problem ("unexpected rejection " ++ diagnostic reply)
-    case (directive "-- expect-error: ",seed) of
-      ([msg],Left err) | isInfixOf msg err ->
+    case seed of
+      Fixtures.Rejection ->
         if accepted then problem "accepted invalid program" else rejected >> pure Rejected
-      ([],Right reference) -> do
+      Fixtures.Program reference steps -> do
         unless accepted (problem ("unexpected rejection " ++ diagnostic reply))
-        unless (length inputs == length outputs && not (null inputs)) (problem "bad test directives")
-        compareStream reference reply inputs outputs >>= either problem (pure . Matched)
-      (_,Left err) -> problem ("unexpected seed error " ++ err)
-      _ -> problem "seed accepted an invalid case or malformed directives"
+        compareStream reference reply (NE.toList steps) >>= either problem (pure . Matched)
   let counts = [n | Matched n <- results]
   putStrLn ("Matched " ++ show (length counts) ++ " programs on " ++ show (sum counts) ++
             " steps, " ++ show (length [() | Rejected <- results]) ++ " rejections")
