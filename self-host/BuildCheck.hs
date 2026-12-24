@@ -529,6 +529,10 @@ parallelChecks run = do
       fib = unlines ["fib n decreasing n",
         "fib n = if n < 2 then n else fib (n-1) + fib (n-2)",
         "step ((s,n),_) = (s+1,(s,fib n))"]
+      -- Every sum takes a cell, so workers can fill the arena.
+      wideFib = unlines ["fib n decreasing n",
+        "fib n = if n < 2 then n + 18446744073709551616 else fib (n-1) + fib (n-2)",
+        "step ((s,n),_) = (s+1,(s,fib n))"]
       independent = unlines ["f 0 x = x","f n x = f (n-1) (x+1)",
         "step ((s,n),_) = (s+1,(f n s + 3,f (n+1) (s*2)))"]
       batches = unlines ["f 0 x = x","f n x = f (n-1) (x+1)",
@@ -543,11 +547,11 @@ parallelChecks run = do
         , "build 0 = []", "build n = n:build (n-1)"
         , "step ((s,n),_) = (s+1,work s (build n))" ]
   profile (unlines (sharingProgram "+1" "n")) "1\n5\n11\n"
-    (unlines (replicate 3 "(2, 2, 0, 0, 3, 6, 3)"))
+    (unlines (replicate 3 "(2, 2, 0, 0, 3, 0, 6, 3)"))
   profile (mapping "k") "0\n3\n4\n8\n9\n" (unlines
-    ["(6, 6, 0, 0, 2, 5, 2)", "(30, 30, 0, 0, 26, 29, 26)",
-     "(38, 26, 3, 3, 542, 37, 34)", "(89, 50, 6, 3, 574, 69, 66)",
-     "(105, 66, 6, 3, 582, 77, 74)"])
+    ["(6, 6, 0, 0, 2, 0, 5, 2)", "(30, 30, 0, 0, 23, 6, 26, 23)",
+     "(38, 26, 3, 3, 538, 8, 33, 30)", "(89, 50, 6, 3, 566, 16, 61, 58)",
+     "(105, 66, 6, 3, 573, 18, 68, 65)"])
   ordered :| kernels <- compile nativeBundle (mapping "k")
   linked ordered kernels $ \execute -> do
     let inputs = "0\n3\n4\n8\n9\n"
@@ -585,8 +589,8 @@ parallelChecks run = do
     unless (status == ExitSuccess && out == "[50001, 50002, 50003, 50004]\n" &&
             "batch_offers=3" `elem` words err && "collections=0" `notElem` words err)
       (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
-  profile dependent "8\n" "(15, 15, 0, 0, 3, 6, 3)\n"
-  profile independent "0\n8\n" "(6, 4, 1, 1, 260, 9, 6)\n(22, 12, 1, 1, 260, 9, 6)\n"
+  profile dependent "8\n" "(15, 15, 0, 0, 3, 0, 6, 3)\n"
+  profile independent "0\n8\n" "(6, 4, 1, 1, 260, 0, 9, 6)\n(22, 12, 1, 1, 260, 0, 9, 6)\n"
   -- The resumed sum becomes the next record's countdown. Taking the
   -- left child instead reaches zero in one visit on a numeric input.
   let savedCount child = unlines
@@ -595,47 +599,47 @@ parallelChecks run = do
         , "step ((s,_),(_,i)) = (go i,spin s 0)" ]
       spines = "1000000000000\n[7]\n0\n"
   profileWithin "350" (savedCount "(PackFix xs)") spines
-    (unlines ["(2000000000012, 2000000000003, 1, 1, 257, 6, 3)",
-              "(5000000000014, 5000000000010, 1, 1, 257, 7, 3)",
-              "(17, 15, 1, 1, 256, 5, 2)"])
+    (unlines ["(2000000000012, 2000000000003, 1, 1, 257, 1, 6, 3)",
+              "(5000000000014, 5000000000010, 1, 1, 257, 1, 7, 3)",
+              "(17, 15, 1, 1, 256, 0, 5, 2)"])
   profile (savedCount "x") spines
-    (unlines ["(14, 10, 1, 1, 257, 6, 3)", "(21, 15, 1, 1, 257, 7, 3)", "(22, 20, 1, 1, 256, 5, 2)"])
+    (unlines ["(14, 10, 1, 1, 257, 1, 6, 3)", "(21, 15, 1, 1, 257, 1, 7, 3)", "(22, 20, 1, 1, 256, 0, 5, 2)"])
   -- Either parameter can count down. The first sum fits below
   -- 2^128 and the second crosses it. A wide countdown also allocates
   -- for every decrement whose result is at least 2^63.
   let stride result = unlines
         [ "go x 0 = x", "go x n = go (5+x) (n-1)", "step ((s,n),_) = " ++ result ]
   profileAt "340282366920938463463374607431768211448" "160" (stride "(s,go s n)") "0\n1\n2\n20\n"
-    (unlines ["(3, 3, 0, 0, 2, 9, 2)", "(4, 4, 0, 0, 5, 12, 5)",
-              "(5, 5, 0, 0, 8, 15, 8)", "(23, 23, 0, 0, 62, 69, 62)"])
+    (unlines ["(3, 3, 0, 0, 2, 0, 9, 2)", "(4, 4, 0, 0, 5, 0, 12, 5)",
+              "(5, 5, 0, 0, 8, 0, 15, 8)", "(23, 23, 0, 0, 62, 0, 69, 62)"])
   profileWithin "160" (stride "(s,go s n)") "9223372036854775810\n"
-    "(9223372036854775813, 9223372036854775813, 0, 0, 12912720851596686144, 12912720851596686149, 12912720851596686144)\n"
+    "(9223372036854775813, 9223372036854775813, 0, 0, 12912720851596686144, 0, 12912720851596686149, 12912720851596686144)\n"
   profileAt "1000000000000" "160" (stride "let r = go n s in (r,r)") "5\n0\n"
-    "(1000000000003, 1000000000003, 0, 0, 3, 6, 3)\n(5000000000008, 5000000000008, 0, 0, 3, 6, 3)\n"
+    "(1000000000003, 1000000000003, 0, 0, 3, 0, 6, 3)\n(5000000000008, 5000000000008, 0, 0, 3, 0, 6, 3)\n"
   -- Adding to the counter instead of the accumulator leaves state 2.
   profile (unlines ["go 0 x = x","go n x = go (n-1) (n+1)",
                     "step ((s,n),_) = let r = go s n in (r,r)"]) "2\n0\n"
-    "(10, 10, 0, 0, 3, 6, 3)\n(5, 5, 0, 0, 2, 5, 2)\n"
+    "(10, 10, 0, 0, 3, 0, 6, 3)\n(5, 5, 0, 0, 2, 0, 5, 2)\n"
   profile fib "0\n1\n8\n"
-    "(3, 3, 0, 0, 2, 5, 2)\n(3, 3, 0, 0, 3, 6, 3)\n(135, 17, 33, 7, 643, 138, 135)\n"
+    "(3, 3, 0, 0, 2, 0, 5, 2)\n(3, 3, 0, 0, 3, 0, 6, 3)\n(135, 17, 33, 7, 511, 14, 6, 3)\n"
   -- Reversing the two calls changes which root frame compresses.
   -- The first result becomes the next record's state and hence its rank.
   profileWithin "500" (binary "n" "f (n-2) + f (n-1)" "(f n,f s)") "2\n3\n5\n0\n"
-    (unlines ["(89, 15, 22, 7, 593, 88, 85)", "(13, 7, 3, 3, 519, 14, 11)",
-              "(37, 11, 9, 5, 541, 36, 33)", "(33, 11, 8, 5, 537, 32, 29)"])
+    (unlines ["(89, 15, 22, 7, 511, 12, 6, 3)", "(13, 7, 3, 3, 511, 4, 6, 3)",
+              "(37, 11, 9, 5, 511, 8, 6, 3)", "(33, 11, 8, 5, 509, 8, 4, 1)"])
   -- Both children skip two ranks. At rank two three links compress.
   profileWithin "500" (binary "0" "f (n-2) + f (n-2)" "(s,f n)") "2\n3\n8\n"
-    (unlines ["(7, 5, 1, 1, 257, 6, 3)", "(7, 5, 1, 1, 259, 8, 5)",
-              "(63, 11, 15, 4, 569, 64, 61)"])
+    (unlines ["(7, 5, 1, 1, 256, 2, 5, 2)", "(7, 5, 1, 1, 256, 2, 5, 2)",
+              "(63, 11, 15, 4, 510, 8, 5, 2)"])
   -- Rank 64 produces a one-limb sum. Rank 65 pays twice for that
   -- subtree and once for a two-limb sum.
   profileWithin "500" (binary "n" "f (n-1) + f (n-1)" "(s,f n)") "64\n65\n"
     (unlines
-      [ "(36893488147419103231, 129, 9223372036854775807, 63, 36893488147419103739, 36893488147419103234, 36893488147419103231)"
-      , "(73786976294838206463, 131, 18446744073709551615, 64, 73786976294838206974, 73786976294838206469, 73786976294838206466)" ])
+      [ "(36893488147419103231, 129, 9223372036854775807, 63, 511, 126, 6, 3)"
+      , "(73786976294838206463, 131, 18446744073709551615, 64, 514, 128, 9, 6)" ])
   -- Identical visit counts, different saved results. Use the full trace.
   profile (binary "n" "f (n-2) * f (n-1)" "(s,f n)") "8\n"
-    "(135, 17, 33, 7, 641, 136, 133)\n"
+    "(135, 17, 33, 7, 510, 14, 5, 2)\n"
   -- The two associations have the same increment and schedule. Only
   -- the first has two additions whose widths depend on the accumulator.
   let loopWith update result = unlines
@@ -650,24 +654,24 @@ parallelChecks run = do
       expectedLoop offsets =
         let limbs = sum [trips - (2^bits - 7 - offset + 4) `div` 5
                         | bits <- [63,64 :: Int], offset <- offsets]
-            cells = 3 + 26*trips + limbs
+            cells = 3 + 2*trips + limbs
         in "(" ++ intercalate ", " (map show
-             [3+29*trips,3+9*trips,7*trips,4,cells+508,cells+3,cells]) ++ ")\n"
+             [3+29*trips,3+9*trips,7*trips,4,cells+508,6,cells+3,cells]) ++ ")\n"
   forM_ [(chain,[2,5]),("x + (f 3 + f 4)",[5])] $ \(update,offsets) ->
     profileWithin "1500" (loopWith update stable) (show trips ++ "\n") (expectedLoop offsets)
   -- The second iteration crosses the immediate boundary between its
   -- two additions. A constant charge per trip misses that split.
   profileAt "9223372036854775800" "1000" (loopWith chain stable) "2\n3\n"
-    "(61, 21, 14, 4, 564, 59, 56)\n(90, 30, 21, 4, 592, 87, 84)\n"
+    "(61, 21, 14, 4, 516, 6, 11, 8)\n(90, 30, 21, 4, 520, 6, 15, 12)\n"
   profileAt "18446744073709551608" "1000" (loopWith "x + f 0 + f 0" stable) "10\n"
-    "(53, 33, 10, 1, 531, 28, 23)\n"
+    "(53, 33, 10, 1, 531, 0, 28, 23)\n"
   -- A surrounding fork uses the loop result as the next record's
   -- state. Duplicating x invalidates the additive shortcut.
   let stream = "(go n s,f (s % 7))"
   profileWithin "1000" (loopWith chain stream) "2\n0\n"
-    "(63, 21, 15, 5, 563, 58, 55)\n(13, 7, 3, 3, 520, 15, 12)\n"
+    "(63, 21, 15, 5, 515, 6, 10, 7)\n(13, 7, 3, 3, 512, 4, 7, 4)\n"
   profile (loopWith "x + x + f 4" stream) "2\n0\n"
-    "(43, 21, 9, 4, 545, 40, 37)\n(9, 5, 2, 2, 388, 10, 7)\n"
+    "(43, 21, 9, 4, 513, 6, 8, 5)\n(9, 5, 2, 2, 385, 2, 7, 4)\n"
   -- Same node count and height can hide different compression. Check
   -- both visit orders, including the single-node case and a numeric
   -- subtree entered with an ordinary continuation already pending.
@@ -676,15 +680,15 @@ parallelChecks run = do
         , "step (_, (s,i)) = (s,walk i)" ]
       trees = "0\n1\n3\n(0,(1,0))\n(1,1)\n[7]\n"
   profileWithin "200" (countTree "1 + walk x + walk (PackFix xs)") trees
-    (unlines ["(3, 3, 0, 0, 1, 4, 1)", "(7, 5, 1, 1, 257, 6, 3)",
-              "(15, 9, 3, 3, 515, 10, 7)", "(15, 9, 3, 3, 519, 16, 11)",
-              "(15, 7, 3, 2, 522, 18, 14)", "(35, 19, 8, 8, 541, 37, 33)"])
+    (unlines ["(3, 3, 0, 0, 1, 0, 4, 1)", "(7, 5, 1, 1, 256, 1, 5, 2)",
+              "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
+              "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
   profileWithin "200" (countTree "walk (PackFix xs) + walk x + 1") trees
-    (unlines ["(3, 3, 0, 0, 1, 4, 1)", "(7, 5, 1, 1, 257, 6, 3)",
-              "(15, 9, 3, 3, 521, 16, 13)", "(15, 9, 3, 3, 521, 18, 13)",
-              "(15, 7, 3, 2, 522, 18, 14)", "(35, 19, 8, 8, 539, 35, 31)"])
+    (unlines ["(3, 3, 0, 0, 1, 0, 4, 1)", "(7, 5, 1, 1, 256, 1, 5, 2)",
+              "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
+              "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
   noFork :| noDefs <- compile nativeBundle dependent
-  when ("nl_x86_offer" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
+  when ("nl_x86_fork" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
     (fail "fork across a transitive data dependency")
   pair :| helpers <- compile nativeBundle independent
   linked pair helpers $ \execute -> do
@@ -701,22 +705,38 @@ parallelChecks run = do
       let answers = unlines ["(18446744073709552619, 36893488147419104233)",
                              "(18446744073709552621, 36893488147419104236)"]
       unless (actual == (ExitSuccess,answers,"")) (fail ("wide join: " ++ show actual))
-  root :| defs <- compile nativeBundle fib
+  root :| defs <- compile nativeBundle wideFib
   linked root defs $ \execute -> do
     let attempt jobs cells budget = execute ["--state","7","--jobs",jobs,
           "--cells",cells,"--instructions",budget] "20\n5\n"
-        expected = (ExitSuccess,"(7, 6765)\n(8, 5)\n","")
+        answer s f g = showVal (pairV (N s) (N (f+g*2^(64::Int)))) ++ "\n"
+        first = answer 7 6765 10946
+        expected = (ExitSuccess,first ++ answer 8 5 8,"")
     forM_ ["1","2","4"] $ \jobs -> do
       forM_ ["1024","50000"] $ \cells -> do
         result <- attempt jobs cells "43783"
         unless (result == expected) (fail ("parallel recovery: " ++ show result))
       (status,out,err) <- attempt jobs "50000" "43782"
-      unless (status /= ExitSuccess && out == "(7, 5)\n" && "InstructionLimit" `isInfixOf` err)
+      unless (status /= ExitSuccess && out == answer 7 5 8 && "InstructionLimit" `isInfixOf` err)
         (fail ("parallel rollback: " ++ show (status,out,err)))
     (status,out,err) <- execute ["--state","7","--jobs","4","--cells","1024","--parallel-stats"] "20\n"
-    unless (status == ExitSuccess && out == "(7, 6765)\n" &&
+    unless (status == ExitSuccess && out == first &&
             "retries=0 debits=43783 " `isInfixOf` err && "serial_finishes=1" `elem` words err)
       (fail ("parallel allocation fallback: " ++ show (status,out,err)))
+    -- No worker needs a deeper stack than the serial run. Nineteen
+    -- frames of two words are pending at the deepest call. A steal can
+    -- split that path, so only the serial run must refuse a lower limit.
+    forM_ (replicate 20 "4" ++ ["1"]) $ \jobs -> do
+      let deep words' = execute ["--state","7","--jobs",jobs,"--cells","500000",
+                                   "--stack",words',"--parallel-stats"] "20\n"
+      (done,value,stats) <- deep "38"
+      unless (done == ExitSuccess && value == first &&
+              all (`isInfixOf` stats) ["retries=0","serial_finishes=0"])
+        (fail ("worker stack: " ++ show (jobs,done,value,stats)))
+      when (jobs == "1") $ do
+        (refused,none,why) <- deep "37"
+        unless (refused /= ExitSuccess && null none && "StackExhausted" `isInfixOf` why)
+          (fail ("stack limit: " ++ show (refused,none,why)))
   -- Each batch fits individually. The stream allocates almost ten
   -- arenas per record, retaining a wide accumulator across collections.
   batch :| calls <- compile nativeBundle batches
@@ -736,6 +756,7 @@ parallelChecks run = do
       (fail ("rollback after collection: " ++ show (failure,next,report)))
 
 -- Read the runtime counters independently of the generated forecast.
+-- The measured stack is the least --stack that completes the step.
 checkDispatch :: NonEmpty ElfInput -> String -> [String] -> String -> IO ()
 checkDispatch (entry :| bodies) initial inputs reports =
   temporaryFile $ \obj -> temporaryFile $ \exe -> do
@@ -748,11 +769,12 @@ checkDispatch (entry :| bodies) initial inputs reports =
             && length (lines reports) == length inputs) (fail (show (status,actual,err,reports)))
     let counters s = do
           v <- either fail pure (parseVal s)
-          pure (spineLen (fstV v),spineLen (fstV (sndV v)),spineLen (sndV (sndV v)))
+          let field i = spineLen (fstV (iterate sndV v !! i))
+          pure (field 0,field 1,field 2,spineLen (sndV (sndV (sndV v))))
     forM_ (zip (lines actual) (lines reports)) $ \(observed,report) -> do
-      (ticks,live,fresh) <- counters observed
-      (time,space,allocation) <- counters report
-      unless (ticks == time && live <= space && fresh <= allocation)
+      (ticks,stack,live,fresh) <- counters observed
+      (time,words,space,allocation) <- counters report
+      unless (ticks == time && live <= space && fresh <= allocation && stack == words)
         (fail ("native dispatch " ++ observed ++ " exceeds forecast " ++ report))
 
 -- The independent forecast stream must advance the original state. Check
@@ -808,8 +830,8 @@ forecastChecks run = do
   linked sumCost sumHelpers $ \predict -> do
     let report jobs = predict ["--state","42","--jobs",jobs,"--instructions","64"] (unlines ranks)
     serial <- report "1"
-    let expected = ["(3, 4, 1)","(3, 5, 2)","(7, 7, 6)","(51, 15, 50)",
-                    "(931, 27, 930)","(16723, 39, 16722)"]
+    let expected = ["(3, 0, 4, 1)","(3, 0, 5, 2)","(7, 2, 5, 2)","(51, 10, 5, 2)",
+                    "(931, 22, 5, 2)","(16723, 34, 5, 2)"]
     unless (serial == (ExitSuccess,unlines expected,"")) (fail (show serial))
     (status,out,err) <- report "2"
     unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
@@ -825,8 +847,8 @@ forecastChecks run = do
   resetRoot :| resetHelpers <- compile forecastBundle repeated >>= decode
   linked resetRoot resetHelpers $ \predict -> do
     result <- predict ["--state","42","--instructions","96"] "6\n6\n64\n"
-    let expected = ["(127, 14, 125)","(127, 12, 125)",
-                    "(36893488147419103231, 195, 46116860184273879037)"]
+    let expected = ["(127, 10, 4, 1)","(127, 10, 2, 1)",
+                    "(36893488147419103231, 126, 69, 9223372036854775809)"]
     unless (result == (ExitSuccess,unlines expected,"")) (fail (show result))
   -- At state zero, the size header and the payload both compress.
   -- Cross the immediate threshold and two limb boundaries. The reserve
@@ -835,7 +857,7 @@ forecastChecks run = do
   linked wide wideBodies $ \predict -> do
     let values = [0,1,2^(63::Int),2^(64::Int),2^(128::Int)+1] :: [Natural]
         -- The final zero of (1,1,0) prints as a list terminator.
-        expected = ["[1, 1]","[1, 1]","(1, 8, 3)","(1, 15, 6)","(1, 22, 9)"]
+        expected = ["[1, 0, 1]","[1, 0, 1]","(1, 0, 8, 3)","(1, 0, 15, 6)","(1, 0, 22, 9)"]
     result <- predict [] (unlines (map show values))
     unless (result == (ExitSuccess,unlines expected,"")) (fail ("wide forecast: " ++ show result))
   -- The two loop parameters move through registers. There is no argument
@@ -853,7 +875,7 @@ forecastChecks run = do
   linked meter meterBodies $ \predict -> do
     let inputs = ["0","4","120"]
     (status,out,err) <- predict ["--state","2"] (unlines inputs)
-    unless (status == ExitSuccess && null err && lines out == ["(3, 6, 3)","(7, 6, 3)","(123, 6, 3)"])
+    unless (status == ExitSuccess && null err && lines out == ["(3, 0, 6, 3)","(7, 0, 6, 3)","(123, 0, 6, 3)"])
       (fail ("tail transfer incurred allocation: " ++ show (status,out,err)))
     checkDispatch (counter :| loops) "2" inputs out
   -- Compare results, meter debits and cell bounds across suspensions.
@@ -866,7 +888,7 @@ forecastChecks run = do
         step@(code :| defs) <- compile nativeBundle source >>= decode
         forecastCode :| helpers <- compile forecastBundle source >>= decode
         linked code defs $ \execute -> do
-          result <- execute ["--state","2","--cells",cells] (unlines inputs)
+          result <- execute ["--state","2","--cells",cells,"--stack","1000"] (unlines inputs)
           unless (result == (ExitSuccess,expected,"")) (fail (name ++ show result))
         linked forecastCode helpers $ \predict -> do
           (status,out,err) <- predict ["--state","2","--cells","2000000"] (unlines inputs)
@@ -886,19 +908,22 @@ forecastChecks run = do
   forM_ [("+1","n",1),("+2","n",0),("+1","s",0)] $ \(term,arm,countBodies) -> do
     _ :| bodies <- compile nativeBundle (unlines (sharingProgram term arm)) >>= decode
     unless (length bodies == countBodies) (fail ("unexpected sharing for " ++ show (term,arm)))
-  suspended "shared decision" (sharingProgram "+1" "n") "6"
-    [("1","1"),("5","29"),("11","135")] (Just (replicate 3 "(2, 6, 3)"))
+  suspended "shared decision" (sharingProgram "+1" "n") "3"
+    [("1","1"),("5","29"),("11","135")] (Just (replicate 3 "(2, 0, 6, 3)"))
   -- Check serial limits with collection and the cumulative reserve
   -- against the no-GC host. Feeding a computed state to another call
   -- makes an incorrect result visible in the next instruction count.
-  let composed name program initial budget cells samples = do
+  -- Run under exactly the forecast's limits for cells and stack.
+  let composed name program initial budget samples = do
         let source = unlines (additive ++ program)
             (inputs,values,reports) = unzip3 samples
             args = ["--state",initial]
+        rows <- mapM (either fail pure . parseVal) reports
+        let limit i = show (maximum (1:map (\v -> spineLen (fstV (iterate sndV v !! i))) rows))
         step@(code :| defs) <- compile nativeBundle source >>= decode
         clock :| helpers <- compile forecastBundle source >>= decode
         linked code defs $ \execute -> do
-          result <- execute (args ++ ["--cells",cells]) (unlines inputs)
+          result <- execute (args ++ ["--stack",limit (1::Int),"--cells",limit 2]) (unlines inputs)
           unless (result == (ExitSuccess,unlines values,"")) (fail (name ++ show result))
         linked clock helpers $ \predict -> do
           let runForecast jobs = predict (args ++ ["--instructions",budget,"--jobs",jobs]) (unlines inputs)
@@ -908,148 +933,156 @@ forecastChecks run = do
           unless (status == ExitSuccess && null err) (fail (name ++ show (status,out,err)))
           checkDispatch step initial inputs out
       accumulating update = ["go 0 x = x","go k x = " ++ update,"step ((s,n),_) = (go n s,g s)"]
-  composed "result becomes state" ["step ((s,n),_) = (g n,g s)"] "2" "50" "29"
-    [("6","2","(57, 16, 55)"),("0","377","(1509, 29, 1506)"),("2","1","(9, 8, 7)")]
+  composed "result becomes state" ["step ((s,n),_) = (g n,g s)"] "2" "50"
+    [("6","2","(57, 10, 6, 3)"),("0","377","(1509, 24, 5, 2)"),("2","1","(9, 2, 6, 3)")]
   composed "branch selects both fields"
-    ["step ((s,n),_) = if n < 2 then (g s,n) else (g n,s)"] "2" "48" "29"
-    [("6","2","(51, 15, 50)"),("1","1","(1507, 29, 1506)"),
-     ("3","377","(11, 9, 10)"),("0","0","(11, 9, 10)")]
+    ["step ((s,n),_) = if n < 2 then (g s,n) else (g n,s)"] "2" "48"
+    [("6","2","(51, 10, 5, 2)"),("1","1","(1507, 24, 5, 2)"),
+     ("3","377","(11, 4, 5, 2)"),("0","0","(11, 4, 5, 2)")]
   -- The wide literal requires local pricing with a paid outer slot.
   -- Its sibling still has to finish within the small predictor budget.
   composed "local expression fallback"
     ["step ((s,n),_) = (s,if n < 10 then g n + 18446744073709551616 else g n)"]
-    "2" "50" "39" [("6","18446744073709551629","(51, 20, 55)"),("18","4181","(16723, 39, 16722)")]
+    "2" "50" [("6","18446744073709551629","(51, 10, 10, 7)"),("18","4181","(16723, 34, 5, 2)")]
   let countBody expr = ["walk (PackFix []) = 0","walk (PackFix (x:xs)) = " ++ expr,
                         "step (_, (s,i)) = (s,walk i)"]
       tree = countBody "1 + walk x + walk (PackFix xs)"
       links = countBody "1 + walk (PackFix xs)"
       tailLinks seed = ["go (PackFix []) a = a","go (PackFix (_:xs)) a = go (PackFix xs) (a+1)",
                         "step ((s,_),(_,i)) = (s,go i " ++ seed ++ ")"]
-  composed "compressed tree stack" tree "42" "24" "7"
-    [("0","0","(3, 4, 1)"),("1","1","(7, 6, 3)"),("1000","1000","(4003, 7, 2001)")]
-  composed "ordinary tree stack" tree "42" "32" "21"
-    [("[7]","8","(35, 21, 33)"),("[1,2,2]","8","(35, 18, 34)")]
-  composed "opposite child order" (countBody "walk (PackFix xs) + walk x + 1") "42" "24" "20"
-    [("8","8","(35, 20, 33)")]
+  composed "compressed tree stack" tree "42" "24"
+    [("0","0","(3, 0, 4, 1)"),("1","1","(7, 1, 5, 2)"),("1000","1000","(4003, 3, 5, 2)")]
+  composed "ordinary tree stack" tree "42" "32"
+    [("[7]","8","(35, 4, 6, 2)"),("[1,2,2]","8","(35, 7, 8, 2)")]
+  composed "opposite child order" (countBody "walk (PackFix xs) + walk x + 1") "42" "40"
+    [("8","8","(35, 3, 5, 2)"),("(3,(0,(0,(2,4))))","13","(55, 8, 9, 2)")]
+  -- Runs of zero frames end, resume and change label along one path.
+  composed "zero runs in a tree" tree "42" "80"
+    [("(3,(0,(0,(2,4))))","13","(55, 8, 9, 2)"),
+     ("((1,0),((0,(5,1)),(2,(0,9))))","25","(103, 10, 11, 2)")]
   -- Ten levels of two-link frames above 511 ordinary input cells.
   let balanced = iterate (\x -> "(" ++ x ++ "," ++ x ++ ")") "0" !! 10
-  composed "balanced tree stack" tree "42" "2200" "536"
-    [(balanced,"1023","(4095, 536, 4094)")]
-  composed "empty frames" links "42" "32" "8"
-    [("1000","1000","(2003, 5, 2)"),("[1,2,2]","3","(9, 8, 2)")]
-  composed "tail spine" (tailLinks "0") "42" "32" "8"
-    [("1000","1000","(1003, 5, 2)"),("[1,2,2]","3","(6, 8, 2)")]
-  composed "tail spine crosses immediate limit" (tailLinks "s") "9223372036854775807" "32" "8"
-    [("2","9223372036854775809","(5, 8, 5)")]
+  composed "balanced tree stack" tree "42" "2200"
+    [(balanced,"1023","(4095, 19, 516, 2)")]
+  composed "empty frames" links "42" "32"
+    [("1000","1000","(2003, 1, 5, 2)"),("[1,2,2]","3","(9, 1, 8, 2)")]
+  composed "tail spine" (tailLinks "0") "42" "32"
+    [("1000","1000","(1003, 0, 5, 2)"),("[1,2,2]","3","(6, 0, 8, 2)")]
+  composed "tail spine crosses immediate limit" (tailLinks "s") "9223372036854775807" "32"
+    [("2","9223372036854775809","(5, 0, 8, 5)")]
   composed "wide tail spine"
     ["go x (PackFix []) = x","go x (PackFix (_:xs)) = go (5+x) (PackFix xs)",
      "step ((s,_),(_,i)) = (s,go s i)"]
-    "18446744073709551608" "40" "15"
-    [("2","18446744073709551618","(5, 11, 6)"),("[1,2,2]","18446744073709551623","(6, 15, 8)"),
-     ("1000","18446744073709556608","(1003, 12, 2002)")]
+    "18446744073709551608" "40"
+    [("2","18446744073709551618","(5, 0, 11, 6)"),("[1,2,2]","18446744073709551623","(6, 0, 15, 8)"),
+     ("1000","18446744073709556608","(1003, 0, 12, 2002)")]
   let extend = "extendTree a (PackFix xs) = prependLeaves a xs"
       foldHeads expr = [extend,"go (PackFix []) a = a",
                         "go (PackFix (x:xs)) a = " ++ expr,"step (_, (s,i)) = (s,go i s)"]
       sumHeads args = foldHeads ("go (PackFix xs) (extendTree " ++ args ++ ")")
       rightSum = foldHeads "extendTree (go (PackFix xs) a) x"
-  composed "carried sum" (sumHeads "a x") "18446744073709551608" "80" "14"
-    [("0","18446744073709551608","(3, 8, 3)"),("[8]","18446744073709551616","(4, 11, 5)"),
-     ("[1,2,5]","18446744073709551616","(6, 14, 7)"),
-     ("(9,1)","18446744073709551617","(5, 13, 7)"),
-     ("(9,1000)","18446744073709551617","(1004, 13, 2005)")]
+  composed "carried sum" (sumHeads "a x") "18446744073709551608" "80"
+    [("0","18446744073709551608","(3, 0, 8, 3)"),("[8]","18446744073709551616","(4, 0, 11, 5)"),
+     ("[1,2,5]","18446744073709551616","(6, 0, 14, 7)"),
+     ("(9,1)","18446744073709551617","(5, 0, 13, 7)"),
+     ("(9,1000)","18446744073709551617","(1004, 0, 13, 2005)")]
   -- A tree on the left makes addition build ordinary pairs.
-  composed "tree seed" (sumHeads "a x") "[1]" "200" "9"
-    [("[1]","[0, 1]","(4, 9, 4)")]
-  composed "head on the left" (sumHeads "x a") "2" "200" "11"
-    [("[[1,2]]","[0, 0, 1, 2]","(4, 11, 5)")]
+  composed "tree seed" (sumHeads "a x") "[1]" "200"
+    [("[1]","[0, 1]","(4, 0, 9, 4)")]
+  composed "head on the left" (sumHeads "x a") "2" "200"
+    [("[[1,2]]","[0, 0, 1, 2]","(4, 0, 11, 5)")]
   -- Equal sums can cross the first limb boundary at different
   -- resumes. The stack compresses only up to its first saved nonzero.
   composed "saved heads"
     [extend,"go (PackFix []) = PackFix []","go (PackFix (x:xs)) = extendTree (go (PackFix xs)) x",
-     "step (_, (s,i)) = (s,go i)"] "42" "80" "14"
-    [("1000","0","(2003, 5, 2)"),("[0,1]","1","(7, 8, 3)"),("[1,0]","1","(7, 8, 4)"),
-     ("[9223372036854775807,1,1]","9223372036854775809","(9, 13, 6)"),
-     ("[1,1,9223372036854775807]","9223372036854775809","(9, 14, 7)")]
-  composed "invariant right seed" rightSum "18446744073709551608" "80" "17"
-    [("0","18446744073709551608","(3, 8, 3)"),("[1,2,5]","18446744073709551616","(9, 17, 10)"),
-     ("[8,0]","18446744073709551616","(7, 14, 8)"),("[0,8]","18446744073709551616","(7, 15, 8)")]
-  composed "right fold tree seed" rightSum "[1]" "300" "10"
-    [("[1]","[0, 1]","(5, 10, 5)")]
-  composed "changing right seed" (foldHeads "extendTree (go (PackFix xs) x) x") "2" "300" "12"
-    [("[[1,2]]","[0, 0, 1, 2]","(5, 12, 6)")]
+     "step (_, (s,i)) = (s,go i)"] "42" "80"
+    [("1000","0","(2003, 1, 5, 2)"),("[0,1]","1","(7, 3, 7, 2)"),("[1,0]","1","(7, 3, 6, 2)"),
+     ("[9223372036854775807,1,1]","9223372036854775809","(9, 6, 10, 3)"),
+     ("[1,1,9223372036854775807]","9223372036854775809","(9, 6, 11, 4)")]
+  composed "zero runs in a list"
+    [extend,"go (PackFix []) = PackFix []","go (PackFix (x:xs)) = extendTree (go (PackFix xs)) x",
+     "step (_, (s,i)) = (s,go i)"] "42" "100"
+    [("[0,0,0,1,0,0,0]","1","(17, 4, 9, 2)"),("(0,(0,(7,50)))","7","(109, 4, 8, 2)")]
+  composed "invariant right seed" rightSum "18446744073709551608" "80"
+    [("0","18446744073709551608","(3, 0, 8, 3)"),("[1,2,5]","18446744073709551616","(9, 6, 14, 7)"),
+     ("[8,0]","18446744073709551616","(7, 3, 12, 6)"),("[0,8]","18446744073709551616","(7, 3, 14, 7)")]
+  composed "right fold tree seed" rightSum "[1]" "300"
+    [("[1]","[0, 1]","(5, 2, 9, 4)")]
+  composed "changing right seed" (foldHeads "extendTree (go (PackFix xs) x) x") "2" "300"
+    [("[[1,2]]","[0, 0, 1, 2]","(5, 2, 11, 5)")]
   -- Crossing 2^64 increases the live bound once for each of two
   -- successive sums. Later trips reuse that same serial reserve.
   composed "wide counter"
     ["go x 0 = x","go x n = go (5+x) (n-1)","step ((s,n),_) = (s,go s n)"]
-    "18446744073709551608" "32" "12"
-    [("0","18446744073709551608","(3, 7, 2)"),("1","18446744073709551613","(4, 9, 4)"),
-     ("2","18446744073709551618","(5, 11, 6)"),("1000","18446744073709556608","(1003, 12, 2002)")]
+    "18446744073709551608" "32"
+    [("0","18446744073709551608","(3, 0, 7, 2)"),("1","18446744073709551613","(4, 0, 9, 4)"),
+     ("2","18446744073709551618","(5, 0, 11, 6)"),("1000","18446744073709556608","(1003, 0, 12, 2002)")]
   -- The remainder bounds the next iteration. A large initial seed
   -- can still make both the product and sum allocate on the first.
   let modular expr result = ["go 0 x = x","go k x = go (k-1) (" ++ expr ++ ")",
                              "step ((s,n),_) = " ++ result]
       mix = modular "(x * 48271 + k) % 2147483647" "(s,go n s)"
-  composed "bounded arithmetic" mix "42" "32" "6"
-    [("0","42","(3, 6, 3)"),("1000","20345285","(1003, 6, 3)")]
-  composed "wide intermediate" mix "9223372036854775807" "300" "10"
-    [("1","48272","(4, 10, 7)"),("3","1839308811","(6, 10, 7)")]
+  composed "bounded arithmetic" mix "42" "32"
+    [("0","42","(3, 0, 6, 3)"),("1000","20345285","(1003, 0, 6, 3)")]
+  composed "wide intermediate" mix "9223372036854775807" "300"
+    [("1","48272","(4, 0, 10, 7)"),("3","1839308811","(6, 0, 10, 7)")]
   -- The final numeral fits, but compressing the output pair adds one.
   composed "wide compressed output"
-    (modular "(x % 2) + 9223372036854775806" "(0,go n s)") "1" "200" "8"
-    [("1","9223372036854775807","(4, 6, 3)")]
+    (modular "(x % 2) + 9223372036854775806" "(0,go n s)") "1" "200"
+    [("1","9223372036854775807","(4, 0, 6, 3)")]
   -- The same value flows to both fields. Its exact value determines
   -- the next record's countdown even though the update stays small.
   composed "modular state"
-    (modular "(x * x + k) % 11" "let r = go s n in (r,r)") "2" "600" "6"
-    [("1","10","(5, 6, 3)"),("3","6","(13, 6, 3)"),("0","6","(9, 5, 2)")]
+    (modular "(x * x + k) % 11" "let r = go s n in (r,r)") "2" "600"
+    [("1","10","(5, 0, 6, 3)"),("3","6","(13, 0, 6, 3)"),("0","6","(9, 0, 5, 2)")]
   -- A repeated child invalidates the schedule. Changing the increment
   -- preserves the schedule but invalidates the result equation.
-  suspended "overlapping children" (countBody "1 + walk x + walk x") "24"
+  suspended "overlapping children" (countBody "1 + walk x + walk x") "4"
     [("[7]","3"),("8","1")] Nothing
-  suspended "different increment" (countBody "2 + walk x + walk (PackFix xs)") "40"
+  suspended "different increment" (countBody "2 + walk x + walk (PackFix xs)") "4"
     [("8","16"),("[7]","16")] Nothing
-  composed "two invariant calls" (accumulating "go (k-1) (g 3 + x + g 4)") "2" "60" "25"
-    [("1","2","(38, 15, 34)"),("0","89","(357, 25, 356)")]
+  composed "two invariant calls" (accumulating "go (k-1) (g 3 + x + g 4)") "2" "60"
+    [("1","2","(38, 6, 9, 6)"),("0","89","(357, 18, 7, 4)")]
   composed "wide accumulator"
     ["go 0 x = x","go k x = go (k-1) (g 6 + x + g 8)","step ((s,n),_) = (go n s,s)"]
-    "9223372036854775807" "64" "27"
-    [("1","9223372036854775807","(188, 25, 187)"),("2","9223372036854775854","(373, 27, 371)"),
-     ("0","9223372036854775948","(3, 8, 3)")]
+    "9223372036854775807" "64"
+    [("1","9223372036854775807","(188, 14, 11, 7)"),("2","9223372036854775854","(373, 14, 13, 11)"),
+     ("0","9223372036854775948","(3, 0, 8, 3)")]
   -- A full batch and a scalar remainder go through the same callback.
   -- The zero head also checks compression of the argument spine.
   composed "summaries inside a map"
     ["work [] = []","work (x:xs) = g x : work xs",
-     "step ((s,n),_) = (s,work [0,1,n,n+1,n+2])"] "42" "600" "53"
-    [("0","[1, 1, 1, 1, 2]","(30, 27, 26)"),
-     ("12","[1, 1, 233, 377, 610]","(4894, 53, 4892)")]
+     "step ((s,n),_) = (s,work [0,1,n,n+1,n+2])"] "42" "600"
+    [("0","[1, 1, 1, 1, 2]","(30, 2, 25, 22)"),
+     ("12","[1, 1, 233, 377, 610]","(4894, 26, 27, 24)")]
   -- The count of each child changes on every back edge. Only the
   -- outer loop needs the ordinary recurrence.
   composed "changing nested call"
     ["go 0 a = a","go k a = go (k-1) (a + g k)","step ((s,n),_) = (s,go n s)"]
-    "42" "1200" "58" [("0","42","(3, 6, 3)"),("18","10986","(43761, 58, 43725)")]
+    "42" "1200" [("0","42","(3, 0, 6, 3)"),("18","10986","(43761, 34, 24, 21)")]
   -- A nested output-only shortcut would corrupt the next iteration
   -- and the next record. Calls from the recurrence need real values.
   composed "exact nested state"
     ["go 0 a = a","go k a = go (k-1) ((a * a + k) % 11)",
      "walk 0 x = x","walk n x = walk (n-1) (go x n)","step ((s,n),_) = (walk n s,g s)"]
-    "2" "1100" "29"
-    [("1","2","(14, 11, 10)"),("2","89","(379, 29, 360)"),("3","5","(41, 19, 26)")]
+    "2" "1100"
+    [("1","2","(14, 2, 9, 6)"),("2","89","(379, 18, 11, 8)"),("3","5","(41, 6, 13, 10)")]
   -- Failing the additive loop check still permits each child summary.
   composed "duplicate contribution" (accumulating "let a = g 3 in go (k-1) (a + x + a)")
-    "2" "120" "21" [("1","2","(20, 12, 17)"),("0","34","(137, 21, 136)")]
+    "2" "120" [("1","2","(20, 4, 8, 5)"),("0","34","(137, 14, 7, 4)")]
   composed "discarded accumulator" (accumulating "go (k-1) (g 4)")
-    "2" "100" "15" [("1","2","(28, 14, 25)"),("0","8","(33, 15, 32)")]
+    "2" "100" [("1","2","(28, 6, 8, 5)"),("0","8","(33, 8, 7, 4)")]
   -- A visit equation alone cannot bound arbitrary leaf values.
   suspended "unbounded leaf"
     ["g n decreasing n","g n = if n < 2 then 9223372036854775808 else g (n-2) + g (n-1)",
      "step ((_,n),(s,_)) = (s,g n)"]
-    "64" [("2","18446744073709551616"),("6","119903836479112085504")] Nothing
+    "8" [("2","18446744073709551616"),("6","119903836479112085504")] Nothing
   -- Only the result is live. Repeated empty frames compress into a
   -- numeral, so a thousand pending additions fit in the same five cells.
   suspended "empty continuation"
     ["f 0 = 0", "f n = 1 + f (n-1)", "step ((s,n),_) = (s,f n)"]
-    "5" [("1","1"),("1000","1000")]
-    (Just ["(5, 5, 2)","(2003, 5, 2)"])
+    "3" [("1","1"),("1000","1000")]
+    (Just ["(5, 1, 5, 2)","(2003, 1, 5, 2)"])
   -- x and y survive the choice in that order. The predicate and the
   -- other operands of the recursive calls must disappear at the jump.
   suspended "branch captures"
@@ -1057,17 +1090,24 @@ forecastChecks run = do
     , "  let x = a + n", "      y = b + n"
     , "      child = if n < 3 then go (n-1) x b else go (n-1) a y"
     , "  in child + x + 2*y", "step ((s,n),_) = (s,go n s 3)" ]
-    "31" [("1","11"),("3","56"),("12","1472")]
-    (Just ["(5, 9, 6)","(9, 13, 10)","(27, 31, 28)"])
+    "3" [("1","11"),("3","56"),("12","1472")]
+    (Just ["(5, 3, 7, 4)","(9, 9, 7, 4)","(27, 36, 7, 4)"])
+  -- The callee's frames go on top of the caller's pending frames.
+  suspended "nested stacks"
+    [ "g n decreasing n", "g n = if n < 1 then 0 else g (n-1) + n * 3"
+    , "h n decreasing n", "h n = if n < 1 then 1 else h (n-1) * 2 + g n"
+    , "step ((s,n),_) = (s,h n)" ]
+    "3" [("1","5"),("2","19"),("5","329")]
+    (Just ["(9, 2, 6, 3)","(17, 4, 7, 4)","(53, 10, 10, 7)"])
   suspended "different member arities"
     [ "f n decreasing n", "f 0 = 1", "f n = g (n-1) n + n"
     , "g n a decreasing n", "g 0 a = a", "g n a = f (n-1) + a"
     , "step ((s,n),_) = (s,(f n,g n s))" ]
-    "40" [("1","(2, 3)"),("3","(8, 7)"),("12","(85, 74)")] Nothing
+    "3" [("1","(2, 3)"),("3","(8, 7)"),("12","(85, 74)")] Nothing
   suspended "wide captures under collection"
     [ "f 0 x = x", "f n x = let p = x + n in f (n-1) p + p"
     , "step ((s,n),_) = (s,f n 18446744073709551617)" ]
-    "40" [("12","239807672958224171749")] Nothing
+    "26" [("12","239807672958224171749")] Nothing
   -- Consecutive inputs are the two operands. Include a product that
   -- crosses only bit 63 and one whose low 64 bits are zero.
   let half = 2^(32::Int) :: Natural
@@ -1079,7 +1119,7 @@ forecastChecks run = do
         in (show y,showVal (foldr1 pairV (map N result)))
   suspended "immediate arithmetic and overflow"
     ["step ((s,n),_) = (n,(s+n,s*n,s-n,n-s,if s < n then 1 else 2,if s == n then 3 else 4))"]
-    "128" (zipWith sample (2:operands) operands) Nothing
+    "18" (zipWith sample (2:operands) operands) Nothing
   -- Count DIV R8 in these small fixtures. Checking only the outputs
   -- would also pass if both projections still ran separate divisions.
   let countDivides bytes = case BS.breakSubstring (BS.pack [0x49,0xf7,0xf0]) bytes of
@@ -1096,8 +1136,8 @@ forecastChecks run = do
       divide pair x y = let (q,r) = divMod x (y+1) in (show y,showVal (pair (N q) (N r)))
   checkDivides 1 division
   checkDivides 1 reversed
-  suspended "shared division" [division] "128" (zipWith (divide pairV) (2:terms) terms) Nothing
-  suspended "remainder first" [reversed] "128" (zipWith (divide (flip pairV)) (2:terms) terms) Nothing
+  suspended "shared division" [division] "11" (zipWith (divide pairV) (2:terms) terms) Nothing
+  suspended "remainder first" [reversed] "11" (zipWith (divide (flip pairV)) (2:terms) terms) Nothing
   -- The new local at index zero must not alias an older operand.
   checkDivides 2 "step ((s,n),_) = let q = n / 3 in (s,(q,q % 3))"
   checkDivides 2 "step ((s,n),_) = (s,(n / 3,s % 3))"
@@ -1106,12 +1146,12 @@ forecastChecks run = do
   let loopParts = [ "go 0 x = x", "go n x = go (n-1) (x % 7 + x / 7)"
                   , "step ((s,n),_) = (s,go n (s+100))" ]
   checkDivides 1 (unlines loopParts)
-  suspended "shared division in a transfer" loopParts "16" [("1","18"),("2","6")] Nothing
+  suspended "shared division in a transfer" loopParts "3" [("1","18"),("2","6")] Nothing
   -- Only the output and state pairs can allocate. The second output
   -- compresses to a numeral because its quotient is zero.
   suspended "division without intermediate pairs"
     ["step ((s,n),_) = (s,(n / (s+1),n % (s+1)))"]
-    "5" [("11","(3, 2)"),("2","3")] (Just ["(1, 5, 2)","(1, 4, 1)"])
+    "3" [("11","(3, 2)"),("2","3")] (Just ["(1, 0, 5, 2)","(1, 0, 4, 1)"])
   -- Collect while saving a second two-limb product. At three cells
   -- both products cannot survive, and refusal must roll back the state.
   products :| productBodies <- compile nativeBundle "step ((s,n),_) = (s+1,(s*n,n*n))" >>= decode
@@ -1169,11 +1209,18 @@ forecastChecks run = do
     forM_ (zip3 [0..] inputs (lines out)) $ \(s,n,line) -> do
       report <- either fail pure (parseVal line)
       let ticks = spineLen (fstV report)
-          cells = spineLen (fstV (sndV report))
-          fresh = spineLen (sndV (sndV report))
-          checkAt k = execute ["--instructions",show k,"--state",show s,"--cells",show cells] (show n ++ "\n")
+          stack = spineLen (fstV (sndV report))
+          cells = spineLen (fstV (sndV (sndV report)))
+          fresh = spineLen (sndV (sndV (sndV report)))
+          checkWith k words = execute ["--instructions",show k,"--state",show s,"--cells",show cells,
+                                       "--stack",show (max 1 words)] (show n ++ "\n")
+          checkAt k = checkWith k stack
       unless (ticks > 0 && cells >= fresh && fresh > 0) (fail ("invalid native report " ++ line))
       ok <- checkAt ticks
+      when (stack > 1) $ do
+        (status',_,why) <- checkWith ticks (stack-1)
+        unless (status' /= ExitSuccess && "StackExhausted" `isInfixOf` why)
+          (fail ("loose stack forecast: " ++ show (s,n,report,status',why)))
       unless (ok == (ExitSuccess,show (n+s) ++ "\n","")) (fail (show (s,n,report,ok)))
       (bad,refused,why) <- checkAt (ticks-1)
       unless (bad /= ExitSuccess && null refused && "InstructionLimit" `isInfixOf` why)

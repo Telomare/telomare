@@ -1346,6 +1346,19 @@ static bool batch_checkpoint(nl_session *s, uint64_t site, const nl_val *args,
 
 nl_status nl_x86_offer(nl_session *s, uint64_t site, uint32_t target,
                        uint32_t flags, const nl_val *args, nl_val *out) {
+  (void)s, (void)site, (void)target, (void)flags, (void)args;
+  *out = 0;
+  return NL_OK;
+}
+
+nl_status nl_x86_join(nl_session *s, uint64_t site, nl_val *ready) {
+  (void)s, (void)site;
+  *ready = 0;
+  return NL_OK;
+}
+
+nl_status nl_x86_fork(nl_session *s, uint64_t site, uint32_t target,
+                      uint32_t flags, const nl_val *args, nl_val *out) {
   nl_pool *p = s->pool;
   unsigned n = (flags & 63) >> 1, local = flags >> 8;
   bool internal = (flags & 1) != 0;
@@ -1463,7 +1476,7 @@ static bool finish_serially(nl_session *s, int64_t discarded) {
   return true;
 }
 
-nl_status nl_x86_join(nl_session *s, uint64_t site, nl_val *ready) {
+nl_status nl_x86_claim(nl_session *s, uint64_t site, nl_val *ready) {
   (void)site;
   *ready = 0;
   /* The caller has already left this level. */
@@ -1524,7 +1537,7 @@ static void *worker_main(void *arg) {
    deepest serial path. Popping a frame of zeros writes them above the
    top, so leave room for the largest frame beyond the limit. */
 static bool open_frames(nl_session *s) {
-  size_t words = (size_t)(s->limits.stack ? s->limits.stack : s->limits.cells);
+  size_t words = (size_t)(s->limits.stack ? s->limits.stack : 2 * (int64_t)s->limits.cells);
   s->frames = s->frames_top = calloc(words + (size_t)s->slots, sizeof(nl_val));
   if (!s->frames) return false;
   s->frames_end = s->frames + words;

@@ -428,21 +428,24 @@ the collector. No value held only in a temporary register crosses a call.
 Mutual entry points share one body. The frame reserves enough argument
 slots for the widest member and clears any unused ones on a jump.
 Multiple labels require a dispatch tag. A group that can suspend also
-has a stack slot. A single-label loop needs neither.
+has a slot for the address where its frames begin. A single-label loop
+needs neither.
 
 At each suspension the [backward pass](../self-host/RuntimeBlock.tel)
 already knows which registers the suffix reads. Remove the result
 register and save the remainder in register order. A branch with a
-shared suffix saves it once before entering either arm. The stack
-holds the resume tag, those fields and the previous stack in a single
-spine. The resume block knows how many fields to pop into local slots.
-A group with a single resume point leaves out the tag whenever it saves
-a field, since a nonempty stack can only mean that resume point. Each
-pending element of a `map` or `foldr` then costs one cell instead of two.
-With nothing to save, the tag itself records the pending call.
-For example, `length` only needs the returned count to add one. Its
-sole resume tag is zero. Thousands of pending additions therefore fit
-in one immediate numeral. See the [liveness argument](../proofs/native-recursion.md#fixed-frames-and-parallel-assignment).
+shared suffix saves it once before entering either arm. The fields and
+then the resume tag go on a [separate stack](../proofs/native-recursion.md#the-continuation-stack)
+of 64-bit words, one per worker. The resume block knows how many fields
+to pop into local slots. Consecutive frames with the same tag and only
+zero fields share one word that counts them. For example, `length` only
+needs the returned count to add one. Any number of pending additions
+takes one word. See the [liveness argument](../proofs/native-recursion.md#fixed-frames-and-parallel-assignment).
+
+Generated code pushes and pops without calling the runtime. The rare
+cases, a full stack and a frame of zeros, are placed after the code that
+jumps to them. The session holds the top of the stack at byte 72 and its
+end at 80. The collector scans the stack of the job that collects.
 
 Walking the plan's
 definitions backwards from the entry discards unreachable code and
@@ -512,8 +515,8 @@ example, `length` and its tail-recursive version use the same traversal
 and produce the same value, but only the first pushes empty frames.
 
 [NativeRange](../self-host/NativeRange.tel) computes the exact sum,
-charges transfers and resumes, and counts the additions, predecessors
-and stack operations reaching each limb threshold. The caller can
+charges transfers and resumes, and counts the additions and predecessors
+reaching each limb threshold. The caller can
 use the value inside a map or as the next record's state. NativeTime
 can still use the cheaper visit equation when it discards the result.
 NativePeak and NativeSpan use the same schedule, each selecting the
@@ -544,14 +547,15 @@ either an immediate base literal or an unchanged seed parameter.
 NativeRange saves the ordinary heads, prices the numeric suffix at
 the seed's width, then processes those heads in reverse order.
 The [stack calculation](../proofs/native-recursion.md#summing-on-return)
-counts the links on the target's stack, which holds one head per frame.
+counts the words on the target's stack, two for a nonzero head and one
+for a run of zeros.
 
 [NativePeak](../self-host/NativePeak.tel) reuses the countdown equation
 and rolling window for binary sums. The compiler measures each
 continuation before lowering, while the set of saved registers is
 explicit. Its [serial reserve](../proofs/native-recursion.md#serial-peak-space)
-charges one pending frame per level. The cumulative bound charges both
-pushes at every internal node. A second pair of window slots computes
+charges one pending frame per level to the stack and only the sums to the
+arena. A second pair of window slots computes
 the actual value so later bindings can use it. The step sums retained
 cells and reuses temporary space across serial calls. For
 [additive tail loops](../proofs/native-recursion.md#additive-tail-loops),
@@ -601,12 +605,11 @@ from a tree continuation holding a pending sibling.
 
 For a tree count, [NativeTree](../self-host/NativeTree.tel) generates
 one traversal shared by the span and memory predictors. Each pending
-subtree carries its fork depth and the live cell count of its incoming
-stack. These can differ even on paths of the same length because some
-frames compress. A numeric subtree contributes its entire chain at
+subtree carries its fork depth and the height of its incoming stack.
+These can differ even on paths of the same length because runs of zero
+frames share a word. A numeric subtree contributes its entire chain at
 once. The span predictor uses height for the critical path and fork
-depth. The memory predictor uses the largest live stack on any path
-for the serial reserve. Both use the same cumulative allocation.
+depth. Both report the highest stack on any path.
 
 The following measurements compare the self-hosted compiler sources
 at `6f9d830` and the direct lowering, both built with the new compiler.
@@ -723,9 +726,7 @@ quadratic time.
 The second projection of an immediate numeral is its predecessor, so
 `SUB` and `ADC` compute it in place. Only a wide numeral calls the
 runtime. A pair whose first field is a literal zero and whose second is
-an immediate numeral is the successor, computed with `LEA`. The latter
-still calls the runtime when a record can run in parallel, because a
-detached worker must count the links it compresses. Every other pair
+an immediate numeral is the successor, computed with `LEA`. Every other pair
 calls `nl_x86_cons`, whose common path takes a cell without building any
 collector state. We kept that call out of line since the compiler
 contains many construction sites.
@@ -776,10 +777,12 @@ This keeps both continuations and the observable state on the parent.
 
 The [emitter](../self-host/X86.tel) accepts up to 16 arguments on
 each side, all resident slots or immediate numerals. Internal transfers
-in multi-member groups and unsupported operands stay serial. An offer
-with target zero still balances the join. The session ABI adds an enable
-flag at byte 56, the job count at 60 and the joined value at 64. With
-one worker the generated code skips both runtime calls.
+in multi-member groups and unsupported operands stay serial. The session
+ABI holds the job count at byte 60 and the joined value at 64. Generated
+code counts nested forks at byte 96. It calls the runtime to make an offer
+only while the count of idle workers behind the pointer at 88 is nonzero.
+It calls it to join only if the level matches the last offer's at 104. With
+one worker it makes neither call.
 
 [Bulk](../self-host/Bulk.tel) recognizes a second form of independence
 after specialization and verification. In a single-function recursive
@@ -817,7 +820,7 @@ the original boundary so a long serial prefix can precede parallel work.
 The runtime stops offering work when one eighth of the free space at
 the start of the interval remains. At the next request for a range
 with no pending offers, it collects. With tasks outstanding,
-it keeps half that margin in reserve for the serial allocation check.
+it keeps half that margin free so the owner can finish serially.
 On pressure the owner can drain pending work and take the serial edges
 already emitted for the corresponding calls.
 

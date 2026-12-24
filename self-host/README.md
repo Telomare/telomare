@@ -113,7 +113,7 @@ request 6 forecasts work and span, and request 7 forecasts just the
 instruction debit. Rebuild older copies of BuildMain and use the same
 compiler and source bundle for the step and its forecasts.
 The success header is
-`(0,0,10,[2,functionCount])`. Version 2 targets System V x86-64.
+`(0,0,10,[3,functionCount])`. Version 3 targets System V x86-64.
 Each function has three rows, `(0,0,11,slots:chunks)`,
 `(0,0,12,[offset,helper,...])` and `(0,0,13,[mask,...])`.
 A chunk packs up to seven bytes in
@@ -123,7 +123,7 @@ the function to the four-byte displacement following a call opcode.
 Helpers 0 through 5 denote `nl_x86_tail`, `nl_x86_cons`,
 `nl_x86_prim1`, `nl_x86_call`, `nl_x86_prim2` and `nl_x86_nodes`.
 The host still accepts helper 5 from older compilers. Helpers 6 and 7
-require version 2 and name `nl_x86_offer` and `nl_x86_join`. Link new
+require version 3 and name `nl_x86_fork` and `nl_x86_claim`. Link new
 objects with the matching runtime and `-pthread`. The direct
 backend erases structural ranks. Function zero is the step. Each
 shared function has a higher number than every caller.
@@ -144,7 +144,10 @@ has an empty mask list. The runtime descriptor is unchanged.
 
 The CLI still accepts version 1 replies from pinned compilers. These
 omit row 13 and use the site number as the length of a rooted prefix.
-Rebuild older CLIs before pointing `--compiler` at a version 2 compiler.
+Version 2 replies use the same rows. Their code leaves the count of nested
+forks to the runtime, so the host links helpers 6 and 7 to stubs and the
+program runs on one worker.
+Rebuild older CLIs before pointing `--compiler` at a version 3 compiler.
 
 Request 8 builds the native step and cost forecast from one shared plan.
 After status zero the first row is `(0,0,14,[n])`. The next `n` rows

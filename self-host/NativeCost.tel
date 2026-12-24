@@ -278,7 +278,9 @@ describe mode facts (NativePlan defs entry) =
         _ -> BadCode
       cost = sn First
       fresh = sn (sn cost)
-      memory = Fan (plus Second fresh) (Fan fresh (fs (sn cost)))
+      -- The reserve is never zero, so a zero before it cannot vanish
+      -- into a numeral when the report prints.
+      memory = Fan (fs (sn cost)) (Fan (plus Second fresh) fresh)
       report = spanReport tracing (fs cost) memory
       finish = Fan (fs (fs First)) report
       output = case mode of

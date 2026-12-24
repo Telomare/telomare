@@ -31,7 +31,7 @@ static void usage(const char *prog) {
           "  --jobs N           native workers including the caller (1..64, default 1)\n"
           "  --parallel-stats   print scheduling counters per record to stderr\n"
           "  --cells N          value arena capacity (65536)\n"
-          "  --stack N          continuation words per worker (default: --cells)\n"
+          "  --stack N          continuation words per worker (default: twice --cells)\n"
           "  --bank-words N     64-bit words per scratch bank (256)\n"
           "  --input-bytes N    UTF-8 bytes per record (1048576)\n"
           "  --parse-slots N    pending values and delimiters (65536)\n"

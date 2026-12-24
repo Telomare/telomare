@@ -59,6 +59,7 @@ Both the CLI and standalone hosts accept these options.
 | `--jobs` | 1 | Workers including the caller, up to 64 |
 | `--parallel-stats` | off | Per-record counters on stderr |
 | `--cells` | 65536 | Arena capacity |
+| `--stack` | twice `--cells` | 64-bit words of pending calls per worker |
 | `--bank-words` | 256 | 64-bit words per arithmetic scratch bank |
 | `--input-bytes` | 1048576 | UTF-8 bytes per input |
 | `--parse-slots` | 65536 | Pending values and delimiters |
@@ -139,9 +140,11 @@ printf '25\n' | "$work/span" --jobs 4 --instructions 500
 ```
 
 The step prints `75025`. The forecast for the same input prints
-`(485571, 51, 121392, 24, 486077, 485570, 485569)`.
+`(485571, 51, 121392, 24, 509, 48, 2, 1)`.
 All participants share the configured cell arena. Each has its own
-thread stack, native frames and arithmetic banks outside that limit.
+thread stack, native frames and arithmetic banks outside that limit, and
+its own continuation stack of up to `--stack` words. Memory for that
+stack is only used as far as calls go.
 An offer lends half the remaining instruction credits to the child.
 The caller can collect between groups of tasks and reuse the freed
 cells. If space runs short during a fork, it can discard pending work,
@@ -175,7 +178,8 @@ See the [measurements](../bench/native/README.md#parallel-records).
 C hosts can call `nl_session_set_jobs` once after opening a native session
 and read `nl_session_parallel_stats` after a step. Rebuild the runtime
 when linking new objects. Recompile C hosts against the updated
-`nl_parallel_stats` definition. Objects without offers run serially.
+`nl_parallel_stats` and `nl_limits` definitions. A zero in the new `stack`
+field selects the default. Objects without offers run serially.
 
 ### Predicting instruction debits
 
@@ -283,19 +287,23 @@ printf '[1,2,3]\n' | "$work/cost"
 printf '[1,2,3]\n' | "$work/sum" --instructions 6 --cells 6
 ```
 
-The forecast prints `(6, 6, 1)` and the step prints `6`. The three
+The forecast prints `(6, 0, 6, 1)` and the step prints `6`. The four
 fields describe a successful dispatch of the **step**.
 
 * The first is the exact debit to the arena instruction meter. It counts
   neither individual CPU instructions nor time spent inside helpers.
-* The second bounds live arena value cells during dispatch, including
-  inherited values. The third bounds cumulative fresh cells for the
+* The second bounds the 64-bit words that pending calls take on the
+  continuation stack. Pass it as `--stack`, or 1 if it is zero. It holds
+  for every worker, however many there are. The full recurrence gives the
+  exact number. A closed formula can be slightly higher.
+* The third bounds live arena value cells during dispatch, including
+  inherited values. Pending calls take no cells. The fourth bounds cumulative fresh cells for the
   logical step. Discarded speculative work can increase physical
   allocations. The runtime reclaims those cells before allocating
   replacements.
   The forecast can overcount sharing and reused arithmetic results.
-  When the third field is zero the value printer can show the first
-  two fields as a list, for example `[1, 1]` for `(1, 1, 0)`.
+  When the last field is zero the value printer can show the others
+  as a list, for example `[1, 0, 1]` for `(1, 0, 1, 0)`.
 
 This experimental [calculation](../proofs/native-recursion.md) runs a
 separate program with its own resource limits. It can cost more than the
@@ -307,29 +315,31 @@ Use identical initial states, inputs and `--jobs` settings. Each successful fore
 its own state as if the step succeeded. If execution refuses a record,
 resume forecasting from the actual committed state before continuing.
 
-For [Fibonacci](../bench/native/Fib.tel), the serial forecast counts
-pending continuations along one path. Try a record that allocates far
-more cells than the arena can hold at once.
+For [Fibonacci](../bench/native/Fib.tel), the forecast counts pending
+calls along the deepest path. Try running the step within those limits.
 
 ```sh
 telomare compile bench/native/Fib.tel -o "$work/fib"
 telomare compile bench/native/Fib.tel --emit native-cost -o "$work/fib-cost"
 echo 24 | "$work/fib-cost" --state 42 --jobs 1 --instructions 64
-echo 24 | "$work/fib" --state 42 --jobs 1 --instructions 300099 --cells 51
+echo 24 | "$work/fib" --state 42 --jobs 1 --instructions 300099 --cells 5 --stack 46
 ```
 
-The forecast prints `(300099, 51, 300098)`. The step prints `46368`.
-With several workers the two branches can overlap, so the forecast
-reserves all 300,098 fresh cells plus three inherited cells. **Use the
-single-worker reserve only for serial execution.**
+The forecast prints `(300099, 46, 5, 2)`. The step prints `46368`. With
+`--stack 45` it is refused with `StackExhausted`. Fibonacci's sums here
+need no cells, so the forecast is the same for several workers. In
+general the two branches of a fork can overlap, so with several workers
+the reserve covers all fresh cells plus the inherited ones. **Use the
+single-worker reserve only for serial execution.** Several workers need up to
+`--jobs` times the stack words in total, each on its own stack.
 
 The [binary sum shortcut](../proofs/native-recursion.md#serial-peak-space)
 computes the value alongside the cost. The step can use that value in
 arithmetic, in a pair, as another call's argument or as the next state.
 Binding a result and reading it twice incurs one call. Two successive
-calls keep both results but can reuse temporary space. At input 18
-and state 42, replacing `fib n` with `1 + fib n` keeps the reserve at
-39 cells. Computing `fib n + fib (n+1)` needs a reserve of 42.
+calls keep both results but can reuse the stack. At input 18 and state
+42, replacing `fib n` with `1 + fib n` keeps the forecast at 34 words and 5
+cells. Computing `fib n + fib (n+1)` needs 36 words and 6 cells.
 
 The same shortcut works [inside another function](../proofs/native-recursion.md#summaries-inside-the-recurrence).
 For example, [MapFib](../bench/native/MapFib.tel) maps Fibonacci over
@@ -340,13 +350,12 @@ uses a separate Fibonacci calculation for each element.
 telomare compile bench/native/MapFib.tel -o "$work/map"
 telomare compile bench/native/MapFib.tel --emit native-cost -o "$work/map-cost"
 echo 24 | "$work/map-cost" --state 42 --jobs 1 --instructions 600
-echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842593 --cells 77
+echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842593 --cells 25 --stack 52
 ```
 
-The forecast prints `(2842593, 77, 2842594)`. The step prints
-`[46368, 75025, 121393, 196418]`. With one worker the four stacks use
-the same space in turn. With `--jobs 4` they can overlap, so the
-forecast reserves 2,842,597 cells.
+The forecast prints `(2842593, 52, 25, 22)`. The step prints
+`[46368, 75025, 121393, 196418]`. The deepest of the four calls sets the
+stack height, with one worker or several.
 
 In [MapCalls](../bench/native/MapCalls.tel), each of eight lanes adds
 one to its own seed on every iteration. Try a trillion iterations
@@ -359,8 +368,8 @@ for mode in native-cost native-span; do
 done
 ```
 
-The cost forecast prints `(8000000000038, 62, 59)`. The span forecast
-prints `(8000000000038, 2000000000020, 6, 3, 567, 62, 59)`. The map
+The cost forecast prints `(8000000000038, 0, 62, 59)`. The span forecast
+prints `(8000000000038, 2000000000020, 6, 3, 567, 0, 62, 59)`. The map
 still runs two batches of four. For [constant increments](../proofs/native-recursion.md#constant-increments)
 the predictor counts how many arithmetic results need each extra
 64-bit limb. Here every result fits in an immediate numeral.
@@ -375,7 +384,7 @@ telomare compile bench/native/FibBatches.tel --emit native-cost -o "$work/batch-
 printf '1\n48\n' | "$work/batch-cost" --state 42 --jobs 1 --instructions 60
 ```
 
-This prints `(33448, 41, 33444)` and `(1605363, 41, 1605218)`. Both
+This prints `(33448, 34, 7, 4)` and `(1605363, 34, 7, 98)`. Both
 accumulators fit in immediate numerals. Wider sums can increase the
 reserve. The [loop rule](../proofs/native-recursion.md#additive-tail-loops)
 requires constant call arguments and one use of each contribution.
@@ -389,7 +398,7 @@ telomare compile bench/native/Mix.tel --emit native-cost -o "$work/mix-cost"
 echo 1000000000000 | "$work/mix-cost" --state 42 --jobs 1 --instructions 100
 ```
 
-This prints `(1000000000003, 6, 3)`. A [range check](../proofs/native-recursion.md#bounded-arithmetic-loops)
+This prints `(1000000000003, 0, 6, 3)`. A [range check](../proofs/native-recursion.md#bounded-arithmetic-loops)
 proves the product, sum and remainder all fit in immediate numerals.
 The predictor still charges for passing arguments and packaging the
 result. With a large enough seed the product can allocate before the
@@ -401,7 +410,7 @@ For a [conditional](../proofs/native-recursion.md#conditional-reports),
 the predictor evaluates the predicate once and prices only the selected
 arm. The other arm can contain a call that needs the full recurrence.
 For example, changing the output to `if n < 2 then 0 else fib n` keeps
-the reserve at 39 cells for input 18. At input zero the step pays just
+the forecast at 34 words and 5 cells for input 18. At input zero the step pays just
 one instruction debit.
 
 The predictor also recognizes [list length and tree counts](../proofs/native-recursion.md#space-for-structural-counts).
@@ -416,17 +425,17 @@ done
 ```
 
 Length follows only the right spine and predicts 19, 5 and 9 debits.
-Tree predicts 35 debits for each input. Its serial reserves are 7, 21
-and 18 cells. The numeral `8` lets the runtime compress a chain of
-empty left children. The list `[7]` has the same height, but the root
-saves a nonempty child. The shorter paths in `[1,2,2]` need fewer
-simultaneous stack cells. Walking the input and measuring inherited
-values can still take time, even with a small instruction debit.
+Tree predicts 35 debits for each input, and 3, 4 and 7 stack words. In
+the numeral `8` every left child is empty. Consecutive frames that save
+only zeros [share one word](../proofs/native-recursion.md#the-continuation-stack),
+so counting a numeral of any size takes 3 words. The list `[1,2,2]` saves
+nonempty children along its path. Walking the input and measuring
+inherited values can still take time, even with a small instruction debit.
 
 ### Reading the parallel forecast
 
 `--emit native-span` follows the same serial execution and prints
-`(work, span, forks, depth, tail, reserve, fresh)`.
+`(work, span, forks, depth, tail, stack, reserve, fresh)`.
 
 * **Work** is the exact logical instruction debit. **Span** adds serial
   stretches and takes the longer child of each independent pair. The
@@ -438,10 +447,9 @@ values can still take time, even with a small instruction debit.
 * **Tail** bounds fresh address space above the staged arena high-water
   mark. With `k = min(P, forks + 1)`, it adds `127 * k` cells to **fresh**
   when `k > 1`, for partially used allocation regions. Supply `--jobs P`
-  to the forecast executable to select this allowance. The last two
-  fields give the same live and cumulative cell bounds as the full
-  recurrence, including savings from compressed stack frames.
-  They can differ from `native-cost` when it uses a shortcut. Tail and
+  to the forecast executable to select this allowance. The last three
+  fields give the stack words and the live and cumulative cell bounds.
+  The cells can differ from `native-cost` when it uses a shortcut. Tail and
   reserve describe different quantities and overlap in fresh cells.
 
 For [binary sums](../proofs/native-recursion.md#summarizing-a-complete-fork-tree)
@@ -467,24 +475,23 @@ for src in examples/surface/Length.tel bench/native/TailLength.tel; do
 done
 ```
 
-The first forecast prints `(2000000000003, 2000000000003, 0, 0, 2, 5, 2)`.
-The second prints `(1000000000003, 1000000000003, 0, 0, 2, 5, 2)`.
+The first forecast prints `(2000000000003, 2000000000003, 0, 0, 2, 1, 5, 2)`.
+The second prints `(1000000000003, 1000000000003, 0, 0, 2, 0, 5, 2)`.
 Both traversals are serial. The first resumes once per link to add one.
 The second updates its accumulator before each tail call.
 
 [SumList](../bench/native/README.md#predicting-list-sums) also makes
 one tail call per link. For `(7,1000000000000)` it adds seven once
 and zero a trillion times. With the same settings, its span forecast
-prints `(1000000000004, 1000000000004, 0, 0, 2, 6, 2)`. The predictor
+prints `(1000000000004, 1000000000004, 0, 0, 2, 0, 6, 2)`. The predictor
 skips the run of zeros even when the sum needs wide arithmetic.
 
 With a [right fold](../bench/native/README.md#predicting-right-folds),
-each link adds a resume. Saving a zero head keeps the stack
-compressed until the first nonzero head. For example,
-`foldr (flip extendTree) emptyTree (forest i)` needs a forecast reserve
-of six cells on `1000000000000` with state 42 and four workers.
-On `(7,1000000000000)` that reserve rises to 1,000,000,000,008 cells.
-Both forecasts fit the 300-debit predictor budget.
+each link adds a resume that saves the head. A nonzero head takes two
+stack words and a run of zero heads takes one. For example,
+`foldr (flip extendTree) emptyTree (forest i)` needs one word on
+`1000000000000` and three on `(7,1000000000000)`. Both forecasts fit the
+300-debit predictor budget.
 
 When an additive loop repeats the same calls, the forecast can reuse
 one iteration's schedule. For example, [FibBatches](../bench/native/FibBatches.tel)

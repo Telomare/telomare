@@ -43,7 +43,7 @@ typedef enum {
 } nl_prim;
 
 /* Each job has its own continuation stack of at most stack 64-bit words.
-   Zero allows as many words as cells. Untouched pages cost nothing. */
+   Zero allows two words per cell. Untouched pages cost nothing. */
 typedef struct {
   int32_t cells;
   int32_t bank_words;
@@ -113,6 +113,13 @@ typedef struct {
 } nl_parallel_stats;
 nl_status nl_session_set_jobs(nl_session *s, unsigned jobs);
 nl_parallel_stats nl_session_parallel_stats(const nl_session *s);
+/* Generated code counts nested forks itself. It calls fork while a worker
+   is idle and claim when the innermost offer belongs to this level. */
+nl_status nl_x86_fork(nl_session *s, uint64_t site, uint32_t target,
+                      uint32_t flags, const nl_val *args, nl_val *out);
+nl_status nl_x86_claim(nl_session *s, uint64_t site, nl_val *ready);
+/* Objects from older compilers call these at every fork. They never offer
+   work, so such objects run on one worker. */
 nl_status nl_x86_offer(nl_session *s, uint64_t site, uint32_t target,
                        uint32_t flags, const nl_val *args, nl_val *out);
 nl_status nl_x86_join(nl_session *s, uint64_t site, nl_val *ready);

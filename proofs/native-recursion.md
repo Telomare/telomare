@@ -35,11 +35,9 @@ needed by the suffix.
   save that suffix just as a call can.
 * A tail call replaces the arguments and keeps the pending suffixes.
   A non-tail call saves its label and live registers first. The callee
-  executes under the same invariant. A group with a single resume label
-  omits it from frames that save at least one register. Every frame
-  still has a link, so an empty stack remains distinct, and a nonempty
-  stack can only resume at that label.
-* A return to an empty stack finishes. Otherwise it consumes the top
+  executes under the same invariant. [Frames](#the-continuation-stack)
+  live on a separate stack. Every group remembers where its own part begins.
+* A return with nothing above that mark finishes. Otherwise it consumes the top
   frame, installs the result and resumes the saved suffix exactly once.
 
 Induct on the finite invocation tree and within a body on the remaining
@@ -100,13 +98,10 @@ The result supplies `i` on return. Unique register names and lexical
 scope ensure every other member of `L` is available before suspension.
 
 The same ordered list determines both the pushed fields and the slot
-indices in the suffix. A push prepends the tag and fields to the
-previous stack. The tag selects a block with a static field count.
-Popping fields in order places them in reverse order above the result,
-exactly the order used to translate the suffix. The pop never tests a
-field for emptiness. A zero field is data, and a nonempty frame with
-tag zero still has a nonzero right-spine length. Compression preserves
-both projections. This also handles a stack of repeated empty frames.
+indices in the suffix. The label selects a block with a static field
+count. Popping fields in order places them in reverse order above the
+result, exactly the order used to translate the suffix. The pop never
+tests a field for emptiness.
 
 At entry to a group the incoming argument list has length
 equal to the arity. Any compressed suffix is therefore an immediate.
@@ -114,8 +109,9 @@ Unpacking it into consecutive frame slots needs no fresh cells.
 Every member shares enough slots for the largest arity and a resumed
 result. Each transfer clears unused payload slots, so a narrower member
 cannot retain old arguments even if the next header demands every slot.
-The stack slot stays rooted until a replacement is complete. Each
-restored field becomes a root before advancing the stack pointer. The
+The stack slot holds an address below `2^63`, which the collector reads
+as a numeral. No call or collection can happen during a push or a pop,
+so a restored field is in its slot before the next collection. The
 boundary is different. It contains arbitrary trees and wide sizes, so
 the predictor prices the four projections explicitly.
 
@@ -128,6 +124,57 @@ all results above the current frame. Each completed result remains a
 root while the next operands can allocate. The final copies
 make no calls. Both paths implement simultaneous assignment, even for
 permutations and repeated sources.
+
+### The continuation stack
+
+Each job has one contiguous stack of 64-bit words, outside the arena.
+A group records the address of the top on entry and never changes it.
+All frames above that mark belong to this activation of the group. A
+callee outside the group finishes only when the top is back at its own
+mark, so it leaves the caller's frames as they were. No callee can
+lead back to the same group, by the order of components.
+
+A frame holds its `k` saved fields, then its label. Labels are below
+`2^16`, and the emitter rejects a group with more. If all fields are
+zero, the frame takes a different form. The word `l + 2^16*c` stands
+for `c >= 1` consecutive frames with label `l` and zero fields. Both
+forms keep the label in the low half-word. A top word below `2^16`
+belongs to an ordinary frame, and otherwise it is a run.
+
+A push of zeros adds `2^16` to the top word if that word lies above the
+mark and is a run of the same label. Otherwise it starts a run with
+`c = 1`. A pop of a run subtracts `2^16` and drops the word when no
+frame is left. So the stack always denotes the same sequence of
+frames as a plain list of labels and fields, by induction on pushes and pops.
+The mark matters. Without it a push could extend a run of the
+caller, whose labels mean something else, and the return test would
+miss the frame.
+
+Every word is a root while the stack holds it. Fields are ordinary
+values and label words are numerals below `2^63`, which the collector
+ignores. A push refuses a run whose word would reach `2^63`. That takes
+`2^47` pending frames. A pop from a run writes `k` zeros above the top
+and then loads all fields the same way as for an ordinary frame. The
+runtime leaves room there for the largest frame.
+
+Let `S` be the most words in use at once above the point where a
+computation starts. A push contributes the height it reaches. A call
+made with `h` words pending in the group contributes `h + S` of the
+callee if the callee uses any stack. In sequence take the maximum. The
+[recurrence](#the-native-recurrence) keeps a copy of the group's part
+of the stack, with the same words, so `S` is exact there.
+
+**Workers.** A stolen task starts with an empty stack and evaluates one
+call of the serial call tree. On the serial path the same call starts
+above some pending words. The pushes and pops that follow are the same.
+Only the first run can differ. It can extend the caller's run on the
+serial path, where that word is already counted, and takes one word on
+the worker. So the task needs at most the words in use on the serial
+path at the same moment. By induction on the nesting of steals **no job
+needs more than the serial `S`**, and `P` jobs need at most `P*S`
+together. A job waiting for a result runs no other task meanwhile.
+A steal can also split the deepest path, so a parallel run may
+succeed with less.
 
 ### Roots in an active frame
 
@@ -211,11 +258,12 @@ huge numeral still takes one visit per head.
 
 [NativeCost](../self-host/NativeCost.tel) translates the same
 [plan](../self-host/MachineCode.tel) that goes to the emitter. A
-described computation yields `(value, (debits, fresh))`, extended
+described computation yields `(value, (debits, words, fresh))`, extended
 with [retained and temporary bounds](#composing-serial-calls) when
-using peak summaries. Composition passes on the value and adds both
-counters. Branches add the predicate and the selected arm. A call
-invokes the translated definition.
+using peak summaries. Composition passes on the value, adds debits and
+fresh cells and takes the larger [stack height](#the-continuation-stack).
+Branches add the predicate and the selected arm. A call invokes the
+translated definition.
 On a transfer the accumulator describes the work through the current
 state, including the next header debit on a restart. The induction above
 applies unchanged after projecting away the counters.
@@ -235,10 +283,8 @@ The fresh-cell rules follow the [arena representation](../runtime/c/newlang_aren
   The tail of an ordinary pair shares storage. A numeral predecessor
   can allocate the limbs of its result.
 * Local reads, slot updates and fixed frame transfers allocate nothing
-  beyond the cost of computing their operands. A continuation push
-  prices a pair for the tag and one for each captured field using the
-  ordinary pair rule. A pop prices the corresponding projections.
-  This covers compression even when a stack suffix is a numeral.
+  beyond the cost of computing their operands. Continuation frames take
+  stack words and no cells.
 * Binary arithmetic receives operands directly. Charge a numeric
   result's limbs, allowing overcounts for reused suffixes. Addition onto
   an ordinary tree allocates one pair per element of the right operand's
@@ -505,33 +551,31 @@ Let `E` include this output charge, one argument link for a nonzero
 argument, and the limb counts of the two boundary pairs for splitting
 compressed wide values. Let `I` be the inherited bound above.
 
-Two suspensions need distinct labels. Each pushes its label and one
-link per live register. Let `p` and `q` be these two frame sizes, `M = max(p,q)` and
-`D = max(0,n-1)`. Require `n*M < 2^63`. This makes the rank
-and all decrements immediate. Even if every pushed field is zero,
-a compressed stack of at most `D*M` links and all its tails are
-immediate too. Count every link as a cell to allow for ordinary pairs.
+Each of the two suspensions pushes its label and one word per live
+register. Let `M` be the larger of the two frame sizes and `D` the
+number of internal visits on the longest path. This is `max(0,n-1)`
+if either decrement is one, and otherwise `floor(n/2)`. Require `n` to
+be immediate, so the rank and all decrements are too.
 
 ```text
 step debits       = 3 + 4*A
-fresh cells      <= E + A*(p + q + L)
-serial live cells <= I + E + D*(M + L) + 3*L
+stack words      <= D*M
+fresh cells      <= E + A*L
+serial live cells <= I + E + D*L + 3*L
 ```
 
 The three fixed debits cover the step, the component entry and its
-first visit. Each internal node pays for both children, both resumes,
-both pushes and one sum. At most one child is active at a time in
-serial execution. Each edge decreases the rank by at least one and
-rank one saves nothing. The first frame is popped before the second
-is pushed. During construction its new links share the previous
-stack, and restoring a capture advances the stack pointer in place.
-Only the transferred slots survive a jump. Thus even a partial push
-fits in the path bound. A pending frame can retain at most one wide
-child result. Three more limb allowances cover the current addition's
-operands and result while it is being built.
+first visit. Each internal node pays for both children, both resumes
+and one sum. At most one child is active at a time in serial
+execution, and each internal visit has at most one frame pending. The
+first frame is popped before the second is pushed. A pending frame can
+retain at most one wide child result. Three more limb allowances
+cover the current addition's operands and result while it is being
+built. The stack bound ignores runs of zeros, so it can be a word or
+more too high when saved fields are zero.
 
-For immediate results with `L = 0` the stack term is linear in the
-rank. Wide values can require more. With multiple workers the two
+For immediate results with `L = 0` the calls need no cells of their
+own. With multiple workers the two
 children can be live together, so use `I` plus the cumulative bound.
 The [measurements](../bench/native/README.md#serial-peak-space) exercise
 the serial bound under collection. An occupied-cell counter in an
@@ -540,8 +584,8 @@ arena without collection would include unreachable frames.
 ### Composing serial calls
 
 The private report for a binding normally holds its exact value and debit count,
-a cumulative allocation bound `F`, a retained bound `R` and a temporary
-allowance `P`. An [output-only summary](#bounded-arithmetic-loops)
+a stack height `S`, a cumulative allocation bound `F`, a retained bound
+`R` and a temporary allowance `P`. An [output-only summary](#bounded-arithmetic-loops)
 may substitute a value with the same output charge. The binding needs
 at most `R + P` new live cells, of
 which at most `R` can survive its return. For the binary call above,
@@ -549,9 +593,10 @@ excluding entry and argument costs, these are
 
 ```text
 debits = 2 + 4*A
-F      = A*(p + q + L)
+S      = D*M
+F      = A*L
 R      = L
-P      = D*(M + L) + 2*L
+P      = (D + 2)*L
 ```
 
 The returned numeral is the only new value that can escape. During the
@@ -562,9 +607,10 @@ argument. The remaining suffix compresses into its length. Charge the
 spine exactly once on either path.
 
 Add debits, `F` and `R` across successive bindings. Take the maximum
-of their temporary allowances. While a binding runs, all earlier
-retained bounds are still available and no earlier temporary allowance
-is needed. This rule can count values long after their last use.
+of their stack heights and of their temporary allowances. The step
+itself pushes no frames, so its calls all start on an empty stack. While
+a binding runs, all earlier retained bounds are still available and no
+earlier temporary allowance is needed. This rule can count values long after their last use.
 Taking the maximum of the two entire peaks would miss a wide result
 held across a second call.
 
@@ -599,20 +645,21 @@ select it. A nested caller may use the value to choose its next jump.
 Inside an ordinary routine, maintain the combined charges of the
 executed prefix alongside the current frame. Extend the prefix by
 adding debits, fresh and retained cells and taking the larger temporary
-allowance. This operation is associative with zero as identity.
+allowance and stack height. First add the words pending in this routine
+to the height of a callee that uses any. This operation is associative
+with zero as identity.
 The [serial composition rule](#composing-serial-calls) therefore applies
 through a binding, a selected branch, a saved continuation or a loop
 transfer, regardless of how the grouping changes. A temporary allowance
-belongs to a completed subcall. The recurrence retains its own frame
-allocations, including those still live during a subcall.
+belongs to a completed subcall.
 
 For an [ordered map](#ordered-maps) the driver still pays for gathering,
 callback arguments, visits and output construction. Every callback
 can reuse exact summaries with its own inputs. In serial execution
-one lane's temporary stack is gone before the next starts, even while
+one lane's temporary cells are gone before the next starts, even while
 its result survives. Keeping only cumulative allocation at the callback
 boundary would lose this property. With several workers, the cumulative
-bound covers simultaneous stacks as before.
+bound covers simultaneous lanes as before.
 
 ### Conditional reports
 
@@ -661,52 +708,50 @@ literal unit. Each addition consumes two distinct available operands
 and replaces them with its result. Require the last operand to be
 the return value. This admits either association of the sum.
 The first suspension saves just the second child, the second just
-the first result. Both save a label.
-Record the order chosen by the scheduler. For `N` nodes the guard
-`2*N < 2^63` ensures that all numeric subtrees, partial counts and
-compressed stacks are immediate. Otherwise use the ordinary recurrence.
+the first result. Record the order chosen by the scheduler. For `N`
+nodes the guard `N < 2^63` ensures that all numeric subtrees and
+partial counts are immediate, so the call needs no cells. Otherwise use
+the ordinary recurrence.
 
 [NativeTree](../self-host/NativeTree.tel) visits each pending subtree
-with its nesting depth and the number `L` of ordinary stack cells
-above its caller's empty stack. A stack is numeric exactly when
-`L = 0`. A pair on an ordinary stack always allocates. On a numeric
-stack, a zero field compresses and a positive field allocates. This
-gives the two edge costs at each node.
-
-| Edge | Cost on a numeric stack | Cost on an ordinary stack |
-| --- | --- | --- |
-| First call, tag zero | 0 if the second child is empty, otherwise 2 | 2 |
-| Second call, tag one | 1 if the first child is empty, otherwise 2 | 2 |
+with its nesting depth, the height `L` of the stack in words and the
+label `t` of the run on top, or zero if there is none. The first call
+saves its field under label one and the second under label two. A
+nonzero field takes two words and leaves no run on top. A zero field
+takes no word if `t` is the same label. Otherwise it takes one and
+sets `t`.
 
 The first result is zero exactly when its subtree is empty. The first
 frame has been popped before the second is built. Thus each child
-inherits `L` plus its own edge cost, and both edge costs contribute to
-cumulative allocation. Each edge increments fork depth by one. All
-edge costs are nonnegative, so the maxima at empty children cover
-every intermediate stack, including partially constructed frames.
-The result is immediate, so no stack cells escape.
+starts from `(L,t)` plus its own edge. Each edge increments fork depth
+by one. Heights never decrease along a path, so the maxima at empty
+children cover every intermediate stack.
 
-A numeral `m` represents a chain of `m` right edges. Add `m` to the
-node count and consider the incoming depth plus `m` for height. At
-`m = 0` the peak is `L` and no cells are allocated. For `m > 0` the
-same edge rules give the following totals in one step.
+A numeral `m` represents a chain of `m` right edges with empty left
+children. Add `m` to the node count and consider the incoming depth plus
+`m` for height. Along the chain one of the two frames always saves the
+empty child or its zero count. This is the first if the right child
+runs first, and otherwise the second. Call its label `r`. The descent
+keeps one run of `r`. The other frame saves a positive field at every
+link but the last, and takes two words above the run while it lasts.
 
-| Incoming stack and order | Fresh cells | Peak including incoming stack |
-| --- | ---: | ---: |
-| Ordinary, either order | `4*m` | `L + 2*m` |
-| Numeric, right first | `2*m - 1` | `min(2, 2*m - 1)` |
-| Numeric, left first | `1` if `m = 1`, otherwise `4*m - 1` | `2*m - 1` |
+| Length `m` | Peak height |
+| --- | --- |
+| 0 | `L` |
+| 1 | `L + 1` |
+| 2 | `L + 2` |
+| 3 or more | `L + 2` if `t = r`, otherwise `L + 3` |
 
-Right first compresses the entire descent. The second frames run
-one at a time and the deepest saves zero. Left first visits an empty
-child before each descent. At the root the saved zero compresses
-under tag one, leaving an ordinary stack for the rest of the chain.
-For a singleton both orders have two empty children.
+At the last link both fields are zero. They have different labels, so
+at least one of them starts a run. At the first link of a chain of two or
+more the positive field sits directly on the incoming stack. From
+the second link on, it sits on the run of `r`, which the first link
+added if it was not there yet.
 
 Expanding an ordinary pair replaces it with two strict subtrees.
 Consuming a numeral finishes its whole subtree. Each occurrence of
 a shared value contributes separately. The walk yields size `N`,
-height `H`, fresh cells and serial peak. The result is `N`. The
+height `H` and the peak stack height. The result is `N`. The
 [closed event](#summarizing-a-complete-fork-tree) is
 `(2 + 4*N, 2 + 2*H, N, H)` since each node contributes two transfers
 and two resumes, and each path takes one of each per level. The
@@ -734,8 +779,7 @@ order. Check its input and destination according to the schedule.
 * **On return** has one parameter and an immediate base literal `x`.
   The recursive arm takes the unit step, calls itself, adds `c` to
   that result and returns the sum. Its only suspension saves no
-  registers. The tag is zero, so each push increments a compressed
-  stack and each pop decrements it.
+  registers, so all pending frames share one stack word.
 
 After `i` additions the value is `x+i*c`. Both schedules give exactly
 `x+k*c`, including when it supplies a later call or state. Work and
@@ -752,26 +796,23 @@ length of the numeric suffix, equal to `k` for a countdown. Ordinary
 tail projections share storage, even the projection returning the
 first wide numeral. Only the remaining predecessors `m-1` through
 zero can allocate. If `k` is immediate these are free. Otherwise
-skip the ordinary prefix to obtain `m`. The stack visits sizes
-`1..k` on descent and `k-1..0` on return. Write `S = 0` for a tail
-transfer. The per-threshold charges are
+skip the ordinary prefix to obtain `m`. The per-threshold charges are
 
 ```text
 A = k - floor((L-1-x)/c)
 D = m - L
-S = ((k+1) - L) + (k - L)    with a resume
-fresh    = A + D + S
+fresh    = A + D
 retained = 1
-peak     = min(2,A) + min(2,D) + min(2,S)
+peak     = min(2,A) + min(2,D)
 ```
 
 Visit thresholds up to and including the final sum. Each leaves one
 limb of that sum at return. During a transfer the old and new versions
-of the sum, cursor and stack can coexist. Earlier versions have no
+of the sum and cursor can coexist. Earlier versions have no
 remaining references because the suspended frames save no registers.
 The initial arguments are already covered by the caller. Sum these
 bounds over thresholds and use `peak - retained` as the temporary
-allowance. With positive `c`, the final sum bounds all three sequences.
+allowance. With positive `c`, the final sum bounds both sequences.
 Stop at the first threshold above it. For immediate results the
 predictor skips the threshold loop altogether.
 
@@ -845,25 +886,12 @@ for numeric heads. With a zero seed, `[2^63-1,1,1]` produces one wide
 sum and the reversed list produces two. Each replay removes one saved
 head, so this part takes exactly `p` visits.
 
-The target pushes only the head, since the sole resume label is
-implied. Let `z` count leading empty heads. Those frames form a
-compressed stack of height `h = z`. The first nonempty head makes an
-ordinary pair, so every subsequent frame also allocates its link. All
-`b = k-z` ordinary links coexist at the base and disappear during
-resumption. Charge `b` to both fresh and temporary space. The heads
-themselves remain shared with the input. A numeric suffix contributes
-entirely to `h` if all earlier heads were empty, and entirely to `b`
-otherwise.
-
-Each compressed push is one increment and each pop one predecessor. At threshold `L` the compressed stack therefore costs
-`S = max(0,h+1-L) + max(0,h-L)` fresh cells, just as for a stack of
-`h` empty frames. At most two consecutive stack numerals coexist.
-While any ordinary frames remain, their bottom link shares the final
-compressed stack. Popping that link exposes the same numeral. Add
-`min(2,S)` to temporary space, independently of the cursor and sum
-allowances. Stop when both `L > h` and `L >= m`. The stack can reach a
-threshold that the cursor's predecessors miss. For example, a cursor of
-`2^63` has only immediate predecessors, while its stack becomes wide.
+Each frame saves only the head, under the sole resume label. All `k`
+frames coexist at the base. A nonzero head takes two stack words, and
+each maximal run of empty heads takes one. The numeric suffix is such a
+run, or extends the one before it. Count these words during the
+descent. The heads themselves remain shared with the input, so the
+stack needs no cells.
 
 ### Bounded arithmetic loops
 
@@ -1024,8 +1052,8 @@ including nested work, lie in disjoint reservations. The caller refunds
 these charges once and disables further offers and retries for this
 record. It still has the inputs to evaluate every discarded child. Thus
 the final debit is unchanged, and discarded work costs at most one extra
-meter budget. If the current frame has already unwound or the allocation
-check fails, the runtime instead discards the whole attempt and retries
+meter budget. If the current frame has already unwound, the runtime
+instead discards the whole attempt and retries
 once. The two recovery paths are mutually exclusive. Scheduling and
 the extra worker entry are unmetered.
 
@@ -1076,22 +1104,12 @@ D = max(0,n-1) if min(a,b) = 1, otherwise floor(n/2)
 
 The longest path always takes the smaller decrement, giving `D` by
 induction. A leaf contributes just two serial debits. To reproduce the
-full allocation forecast, advance two more slots from zero at the leaves
+allocation forecast, advance two more slots from zero at the leaves
 using `Q(n) = Q(n-a) + Q(n-b) + limbs(V(n))`. This charges every addition
 with its multiplicity. The guard and decrements allocate nothing.
 
-Each internal visit pushes four links in two frames. At the root, the
-first tag is zero because the [lowering](../self-host/Machine.tel)
-numbers resumes backwards. If `n-b = 0`, both the saved argument and
-tag compress, and the first child is a leaf. Otherwise the pushed
-stack is an ordinary pair. The second frame always has a nonzero tag,
-but its saved link compresses when `V(n-a) = 0`. Consequently every
-internal visit below the root inherits an ordinary pair, which prevents
-further compression. Popping either an ordinary pair or a short numeral
-costs no cells. Subtract the root savings from `4*A(n) + Q(n)`.
-Keeping the decrements in execution order matters here. With leaves
-returning their rank at input two, swapping decrements one and two
-changes the savings from two links to one.
+Frames cost no cells, so `Q(n)` is the whole allocation. The stack
+height is at most two words for each of the `D` pending visits.
 
 #### Repeating a closed schedule
 
@@ -1175,18 +1193,12 @@ visited pair. Its limit is below the arena capacity, even for a shared
 input whose unfolding is much larger. Neither the probe nor the
 per-target admission history changes a continuation or charges credits.
 
-In a detached group, replacing the outer continuation stack with zero
-can compress additional zero fields. This can only decrease allocation.
-The runtime counts immediate compressions in the detached routine
-conservatively. An ordinary callee, including an extracted map element,
-starts with the same empty continuation stack on either path. It cannot
-refer to the detached stack and does not need this allowance. If adding
-the possible serial cells to
-actual usage would exceed capacity, it retries serially. Check this
-before each collection, serial finish or acceptance. At a collection
-the caller has the serial continuation and its live roots, plus the
-boundary. Thus each interval starts with at least the live storage
-needed by the corresponding serial execution.
+A detached group allocates exactly the cells it would on the serial path,
+since its continuations live on the worker's own
+[stack](#the-continuation-stack). At a collection the caller has the
+serial continuation and its live roots, plus the boundary. Thus each
+interval starts with at least the live storage needed by the
+corresponding serial execution.
 
 The forecast counts logical fresh allocations. Within an interval each
 participating worker reuses its current region across tasks, leaving at

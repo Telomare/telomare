@@ -142,7 +142,7 @@ spanDefinitions limbs translate facts defs =
 tailSpace forks memory =
   let workers = Test (less forks Workers) (inc forks) Workers
       padding = Test (less unit workers) (times workers (literal 127)) nil
-  in plus (fs (sn memory)) padding
+  in plus (sn (sn memory)) padding
 
 -- State is (pending, work, span, saved, forks, depth, peak, memory).
 -- Save the prefix on entering a fork and the left span on switching.

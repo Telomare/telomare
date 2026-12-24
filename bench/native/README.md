@@ -277,14 +277,14 @@ matched byte for byte.
 | 1 | 20.7 s | 18.4 s | 11% |
 | 4 | 22.0 s | 19.4 s | 12% |
 
-## A separate continuation stack (prototype)
+## A separate continuation stack
 
 A pending call used to be a linked list of arena cells. Now each job has a
-contiguous stack. A frame holds the fields its resume block reads, plus a
-label when a group has more than one resume point. A group that saves
-nothing counts its frames in a slot. Generated code also checks inline
-whether any worker is idle, instead of calling the scheduler twice at
-every fork. The baseline is `146f7ab`.
+contiguous [stack](../../proofs/native-recursion.md#the-continuation-stack).
+A frame holds the fields its resume block reads and a label. Consecutive
+frames with the same label and only zero fields share one word. Generated
+code also checks inline whether any worker is idle, instead of calling
+the scheduler twice at every fork. The baseline is `146f7ab`.
 
 These runs used a Ryzen 7 7840HS, not the Ryzen 9 of the reference runs.
 Its logical CPUs come in pairs on one core, so the parallel runs were
@@ -293,37 +293,37 @@ are medians, in microseconds per dispatch, then milliseconds per record.
 
 | Step | Baseline | Stack | Fresh cells before | After |
 | --- | ---: | ---: | ---: | ---: |
-| Tree, 1,023 pairs | 19.9 | 9.1 | 4,094 | 2 |
-| Fib, 15 | 19.1 | 9.0 | 3,946 | 2 |
+| Tree, 1,023 pairs | 20.3 | 9.9 | 4,094 | 2 |
+| Fib, 15 | 19.6 | 9.1 | 3,946 | 2 |
+| Length, 1,000 | 4.9 | 4.4 | 2 | 2 |
 
 | Record | Baseline, 1 worker | 4 workers | Stack, 1 worker | 4 workers |
 | --- | ---: | ---: | ---: | ---: |
-| Fib, 32 | 90.9 | 70.3 | 32.6 | 13.2 |
-| FibBatches, 48 | 8.98 | 11.5 | 3.54 | 1.75 |
-| MapFib, 28 | 123 | 101 | 41.4 | 19.3 |
-| Tree, numeral 100,000 | 1.84 | 2.57 | 0.98 | 1.40 |
+| Fib, 32 | 91.0 | 70.8 | 31.4 | 12.6 |
+| FibBatches, 48 | 9.09 | 11.4 | 3.86 | 1.82 |
+| MapFib, 28 | 124 | 106 | 46.4 | 21.7 |
+| Tree, numeral 100,000 | 1.89 | 2.58 | 0.98 | 1.41 |
+| MapCalls, 1,000,000 | 13.8 | 3.70 | 13.8 | 3.68 |
 
-The self-build takes 14% less time with one worker and 11% less with four.
+The self-build takes 13% less time with one worker and 11% less with four.
+
+**Runs of zeros.** Our first version stored every frame in full. Counting
+the numeral 100,000 as a tree then needed about 200,000 words, where the
+arena had needed 3 cells. With counted runs it takes 3 words at any size.
+The test for zeros costs time in programs that never benefit. FibBatches
+and MapFib took 3.60 and 41.9 ms without it, so it adds 7% and 11%. Placing the rare paths out of line keeps the cost that low.
+Without that, call-heavy steps slowed by up to 22%.
 
 **Space per worker.** A stolen task starts with an empty stack and runs a
-subtree of the serial call tree, so it should never need more stack than
-the serial run. We searched for the smallest stack that completes each of
-21 records serially, then gave each of four workers exactly that much.
-All 315 runs finished with the right answer and no retry or serial finish.
-They stole 5,244 tasks.
+subtree of the serial call tree, so it never needs more stack than the
+serial run. We searched for the smallest `--stack` that completes each of
+23 records serially, then gave each of four workers exactly that much. All
+437 runs finished with the right answer and no retry or serial finish,
+including 92 with sanitizers. They stole 7,373 tasks.
 
-**Open problems.** This is not ready to merge.
-
-* Zero frames no longer compress. Counting the numeral 100,000 as a tree
-  took 3 cells and now takes about 200,000 stack words. Folds that save a
-  zero for every element of a numeral have the same problem.
-* The stack has no forecast. `native-cost` keeps exact debits, but its cell
-  counts still include frames wherever a closed formula applies. The
-  runtime borrows `--cells` as the limit for each stack.
-* `build-test --native` fails on cell counts, on the two compressed cases,
-  and where it expects parallel records to run out of space.
-* A chain with nothing worth sharing still runs 40% slower with several
-  workers. Idle workers make every fork ask the scheduler.
+**Remaining cost.** A chain with nothing worth sharing still runs about
+45% slower with several workers. Idle workers make every fork ask the
+scheduler. The baseline has the same problem.
 
 ## Parallel records
 
@@ -331,7 +331,7 @@ Run `python3 bench/native/parallel.py` from the repository root. Set
 `TELOMARE` or `COMPILER` as above. The script starts one persistent
 process per worker count, rotates the order, checks every output and
 times a complete input/output exchange. Tree and Fib use one million
-cells. FibBatches uses 110,000 to force reclamation. The script prints
+cells. FibBatches uses 110,000. The script prints
 scheduling counters from a separate run. Each median
 uses 15 records after three warm-ups.
 
@@ -362,6 +362,9 @@ that to 4,697 offers in one run. Compiling still took 425 ms with four
 workers versus 411 ms with one. Counts depend on when workers wake.
 
 ### Reclaiming cells between forks
+
+These measurements predate the [separate stack](#a-separate-continuation-stack).
+FibBatches now allocates 98 cells per record and no longer collects.
 
 [FibBatches](FibBatches.tel) runs 48 pairs of Fibonacci calls per
 record. It allocates 1,605,218 cells in an arena of 110,000. In a
@@ -652,34 +655,35 @@ The first product and sum each need two limbs despite the small modulus.
 At `7b10080`, predicting cells for Fib 24 and 28 took 20,931,803 and
 143,469,719 debits. The reserve included every push in the call tree.
 The [serial bound](../../proofs/native-recursion.md#serial-peak-space)
-counts only pending suspensions. With state 42, each level adds two
-cells. The cumulative bound still covers both pushes per internal node.
+counts only pending suspensions, which now live on a
+[separate stack](#a-separate-continuation-stack). With state 42, each
+level adds two words. The reserve is five cells and the fresh bound two for
+every input. The last two columns give the forecast when frames were cells.
 
-| Input | Predicted reserve | Smallest successful arena | Predicted fresh cells |
-| ---: | ---: | ---: | ---: |
-| 6 | 15 | 10 | 50 |
-| 12 | 27 | 22 | 930 |
-| 18 | 39 | 34 | 16,722 |
-| 24 | 51 | 46 | 300,098 |
-| 28 | 59 | 54 | 2,056,914 |
-
-Use the binaries above and start each trial with a fresh arena. The
-minimum includes staging and printing. The reserve covers dispatch and
-allows the boundary, argument and output to coexist with the deepest
-stack. Their lifetimes can be shorter in the generated step.
+| Input | Predicted stack words | Smallest successful `--stack` | Old reserve | Old fresh cells |
+| ---: | ---: | ---: | ---: | ---: |
+| 6 | 10 | 10 | 15 | 50 |
+| 12 | 22 | 22 | 27 | 930 |
+| 18 | 34 | 34 | 39 | 16,722 |
+| 24 | 46 | 46 | 51 | 300,098 |
+| 28 | 54 | 54 | 59 | 2,056,914 |
 
 ```sh
 for n in 6 12 18 24 28; do
   echo "$n" | "$work/Fib-native-cost" --jobs 1 --state 42 --instructions 64
-  for cells in $(seq 1 64); do
-    if echo "$n" | "$work/Fib-exe" --jobs 1 --state 42 --cells "$cells" \
+  for words in $(seq 1 64); do
+    if echo "$n" | "$work/Fib-exe" --jobs 1 --state 42 --cells 5 --stack "$words" \
          --instructions 3000000 >/dev/null 2>&1; then
-      echo "input $n fits in $cells cells"
+      echo "input $n fits in $words words"
       break
     fi
   done
 done
 ```
+
+The cell counts in the sections below date from before the separate
+stack. They include two cells for every frame of these examples. The
+debits have not changed.
 
 ### Composing cell bounds
 
@@ -1100,5 +1104,6 @@ done
 Each ordinary link costs one visit to save the head and one to
 consume it, plus the two visits for inherited storage. On the last
 input, `foldr` takes 24 cost predictor debits and 138 span predictor
-debits. Saving seven first makes all trillion subsequent frames
-ordinary. Those frames alone require a trillion cells in the step.
+debits. When frames were cells, saving seven first made all trillion
+subsequent frames ordinary, and the step needed a trillion cells. Now the
+trillion zero heads share one stack word.

@@ -628,4 +628,4 @@ emitPlan (NativePlan defs root) =
       ordered = concat (mapValues bySize)
   in case sequenceMaybe (map (assembleOne env) ordered) of
     Nothing -> (4,[])
-    Just rows -> (0,(0,0,10,[2,length tasks]):concat (mapValues (mapFromList compare rows)))
+    Just rows -> (0,(0,0,10,[3,length tasks]):concat (mapValues (mapFromList compare rows)))

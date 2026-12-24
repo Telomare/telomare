@@ -62,7 +62,7 @@ static nl_status measure(nl_session *s, nl_val boundary, nl_val *out) {
   int64_t spent = start - vm->instructions, stack = 0;
   int32_t live = vm->in_use;
   status = least_stack(s, boundary, start, &stack);
-  printf("(%" PRId64 ", %d, %d, %" PRId64 ")\n", spent, live, live - before, stack);
+  printf("(%" PRId64 ", %" PRId64 ", %d, %d)\n", spent, stack, live, live - before);
   vm->instructions = start - spent;
   return status;
 }

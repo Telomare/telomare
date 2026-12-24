@@ -105,7 +105,7 @@ static void records(const fixture *f) {
     size_t len = strlen(text);
     char expected[32];
     size_t bytes = snprintf(expected, sizeof(expected), "%" PRIu64, f->answer);
-    nl_limits limits = {CELLS, 16, 10000000};
+    nl_limits limits = {.cells = CELLS, .bank_words = 16, .instructions = 10000000};
     nl_native_program direct = {.slots = 1, .dispatch = f->direct};
     nl_session *s[2];
     check(nl_session_open_native(f->program, &limits, &s[0]));
@@ -139,7 +139,7 @@ static void records(const fixture *f) {
 
 static void run(const fixture *f) {
     nl_session *s;
-    const nl_limits limits = {CELLS, 16, 10000000};
+    const nl_limits limits = {.cells = CELLS, .bank_words = 16, .instructions = 10000000};
     check(nl_session_open_native(f->program, &limits, &s));
     nl_vm_state *vm = (nl_vm_state *)s;
     nl_val boundary = stage(s, f);

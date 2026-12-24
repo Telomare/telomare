@@ -234,7 +234,7 @@ finish =
       parallel = Seq (Fan unit Workers) (Use 3)
       cells = plus (fs Second) (plus (sn Second) (Test parallel (fresh First) live))
       allocated = plus (sn Second) (fresh First)
-      answer = Fan (fs (fs First)) (Fan (inc (time First)) (Fan cells (Fan allocated (words First))))
+      answer = Fan (fs (fs First)) (Fan (inc (time First)) (Fan (words First) (Fan cells allocated)))
   in \result -> Seq (Fan result (Fan (Seq boundary reserve) split)) answer
 
 predictPeak [] plan = forecast plan
