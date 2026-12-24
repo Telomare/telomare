@@ -40,7 +40,7 @@ providerValue owner theories (ProviderInfo _ name theory _ params _) =
   let fields = map (\(_,m,_) -> m) (members theories theory)
   in (localSymbol owner name,closure owner (MakeBundle name fields) (length params) [])
 
-linkModule theories (World globals values fuel) (Inferred owner _ env shapes _ providers (Definitions _ groups _) _ goals) =
+linkModule theories (World globals values fuel) (Inferred owner _ env shapes _ providers (Definitions _ groups _ _) _ goals) =
   let info = ModuleInfo owner env (mapFromListWith compare append (map goal goals))
       insert m (k,v) = insertMap nameOrder k v m
       updated = foldl insert values (append (concatMap generated shapes) (map (providerValue owner theories) providers))

@@ -10,13 +10,14 @@ import Runtime.Value
 import Backend.X86 (findCCompiler, withTempDir)
 import Backend.X86.ELF (buildElfModule)
 import qualified Data.ByteString as BS
+import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty(..))
 import NativeReply (decodeNative)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.Process (callProcess, readProcessWithExitCode)
 import SourceBundle
-import Surface.Compile (Compiled, compileFile, cIR)
+import Surface.Compile (Compiled, compileFile, checkFile, cIR)
 import Surface.Interp (interp)
 import Typed (Expectation(..), typedTestsWith)
 
@@ -30,14 +31,22 @@ typedParity run dir options = do
       observe file expected = do
         let name = takeBaseName file
             selected = (null names || name `elem` names) && case expected of
-              Reject _ -> True
+              Reject _ _ -> True
               _ -> not onlyRejections
             (label,request) = case expected of
               Stream _ _ -> ("stream",nativeBundle)
               Accept -> ("accept",checkBundle)
-              Reject _ -> ("reject",checkBundle)
+              Reject _ _ -> ("reject",checkBundle)
         when (takeExtension file == ".tel" && selected) $ do
           putStrLn (label ++ " " ++ file)
+          case expected of
+            Reject _ message -> do
+              result <- checkFile file
+              case result of
+                Left err | message `isInfixOf` err -> pure ()
+                _ -> fail ("seed expected " ++ message ++ ", got " ++ show result)
+            Accept -> checkFile file >>= either fail (const (pure ()))
+            Stream _ _ -> pure ()
           sources <- readSources (takeDirectory file)
           reply <- run (request name sources libraryFiles)
           verdict <- compareReply file expected reply
@@ -63,8 +72,8 @@ typedParity run dir options = do
 -- unsupported form or an exhausted resource is never a source rejection.
 compareReply :: FilePath -> Expectation -> Val -> IO (Either String Int)
 compareReply file expected reply = case expected of
-  Reject message -> case (fstV reply, map row (fromListV (sndV reply))) of
-    (N 2,[(80,owner),(tag,_)]) | decodeText owner == takeBaseName file -> do
+  Reject expectedTag message -> case (fstV reply, map row (fromListV (sndV reply))) of
+    (N 2,[(80,owner),(tag,_)]) | decodeText owner == takeBaseName file && tag == expectedTag -> do
       putStrLn ("  diagnostic " ++ show tag ++ " for " ++ message)
       pure (Right 0)
     _ | accepted -> pure (Left ("accepted invalid source, expected " ++ message))

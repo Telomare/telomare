@@ -87,6 +87,11 @@ to the [current language](surface-language.md).
 
 ## Development
 
+Run `sh self-host/verify.sh quick` for the dependency and regression checks
+used on pull requests. Run `sh self-host/verify.sh full` on x86-64 Linux
+to [rebuild and test the compiler](self-host/README.md#continuous-integration).
+To select individual suites, use Cabal directly.
+
 ```sh
 cabal build exe:telomare
 export PATH="$(dirname "$(cabal list-bin exe:telomare)"):$PATH"
@@ -96,5 +101,8 @@ cabal test build-test cli-test bindgen-test
 ```
 
 The last group builds and runs native code and takes substantially longer.
-The seed checks and embeds the [Telomare compiler](self-host/BuildMain.tel)
-when building the CLI. No previously compiled Telomare executable is required.
+The private [Haskell seed](self-host/seed/Seed.hs) translates the trusted
+[compiler source](self-host/BuildMain.tel) at build time. The
+[rebuild test](self-host/README.md) checks that the compiler accepts
+and reproduces itself. Every CLI command uses the self-hosted compiler to process
+source. No previously compiled Telomare executable is required.

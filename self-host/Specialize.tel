@@ -1,4 +1,4 @@
-export (specialize, runCall, promise)
+export (specialize, specializeTest, runCall, promise)
 import Arguments
 import Bindings
 import Bundle
@@ -229,3 +229,7 @@ specialize world owner targets = case global world atStart "step" of
     (sizes,w) -> case pair (Register 2) (Register 3) w of
       (trees,next) -> case pair sizes trees next of
         (input,out) -> runWith world atStart fn [dynamic input] out targets
+
+specializeTest world p key targets = case global world p key of
+  Left e -> Left e
+  Right fn -> runWith world p fn [] (Writer 4 []) targets

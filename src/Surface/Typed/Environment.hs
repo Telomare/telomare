@@ -7,6 +7,8 @@ import Control.Monad (forM, unless)
 import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
 import Surface.Syntax
+import Surface.Prelude (primitiveName)
+import Surface.Encoding (constructorPat)
 import Surface.Typed.Data
 import Surface.Typed.Equation (Algebra)
 import Surface.Typed.Types
@@ -116,22 +118,7 @@ standard = do
                ("Sum",("+",[Ordinary,Ordinary]))]
   fs <- forM (arithmetic ++ orders ++ functions) $ \(n,t) -> do
     s <- closed t
-    let actual = case n of
-          "mod" -> "%"
-          "div" -> "/"
-          "nonempty" -> "@nonempty"
-          "shorter" -> "<"
-          "dropLength" -> "-"
-          "lengthProduct" -> "*"
-          -- Resolve the projections in the kernel's scope. A source
-          -- binding named fst or snd may be in scope at the call site.
-          "firstOrLeaf" -> "@firstOrLeaf"
-          "tailOrEmpty" -> "@tailOrEmpty"
-          "prependLeaves" -> "+"
-          "natTree" -> "@identity"
-          "boolTree" -> "@identity"
-          _ -> n
-    pure (n,Entry actual s Nothing)
+    pure (n,Entry (primitiveName n) s Nothing)
   cs <- forM ctors $ \(n,t,i,ns,pat) -> do
     s <- closed t
     pure (n,Entry n s (Just (Constructor i ns pat)))
@@ -140,19 +127,6 @@ standard = do
   pack <- closed (application a fixed ~> fixed)
   let intro = ("PackFix",Entry "@packFix" pack (Just (Constructor 0 [1] Variant)))
   pure (Env False (M.fromList (intro : fs ++ cs)) (M.fromList types) M.empty M.empty)
-
--- These small definitions are erased/specialized by the normal elaborator.
--- Only type-checked source can refer to the internal descent and derive
--- combinators. Their names are not in the surface environment.
-extraPrelude :: String
-extraPrelude = unlines
-  [ "", "Unit = 0", "Nil = 0", "Cons x xs = (x,xs)"
-  , "L x = (0,x)", "R x = (1,x)"
-  , "spine x = 0 + x", "isPositive n = n > 0", "hasHead xs = if xs then True else False"
-  , "withNat fallback accept x = if Nat x then accept x else fallback"
-  , "interpretStructure u b c n shape = shape u b c n"
-  , "descendLayer visit tree p = visit id (descendLayer visit) tree p"
-  ]
 
 -- Constructor coverage is checked before erasure. In the erased tree
 -- representation some bit patterns are impossible for a typed caller.

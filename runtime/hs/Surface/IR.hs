@@ -21,7 +21,7 @@ import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
 import Runtime.Primitive (Prim, primName)
-import Surface.Syntax (Pos)
+import Runtime.Location (Pos)
 
 type Name = String
 

@@ -7,7 +7,7 @@ telomare run examples/tictactoe.tel
 ```
 
 The board and first prompt appear immediately. Enter a square number,
-0 for a new game or q to quit. The host uses a single seed session
+0 for a new game or q to quit. The host uses a single portable session
 with state initially zero.
 
 To write a [text application](../examples/hello.tel), import the
@@ -526,18 +526,18 @@ telomare bindgen examples/tictactoe.tel --lang haskell -o "$work" --name TicTacT
 telomare bindgen examples/tictactoe.tel --lang c -o "$work" --name tictactoe
 ```
 
-[Bindgen.Haskell](../src/Bindgen/Haskell.hs) generates native data types,
-`Val` codecs and a typed session wrapper over [Runtime.Session](../src/Runtime/Session.hs).
+[Bindgen.Haskell](../runtime/hs/Bindgen/Haskell.hs) generates native data types,
+`Val` codecs and a typed session wrapper over [Runtime.Session](../runtime/hs/Runtime/Session.hs).
 `open` takes a verified `Compiled` value. `step` decodes the output before
 committing state. The evaluator uses Haskell memory without arena limits.
 Run the [Haskell host](../examples/tictactoe-hs/Main.hs) from a Cabal build.
 
 ```sh
-cabal build lib:internal
+cabal build lib:telomare
 cabal exec --offline -- runghc -package=telomare -i"$work" examples/tictactoe-hs/Main.hs
 ```
 
-[Bindgen.C](../src/Bindgen/C.hs) generates a header and C99 source.
+[Bindgen.C](../runtime/hs/Bindgen/C.hs) generates a header and C99 source.
 A module with a step also produces a native object to link. The generated code
 marshals values directly into arena cells and decodes results into
 session-owned storage. Build the [C host](../examples/tictactoe-c/main.c)

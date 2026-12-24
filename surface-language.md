@@ -30,8 +30,8 @@ the function has an inferred type without an explicit promise that
 every call at that type is safe. `check` also checks the specialized
 program, if present. Libraries can
 omit `step`. With `--store DIR`, `check` can
-[reuse inferred types, specializations and proofs](docs/store.md#incremental-proof-checking)
-for unchanged definitions. Use `ir` to see the executable first-order program after
+[reuse a successful check](docs/store.md#bundle-cache)
+for an unchanged bundle. Use `ir` to see the executable first-order program after
 erasure. The [prelude](prelude.md) is available in every source module.
 Use `telomare types lib/Prelude.tel` to explore it.
 

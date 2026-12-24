@@ -7,7 +7,7 @@ import Data.Binary (Binary)
 import GHC.Generics (Generic)
 import Control.Monad (forM, forM_, unless, when, zipWithM)
 import Data.Char (isLower, ord)
-import Numeric.Natural (Natural)
+import Surface.Encoding (constructorBody)
 import Data.List (nub)
 import qualified Data.Map.Strict as M
 import Surface.Syntax
@@ -248,20 +248,8 @@ generated d = zipWith make [1..] (shape:constructors)
     shape = (shapeName d,["@unit","@both","@choice","@named"] ++ map snd args,
              foldr1 (\a b -> call "@choice" [a,b]) (map branch branches))
     constructors = [let xs = take (length ts) (map numbered [0::Int ..])
-                        base = if null xs then ENat 0 else foldr1 EPair (map var xs)
-                    in (constructorName d n,xs,inject (\tag -> EPair (ENat tag)) i (length branches) base)
+                    in (constructorName d n,xs,constructorBody p i (length branches) xs)
                    | (i,(n,ts)) <- zip [0..] branches]
 
 constructorName :: Description -> String -> String
 constructorName d n = "@" ++ identity d ++ "." ++ n
-
-inject :: (Natural -> a -> a) -> Int -> Int -> a -> a
-inject tag i count x
-  | count == 1 = x
-  | i == 0 = tag 0 x
-  | otherwise = tag 1 (inject tag (i-1) (count-1) x)
-
-constructorPat :: Int -> Int -> [Pat] -> Pat
-constructorPat i n ps =
-  inject (\tag -> PPair (PNat tag)) i n
-    (if null ps then PNat 0 else foldr1 PPair ps)

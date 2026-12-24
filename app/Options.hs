@@ -51,7 +51,7 @@ checkOptions args = do
   (file,opts) <- programOptions [] ["--store"] args
   case lookup "--store" opts of
     Just "" -> Left "empty store directory"
-    Just _ | Just _ <- compiler file -> Left "check --store requires the seed compiler"
+    Just _ | Just _ <- compiler file -> Left "check --store only supports the bundled compiler"
     dir -> pure (file,dir)
 
 storeOptions :: [String] -> Either String (String,FilePath,Bool)

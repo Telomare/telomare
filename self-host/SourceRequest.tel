@@ -13,13 +13,15 @@ file (PackFix (version:name:src)) = withNat Nothing (\k ->
     (\n -> fmapMaybe (FileText (k == 1) n) (traverseMaybe scalar src))) version
 file _ = Nothing
 
--- BuildMain also accepts check (3), native (4), cost (5), span (6), time (7) and paired build (8).
+-- BuildMain also accepts check (3), native (4), cost (5), span (6), time (7) and paired build (8),
+-- portable (9), tests (10), interface (11) binding schema (12) and check with warnings (13),
+-- and a schema with portable (14) or native (15) code.
 -- The other front ends retain their version 2 protocol.
 requestBundle accept = request False (\_ _ -> accept)
 requestBuild accept = request True accept
 
 request build accept (PackFix (version:entry:files)) =
-  withNat (1,[]) (\n -> if (n == 2 && not build) || (build && n >= 3 && n <= 8) then case (text entry,traverseMaybe file files) of
+  withNat (1,[]) (\n -> if (n == 2 && not build) || (build && n >= 3 && n <= 15) then case (text entry,traverseMaybe file files) of
     (Just name,Just sources) -> if nonempty name then accept n (n == 3) name sources else (1,[])
     _ -> (1,[])
    else (1,[])) version

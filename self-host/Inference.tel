@@ -405,7 +405,7 @@ closeGoal env shapes st (Obligation p (Pointwise t) x) = case generalize st 0 t 
 closeGoal _ _ _ goal = Right [goal]
 
 run _ (Context _ _ shapes _) (Finished env (State st [] goals)) =
-  mapRight (\gs -> (env,concat gs)) (traverseEither (closeGoal env shapes st) (reverse goals))
+  mapRight (\gs -> (env,concat gs,shadows st)) (traverseEither (closeGoal env shapes st) (reverse goals))
 run _ _ (Finished _ _) = Left Limit
 run _ _ (Next [] _) = Left Limit
 run [] _ _ = Left Limit

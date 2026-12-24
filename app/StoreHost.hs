@@ -7,23 +7,23 @@ import System.Exit (die,exitFailure)
 import Store.Artifact
 import Runtime.Value (Val(..),zeroV)
 import Options (storeOptions)
-import Surface.Image (snapshot, prepare)
-import Surface.Compile (compileTestsWith)
+import Runtime.Image (snapshot, evaluate)
+import Telomare (testFile)
 
 testCommand :: [String] -> IO ()
 testCommand args = do
   (file,dir,cache) <- either die pure (storeOptions args)
-  (tests,notes) <- compileTestsWith (if cache then Just dir else Nothing) file >>= either die pure
-  mapM_ (putStrLn . ("store: " ++)) notes
+  (tests,warm) <- testFile (if cache then Just dir else Nothing) file >>= either die pure
+  when cache (putStrLn ("store: tests " ++ if warm then "[cached]" else "[miss]"))
   results <- forM tests $ \(name,term) -> do
     let image = snapshot term
-        result = artifactKey ("test/2/image/zero/bool/" <> image) []
+        result = artifactKey ("test/3/image/zero/bool/" <> image) []
     stored <- if cache then loadArtifact dir result else pure Nothing
     (passed,hit) <- case stored of
       Just "true" -> pure (True,True)
       Just "false" -> pure (False,True)
       _ -> do
-        ok <- case prepare term zeroV of
+        ok <- case evaluate term zeroV of
           N 1 -> pure True
           N 0 -> pure False
           _ -> die (name ++ " returned an invalid Boolean")

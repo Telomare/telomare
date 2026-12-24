@@ -50,7 +50,7 @@ distinct, so passing a `Tree Nat` directly to `explicit` is a type error.
 
 ### Write a layer for variable numbers of children
 
-A compiler needs this shape for [constructor patterns](../src/Surface/Syntax.hs)
+A compiler needs this shape for [constructor patterns](../self-host/Syntax.tel)
 and [type applications](../src/Surface/Typed/Types.hs). The author chooses
 the name of a handwritten layer.
 

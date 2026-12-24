@@ -301,7 +301,7 @@ values on numerals.
 
 Descent must hold before relying on the result of that particular call.
 For example, with an impossible postcondition, assuming it for f(n)
-before checking n < n makes the check vacuous. [Elab](../src/Surface/Elab.hs)
+before checking n < n makes the check vacuous. [Lower](../self-host/seed/Surface/Lower.hs)
 now emits the decrease first. Results of earlier justified calls can be
 used by well-founded induction. This proves termination for every member
 together, since each body otherwise contains only finitely many operations.

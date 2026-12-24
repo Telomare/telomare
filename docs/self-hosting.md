@@ -2,19 +2,69 @@
 
 ## How the CLI gets its compiler
 
-The Haskell seed checks [BuildMain](../self-host/BuildMain.tel) and
-its dependencies during the Cabal build. [BundledCompiler](../app/BundledCompiler.hs)
-embeds the resulting first-order [image](../src/Surface/Image.hs).
+The [Haskell seed](../self-host/seed/Seed.hs) trusts one fixed entry point,
+[BuildMain](../self-host/BuildMain.tel), and its dependencies. During
+the Cabal build it parses those sources, resolves names, erases types
+and contracts, and specializes the definitions reachable from `step`.
+[BundledCompiler](../self-host/bootstrap/BundledCompiler.hs) embeds the
+resulting first-order [image](../runtime/hs/Runtime/Image.hs).
+
+The Cabal build alone gives no assurance that the compiler sources type
+check or terminate. Run the [rebuild test](../self-host/README.md) when
+changing the compiler or seed. The embedded compiler checks the source
+bundle as it builds the first native stage. The Haskell type checker,
+descent analysis, prover and proof cache live in the private `reference`
+component used by tests.
+
+The seed only needs the language subset used to implement BuildMain.
+For example, the reachable Prelude implementations are closed bundles of
+operations. Giving each method a fixed slot within its defining module
+lets parent methods use the same bundle without inferring conversions.
+A compiler change that uses parameterized implementations or generated
+layers may require extending the seed. Applications can use all features
+supported by BuildMain.
+
 At runtime the host supplies the entry module, its siblings and the
 bundled library as one request. BuildMain performs all the steps from
 parsing through x86-64 emission. The host validates the reply, packages
 ELF objects and invokes a C compiler to link the runtime.
 
-`compile`, `build` and `stream` use this compiler. `check` normally uses
-the seed. All four accept `--compiler PATH` to run a particular trusted
-executable. Protocol errors, invalid replies and child failures stop the
-command. There is no automatic fallback. The seed also handles `test`,
-`types`, `ir`, the terminal host and binding schemas.
+The CLI and public Haskell library depend on the portable runtime and
+the embedded image. Only the bootstrap splice and reference tests can
+import the private seed library. The splice exports bytes. All commands
+send source to the compiler implemented in Telomare. `check`, `compile`,
+`build` and `stream` also accept `--compiler PATH` to run a trusted native
+compiler. Protocol errors and child failures stop the command.
+
+[Pipeline](../self-host/Pipeline.tel) verifies module obligations and any
+step before answering [queries](../self-host/Queries.tel). Tests have
+their own verified entry points. [Schema](../self-host/Schema.tel) walks
+only the reachable wire declarations and respects constructor visibility.
+[FrontReply](../self-host/FrontReply.hs) decodes first-order programs for
+IR inspection, tests, terminal sessions and Haskell bindings. The host
+validates register scope and calls before preparing the portable image.
+See the [protocol](../self-host/README.md#bundle-protocol) and
+[cache policy](store.md#bundle-cache).
+
+### Cost of the switch
+
+Keeping the seed for incremental checks would leave two compilers
+deciding which programs pass. The host instead caches successful bundle
+replies. A change anywhere in the bundle requires another check. The
+compiler can eventually expose finer dependencies without teaching the
+host how to resolve names or verify proofs.
+
+A single local timing of `telomare check examples/hello.tel` on x86-64
+Linux during the migration took 0.18 seconds with the previous seed
+and 5.66 seconds with the embedded compiler. With `--store DIR` the
+first run took 6.21 seconds and the repeat took 0.50 seconds. These
+measurements include process startup and source loading. They illustrate
+the cold-check regression and are machine dependent.
+
+Terminal startup and C binding generation each need a schema and code.
+A separate request for each repeated verification and made it possible
+to read two revisions of the sources. One request now returns both from
+the same verified program.
 
 ## What counts as success?
 

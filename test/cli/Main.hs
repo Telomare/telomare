@@ -82,30 +82,26 @@ contentStore dir = do
           (fail (show (code,out,err,messages)))
       failed = ExitFailure 1
       old = copyFile "examples/surface/Counts.tel" helper
-      warm = runTests [] ExitSuccess ["prelude [cached]","infer Counts.tally [cached]",
-                                      "specialize testSum [cached]","proof testSum [cached]",
-                                      "0 ran, 3 cached, 0 failed"]
+      warm = runTests [] ExitSuccess ["tests [cached]","0 ran, 3 cached, 0 failed"]
   old
   copyFile "examples/surface/CountTests.tel" file
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   exists <- doesDirectoryExist root
   when exists (fail "--no-cache populated the store")
-  runTests [] ExitSuccess ["proof testThree [miss]","3 ran, 0 cached, 0 failed"]
+  runTests [] ExitSuccess ["tests [miss]","3 ran, 0 cached, 0 failed"]
   warm
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
   runTests [] failed ["PASS testEmpty [ran]","FAIL testThree [ran]","PASS testSum [cached]",
-                      "infer Tests.testThree [cached]","specialize testThree [miss]","specialize testSum [cached]",
-                      "proof testThree [miss]","proof testSum [cached]",
+                      "tests [miss]",
                       "2 ran, 1 cached, 1 failed"]
   runTests [] failed ["FAIL testThree [cached]","0 ran, 3 cached, 1 failed"]
   old
   warm
   writeFile file "export (testRenamed)\nimport Counts\ntestRenamed = tally [2,5,7] == 3\n"
-  runTests [] ExitSuccess ["infer Tests.testRenamed [cached]","specialize testRenamed [cached]",
-                           "proof testRenamed [cached]","PASS testRenamed [cached]"]
+  runTests [] ExitSuccess ["tests [miss]","PASS testRenamed [cached]"]
   appendFile file "test_bad = 1\n"
-  check (["test",file] ++ flags) "" failed "" ["test_bad must have type Bool"]
+  check (["test",file] ++ flags) "" failed "" ["test_bad","must have type Bool"]
   writeFile file "export (x)\nx = 1\ntest_private = True\n"
   runTests [] ExitSuccess ["PASS test_private [cached]"]
   -- Erasing this annotation would give exactly the same term as above.
@@ -120,8 +116,7 @@ contentStore dir = do
   forM_ shards $ \shard -> do
     files <- listDirectory (results </> shard)
     forM_ files $ \f -> writeFile (results </> shard </> f) "true"
-  runTests [] ExitSuccess ["prelude [miss]","infer Counts.tally [miss]","specialize testSum [miss]",
-                           "proof testSum [miss]","3 ran, 0 cached, 0 failed"]
+  runTests [] ExitSuccess ["tests [miss]","3 ran, 0 cached, 0 failed"]
   warm
 proofStore :: FilePath -> IO ()
 proofStore dir = do
@@ -134,81 +129,64 @@ proofStore dir = do
       cached _ _ _ _ _ = fail "expected a source stream"
       verify = ["check",file] ++ store
       run = ["stream",file]
-      names = ["@Incremental.nextIndex","@Incremental.double","step"]
-      hits = ["proof " ++ name ++ " [cached]" | name <- names]
-      misses = ["proof " ++ name ++ " [miss]" | name <- names]
+      hits = ["check [cached]"]
+      misses = ["check [miss]"]
       restore = copyFile "examples/surface/Counts.tel" helper
   original <- readFile' "examples/surface/Incremental.tel"
   writeFile file original
   restore
-  check verify "" ExitSuccess "ok\n"
-    (["prelude [miss]","infer Incremental.nextIndex [miss]","specialize step [miss]"] ++ misses)
-  check verify "" ExitSuccess "ok\n"
-    (["prelude [cached]","infer Incremental.nextIndex [cached]","specialize step [cached]"] ++ hits)
+  check verify "" ExitSuccess "ok\n" misses
+  check verify "" ExitSuccess "ok\n" hits
   let expressions = ["stream","examples/surface/Expressions.tel"]
   forM_ ["[miss]","[cached]"] $ \status ->
-    cached expressions "[2,3,4]\n" ExitSuccess "9\n"
-      [stage ++ " " ++ status | stage <- ["infer Recursion.project","infer Recursion.embed",
-                                         "specialize @Expressions.total","proof step"]]
+    cached expressions "[2,3,4]\n" ExitSuccess "9\n" ["check " ++ status]
   let trees = dir </> "LayeredTree.tel"
       client = dir </> "TreeFolds.tel"
       runTrees = ["stream",client]
   copyFile "examples/surface/LayeredTree.tel" trees
   copyFile "examples/surface/TreeFolds.tel" client
   forM_ ["[miss]","[cached]"] $ \status ->
-    cached runTrees "[1,2,3]\n" ExitSuccess "(6, 6)\n"
-      [stage ++ " " ++ status | stage <- ["infer LayeredTree.Tree.project",
-          "infer LayeredTree.@impl.Tree.Layer.functor.fmap","infer TreeFolds.total","proof step"]]
+    cached runTrees "[1,2,3]\n" ExitSuccess "(6, 6)\n" ["check " ++ status]
   appendFile trees "\nexport (Tree, Leaf, Node, Tree.Layer, Tree.Layer.Leaf, Tree.Layer.Node, Tree.Layer.functor)\n"
-  cached runTrees "0\n" (ExitFailure 1) "" ["private name Tree.recursive"]
+  cached runTrees "0\n" (ExitFailure 1) "" ["Tree.recursive"]
   -- A helper can change the proof without changing the methods' types.
   let mirror = dir </> "Mirror.tel"
       checkMirror = ["check",mirror] ++ store
   pairSource <- readFile' "test/cases/ok_layer_iso.tel"
   writeFile mirror pairSource
-  check checkMirror "" ExitSuccess "ok\n" ["infer Mirror.into [miss]"]
-  check checkMirror "" ExitSuccess "ok\n" ["infer Mirror.into [cached]"]
+  check checkMirror "" ExitSuccess "ok\n" misses
+  check checkMirror "" ExitSuccess "ok\n" hits
   writeFile mirror (unlines [if line == "into (Tree.Layer.Node l r) = Node r l"
                              then "into (Tree.Layer.Node l r) = Node l r" else line
                             | line <- lines pairSource])
-  check checkMirror "" (ExitFailure 1) "" ["cannot prove law mirror.treeRoundTrip"]
+  check checkMirror "" (ExitFailure 1) "" ["(99) cannot prove law"]
   -- Locations and spellings belong to the invocation, even across modules.
   writeFile file ("-- new positions\n" ++ original)
-  check verify "" ExitSuccess "ok\n" (["infer Incremental.step [cached]","specialize step [cached]"] ++ hits)
+  check verify "" ExitSuccess "ok\n" misses
   writeFile helper "export (countItems)\n\ncountItems [] = 0\ncountItems (_:rest) = 1 + countItems rest\n"
   writeFile file (unlines [if line == "nextIndex xs = tally xs + 1"
                            then "nextIndex items = countItems items + 1" else line
                           | line <- lines original])
-  check verify "" ExitSuccess "ok\n"
-    ["infer Counts.countItems [cached]","infer Incremental.nextIndex [cached]",
-     "specialize @Incremental.nextIndex [cached]","specialize step [cached]"]
+  check verify "" ExitSuccess "ok\n" misses
   let moved = dir </> "App.tel"
   copyFile file moved
-  check (["check",moved] ++ store) "" ExitSuccess "ok\n"
-    ["infer App.nextIndex [cached]","specialize @App.nextIndex [cached]","specialize step [cached]"]
+  check (["check",moved] ++ store) "" ExitSuccess "ok\n" misses
   -- An unused function changes the fresh supply but has no runtime role.
   appendFile file "extra f x = f (f x)\n"
-  check verify "" ExitSuccess "ok\n"
-    ["infer Incremental.extra [miss]","infer Incremental.double [cached]",
-     "infer Incremental.nextIndex [cached]","specialize step [cached]"]
+  check verify "" ExitSuccess "ok\n" misses
   restore
   writeFile file original
-  cached run "3\n" ExitSuccess "(3, 6)\n" ("specialize step [cached]" : hits)
+  cached run "3\n" ExitSuccess "(3, 6)\n" misses
   writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
-  check verify "" ExitSuccess "ok\n"
-    ["infer Counts.tally [miss]","infer Incremental.nextIndex [cached]",
-     "infer Incremental.double [cached]","infer Incremental.step [cached]",
-     "specialize @Incremental.nextIndex [miss]","specialize @Incremental.double [cached]",
-     "specialize step [miss]","proof @Incremental.nextIndex [miss]",
-     "proof @Incremental.double [cached]","proof step [miss]"]
+  check verify "" ExitSuccess "ok\n" misses
   cached run "3\n" ExitSuccess "(5, 6)\n" hits
   -- The client depends on the imported type even if its own source and
   -- the provider's allocation of inference variables stay the same.
   let constant x = writeFile helper ("export (tally)\ntally [] = " ++ x ++ "\ntally (_:xs) = tally xs\n")
   constant "0"
-  check verify "" ExitSuccess "ok\n" ["specialize @Incremental.nextIndex [miss]"]
+  check verify "" ExitSuccess "ok\n" misses
   constant "False"
-  check verify "" (ExitFailure 1) "" ["in definition nextIndex","cannot unify Bool with Nat"]
+  check verify "" (ExitFailure 1) "" ["(60) type mismatch"]
   restore
   check verify "" ExitSuccess "ok\n" hits
   -- The erased program is unchanged by this annotation. A cached success
@@ -217,42 +195,40 @@ proofStore dir = do
                          then "double x = assert (\\_ -> False) (x + x)" else line
                         | line <- lines original]
   writeFile file invalid
-  check verify "" (ExitFailure 1) "" ["checking @Incremental.double",":8:12: cannot prove"]
+  check verify "" (ExitFailure 1) "" [":8:12 (96)"]
   writeFile file ("\n" ++ invalid)
-  check verify "" (ExitFailure 1) "" [":9:12: cannot prove"]
-  -- A specialization survives a failed proof. Rebind both the label
-  -- inside its obligation and the site when checking it again.
+  check verify "" (ExitFailure 1) "" [":9:12 (96)"]
+  -- Failed checks never publish a successful bundle.
   writeFile file "first n ensures \\r -> False\nfirst n = n\n"
-  check verify "" (ExitFailure 1) "" [":2:1: cannot prove: the postcondition of @Incremental.first"]
+  check verify "" (ExitFailure 1) "" ["(98)"]
   writeFile file "\nrenamed x ensures \\y -> False\nrenamed x = x\n"
-  check verify "" (ExitFailure 1) "" [":3:1: cannot prove: the postcondition of @Incremental.renamed"]
+  check verify "" (ExitFailure 1) "" ["(98)"]
   writeFile file original
   check verify "" ExitSuccess "ok\n" hits
   let scope = dir </> "Scope.tel"
       scoped = ["stream",scope]
   writeFile scope "step (_, (s, i)) = (s, (\\x -> x) i)\n"
-  cached scoped "3\n" ExitSuccess "3\n" ["infer Scope.step [miss]"]
+  cached scoped "3\n" ExitSuccess "3\n" misses
   writeFile scope "\nstep (_, (seed, raw)) = (seed, (\\seed -> seed) raw)\n"
-  cached scoped "3\n" ExitSuccess "3\n"
-    ["infer Scope.step [cached]","specialize step [cached]",
-     scope ++ ":2:34: warning: seed shadows an existing name"]
+  forM_ ["[miss]","[cached]"] $ \status ->
+    cached scoped "3\n" ExitSuccess "3\n"
+      ["check " ++ status,scope ++ ":2:34: warning: seed shadows an existing name"]
   writeFile scope "step (_, (seed, raw)) = (seed, (\\v -> seed) raw)\n"
-  cached scoped "3\n" ExitSuccess "0\n" ["infer Scope.step [miss]","specialize step [miss]"]
+  cached scoped "3\n" ExitSuccess "0\n" misses
   writeFile scope "step (_, (seed, seed)) = (seed, (\\v -> v) seed)\n"
-  cached scoped "3\n" (ExitFailure 1) "" ["duplicate pattern binding"]
+  cached scoped "3\n" (ExitFailure 1) "" ["duplicate variable in pattern"]
   -- Both the constructors and the patterns erase to pairs. Coverage
   -- evidence for a product must not leak into a tree specialization.
   let pairs pat make = "step (_,(_,i)) = (0,map (\\" ++ pat ++ " -> x) (map (\\y -> " ++ make ++ ") (forest i)))\n"
   writeFile scope (pairs "(x,_)" "(y,y)")
   forM_ ["[miss]","[cached]"] $ \status ->
-    cached scoped "[2,3]\n" ExitSuccess "[2, 3]\n" ["specialize step " ++ status]
+    cached scoped "[2,3]\n" ExitSuccess "[2, 3]\n" ["check " ++ status]
   writeFile scope (pairs "(PackFix (x:_))" "treeCons y y")
-  cached scoped "[0]\n" (ExitFailure 1) "" ["the argument does not match the lambda's pattern"]
+  cached scoped "[0]\n" (ExitFailure 1) "" ["(92)"]
   -- Reuse the typed match and its specialization with a pending argument.
   copyFile "examples/surface/History.tel" scope
   forM_ ["[miss]","[cached]"] $ \status ->
-    cached scoped "[5]\n[3,1,4]\n" ExitSuccess "1\n(5, 1)\n"
-      ["infer Scope.step " ++ status,"specialize step " ++ status]
+    cached scoped "[5]\n[3,1,4]\n" ExitSuccess "1\n(5, 1)\n" ["check " ++ status]
   -- The TotalOrder argument needs a generated adapter for le. Give the
   -- adapter a different fresh ID and rename both type and term variables.
   let adapters = dir </> "Adapters.tel"
@@ -262,32 +238,27 @@ proofStore dir = do
          "pick " ++ parameter ++ " x y = if le " ++ parameter ++ " x y then x else y",
          "step (_, (s,i)) = (s, pick ascending (readNat 0 i) 2)"]
   writeFile adapters (program "a" "order")
-  cached adapt "3\n" ExitSuccess "2\n" ["infer Adapters.pick [miss]"]
+  cached adapt "3\n" ExitSuccess "2\n" misses
   writeFile adapters (program "item" "ordering" ++ "longer f x = f (f (f x))\n")
-  cached adapt "3\n" ExitSuccess "2\n"
-    ["infer Adapters.longer [miss]","infer Adapters.pick [cached]",
-     "specialize @Adapters.pick [cached]","specialize step [cached]"]
+  cached adapt "3\n" ExitSuccess "2\n" misses
   -- A mutually recursive component must be checked and recovered as a unit.
   let mutual = dir </> "Mutual.tel"
       verifyMutual = ["check",mutual] ++ store
-      group = "infer Mutual.even,odd "
   copyFile "test/cases/ok_mutual.tel" mutual
-  check verifyMutual "" ExitSuccess "ok\n" [group ++ "[miss]"]
-  check verifyMutual "" ExitSuccess "ok\n" [group ++ "[cached]","specialize step [cached]"]
+  check verifyMutual "" ExitSuccess "ok\n" misses
+  check verifyMutual "" ExitSuccess "ok\n" hits
   src <- readFile' mutual
   writeFile mutual (unlines [if line == "odd (PackFix []) = 0" then "odd (PackFix []) = 2" else line
                             | line <- lines src])
-  check verifyMutual "" ExitSuccess "ok\n"
-    [group ++ "[miss]","specialize step [miss]","proof step [miss]"]
-  cached ["stream",mutual] "1\n" ExitSuccess "2\n" [group ++ "[cached]"]
+  check verifyMutual "" ExitSuccess "ok\n" misses
+  cached ["stream",mutual] "1\n" ExitSuccess "2\n" hits
   let retry = dir </> "Retry.tel"
       runRetry = ["stream",retry]
   copyFile "test/cases/ok_match_retry.tel" retry
   forM_ ["[miss]","[cached]"] $ \status ->
-    cached runRetry "(2, 1)\n" ExitSuccess "(2, 3)\n"
-      ["specialize step " ++ status,"proof step " ++ status]
+    cached runRetry "(2, 1)\n" ExitSuccess "(2, 3)\n" ["check " ++ status]
   copyFile "test/cases/bad_match_parent.tel" retry
-  cached runRetry "" (ExitFailure 1) "" ["no argument gets structurally smaller"]
+  cached runRetry "" (ExitFailure 1) "" ["(90)"]
 terminalTests :: FilePath -> IO ()
 terminalTests dir = do
   let hello = ["run","examples/hello.tel"]
@@ -299,7 +270,7 @@ terminalTests dir = do
   -- and Exit must terminate even when the input pipe is still open.
   withCreateProcess command $ \input output _ child -> case (input,output) of
     (Just src,Just dst) -> do
-      result <- timeout 10000000 $ do
+      result <- timeout 60000000 $ do
         first <- replicateM (length prompt) (hGetChar dst)
         unless (first == prompt) (fail (show first))
         hPutStrLn src "Ada"

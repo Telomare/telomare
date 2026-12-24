@@ -1,4 +1,4 @@
--- | The seed verifies a first-order program before erasing proof code.
+-- | The reference compiler verifies a first-order program before erasing proof code.
 module Surface.Compile
   ( Loaded(..), loadProgram, loadTyped, fromSources, checkFile, compileTests
   , Compiled, cWarnings, cIR, cErased, compileFile, compileLoaded
@@ -8,14 +8,13 @@ module Surface.Compile
 import Control.Monad.Except (MonadError, liftEither)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.Map as M
-import System.Directory (doesFileExist)
-import System.FilePath (takeBaseName, takeDirectory, takeExtension, (</>), (<.>))
+import System.FilePath (takeBaseName, takeExtension)
 
 import Surface.Elab
 import Surface.Image (Compiled, fromVerified, cIR, cErased, cWarnings)
 import Surface.IR
 import Surface.Parser
-import Surface.Prelude (bundledSources)
+import Surface.Sources (loadSources)
 import qualified Surface.ProofCache as Proof
 import Surface.Syntax
 import Surface.Typed (Interface, checkTestsUsing, checkForCompilation)
@@ -26,31 +25,6 @@ data Loaded = CheckedSources
   , ldMain :: String
   , ldSources :: M.Map String TypedModule
   }
-
--- | A source file and all of its imports use the same language.
--- Local siblings take precedence over bundled library modules. A missing
--- entry point is always an error, even if its basename is a library.
-loadSources :: FilePath -> IO (Either String (M.Map String TypedModule))
-loadSources path = go M.empty [(takeBaseName path,path)]
-  where
-    go mods [] = pure (Right mods)
-    go mods ((name,file):rest)
-      | M.member name mods = go mods rest
-      | otherwise = do
-          ok <- doesFileExist file
-          source <- if ok then Just . (file,) <$> readFile file
-                    else pure $ if M.null mods then Nothing else
-                           ("<lib/" ++ name ++ ".tel>",) <$> lookup name bundledSources
-          case source of
-            Nothing -> pure (Left ("cannot find " ++ file))
-            Just (origin,src) -> case parseTyped origin src of
-              Left err -> pure (Left err)
-              Right m -> do
-                -- Direct checks of the shipped library need its primitives too.
-                -- A sibling never opts in by choosing the same name.
-                let shipped = M.null mods && lookup name bundledSources == Just src
-                go (M.insert name (m {bundled = not ok || shipped}) mods)
-                  (rest ++ [(i,takeDirectory path </> i <.> "tel") | (_,i) <- modImports (typedBody m)])
 
 loadTyped :: FilePath -> IO (Either String (Loaded,Interface))
 loadTyped path = do

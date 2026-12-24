@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Control.Monad (when)
+import Control.Monad (forM_)
 import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty(..))
 import System.Directory (copyFile, createDirectoryIfMissing)
@@ -14,14 +14,12 @@ import qualified Backend.X86 as X86
 import Backend.X86.ELF (ElfInput(..), buildElfModule)
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (defaultModuleName, generateHaskell)
-import Bindgen.Schema (Schema(..), extractSchema)
-import BundledCompiler (bundled)
+import Bindgen.Schema (Schema(..))
+import Telomare (bundled, checkFile, typesFile, inspectFile, schemaFile, cBindings)
 import qualified CompilerHost as Host
 import Options
 import StoreHost (testCommand)
 import TerminalHost (terminalHost)
-import Surface.Compile
-import Surface.IR (ppProgram)
 
 usage :: String
 usage = unlines
@@ -33,9 +31,9 @@ usage = unlines
   , "  telomare build FILE.tel [-o DIR]         native NAME.step and NAME.cost"
   , "  telomare compile FILE.tel [-o PATH] [--emit exe|obj|native-time|native-cost|native-span]"
   , "    --name NAME                            exported prefix for obj"
-  , "  telomare check FILE.tel [--store DIR]    check source and optionally reuse proofs"
+  , "  telomare check FILE.tel [--store DIR]    check source and optionally reuse verified bundles"
   , "    check, build, compile and stream accept --compiler PATH [--compiler-cells N]"
-  , "    to select a trusted compiler executable. The seed handles check by default."
+  , "    to select a trusted compiler executable."
   , "  telomare types FILE.tel                  print the public interface"
   , "  telomare ir FILE.tel                     inspect verified first-order code"
   , "  telomare test FILE.tel [--store DIR] [--no-cache]"
@@ -96,24 +94,24 @@ main = getArgs >>= \args -> case args of
               ++ show (length fs) ++ " self-hosted functions)")
   "bindgen" : rest -> do
     (file,lang,output,nameOpt) <- orDie (bindgenOptions rest)
-    loaded <- loadProgram file >>= orDie
-    sc <- orDie (extractSchema loaded)
     let dir = maybe (takeDirectory file) id output
     createDirectoryIfMissing True dir
     case lang of
       BindHaskell -> do
+        sc <- schemaFile file >>= orDie
         let name = maybe (defaultModuleName (scName sc)) id nameOpt
             path = dir </> name <.> "hs"
         writeFile path (generateHaskell name sc)
         putStrLn path
       BindC -> do
-        let prefix = maybe (defaultPrefix (scName sc)) id nameOpt
+        let prefix = maybe (defaultPrefix (takeBaseName file)) id nameOpt
             header = prefix <.> "h"
             src = prefix <.> "c"
-            (h,c) = generateC prefix header sc
-        when (scHasStep sc) $ do
+        (sc,code) <- cBindings file prefix >>= orDie
+        let (h,c) = generateC prefix header sc
+        forM_ code $ \fs -> do
           let obj = dir </> prefix <.> "native.o"
-          Host.native bundled file prefix >>= writeObject obj
+          writeObject obj fs
           putStrLn obj
         writeFile (dir </> header) h
         writeFile (dir </> src) c
@@ -133,10 +131,10 @@ main = getArgs >>= \args -> case args of
     case selected of
       Just choice -> Host.load choice >>= \c -> Host.check c file
       Nothing -> do
-        (warnings,notes) <- checkFileWith store file >>= orDie
-        mapM_ (hPutStrLn stderr . ("store: " ++)) notes
+        (warnings,hit) <- checkFile store file >>= orDie
         mapM_ (hPutStrLn stderr) warnings
+        mapM_ (\_ -> hPutStrLn stderr ("store: check " ++ if hit then "[cached]" else "[miss]")) store
     putStrLn "ok"
-  ["types",file] -> loadTyped file >>= orDie >>= mapM_ putStrLn . snd
-  ["ir",file] -> compileFile file >>= orDie >>= putStr . ppProgram . cErased
+  ["types",file] -> typesFile file >>= orDie >>= mapM_ putStrLn
+  ["ir",file] -> inspectFile file >>= orDie >>= putStr
   _ -> die usage

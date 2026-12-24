@@ -1,4 +1,5 @@
 import Machine
+import Output
 import NativeCost
 import NativeEquation
 import NativePeak
@@ -17,6 +18,8 @@ resources emit fuel program = case nativePlan closedSchedule fuel program of
   Left _ -> (4,[])
   Right (original,schedules) -> emit schedules (share original)
 
+generate 14 fuel program = encode fuel program
+generate 9 fuel program = encode fuel program
 generate 8 fuel program = resources (\facts plan -> paired (emitPlan plan) (emitPlan (predictPeak facts plan))) fuel program
 generate 5 fuel program = resources (\facts plan -> emitPlan (predictPeak facts plan)) fuel program
 generate 6 fuel program = resources (\facts plan -> emitPlan (profile facts plan)) fuel program
@@ -26,4 +29,4 @@ generate target fuel program = case nativePlan (summarize (target == 7)) fuel pr
     let plan = share original
     in emitPlan (if target == 7 then predictTime equations plan else plan)
 
-step (_,(_,input)) = (0,requestBuild (\target -> compileBundle (generate target)) input)
+step (_,(_,input)) = (0,requestBuild (\target _ -> compileBundle (generate target) target) input)

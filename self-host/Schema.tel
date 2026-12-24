@@ -1,0 +1,78 @@
+-- Preserve wire spellings such as Text before inference erases them.
+-- Each reachable data declaration is emitted once, even across cycles.
+export (schema)
+import Bundle
+import CheckModules
+import Environment
+import Source
+import Structures
+import Syntax
+import Tokens
+
+aliasRow (Wire _ n t) = [(n,t)]
+aliasRow _ = []
+
+visible local env (Algebraic p n [] cs) =
+  let shared = isJust (domain env n) && (isJust (entry env (shapeName n)) ||
+                 all (\(c,_) -> isJust (entry env c)) cs)
+  in if local || shared then [(n,(p,cs))] else []
+visible _ _ _ = []
+
+data WireType = Scalar Nat | Sequence WireType | Product WireType WireType | Reference (List Nat)
+
+named n = if sameText n "Nat" then Scalar 0
+          else if sameText n "Bool" then Scalar 1
+          else if sameText n "Char" then Scalar 2
+          else if sameText n "Text" then Scalar 3
+          else Reference n
+
+readWire (PackFix (DName _ n)) = Right (named n)
+readWire (PackFix (DPair a b)) = bindRight (readWire a) (\x -> mapRight (Product x) (readWire b))
+readWire (PackFix (DApply (PackFix (DName p n)) t)) =
+  if sameText n "List" then mapRight Sequence (readWire t)
+  else case t of
+    PackFix (DName _ k) -> if sameText n "Fix" && sameText k "List" then Right (Scalar 4)
+                          else Left (Invalid p 84 n)
+    _ -> Left (Invalid p 84 n)
+readWire _ = Left (Invalid atStart 84 [])
+
+refs (Scalar _) = []
+refs (Reference n) = [n]
+refs (Sequence x) = refs x
+refs (Product x y) = append (refs x) (refs y)
+
+code (Scalar i) = [i]
+code (Reference n) = 7:length n:n
+code (Sequence x) = 5:code x
+code (Product x y) = 6:append (code x) (code y)
+
+fields (c,ts) = mapRight (\xs -> (c,xs)) (traverseEither readWire ts)
+constructorRow (c,ts) = (0,0,118,length c:append c (concatMap code ts))
+
+collect _ _ [] _ rows = Right (concat (reverse rows))
+collect [] _ _ _ _ = Left Limit
+collect (_:fuel) scope (n:todo) seen rows =
+  if elemBy sameText n seen then collect fuel scope todo seen rows
+  else case lookupBy sameText n scope of
+    Nothing -> Left (Invalid atStart 83 n)
+    Just (p,cs) -> case traverseEither fields cs of
+      Left e -> Left e
+      Right [] -> Left (Invalid p 84 n)
+      Right ctors ->
+        let pending = concatMap (\(_,ts) -> concatMap refs ts) ctors
+            group = (0,0,117,n):map constructorRow ctors
+        in collect fuel scope (append pending todo) (n:seen) (group:rows)
+
+schema fuel name modules checked env items hasStep =
+  let imported = map snd (importsOf items)
+      available (ParsedModule _ owner _ ds) =
+        if elemBy sameText owner imported then case findModule checked owner of
+          Just m -> concatMap (visible False (api m)) ds
+          Nothing -> []
+        else []
+      scope = append (concatMap (visible True env) items) (concatMap available modules)
+      aliases = concatMap aliasRow items
+      root n = maybe (Right (Reference n)) readWire (lookupBy sameText n aliases)
+  in bindRight (root "Input") (\a -> bindRight (root "Output") (\b ->
+    let header = (if hasStep then 1 else 0,0,115,code a)
+    in mapRight (\rows -> header:(0,0,116,code b):rows) (collect fuel scope (append (refs a) (refs b)) [] [])))

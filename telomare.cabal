@@ -10,6 +10,8 @@ extra-source-files: lib/*.tel
                     self-host/TraceNative.c
                     self-host/README.md
                     self-host/rebuild.sh
+                    self-host/verify.sh
+                    self-host/boundary.jq
                     runtime/c/*.h
                     runtime/c/*.c
                     test/cases/*.tel
@@ -26,24 +28,48 @@ common shared
     ghc-options:      -Wall -Wno-name-shadowing -Wno-unused-do-bind -Wno-x-partial -O1
     build-depends:    base >=4.14 && <5, containers, mtl, directory, filepath, template-haskell
 
-library internal
+library portable
     import:           shared
-    hs-source-dirs:   src
-    other-modules:    Surface.Descent.Domain
-                      Surface.Descent.Returns
-    build-depends:    array, binary, bytestring, process, transformers
-    exposed-modules:  Backend.X86
+    hs-source-dirs:   runtime/hs
+    build-depends:    binary, bytestring, process, array
+    exposed-modules:  Runtime.Image
+                      Backend.X86
                       Backend.X86.ELF
                       Backend.X86.Runtime
                       Runtime.Value
                       Runtime.Session
-                      Surface.Image
                       Runtime.Primitive
                       Store.Artifact
                       Store.SHA256
                       Bindgen.Schema
                       Bindgen.Haskell
                       Bindgen.C
+                      Runtime.Location
+                      Surface.IR
+                      Runtime.Library
+
+library seed
+    import:           shared
+    hs-source-dirs:   self-host/seed
+    build-depends:    telomare:portable, binary, bytestring
+    exposed-modules:  Seed
+                      Surface.Prelude
+                      Surface.Syntax
+                      Surface.Lexer
+                      Surface.Parser
+                      Surface.Resolve
+                      Surface.Encoding
+                      Surface.Lower
+                      Surface.Sources
+
+-- Only differential tests need the full Haskell checker.
+library reference
+    import:           shared
+    hs-source-dirs:   src
+    other-modules:    Surface.Descent.Domain
+                      Surface.Descent.Returns
+    build-depends:    telomare:seed, telomare:portable, array, binary, bytestring, process, transformers
+    exposed-modules:  Surface.Image
                       Surface.Typed
                       Surface.Typed.Types
                       Surface.Typed.Family
@@ -61,14 +87,8 @@ library internal
                       Surface.Typed.LayerLaws
                       Surface.Typed.Conditions
                       Surface.Typed.Verify
-                      Surface.Syntax
                       Surface.Semantic
-                      Surface.Lexer
-                      Surface.Parser
-                      Surface.IR
-                      Surface.Resolve
                       Surface.Elab
-                      Surface.Prelude
                       Surface.Compile
                       Surface.Transition
                       Surface.Termination
@@ -79,120 +99,110 @@ library internal
                       Surface.Linear
                       Surface.Interp
 
+-- Only this splice and reference tests can import the seed.
+library bootstrap
+    import:           shared
+    hs-source-dirs:   self-host/bootstrap
+    exposed-modules:  BundledCompiler
+    build-depends:    telomare:seed, bytestring
+
 library
-    default-language: GHC2021
-    build-depends:    telomare:internal
-    reexported-modules:
-                      Runtime.Value
-                    , Runtime.Session
-                    , Runtime.Primitive
-                    , Bindgen.Schema
-                    , Bindgen.Haskell
-                    , Bindgen.C
-                    , Surface.Syntax
-                    , Surface.Lexer
-                    , Surface.Parser
-                    , Surface.IR
-                    , Surface.Resolve
-                    , Surface.Elab
-                    , Surface.Prelude
-                    , Surface.Compile
-                    , Surface.Prove
-                    , Surface.Interp
+    import:           shared
+    hs-source-dirs:   self-host
+    build-depends:    telomare:portable, telomare:bootstrap, bytestring, process, binary
+    exposed-modules:  Telomare, CompilerHost, SourceBundle
+    other-modules:    FrontReply, NativeReply, QueryReply
+    reexported-modules: Runtime.Value, Runtime.Session, Runtime.Primitive,
+                        Bindgen.Schema, Bindgen.Haskell, Bindgen.C
 
 executable telomare
     import:           shared
-    hs-source-dirs:   app, self-host
-    other-modules:    BundledCompiler, CompilerHost, SourceBundle, NativeReply,
-                      Options, TerminalHost, StoreHost
+    hs-source-dirs:   app
+    other-modules:    Options, TerminalHost, StoreHost
     -- Allow a larger nursery for compiling BuildMain without changing
     -- the memory defaults for small programs and interactive sessions.
     ghc-options:      -threaded -rtsopts
     main-is:          Main.hs
-    build-depends:    telomare:internal, binary, bytestring, directory, filepath, process, text, stm
+    build-depends:    telomare, telomare:portable, binary, bytestring, directory, filepath, process, text, stm
+
+common reference-test
+    import:           shared
+    build-depends:    telomare:reference, telomare:seed, telomare:portable
 
 test-suite telomare-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test
     other-modules:    ParserDescent, ShapeChecks
     main-is:          Main.hs
-    build-depends:    telomare:internal, bytestring, directory
+    build-depends:    bytestring, directory
 
 test-suite lexer-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   self-host
     main-is:          Check.hs
-    build-depends:    telomare:internal
 
 test-suite parser-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   self-host
     main-is:          ParserCheck.hs
     other-modules:    StepChecks
-    build-depends:    telomare:internal
 
 test-suite build-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host, test/cli
     main-is:          BuildCheck.hs
     other-modules:    StepChecks, SourceBundle, NativeReply, CompilerHost, Typed, TypedParity
     build-tool-depends: telomare:telomare
-    build-depends:    telomare:internal, bytestring, process
+    build-depends:    telomare:bootstrap, bytestring, process
 
 test-suite frontend-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host
     main-is:          FrontCheck.hs
     other-modules:    StepChecks, SourceBundle, FrontReply
-    build-depends:    telomare:internal
 
 test-suite inference-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host
     main-is:          InferenceCheck.hs
     other-modules:    StepChecks, SourceBundle
-    build-depends:    telomare:internal
 
 test-suite resolver-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   self-host
     main-is:          ResolverCheck.hs
     other-modules:    StepChecks
-    build-depends:    telomare:internal
 
 test-suite typecheck-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host
     main-is:          TypeCheckTest.hs
     other-modules:    StepChecks, StepCases
-    build-depends:    telomare:internal
 
 test-suite linear-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/linear
     main-is:          LinearChecks.hs
-    build-depends:    telomare:internal
 
 test-suite obligation-test
-    import:           shared
+    import:           reference-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/proofs
     main-is:          Main.hs
     other-modules:    ProverProbe, Completeness
-    build-depends:    telomare:internal
 
 test-suite cli-test
     import:           shared
@@ -210,4 +220,4 @@ test-suite bindgen-test
     build-tool-depends: telomare:telomare
     other-modules:    TicTacToe
     main-is:          Main.hs
-    build-depends:    telomare:internal, text, process
+    build-depends:    telomare, telomare:portable, text, process

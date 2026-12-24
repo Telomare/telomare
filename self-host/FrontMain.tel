@@ -3,4 +3,4 @@ import Output
 import Pipeline
 import SourceRequest
 
-step (_,(_,input)) = (0,requestBundle (compileBundle encode False) input)
+step (_,(_,input)) = (0,requestBundle (compileBundle encode 2) input)

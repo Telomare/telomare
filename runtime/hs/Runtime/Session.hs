@@ -4,13 +4,12 @@ module Runtime.Session (Session, open, advance) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Runtime.Value
-import Surface.Compile (Compiled)
-import Surface.Image (prepare)
+import Runtime.Image (Image, evaluate)
 
 data Session = Session (Val -> Val) (MVar Val)
 
-open :: Compiled -> IO Session
-open program = Session (prepare program) <$> newMVar zeroV
+open :: Image -> IO Session
+open program = Session (evaluate program) <$> newMVar zeroV
 
 advance :: Session -> Val -> (Val -> Either e a) -> IO (Either e a)
 advance (Session run cell) input decode = modifyMVar cell $ \state ->

@@ -4,6 +4,32 @@
 diagnostic. [FrontMain](FrontMain.tel) exposes the verified first-order
 program for tests. See the [implementation guide](../docs/self-hosting.md).
 
+## Continuous integration
+
+The [Bootstrap workflow](../.github/workflows/bootstrap.yml) runs two
+independent checks on pull requests and pushes to `master`. To reproduce
+them locally, run these commands from the repository root on x86-64 Linux
+with GHC, Cabal, jq and a C99 compiler available.
+
+```sh
+sh self-host/verify.sh quick
+sh self-host/verify.sh full
+```
+
+**Bootstrap quick** checks the [allowed dependencies](boundary.jq)
+against Cabal's resolved build plan. Only the bootstrap library can use
+the seed in a production build. The Haskell reference checker stays
+outside the production dependency graph. This job also runs the reference
+regressions, proof and linear solver checks, and embedded compiler queries.
+
+**Bootstrap full** runs the [three-stage rebuild](rebuild.sh) and all
+[bundle checks](#bundle-checks) against stage three. It deletes its scratch
+directory on exit. Use the manual commands below to retain the binaries
+for investigation.
+
+To block merges on failures, require both check names in the repository's
+branch rules.
+
 ## Using the CLI
 
 From the repository root on x86-64 Linux, with Cabal, GHC and a C99
@@ -13,7 +39,7 @@ compiler available, run the following commands.
 cabal build exe:telomare test:build-test
 export PATH="$(dirname "$(cabal list-bin exe:telomare)"):$PATH"
 work=$(mktemp -d)
-self-host/rebuild.sh "$work/stages"
+sh self-host/rebuild.sh "$work/stages"
 compiler="$work/stages/three"
 telomare check examples/surface/SumList.tel --compiler "$compiler"
 telomare build examples/surface/SumList.tel --compiler "$compiler" -o "$work"
@@ -23,7 +49,9 @@ telomare build examples/surface/SumList.tel --compiler "$compiler" -o "$work"
 memory. It copies the sources, builds three generations, compares the
 linked executables and tests an edited compiler diagnostic in the
 scratch copy. It also checks stateful builds and resumed forecasts from
-stages two and three. The initial compilation uses the embedded seed image.
+stages two and three. The embedded compiler checks its own
+sources as it builds stage one. The Haskell seed trusts those sources
+when creating the embedded image.
 The next stages use `--compiler-cells 260000000` for the large bundle.
 Ordinary requests default to 3,000,000 cells. The compiler's capacity
 is independent of the application's `--cells`.
@@ -35,20 +63,22 @@ and relocations. It cannot determine whether arbitrary machine code is safe.
 
 ```sh
 tests=$(cabal list-bin test:build-test)
+"$tests" --compiler "$compiler" --queries
 "$tests" --compiler "$compiler" --native
 "$tests" --compiler "$compiler" --cases
 "$tests" --compiler "$compiler" --typed "$work/typed"
 "$tests" --native-examples "$compiler"
 ```
 
-The native suite checks the paired build, arithmetic, recursion, parallel
+The query suite checks metadata, portable code, schema-only libraries and
+verification failures across requests. The native suite checks the paired build, arithmetic, recursion, parallel
 execution, forecasts, tight limits and retries. The fixture and typed
-suites compare diagnostics, output and committed state against the seed
+suites compare diagnostics, output and committed state against the Haskell reference
 while the relevant siblings are in scope. Append fixture names without
 extensions to `--cases` for a subset. The example suite runs application
 streams with a resumed state. See [BuildCheck](BuildCheck.hs) and
 [TypedParity](TypedParity.hs). Running `cabal test build-test` exercises
-native emission through the seed evaluator directly.
+the queries and native emission through the portable evaluator directly.
 
 ## Bundle protocol
 
@@ -114,6 +144,28 @@ After status zero the first row is `(0,0,14,[n])`. The next `n` rows
 are the step reply including its version header. The remaining rows
 are the forecast reply including its header. Both must pass the usual
 native validation. An older compiler can reject the request with status 1.
+
+### Portable and inspection requests
+
+All requests use the same source bundle and status envelope. The
+original check request 3 still has an empty success body. Request 13
+adds shadow warnings as rows with tag 119, source position and name.
+
+| Request | Successful body |
+| --- | --- |
+| 9 | Verified first-order stream in the [FrontMain format](Output.tel), tags 100–109. |
+| 10 | One tag 110 carrying the test name before each closed first-order stream. |
+| 11 | Exported schemes (111), data parameters (112), interface and law locations (113), contract locations (114) layer parameters (120) and structures (122). |
+| 12 | Input (115), output (116), then each reachable data name (117) followed by its constructors (118) in tag order. The first row carries the step flag in its first field. |
+| 14 | A schema followed by separator 121 and a portable program from the same verification. |
+| 15 | A schema with native code after separator 121 for C bindings. Libraries without a step return the schema alone. |
+
+[QueryReply](QueryReply.hs) decodes these prefix types. A name inside a
+type starts with its scalar count. A scheme includes a flag for each
+variable used at constructor kind. Locations for interface text include
+the defining module and its origin so a re-export can show inherited laws.
+Diagnostics 81–84 report a non-Boolean test, an empty test suite, an
+unavailable wire declaration and an unsupported wire type respectively.
 
 ## Single-file checks
 
@@ -236,6 +288,7 @@ applications, wildcards and natural patterns use line and column zero in this en
 | 12 | Case with arm count | Scrutinee, then pattern and body of each arm |
 | 13 | Let with binding count | Local definitions in source order, then body |
 | 14 | Local definition with name | Right-hand side |
+| 15 | A schema with native code after separator 121 for C bindings. Libraries without a step return the schema alone. |
 | 15 | Lambda at the backslash, with arity | Packed parameter pattern and body |
 | 16 | Natural literal with its value | None |
 | 17 | Natural pattern with its value | None |

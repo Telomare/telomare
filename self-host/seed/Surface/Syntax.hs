@@ -1,20 +1,13 @@
 {-# LANGUAGE DeriveAnyClass, PatternSynonyms #-}
 -- | Surface syntax. See surface-language.md for concrete examples and
 -- spec.txt, Part II for the static rules.
-module Surface.Syntax where
+module Surface.Syntax (module Surface.Syntax, module Runtime.Location) where
+
+import Runtime.Location
 
 import Data.Binary (Binary)
 import GHC.Generics (Generic)
 import Numeric.Natural (Natural)
-
-data Pos = Pos { posFile :: String, posLine :: !Int, posCol :: !Int }
-  deriving (Eq, Ord, Generic, Binary)
-
-instance Show Pos where
-  show (Pos f l c) = f ++ ":" ++ show l ++ ":" ++ show c
-
-noPos :: Pos
-noPos = Pos "<builtin>" 0 0
 
 -- Only typed coverage can exclude a failed match after erasure.
 data LambdaMatch = NeedsProof | Exhaustive

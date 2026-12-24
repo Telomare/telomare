@@ -28,7 +28,8 @@ import StepChecks
 import TypedParity (typedParity, compareStream, traceNative)
 import Surface.Compile (cIR, compileFile)
 import Surface.Interp (interp)
-import Surface.Image (prepare)
+import Runtime.Image (runImage)
+import BundledCompiler (compilerImage)
 
 type Runner = Host.Compiler
 reject :: Runner -> Int -> String -> IO ()
@@ -58,6 +59,46 @@ linked entry bodies test = when (arch == "x86_64" && os == "linux") $
   temporaryFile $ \path -> do
     linkObject path (buildElfModule entry bodies) >>= either fail pure
     test (readProcessWithExitCode path)
+
+-- Exercise the query protocol with the embedded compiler or a rebuilt
+-- executable. Use an empty Prelude so every declaration is explicit.
+queryChecks :: Runner -> IO ()
+queryChecks run = do
+  let ask k source = run (requestFiles (N k) "Root" [("Root",source)] [("Prelude","")])
+      rows k source = do
+        reply <- ask k source
+        unless (not (isZero reply) && isZero (fstV reply)) (fail (diagnostic reply))
+        pure (map row (fromListV (sndV reply)))
+      expect k source tag = do
+        r <- ask k source
+        unless (fstV r == N 2 && map (fst . row) (fromListV (sndV r)) == [80,tag])
+          (fail (show (k,source,tag,diagnostic r)))
+      library = "wire Input = Nat\nwire Output = List Nat\n"
+      program = library ++ "step (_, (s,i)) = (s,i)\n"
+  portable <- rows 9 program
+  schema <- rows 12 program
+  terminal <- rows 14 program
+  unless (map fst schema == [115,116] && any ((==109) . fst) portable &&
+          terminal == schema ++ [(121,zeroV)] ++ portable) (fail "inconsistent portable output")
+  api <- rows 11 "export (shown)\nshown x = x\nhidden x = x"
+  unless (map fst api == [111]) (fail "private term in interface")
+  markers <- ask 11 "answer = 42\nidentity x = x\nstep (_, (s,i)) = (s,i)"
+  unless (map fstV (fromListV (sndV markers)) == [N 0,N 1,N 0])
+    (fail "only inferred functions without a promise should be marked")
+  tests <- rows 10 "export (shown)\nshown = 1\ntest_private = True\ntestNext = False"
+  unless ([decodeText n | (110,n) <- tests] == ["test_private","testNext"] &&
+          length [() | (109,_) <- tests] == 2) (fail "test selection")
+  warnings <- rows 13 "f x = (\\x -> x) x"
+  unless ([decodeText n | (119,n) <- warnings] == ["x"]) (fail "missing shadow warning")
+  lib <- rows 15 library
+  native <- rows 15 program
+  unless (map fst lib == [115,116] && take 4 (map fst native) == [115,116,121,10])
+    (fail "inconsistent C bindings")
+  expect 10 "testBad = 1" 81
+  expect 10 "test = True" 82
+  expect 12 "wire Output = Nat" 83
+  forM_ [3,9,10,11,12,13,14,15] $ \k -> expect k (library ++ loop) 90
+  putStrLn "Portable, test, interface, warning and schema requests passed"
 
 nativeChecks :: Runner -> IO ()
 nativeChecks run = do
@@ -1096,13 +1137,14 @@ main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
   args <- getArgs
-  let withCompiler Nothing f = loadStep "self-host/BuildMain.tel" >>= f . Host.fromStep . prepare
+  let withCompiler Nothing f = f (Host.fromStep (runImage compilerImage))
       withCompiler (Just path) f = Host.load (Host.Selection path Nothing) >>= f
-      options path [] = withCompiler path (\run -> pairedChecks run >> nativeChecks run)
-      options path ["--native"] = options path []
+      options path [] = withCompiler path (\run -> queryChecks run >> pairedChecks run >> nativeChecks run)
+      options path ["--native"] = withCompiler path (\run -> pairedChecks run >> nativeChecks run)
+      options path ["--queries"] = withCompiler path queryChecks
       options path ("--cases":names) = withCompiler path (\run -> cases run names)
       options path ("--typed":dir:names) = withCompiler path (\run -> typedParity run dir names)
-      options _ _ = fail "expected --native, --cases [NAME ...] or --typed DIR [--rejects] [NAME ...]"
+      options _ _ = fail "expected --native, --queries, --cases [NAME ...] or --typed DIR [--rejects] [NAME ...]"
   case args of
     "--compiler":path:rest -> options (Just path) rest
     "--native-examples":exe:names -> nativeExamples exe names

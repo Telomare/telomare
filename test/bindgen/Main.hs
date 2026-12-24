@@ -12,8 +12,7 @@ import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as S
 import qualified Data.Text as T
-import Surface.Compile
-import Surface.Parser (parseTyped)
+import Telomare (compileFile, schemaFile, schemaSources)
 import System.Info (arch, os)
 import System.Directory (createDirectory, findExecutable, removeDirectoryRecursive, removeFile, getTemporaryDirectory)
 import System.Environment (lookupEnv)
@@ -50,37 +49,34 @@ findCC = do
             Just p | not (null p) -> pure p
             _ -> fail "ghc --info did not report C compiler command"
 
-parseLoaded :: String -> String -> IO Loaded
-parseLoaded name src = do
-  m <- either fail pure (parseTyped (name ++ ".tel") src)
-  fst <$> either fail pure (fromSources (Map.singleton name m) name)
+schema :: String -> String -> IO (Either String Schema)
+schema name src = schemaSources name [(name,src)]
 
 schemaTests :: IO ()
 schemaTests = do
-  echo <- parseLoaded "Echo" $ unlines
+  echo <- schema "Echo" $ unlines
     [ "wire Input = Fix List", "wire Output = List (Fix List)"
     , "step (_, (s,i)) = (s, [i])" ]
-  trees <- either fail pure (extractSchema echo)
+  trees <- either fail pure echo
   unless (scInput trees == TAny && scOutput trees == TList TAny && null (scDefs trees)) $
     fail ("unexpected tree schema: " ++ show trees)
 
   -- Tic-Tac-Toe schema excludes internal state types (Cell, Board, Game).
-  loaded <- loadProgram "examples/tictactoe.tel" >>= either fail pure
-  sc <- either fail pure (extractSchema loaded)
+  sc <- schemaFile "examples/tictactoe.tel" >>= either fail pure
   unless (map tdName (scDefs sc) == ["Input", "Action"]) $
     fail ("unexpected TicTacToe defs: " ++ show (map tdName (scDefs sc)))
   unless (scInput sc == TData "Input" && scOutput sc == TList (TData "Action")) $
     fail ("unexpected TicTacToe boundary: " ++ show (scInput sc, scOutput sc))
 
   -- Recursive type detection, bare enums, pairs, bool, char, text, aliases.
-  recMod <- parseLoaded "Rec" $ unlines
+  recMod <- schema "Rec" $ unlines
     [ "data Color = Red | Green | Blue"
     , "data Tree = Leaf | Node Tree Nat Tree"
     , "wire Input = (Color, Bool, Char, Text, Tree)"
     , "wire Output = (Tree, List Nat)"
     , "step (_, (s, i)) = (s, (Leaf, []))"
     ]
-  recSc <- either fail pure (extractSchema recMod)
+  recSc <- either fail pure recMod
   unless (scInput recSc == TPair (TData "Color") (TPair TBool (TPair TChar (TPair TText (TData "Tree"))))) $
     fail ("unexpected Rec input: " ++ show (scInput recSc))
   let byName = Map.fromList [(tdName td, td) | td <- scDefs recSc]
@@ -91,29 +87,29 @@ schemaTests = do
     _ -> fail "missing Color or Tree"
 
   -- The wire format must not reveal another module's private constructors.
-  provider <- either fail pure (parseTyped "Secret.tel" "export (Box)\ndata Box = Box Nat")
-  client <- either fail pure (parseTyped "Client.tel"
-              "import Secret\nwire Input = Box\nwire Output = Nat")
-  (hidden,_) <- either fail pure (fromSources (Map.fromList [("Secret",provider),("Client",client)]) "Client")
-  case extractSchema hidden of
+  hidden <- schemaSources "Client" [("Secret","export (Box)\ndata Box = Box Nat"),
+                                    ("Client","import Secret\nwire Input = Box\nwire Output = Nat")]
+  case hidden of
     Left msg | "Box" `isInfixOf` msg -> pure ()
     other -> fail ("exposed private wire format " ++ show other)
 
   -- Missing Input/Output and unsupported predicates fail cleanly.
-  bad1 <- parseLoaded "Bad1" "step (_, (s, i)) = (s, i)\n"
-  case extractSchema bad1 of
+  bad1 <- schema "Bad1" "step (_, (s, i)) = (s, i)\n"
+  case bad1 of
     Left msg | "Input" `isInfixOf` msg -> pure ()
     other -> fail ("expected missing Input error, got " ++ show other)
 
-  bad2 <- parseLoaded "Bad2" "Input x = x < 5\nwire Output = Nat\nstep (_, (s, i)) = (s, 0)\n"
-  case extractSchema bad2 of
+  bad2 <- schema "Bad2" "Input x = x < 5\nwire Output = Nat\nstep (_, (s, i)) = (s, 0)\n"
+  case bad2 of
     Left _ -> pure ()
     Right sc' -> fail ("expected unsupported predicate error, got " ++ show sc')
 
   -- Verify Char and Text refinement boundaries in the prover (0..0xD7FF, 0xE000..0x10FFFF).
-  let checkCompile ok name body = do
-        m <- parseLoaded name ("step (_, (s, _)) = (s, " ++ body ++ ")\n")
-        case (ok, compileLoaded m) of
+  let checkCompile ok name body = withScratch $ \dir -> do
+        let file = dir </> (name ++ ".tel")
+        writeFile file ("step (_, (s, _)) = (s, " ++ body ++ ")\n")
+        result <- compileFile file
+        case (ok, result) of
           (True, Right _) -> pure ()
           (False, Left _) -> pure ()
           (_, res) -> fail (name ++ " unexpected compile result: " ++ show (fmap (const ()) res))
@@ -139,8 +135,7 @@ portableSessionTests = do
   Right (N 12) <- Session.advance s (N 7) Right
 
   -- Verify generated TicTacToe.hs matches current generator output.
-  loaded <- loadProgram "examples/tictactoe.tel" >>= either fail pure
-  sc <- either fail pure (extractSchema loaded)
+  sc <- schemaFile "examples/tictactoe.tel" >>= either fail pure
   checkedIn <- readFile "examples/tictactoe-hs/TicTacToe.hs"
   unless (checkedIn == generateHaskell "TicTacToe" sc) $
     fail "examples/tictactoe-hs/TicTacToe.hs is out of sync with bindgen"
@@ -190,8 +185,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   let ccFlags = ["-std=c99", "-pthread", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2"]
 
   -- 1. Verify checked-in C bindings match generator output and compile/run identically to Haskell.
-  loaded <- loadProgram "examples/tictactoe.tel" >>= either fail pure
-  sc <- either fail pure (extractSchema loaded)
+  sc <- schemaFile "examples/tictactoe.tel" >>= either fail pure
   let (wantH, wantC) = generateC (defaultPrefix "tictactoe") "tictactoe.h" sc
   gotH <- readFile "examples/tictactoe-c/tictactoe.h"
   gotC <- readFile "examples/tictactoe-c/tictactoe.c"
@@ -225,8 +219,7 @@ cRuntimeAndBindingsTests = withScratch $ \dir -> do
   unless (outC == outHs) (fail ("C vs Haskell TicTacToe output mismatch"))
 
   -- 2. Rich schema test in C: enums, Bool, Char, UTF-8 Text, Pair, List, recursive Tree, wide arithmetic, GC & rollback.
-  richLoaded <- loadProgram "test/bindgen/Rich.tel" >>= either fail pure
-  richSc <- either fail pure (extractSchema richLoaded)
+  richSc <- schemaFile "test/bindgen/Rich.tel" >>= either fail pure
   let (richH, richC) = generateC "rich" "rich.h" richSc
   writeFile (dir </> "rich.h") richH
   writeFile (dir </> "rich.c") richC

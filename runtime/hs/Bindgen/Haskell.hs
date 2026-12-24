@@ -131,7 +131,7 @@ generateHaskell modName sc = unlines $
   , "import Data.Char (chr, ord)"
   , "import qualified Data.Text as T"
   , "import Numeric.Natural (Natural)"
-  , "import Surface.Compile (Compiled, compileFile)"
+  , "import Telomare (Compiled, compileFile)"
   , ""
   ] ++
   concatMap emitData (scDefs sc) ++

@@ -1,12 +1,15 @@
 # Compiler internals, testing and limits
 
-The Haskell seed verifies and specializes source into first-order
-functions. `telomare check App.tel` runs the seed checks. Use
-`telomare ir App.tel` to inspect the program. The seed also builds the
-embedded compiler from the [Telomare sources](../self-host/BuildMain.tel).
-That compiler has its own [front end and native lowering](self-hosting.md).
+The [self-hosted compiler](self-hosting.md) handles source for every
+command. Use `telomare check App.tel` to verify the bundle and
+`telomare ir App.tel` to inspect the verified first-order program.
 
-## Seed compilation
+The rest of this page describes the Haskell reference implementation.
+The test suites use it for independent comparisons with self-hosted
+results. It shares parsing and specialization with the
+[bootstrap translator](self-hosting.md#how-the-cli-gets-its-compiler).
+
+## Reference compilation
 
 ### Checking a program
 
@@ -36,7 +39,7 @@ It records the result before erasing constructors. A tuple pattern is
 exhaustive on a product. A cons pattern can miss the empty list, even
 though both patterns become `PPair` in the erased tree.
 
-The [specializer](../src/Surface/Elab.hs) matches the fields in both
+The [specializer](../self-host/seed/Surface/Lower.hs) matches the fields in both
 cases. If the row is exhaustive, a failed match represents an impossible
 encoding and produces no proof obligation. Otherwise the prover must
 still rule out failure. The same rule applies when more arguments await
@@ -77,7 +80,7 @@ partial applications.
 
 [Type checking](../src/Surface/Typed/Environment.hs) marks a literal
 pattern as `PCheckedNat` after unification with `Nat`. This includes the
-code points in a string pattern. [Elaboration](../src/Surface/Elab.hs)
+code points in a string pattern. [Elaboration](../self-host/seed/Surface/Lower.hs)
 can then compare the scrutinee with a literal in one test. Zero uses the
 existing zero test. Positive literals use the same equality operation as
 `==`. A known numeral selects matching rows at compile time.
@@ -97,7 +100,7 @@ encodings still use structural tests.
 A variable or wildcard survives both sides of a structural test. When
 successive clauses inspect different fields, compiling the remaining
 clauses at every failure can multiply the size of the decision tree.
-[`matchRows`](../src/Surface/Elab.hs) can instead test the first row
+[`matchRows`](../self-host/seed/Surface/Lower.hs) can instead test the first row
 as a Boolean and compile the remaining rows once on failure. On success
 it matches only the paths to bound variables. These pair tests let
 structural descent see the parents of each recursive argument.

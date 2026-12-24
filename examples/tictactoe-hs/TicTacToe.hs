@@ -18,7 +18,7 @@ import Runtime.Value (Val, asNat, fstV, isZero, listV, natV, pairV, sndV)
 import Data.Char (chr, ord)
 import qualified Data.Text as T
 import Numeric.Natural (Natural)
-import Surface.Compile (Compiled, compileFile)
+import Telomare (Compiled, compileFile)
 
 data Input
   = Start

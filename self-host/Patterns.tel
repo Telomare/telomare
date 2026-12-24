@@ -36,7 +36,8 @@ bind _ _ _ env _ [] st = Right (env,st)
 bind [] _ _ _ _ _ _ = Left Limit
 bind (_:fuel) site outer env seen ((PackFix (PVar p n),t):jobs) st =
   if elemBy sameText n seen then Left (Invalid p 13 n)
-  else bind fuel site outer (define env n (Entry n Function (mono t))) (n:seen) jobs st
+  else let next = if isJust (entry outer n) && not (sameText (take 1 n) "_") then shadow p n st else st
+       in bind fuel site outer (define env n (Entry n Function (mono t))) (n:seen) jobs next
 bind (_:fuel) site outer env seen ((pat,t):jobs) st = case describe outer pat of
   Left e -> Left e
   Right (Wild,_) -> bind fuel site outer env seen jobs st

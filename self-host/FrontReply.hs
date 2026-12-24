@@ -11,7 +11,7 @@ import Runtime.Primitive (allPrims)
 import Runtime.Value
 import SourceBundle (diagnostic)
 import Surface.IR
-import Surface.Syntax (Pos(..))
+import Runtime.Location (Pos(..))
 
 type Record = (Pos,Natural,[Natural])
 

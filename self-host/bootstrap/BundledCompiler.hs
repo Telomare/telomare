@@ -1,22 +1,21 @@
 {-# LANGUAGE TemplateHaskell #-}
 -- BuildMain travels with the CLI. A project's source files, PATH and
 -- working directory have no role in choosing the default compiler.
-module BundledCompiler (bundled) where
+module BundledCompiler (compilerImage) where
 
 import Language.Haskell.TH.Syntax (addDependentFile, lift, runIO)
 import System.Directory (listDirectory)
 import System.FilePath ((</>), takeExtension)
 
-import CompilerHost (Compiler, fromStep)
-import Surface.Image (snapshot, runImage)
-import Surface.Compile (compileFile)
+import Data.ByteString (ByteString)
+import qualified Seed
 
-bundled :: Compiler
-bundled = fromStep (runImage $(do
+compilerImage :: ByteString
+compilerImage = $(do
   -- Include imports and library modules in GHC's recompilation check.
   mapM_ (\dir -> do
     names <- runIO (listDirectory dir)
     mapM_ (addDependentFile . (dir </>)) (filter ((== ".tel") . takeExtension) names))
     ["self-host","lib"]
-  compiler <- runIO (compileFile "self-host/BuildMain.tel") >>= either fail pure
-  lift (snapshot compiler)))
+  compiler <- runIO Seed.compilerImage >>= either fail pure
+  lift compiler)

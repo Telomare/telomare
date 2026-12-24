@@ -1,0 +1,96 @@
+-- Queries consume the very scopes and world used to verify the bundle.
+export (query)
+import Bindings
+import Bundle
+import CheckModules
+import Environment
+import InferTypes
+import Link
+import Map
+import Output
+import Schema
+import Source
+import Specialize
+import Structures
+import Syntax
+import Tokens
+import Verify
+
+testName (116:101:115:116:c:_) = c == 95 || (c >= 65 && c <= 90)
+testName _ = False
+
+testProgram fuel world env (Binding p n _ _ _ _) = case entry env n of
+  Just (Entry key _ (Scheme _ t)) ->
+    let build = specializeTest world p key
+    in if not (sameTy t boolType) then Left (Invalid p 81 n)
+       else case bindRight (build []) (\initial -> verified fuel initial build) of
+         Left e -> Left e
+         Right program -> case encode fuel program of
+           (0,rows) -> Right ((0,0,110,n):rows)
+           _ -> Left Limit
+  _ -> Left Limit
+
+-- Prefix types preserve the distinction between application and a
+-- qualified type name. Variable indices are local to the scheme.
+typeCode (Known n) = 0:length n:n
+typeCode (Slot i) = [1,i]
+typeCode (Applied f a) = 2:append (typeCode f) (typeCode a)
+typeCode (ChildType i) = [3,i]
+typeCode (Rigid i) = [4,i]
+typeCode (Meta i) = [5,i]
+
+-- Identify variables used at constructor kind, including unsaturated
+-- arguments such as f in Functor f, even if f is never applied here.
+higher kinds (Applied f a) args = append (higher kinds f (a:args)) (higher kinds a [])
+higher kinds (Slot i) (_:_) = [i]
+higher kinds (Known key) args =
+  let slot True (Slot i) = [i]
+      slot _ _ = []
+  in concat (zipWith slot (fromMaybe [] (lookupMap nameOrder key kinds)) args)
+higher _ _ _ = []
+
+interfaceRows env public defs modules name =
+  let flag b = if b then 1 else 0
+      deferred (Binding _ _ _ _ sig hdr) = isNothing sig && isNothing hdr
+      later n = maybe False deferred (find (\d -> sameText n (bindingName d)) defs)
+      kinds = mapFromList nameOrder (map (\(DomainKey k ks) -> (k,ks)) (mapValues (domains env)))
+      term (n,Entry _ Shape _) = (0,0,122,n)
+      term (n,Entry _ _ (Scheme ks t)) =
+        let slots = higher kinds t []
+            marks = map (\(i,_) -> flag (any (\j -> j == i) slots)) (numbered 0 ks)
+            template = not (sameText n "step") && nonempty (argumentTypes t) && later n
+        in (flag template,0,111,length n:append n (length ks:append marks (typeCode t)))
+      declarations (ParsedModule shipped owner _ items) =
+        let line tag (Pos l _) = (l,flag shipped,tag,owner)
+            law (Axiom (Equation p _ _ _ _)) = [line 113 p]
+            law (Axiom (Proposition p _ _ _)) = [line 113 p]
+            law _ = []
+            visible n = case domain public n of
+              Just (DomainKey key _) -> elemBy sameText key [append "@family." (qualify owner n),append "@interface." (qualify owner n)]
+              Nothing -> False
+            extra (Interface p n _ _ ms) = if visible n then line 113 p:concatMap law ms else []
+            extra (Define (Contract p n _ _ _)) = if sameText name owner && isJust (entry public n) then [line 114 p] else []
+            extra (Algebraic _ n vs _) =
+              let layerName = append n ".Layer"
+                  fresh i = append "child" (showNat i)
+                  child = find (\x -> not (elemBy sameText x vs)) (map (compose fresh fst) (numbered 0 (n:vs)))
+                  names = append vs [fromMaybe "child" child]
+                  heading tag ns = (0,0,tag,concatMap (\x -> length x:x) ns)
+                  base = if isJust (domain public n) then [heading 112 (n:vs)] else []
+                  derived = if isJust (domain public layerName) then [heading 120 (layerName:names)] else []
+              in if sameText name owner then append base derived else []
+            extra _ = []
+        in concatMap extra items
+  in append (concatMap declarations modules) (map term (mapEntries (terms public)))
+
+query 3 _ _ _ _ _ = Right []
+query mode fuel name modules checked world =
+  case (findModule checked name,find (\m -> sameText name (moduleName m)) modules) of
+    (Just (Inferred _ public env _ _ _ (Definitions defs _ _ notes) _ _),Just (ParsedModule _ _ _ items)) ->
+      if mode == 13 then Right (map (\(Pos l c,n) -> (l,c,119,n)) notes)
+      else if mode == 11 then Right (interfaceRows env public defs modules name)
+      else if mode == 12 || mode == 14 || mode == 15 then schema fuel name modules checked env items (isJust (target world "step"))
+      else case filter (compose testName bindingName) defs of
+        [] -> Left (Invalid atStart 82 [])
+        tests -> mapRight concat (traverseEither (testProgram fuel world env) tests)
+    _ -> Left Limit

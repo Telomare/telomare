@@ -31,6 +31,7 @@ data ProofReason = CheckLaw LawForm | CheckMethod | CheckSignature | CheckHeader
 data Definitions = Definitions (List (Binding (Fix Indexed)))
                                (List (Component (Binding (Fix Indexed))))
                                (Map (List Nat) ProofReason)
+                               (List (Pos,List Nat))
 
 data Inferred = Inferred (List Nat) Scope Scope (List Description) (List Theory)
                          (List ProviderInfo) Definitions
@@ -125,12 +126,12 @@ checkBodies fuel owner main shipped initial env items shapes theories localShape
               let infer = inferBindings budget owner main (overlay locals env) theories shapes overrides
               in case bindRight (checkProviders budget (map fields providers) numberedRows) (\_ -> infer numberedRows) of
                 Left e -> Left e
-                Right ((inside,goals),components) -> case bindRight (traverseEither (checkGuarded theories inside) items) (\_ ->
+                Right ((inside,goals,notes),components) -> case bindRight (traverseEither (checkGuarded theories inside) items) (\_ ->
                     publish fuel initial inside (map snd sites) theories localShapes numberedRows items) of
                   Left e -> Left e
                   Right public ->
                     let exposed = layerProvider shipped owner public
-                        defs = Definitions numberedRows components (proofReasons items proofs private)
+                        defs = Definitions numberedRows components (proofReasons items proofs private) notes
                     in Right (Inferred owner exposed inside localShapes localTheories providers defs witnesses goals)
 
 checkDeclarations fuel owner main shipped initial items earlierShapes earlierTheories =

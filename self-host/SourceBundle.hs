@@ -1,6 +1,6 @@
 -- Host framing only. Sibling selection and traversal of the import graph
 -- happen in the compiled Telomare step.
-module SourceBundle (bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
+module SourceBundle (requestFiles, bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
 
 import Control.Monad (forM)
 import Data.Char (chr, ord)
@@ -8,7 +8,7 @@ import Data.List (sort)
 import System.Directory (listDirectory)
 import System.FilePath ((</>), takeBaseName, takeExtension)
 import Runtime.Value
-import Surface.Prelude (preludeSource, bundledSources)
+import Runtime.Library (preludeSource, bundledSources)
 
 bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle :: String -> [(String,String)] -> [(String,String)] -> Val
 bundle = requestFiles (N 2)
@@ -43,10 +43,27 @@ decodeText = map (chr . fromIntegral . spineLen) . fromListV
 
 description :: Int -> String
 description k = case k of
+  0 -> "unexpected character or token"
+  1 -> "unterminated comment"
+  2 -> "unterminated string"
+  4 -> "expected a declaration block"
+  5 -> "expected a name"
+  6 -> "expected an argument"
+  7 -> "expected ="
+  8 -> "expected an expression"
+  9 -> "expected a closing delimiter"
+  10 -> "expected the end of the block"
+  11 -> "expected end of file"
+  12 -> "invalid qualified name"
   13 -> "duplicate variable in pattern"
   14 -> "unbound name"
   19 -> "expected runtime data"
   22 -> "expected a function"
+  29 -> "expected then"
+  30 -> "expected else"
+  33 -> "expected of"
+  34 -> "expected ->"
+  40 -> "expected in"
   43 -> "infinite type"
   50 -> "missing or duplicate file name"
   51 -> "duplicate import"
@@ -76,17 +93,21 @@ description k = case k of
   77 -> "abstract type escapes"
   78 -> "invalid export"
   79 -> "private name escapes"
+  81 -> "test must have type Bool"
+  82 -> "no tests found"
+  83 -> "missing or private wire type"
+  84 -> "unsupported wire type"
   89 -> "cyclic measure"
-  90 -> "cannot establish descent"
+  90 -> "cannot bound recursion. Pass a smaller argument or state a decreasing measure"
   91 -> "callback keeps growing during recursive specialization (spec 10.4c)"
   92 -> "match can fail"
-  93 -> "expected a positive number"
-  94 -> "expected a nonempty list"
+  93 -> "expected Positive"
+  94 -> "expected NonEmpty"
   95 -> "invalid Unicode scalar"
-  96 -> "unproved assertion"
-  97 -> "unproved precondition"
-  98 -> "unproved postcondition"
-  99 -> "unproved law"
+  96 -> "cannot prove assertion"
+  97 -> "cannot prove precondition"
+  98 -> "cannot prove postcondition"
+  99 -> "cannot prove law"
   _ -> "source error"
 
 diagnostic :: Val -> String

@@ -12,8 +12,8 @@ import Data.List (nub, isPrefixOf)
 import Data.Maybe (isJust)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import Surface.Parser (TypedModule(..), InterfaceDecl(..), Implementation(..), Equation(..), parseModule, parseTyped)
-import Surface.Prelude (kernelSource, preludeSource)
+import Surface.Parser (TypedModule(..), InterfaceDecl(..), Implementation(..), Equation(..), parseTyped)
+import Surface.Prelude (kernel, kernelSource, extraPrelude, preludeSource)
 import qualified Surface.ProofCache as Proof
 import Surface.Resolve (fvDef)
 import Surface.Syntax
@@ -57,16 +57,6 @@ library = run $ do
 typedPrelude :: String -> Either String Module
 typedPrelude "Prelude" = kernel
 typedPrelude _ = (\(_,m,_) -> m) <$> library
-
-kernel :: Either String Module
-kernel = do
-  m <- parseModule "<prelude>" (kernelSource ++ extraPrelude)
-  let alias i (name,old) = Def name (Pos "<static>" i 1)
-        [Clause noPos [] (EVar noPos old)] Nothing Nothing
-      aliases = zipWith alias [1..] [("@char","Char"),("@identity","id"),("@interpretStructure","interpretStructure"),
-                 ("@descendLayer","descendLayer"),("@positive","isPositive"),("@nonempty","hasHead"),
-                 ("@packFix","id"),("@firstOrLeaf","fst"),("@tailOrEmpty","snd")]
-  pure m {modDefs = aliases ++ modDefs m}
 
 distinct :: MonadError String m => String -> [String] -> m ()
 distinct kind = go S.empty

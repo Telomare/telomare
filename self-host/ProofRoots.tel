@@ -25,7 +25,7 @@ reason reasons rec (Binding _ n ar _ sig hdr) =
       else if ar == 0 then Just (if rec then CheckCycle else CheckConstant)
       else Nothing
 
-requests world (Inferred _ _ env _ _ _ (Definitions rows _ reasons) _ _) =
+requests world (Inferred _ _ env _ _ _ (Definitions rows _ reasons _) _ _) =
   let select d = case entry env (bindingName d) of
         Just (Entry key _ (Scheme _ ty)) -> case target world key of
           Just (Target owner (Defined _ rec _ _)) ->

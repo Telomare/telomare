@@ -12,7 +12,7 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import Numeric.Natural (Natural)
-import Surface.Compile
+import Telomare (terminalFile)
 import System.Exit (ExitCode(..), die, exitWith)
 import System.IO
 
@@ -64,13 +64,11 @@ terminal sc = do
 
 terminalHost :: FilePath -> IO ()
 terminalHost file = do
-  loaded <- loadProgram file >>= either die pure
   let incompatible err = die (file ++ ": incompatible terminal interface (" ++
         fromMaybe err (stripPrefix "bindgen: " err) ++
         ")\nSee examples/hello.tel for a terminal app, or use telomare stream for raw values.")
-  api <- either incompatible pure (extractSchema loaded >>= terminal)
-  c <- either die pure (compileLoaded loaded)
-  mapM_ (hPutStrLn stderr) (cWarnings c)
+  (schema,c) <- terminalFile file >>= either incompatible pure
+  api <- either incompatible pure (terminal schema)
   session <- Session.open c
   hSetEncoding stdin utf8
   hSetNewlineMode stdin universalNewlineMode

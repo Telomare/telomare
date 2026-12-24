@@ -9,7 +9,7 @@ two different results across invocations.
 | What can be reused? | What determines a hit? |
 | --- | --- |
 | [Test outcome](#content-addressed-tests) | The closed test program and evaluation convention |
-| [Compiler work](#incremental-proof-checking) | The dependencies of the individual type, specialization or proof |
+| [Compiler work](#bundle-cache) | The compiler image, request, entry name and complete source bundle |
 
 **Choose a trusted local store.** Checksums detect accidental damage.
 Anyone with write access can influence proof acceptance and execution.
@@ -35,7 +35,7 @@ module, including private definitions. A test module can import helpers and
 doesn't need a `step`. An empty suite is an error.
 
 Each run checks the source and imports and compiles each test to a
-closed first-order program. The runner caches [compiler work](#incremental-proof-checking)
+closed first-order program. The runner caches [compiler work](#bundle-cache)
 and evaluation results separately. The summary counts evaluations.
 Change `1 + tally xs` to `2 + tally xs` in the copy of
 [Counts.tel](../examples/surface/Counts.tel) under `$work`. Run the same
@@ -48,7 +48,7 @@ Cached test failures still cause a nonzero exit. Use `--no-cache` to
 check every proof and evaluate every test without reading or writing
 the store.
 
-## Incremental proof checking
+## Bundle cache
 
 In [Incremental.tel](../examples/surface/Incremental.tel), `nextIndex`
 uses the imported `Counts.tally` and `double` is independent of it. Try
@@ -63,59 +63,18 @@ sed 's/1 + tally xs/2 + tally xs/' examples/surface/Counts.tel > "$work/Counts.t
 telomare check "$work/Incremental.tel" --store "$work/store"
 ```
 
-The second check reuses the prelude and all four definitions. The last
-check shows which work depends on the implementation of `tally`.
+The second check prints `store: check [cached]`. The edit changes the
+bundle, so the third check prints `store: check [miss]`. Restoring the
+original source recovers the original result. Warnings travel with a
+successful reply. Failed checks never enter the store.
 
-| Definition | Type inference | Specialization | Symbolic proof |
-| --- | --- | --- | --- |
-| `Counts.tally` | Miss | In caller | In caller |
-| `Incremental.nextIndex` | Cached | Miss | Miss |
-| `Incremental.double` | Cached | Cached | Cached |
-| `step` | Cached | Miss | Miss |
+The [host](../self-host/Telomare.hs) hashes the exact request inputs,
+including sibling files and shipped modules. This lets the compiler keep
+sole ownership of import selection and proof dependencies. It also means
+an unrelated sibling edit invalidates the bundle. The older seed cache
+could reuse individual proofs after edits. Its entries cannot certify
+the self-hosted compiler's decisions. Existing stores can be left in
+place. The new keys start cold.
 
-The edit preserves the type of `tally`, so `nextIndex` keeps its inferred
-type. The recursive function `tally` has no separate promise. Specializing
-`nextIndex` needs the new body of `tally` and checks its descent. Look for
-`infer Incremental.nextIndex [cached]` and
-`specialize @Incremental.nextIndex [miss]` in the trace.
-
-Renaming `xs` to `items` throughout a clause, moving the file to another
-directory or adding comments preserves all three keys. You can also rename
-`tally` and update its callers. The trace prints the current name on hits.
-Changing a reference to point to a different binder changes the key.
-
-The [type checker](../src/Surface/Typed/Check.hs) stores mutually recursive
-definitions together, including their local bindings. It numbers binders
-by lexical scope and records the types of referenced definitions,
-constructor layouts, visible domains and interfaces. It allocates type
-variables and interface adapters relative to the group so earlier edits
-can change the compiler's fresh variable counter without invalidating it.
-Domain and interface identities remain nominal. The compiler's bundled
-prelude has a separate versioned entry tied to its embedded sources.
-
-The compiler constructs a separate proof program for each interface
-obligation, including its reachable definitions. It checks a module's
-closed bindings together and checks each test and step
-separately. The [specializer](../src/Surface/Elab.hs) keys the first-order
-program by a [graph of definition hashes](../src/Surface/Semantic.hs).
-References use graph indices so cycles and shared dependencies survive
-renaming. An executable step includes the functions it reaches and
-all eagerly evaluated bindings. Editing an unused function can leave
-the step cached even when the function needs its own new proof.
-
-The compiler keeps a table of names and source locations for the current
-invocation. It uses this table to label cached programs and regenerates
-warnings during name resolution. For example, a rename can introduce a
-shadowing warning while preserving the compiled program.
-
-The [proof key](../src/Surface/ProofCache.hs) covers the complete
-specialized program **before erasure**, including assumptions, assertions,
-recursive measures and the prover version. Moving a definition to a
-different line preserves its key. Adding an assertion can change the key
-even if the erased program stays identical.
-
-Only successful symbolic checks enter the cache. On a hit, the
-compiler still checks measure dependencies and termination for the
-current program. It parses the source and checks module exports and
-equations on each invocation. A failed proof reports the current source
-location.
+Only the bundled compiler supports `--store`. To check with a pinned
+compiler, omit `--store` and use `--compiler PATH`.

@@ -9,11 +9,11 @@ data Ty = Meta Nat | Slot Nat | Rigid Nat | ChildType Nat | Known (List Nat) | A
 data Scheme = Scheme (List Bool) Ty
 data Cell = Free Nat Bool | Link Ty
 data Layers = Layers (List (List Nat,List Bool)) (List (Pos,Ty,Ty))
-data Store = Store Nat (Map Nat Cell) Nat Layers
+data Store = Store Nat (Map Nat Cell) Nat Layers (List (Pos,List Nat))
 
-beginStore limit keys = Store 0 emptyMap limit (Layers keys [])
-mark (Store n _ _ _) = n
-limitOf (Store _ _ n _) = n
+beginStore limit keys = Store 0 emptyMap limit (Layers keys []) []
+mark (Store n _ _ _ _) = n
+limitOf (Store _ _ n _ _) = n
 mono t = Scheme [] t
 nat = Known "Nat"
 boolType = Known "Bool"
@@ -26,10 +26,10 @@ arrows args result = foldr arrow result args
 boundary = productType (productType nat nat) (productType hostTree hostTree)
 mismatch p = Left (Invalid p 60 [])
 
-cell (Store _ cells _ _) i = lookupMap compare i cells
-change (Store n cells limit layers) i x = Store n (insertMap compare i x cells) limit layers
-freshAt restricted (Store n cells limit layers) =
-  (Meta n,Store (n + 1) (insertMap compare n (Free n restricted) cells) limit layers)
+cell (Store _ cells _ _ _) i = lookupMap compare i cells
+change (Store n cells limit layers notes) i x = Store n (insertMap compare i x cells) limit layers notes
+freshAt restricted (Store n cells limit layers notes) =
+  (Meta n,Store (n + 1) (insertMap compare n (Free n restricted) cells) limit layers notes)
 fresh st = freshAt False st
 allocate [] st = ([],st)
 allocate (b:bs) st = case freshAt b st of
@@ -48,9 +48,9 @@ openType (Scheme bs t) st = case allocate bs st of
 
 -- Layer is a directed type function. Resolve its carrier before
 -- comparing heads. Several carriers may share the same layer.
-domainKinds (Store _ _ _ (Layers keys _)) = keys
-pending (Store _ _ _ (Layers _ pairs)) = pairs
-withPairs (Store n cells limit (Layers keys _)) pairs = Store n cells limit (Layers keys pairs)
+domainKinds (Store _ _ _ (Layers keys _) _) = keys
+pending (Store _ _ _ (Layers _ pairs) _) = pairs
+withPairs (Store n cells limit (Layers keys _) notes) pairs = Store n cells limit (Layers keys pairs) notes
 stuck (Applied (Known name) _) = sameText name "@layer"
 stuck _ = False
 
@@ -214,3 +214,6 @@ generalize st level t = closeType (limitOf st) st level 0 [VisitType t] [] [] []
 argumentTypes (Applied (Applied (Known op) t) rest) =
   if sameText op "->" then t:argumentTypes rest else []
 argumentTypes _ = []
+
+shadows (Store _ _ _ _ notes) = reverse notes
+shadow p name (Store n cells limit layers notes) = Store n cells limit layers ((p,name):notes)
