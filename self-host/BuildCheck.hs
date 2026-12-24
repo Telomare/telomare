@@ -2,7 +2,8 @@
 module Main (main) where
 
 import Control.Exception (bracket)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when, zipWithM_)
+import GraphReply (Definition(..), decodeGraph)
 import Backend.X86 (findCCompiler, linkObject)
 import Backend.X86.ELF (ElfInput, buildElfModule, elfRelocs, elfBitmap, elfSlots, elfText)
 import Backend.X86.ELF (relSymbol)
@@ -28,7 +29,7 @@ import StepChecks
 import TypedParity (typedParity, compareStream, traceNative)
 import Surface.Compile (cIR, compileFile)
 import Surface.Interp (interp)
-import Runtime.Image (runImage)
+import Runtime.Image (runImage, prepareInput, snapshot, resolve, executable)
 import BundledCompiler (compilerImage)
 
 type Runner = Host.Compiler
@@ -60,10 +61,100 @@ linked entry bodies test = when (arch == "x86_64" && os == "linux") $
     linkObject path (buildElfModule entry bodies) >>= either fail pure
     test (readProcessWithExitCode path)
 
+-- These exercise the same graph decoder and hashing code for the embedded
+-- compiler and the rebuilt native compiler. No source text reaches the decoder.
+graphChecks :: Runner -> IO ()
+graphChecks run = do
+  let graph src imports = do
+        reply <- run (requestFiles (N 16) "Root" (("Root",src):imports) [("Prelude","")])
+        unless (isZero (fstV reply)) (fail (diagnostic reply))
+        either fail pure (decodeGraph reply)
+      node ds n = case [d | d <- ds, definitionName d == n] of
+        [d] -> pure d
+        _ -> fail ("missing or duplicate graph node " ++ n)
+      ids ds = mapM (fmap definitionId . node ds)
+      same a b = unless (a == b) (fail "definition changed under renaming")
+      different a b = when (a == b) (fail "definition edit went unnoticed")
+      client f = unlines ["import Lib","twice x = " ++ f ++ " (" ++ f ++ " x)",
+                          "testIt = twice 1 == 3","other x = x + 1"]
+      imported f k = graph (client f) [("Lib",f ++ " n = n + " ++ show (k :: Int))]
+  a <- imported "inc" 1
+  b <- imported "next" 1
+  c <- imported "inc" 2
+  let roots = ["twice","testIt","other"]
+  old <- ids a roots
+  ids b roots >>= same old
+  new <- ids c roots
+  zipWithM_ different (take 2 old) new
+  same (drop 2 old) (drop 2 new)
+  inc <- node a "@Lib.inc"
+  other <- node a "other"
+  same (definitionId inc) (definitionId other)
+  twice <- node a "twice"
+  same (dependencies twice) [("@Lib.inc",definitionId inc)]
+  -- Local occurrences are lexical slots, even under shadowing.
+  locals <- graph (unlines
+    ["f a = let k b = (a,b) in k a"
+    ,"g x = let h y = (x,y) in h x"
+    ,"h x = let k x = (x,x) in k x"
+    ,"i x = x + 1","j :: Nat -> Nat","j y = y + 1"]) []
+  [f,g,h,i,j] <- ids locals ["f","g","h","i","j"]
+  same f g
+  different f h
+  same i j
+  let parity n m k = unlines [n ++ " [] = " ++ k,n ++ " (_:xs) = " ++ m ++ " xs"]
+      evenPart = parity "even" "odd" "1"
+  pairs <- graph (evenPart ++ parity "odd" "even" "0") []
+  renamed <- graph (parity "a" "z" "0" ++ parity "z" "a" "1") []
+  edited <- graph (evenPart ++ parity "odd" "even" "2") []
+  pairIds@[evenId,oddId] <- ids pairs ["even","odd"]
+  different evenId oddId
+  ids renamed ["z","a"] >>= same pairIds
+  ids edited ["even","odd"] >>= zipWithM_ different pairIds
+  -- With no distinguishing labels either root gives the same traversal.
+  symmetric <- graph (evenPart ++ parity "odd" "even" "1") []
+  [left,right] <- ids symmetric ["even","odd"]
+  same left right
+  let choices patternName = graph (unlines
+        ["data Choice = This | That",
+         "select x = case x of " ++ patternName ++ " -> 0; _ -> 1"]) []
+  this <- choices "This"
+  that <- choices "That"
+  [one,two] <- mapM (fmap definitionId . flip node "select") [this,that]
+  different one two
+  let dictionary op = graph (unlines
+        ["interface Op a where","  use :: a -> a",
+         "implementation choice :: Op Nat where","  use x = x " ++ op ++ " 1",
+         "value = use choice 2"]) []
+  add <- dictionary "+"
+  sub <- dictionary "-"
+  [v,w] <- mapM (fmap definitionId . flip node "value") [add,sub]
+  different v w
+  putStrLn "Definition graph identities and dependencies passed"
+
+-- Compare both evaluators on all four boundary slots, including changes
+-- to the state size after a shared recursive call and an input branch.
+preparedChecks :: IO ()
+preparedChecks = do
+  program <- loadClient "self-host/Work.tel"
+    [ "step ((a,b),(s,i)) ="
+    , "  let x = if b == 0 then 0 else count (forest i)"
+    , "  in (i, (x + b, if a == 0 then x else a + count (forest s)))"
+    , "count [] = 0"
+    , "count (_:xs) = 1 + count xs" ]
+  let bytes = snapshot (resolve (executable (cIR program)))
+      direct = runImage bytes
+      samples = [zeroV,N 3,pairV (N 4) (N 1)]
+  forM_ samples $ \input -> do
+    let prepared = prepareInput bytes input
+    forM_ samples $ \state ->
+      unless (prepared state == direct (boundary state input)) (fail "prepared boundary mismatch")
+
 -- Exercise the query protocol with the embedded compiler or a rebuilt
 -- executable. Use an empty Prelude so every declaration is explicit.
 queryChecks :: Runner -> IO ()
 queryChecks run = do
+  preparedChecks
   let ask k source = run (requestFiles (N k) "Root" [("Root",source)] [("Prelude","")])
       rows k source = do
         reply <- ask k source
@@ -85,19 +176,48 @@ queryChecks run = do
   markers <- ask 11 "answer = 42\nidentity x = x\nstep (_, (s,i)) = (s,i)"
   unless (map fstV (fromListV (sndV markers)) == [N 0,N 1,N 0])
     (fail "only inferred functions without a promise should be marked")
-  tests <- rows 10 "export (shown)\nshown = 1\ntest_private = True\ntestNext = False"
+  let suite = "export (shown)\nshown = 1\ntest_private = True\ntestNext = False"
+      input = requestFiles (N 17) "Root" [("Root",suite)] [("Prelude","")]
+      prepared = prepareInput compilerImage input
+      batch names = do
+        let state = selectedTests names
+            result = prepared state
+        unless (result == runImage compilerImage (boundary state input) && isZero (fstV result))
+          (fail "prepared test request differs from direct execution")
+        pure (sndV result)
+  tests <- rows 10 suite
   unless ([decodeText n | (110,n) <- tests] == ["test_private","testNext"] &&
           length [() | (109,_) <- tests] == 2) (fail "test selection")
+  plan <- rows 17 suite
+  manifest <- batch []
+  unless (map row (fromListV (sndV manifest)) == plan &&
+          [decodeText n | (110,n) <- plan] == ["test_private","testNext"] &&
+          all ((`elem` [110,123,124,125]) . fst) plan)
+    (fail "invalid test manifest")
+  both <- batch ["testNext","test_private"]
+  unless (map row (fromListV (sndV both)) == tests) (fail "selection changed declaration order")
+  selected <- batch ["testNext"]
+  unless (isZero (fstV selected) &&
+          map row (fromListV (sndV selected)) == dropWhile (\(tag,n) -> tag /= 110 || decodeText n /= "testNext") tests)
+    (fail "selected test code differs from full compilation")
+  forM_ [["shown"],["testNext","testNext"]] $ \names -> do
+    invalid <- batch names
+    unless (fstV invalid == N 2) (fail "invalid test selection accepted")
+  forM_ [10,17] $ \k -> do
+    expect k "testBad = 1" 81
+    expect k "testGood = True\nlaw wrong = False" 99
+    expect k "testGuard requires False\ntestGuard = True" 97
+    expect k "testGood = assert (\\_ -> False) True" 96
   warnings <- rows 13 "f x = (\\x -> x) x"
   unless ([decodeText n | (119,n) <- warnings] == ["x"]) (fail "missing shadow warning")
   lib <- rows 15 library
   native <- rows 15 program
   unless (map fst lib == [115,116] && take 4 (map fst native) == [115,116,121,10])
     (fail "inconsistent C bindings")
-  expect 10 "testBad = 1" 81
   expect 10 "test = True" 82
   expect 12 "wire Output = Nat" 83
-  forM_ [3,9,10,11,12,13,14,15] $ \k -> expect k (library ++ loop) 90
+  forM_ [3,9,10,11,12,13,14,15,16,17] $ \k -> expect k (library ++ loop) 90
+  graphChecks run
   putStrLn "Portable, test, interface, warning and schema requests passed"
 
 nativeChecks :: Runner -> IO ()

@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Atomic records for a trusted local compiler cache.
-module Store.Artifact (Digest, artifactKey, storeArtifact, loadArtifact) where
+module Store.Artifact (Digest, artifactKey, storeArtifact, loadArtifact,
+                       storeSharedArtifact, loadSharedArtifact) where
 
 import Control.Exception (bracketOnError)
 import Control.Monad (guard)
@@ -53,6 +54,28 @@ storeArtifact dir key = storeRecord (path dir "artifacts" key) key
 
 loadArtifact :: FilePath -> Digest -> IO (Maybe B.ByteString)
 loadArtifact dir key = loadRecord (path dir "artifacts" key) key
+
+-- Several source bundles can produce the same large reply. Publish its
+-- bytes before the request index. On a miss also repair a damaged object.
+storeSharedArtifact :: FilePath -> Digest -> B.ByteString -> IO ()
+storeSharedArtifact dir key payload = do
+  let digest = sha256 payload
+      file = path dir "objects" (Digest digest)
+  previous <- readMaybeFile file
+  if previous == Just payload then pure () else publish file payload
+  storeArtifact dir key digest
+
+loadSharedArtifact :: FilePath -> Digest -> IO (Maybe B.ByteString)
+loadSharedArtifact dir key = do
+  ref <- loadArtifact dir key
+  case ref of
+    Just digest | B.length digest == 32 -> do
+      bytes <- readMaybeFile (path dir "objects" (Digest digest))
+      pure $ do
+        payload <- bytes
+        guard (sha256 payload == digest)
+        pure payload
+    _ -> pure Nothing
 
 storeRecord :: FilePath -> Digest -> B.ByteString -> IO ()
 storeRecord file key payload = publish file (checksum key payload <> payload)

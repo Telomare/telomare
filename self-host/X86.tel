@@ -468,7 +468,11 @@ routine env (Framed input body) = case prepare env input of
           _ -> charge
     in block [start,header,transfer env (Fixed n slots) n (size header) body]
 
-function env code = case block [enter,charge,routine env code] of
+-- Each routine is assembled against only the symbols it reads. Keep
+-- numbering of the routine itself outside this call so rows can move.
+assembleRoutine code env ((key,value):rest) =
+  assembleRoutine code (insertMap compare key value env) rest
+assembleRoutine code env [] = case block [enter,charge,routine env code] of
   Invalid -> Nothing
   Fragment n parts -> case analyse parts emptyMap of
     (live,plan) -> case flatten plan (Layout 0 0 0 emptyMap) (Assembly n 1 [] [] (Sites emptyMap [])) of
@@ -490,7 +494,10 @@ reachable ((i,c):xs) m =
 -- Number bodies before scheduling. Group similar amounts of work so
 -- that a single long job rarely holds up a batch of short ones. Put
 -- the rows back in number order before serializing the object.
-assembleOne env (i,c) = fmapMaybe (\rows -> (i,rows)) (function env c)
+assembleOne env (i,c) =
+  let resolve k = fmapMaybe (\j -> (k,j)) (lookupMap compare k env)
+      symbols = mapMaybe resolve (routineSymbols c)
+  in fmapMaybe (\rows -> (i,rows)) (assembleRoutine c emptyMap symbols)
 emitPlan (NativePlan defs root) =
   let first = routineUses root (0,emptyMap)
       called = reachable (reverse defs) (snd first)

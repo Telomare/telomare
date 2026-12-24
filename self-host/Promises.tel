@@ -7,6 +7,7 @@ import Bindings
 import Bundle
 import CheckModules
 import Closures
+import ClosedPromise
 import Emit
 import Environment
 import Equations
@@ -17,7 +18,6 @@ import ProofRoots
 import Providers
 import Recursion
 import Rewrite
-import Specialize
 import Structures
 import Theories
 import Tokens
@@ -154,15 +154,16 @@ check world evidence models theories shapes (Request why owner ty (Binding p n a
       ground (_,t) (PackFix (Runtime (Register i) _)) = [([0,i],t)]
       ground _ _ = []
       retry e = if law then case arguments theories (False,Nothing) args (Writer 0 []) of
-          (vs,w) -> case promise evidence owner d vs True w [] of
+          (vs,w) -> case specializePromise (verificationWorld evidence) owner d vs True w [] of
             Right (program,_) -> if byEquations theories args (concat (zipWith ground args vs)) program then Right () else Left e
             _ -> Left e
         else Left e
       test (vs,w) =
-        let build = promise context owner d vs law w
+        let prepared = verificationWorld context
+            build = specializePromise prepared owner d vs law w
         in case build [] of
           Left e -> Left e
-          Right initial -> case verified (work world) initial build of
+          Right initial -> case verified (work prepared) initial build of
             Left e -> retry e
             Right _ -> Right ()
       inputs = if law then numbered 0 (argumentTypes (proofType (scope owner) shapes ty)) else args
@@ -182,7 +183,7 @@ verifyAll world evidence models theories shapes (m:more) =
         Left e -> Left (owner,e)
         Right _ -> verifyAll world evidence models theories shapes more
 
-verifyModules world modules =
+verifyModules world modules pending =
   let theories = concatMap declared modules
   in case witnessModels theories modules world of
-    (evidence,models) -> verifyAll world evidence (equationModels theories models) theories (concatMap described modules) modules
+    (evidence,models) -> verifyAll world evidence (equationModels theories models) theories (concatMap described modules) pending

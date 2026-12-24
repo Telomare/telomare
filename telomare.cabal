@@ -111,7 +111,7 @@ library
     hs-source-dirs:   self-host
     build-depends:    telomare:portable, telomare:bootstrap, bytestring, process, binary
     exposed-modules:  Telomare, CompilerHost, SourceBundle
-    other-modules:    FrontReply, NativeReply, QueryReply
+    other-modules:    FrontReply, NativeReply, QueryReply, GraphReply, CompilerCache
     reexported-modules: Runtime.Value, Runtime.Session, Runtime.Primitive,
                         Bindgen.Schema, Bindgen.Haskell, Bindgen.C
 
@@ -156,7 +156,7 @@ test-suite build-test
     ghc-options:      -rtsopts -with-rtsopts=-A64m
     hs-source-dirs:   self-host, test/cli
     main-is:          BuildCheck.hs
-    other-modules:    StepChecks, SourceBundle, NativeReply, CompilerHost, Typed, TypedParity
+    other-modules:    StepChecks, SourceBundle, NativeReply, CompilerHost, Typed, TypedParity, GraphReply
     build-tool-depends: telomare:telomare
     build-depends:    telomare:bootstrap, bytestring, process
 

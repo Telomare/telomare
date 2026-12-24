@@ -241,11 +241,16 @@ attempt nested fuel listsChecked facts (Program instances main) =
 -- A failed local list proof may need the caller's input lengths.
 -- Discharge just these obligations over reachable calls, then replay
 -- the ordinary verifier for descent, contracts and every other claim.
-verifyMode nested fuel facts program = case attempt nested fuel False facts program of
-  Left (Invalid p k n) ->
-    if (k == 92 || k == 94) && covered program then attempt nested fuel True facts program
-    else Left (Invalid p k n)
-  other -> other
+verifyPasses _ _ _ _ [] = Left Limit
+verifyPasses nested fuel facts program (listsChecked:rest) =
+  case attempt nested fuel listsChecked facts program of
+    Left (Invalid p k n) ->
+      if nonempty rest && (k == 92 || k == 94) && covered program
+      then verifyPasses nested fuel facts program rest
+      else Left (Invalid p k n)
+    other -> other
+
+verifyMode nested fuel facts program = verifyPasses nested fuel facts program [False,True]
 
 verifyWith = verifyMode True
 verify fuel program = verifyWith fuel (initial [0,1,2,3]) program

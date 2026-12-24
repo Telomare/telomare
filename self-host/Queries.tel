@@ -3,6 +3,7 @@ export (query)
 import Bindings
 import Bundle
 import CheckModules
+import DefinitionGraph
 import Environment
 import InferTypes
 import Link
@@ -10,6 +11,7 @@ import Map
 import Output
 import Schema
 import Source
+import SourceRequest
 import Specialize
 import Structures
 import Syntax
@@ -19,25 +21,37 @@ import Verify
 testName (116:101:115:116:c:_) = c == 95 || (c >= 65 && c <= 90)
 testName _ = False
 
-testProgram fuel world env (Binding p n _ _ _ _) = case entry env n of
+testEntry env (Binding p n _ _ _ _) = case entry env n of
   Just (Entry key _ (Scheme _ t)) ->
-    let build = specializeTest world p key
-    in if not (sameTy t boolType) then Left (Invalid p 81 n)
-       else case bindRight (build []) (\initial -> verified fuel initial build) of
-         Left e -> Left e
-         Right program -> case encode fuel program of
-           (0,rows) -> Right ((0,0,110,n):rows)
-           _ -> Left Limit
+    if sameTy t boolType then Right key else Left (Invalid p 81 n)
   _ -> Left Limit
 
--- Prefix types preserve the distinction between application and a
--- qualified type name. Variable indices are local to the scheme.
-typeCode (Known n) = 0:length n:n
-typeCode (Slot i) = [1,i]
-typeCode (Applied f a) = 2:append (typeCode f) (typeCode a)
-typeCode (ChildType i) = [3,i]
-typeCode (Rigid i) = [4,i]
-typeCode (Meta i) = [5,i]
+checkedTest fuel world p key =
+  let build = specializeTest world p key
+  in bindRight (build []) (\initial -> verified fuel initial build)
+
+testProgram fuel world env d = case testEntry env d of
+  Left e -> Left e
+  Right key -> case checkedTest fuel world (bindingPos d) key of
+    Left e -> Left e
+    Right program -> case encode fuel program of
+      (0,rows) -> Right ((0,0,110,bindingName d):rows)
+      _ -> Left Limit
+
+-- ProofRoots checks closed constants, including assertions and calls in
+-- their bodies. A header can assume a guard inside the declaration. Prove
+-- that guard at the test invocation too, before offering any cache hit.
+testPlan fuel world checked env tests =
+  let validate (Binding p n ar rows sig header) =
+        let d = Binding p n ar rows sig header
+            label = (0,0,110,n)
+        in case testEntry env d of
+          Left e -> Left e
+          Right key -> if isJust header then mapRight (const label) (checkedTest fuel world p key)
+                       else Right label
+  in case traverseEither validate tests of
+    Left e -> Left e
+    Right labels -> mapRight (append labels) (definitionGraph world checked env tests)
 
 -- Identify variables used at constructor kind, including unsaturated
 -- arguments such as f in Functor f, even if f is never applied here.
@@ -83,14 +97,22 @@ interfaceRows env public defs modules name =
         in concatMap extra items
   in append (concatMap declarations modules) (map term (mapEntries (terms public)))
 
-query 3 _ _ _ _ _ = Right []
-query mode fuel name modules checked world =
+query 3 _ _ _ _ _ _ = Right []
+query mode state fuel name modules checked world =
   case (findModule checked name,find (\m -> sameText name (moduleName m)) modules) of
     (Just (Inferred _ public env _ _ _ (Definitions defs _ _ notes) _ _),Just (ParsedModule _ _ _ items)) ->
-      if mode == 13 then Right (map (\(Pos l c,n) -> (l,c,119,n)) notes)
+      if mode == 16 then definitionGraph world checked env defs
+      else if mode == 13 then Right (map (\(Pos l c,n) -> (l,c,119,n)) notes)
       else if mode == 11 then Right (interfaceRows env public defs modules name)
       else if mode == 12 || mode == 14 || mode == 15 then schema fuel name modules checked env items (isJust (target world "step"))
       else case filter (compose testName bindingName) defs of
         [] -> Left (Invalid atStart 82 [])
-        tests -> mapRight concat (traverseEither (testProgram fuel world env) tests)
+        tests ->
+          let compile ds = mapRight concat (traverseEither (testProgram fuel world env) ds)
+          in if mode == 10 then compile tests else case selection state of
+            Nothing -> Left (Invalid atStart 82 [])
+            Just [] -> testPlan fuel world checked env tests
+            Just names ->
+              let subset = filter (\d -> elemBy sameText (bindingName d) names) tests
+              in if length subset /= length names then Left (Invalid atStart 82 []) else compile subset
     _ -> Left Limit

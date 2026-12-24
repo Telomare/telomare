@@ -130,12 +130,14 @@ translate group env (Decide (SiteOf i live _) test yes no rest) labels =
 straight params body = asValue (fst (translate [] params body (Labels 0 [])))
 readBody fuel inst = mapRight (Member inst) (nativeBlock fuel (bodyOf inst))
 
+-- A member needs the first free resume label, but never reads blocks
+-- emitted by earlier members. Keep them outside its translation.
 pieces group (Labels n entries) (Member inst body) =
   let i = instanceId inst
-  in case translate group (parameters inst) body (Labels n entries) of
-    (result,Labels m updated) ->
+  in case translate group (parameters inst) body (Labels n []) of
+    (result,Labels m resumes) ->
       let label = fromMaybe 0 (lookup i group)
-      in Labels m ((label,result):updated)
+      in Labels m ((label,result):append resumes entries)
 
 -- Every label in a component uses the same physical frame. The first
 -- width slots hold arguments (or one returned value), followed by the

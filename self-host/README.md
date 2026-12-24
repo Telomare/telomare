@@ -20,7 +20,8 @@ sh self-host/verify.sh full
 against Cabal's resolved build plan. Only the bootstrap library can use
 the seed in a production build. The Haskell reference checker stays
 outside the production dependency graph. This job also runs the reference
-regressions, proof and linear solver checks, and embedded compiler queries.
+regressions, proof and linear solver checks, embedded compiler queries
+and the CLI content store suite.
 
 **Bootstrap full** runs the [three-stage rebuild](rebuild.sh) and all
 [bundle checks](#bundle-checks) against stage three. It deletes its scratch
@@ -159,6 +160,21 @@ adds shadow warnings as rows with tag 119, source position and name.
 | 12 | Input (115), output (116), then each reachable data name (117) followed by its constructors (118) in tag order. The first row carries the step flag in its first field. |
 | 14 | A schema followed by separator 121 and a portable program from the same verification. |
 | 15 | A schema with native code after separator 121 for C bindings. Libraries without a step return the schema alone. |
+| 16 | [Definition graph](../docs/store.md#inspect-definition-identities) with node headers (123), references (124) and data tokens (125). |
+| 17 | With zero state, checked test names (110) in declaration order followed by their graph. With a nonempty list of distinct test names as state, request 10 streams for just those tests in declaration order. |
+
+Request 17 returns zero successor state in both cases. The embedded
+host fixes the input bundle and varies the state to [share the bundle
+check](../docs/self-hosting.md#definition-graph-experiment). A standalone
+compiler can take the same selection via `--state`.
+
+In request 16 each header `(n,0,123,label ++ key)` starts a node. The
+first `n` scalars carry its entry-module label, empty for dependencies.
+A reference carries a key in this reply. Data tokens contain ordered
+natural numbers. [GraphReply](GraphReply.hs) checks that keys are unique
+and references resolve, then replaces the keys with slots or dependency
+IDs for hashing. The order and multiplicity of references are significant
+even though the CLI lists each direct dependency once.
 
 [QueryReply](QueryReply.hs) decodes these prefix types. A name inside a
 type starts with its scalar count. A scheme includes a flag for each

@@ -223,7 +223,7 @@ promise world owner (Binding p n ar rows sig hdr) args theorem w targets =
         Right final -> mapRight (\(instances,index) -> (Program instances (Block (statements final) zero),index))
                                 (drain world (work world) (counter final) (retry targets plan) [])
 
-specialize world owner targets = case global world atStart "step" of
+specialize world targets = case global world atStart "step" of
   Left e -> Left e
   Right fn -> case pair (Register 0) (Register 1) (Writer 4 []) of
     (sizes,w) -> case pair (Register 2) (Register 3) w of

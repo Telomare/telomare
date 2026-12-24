@@ -62,7 +62,9 @@ step, object file, time forecast or parallelism forecast.
 - [Language and types](surface-language.md), [prelude](prelude.md) and
   [constructing implementations](surface-construction.md)
 - [Hosting, bindings and runtime limits](docs/execution.md)
-- [Testing and incremental checks](docs/store.md)
+- [Testing and incremental compilation](docs/store.md)
+- [Inspecting definition identities](docs/store.md#inspect-definition-identities)
+  with `telomare graph FILE.tel`
 - [Self-hosting](docs/self-hosting.md), [rebuild procedure](self-host/README.md)
   and [native benchmarks](bench/native/README.md)
 - [Termination](proofs/termination.md), [proof obligations](proofs/obligations.md)
@@ -80,7 +82,8 @@ use `TELOMARE` to select a compiler. Update source paths in scripts and
 regenerate [Haskell bindings](docs/execution.md#host-bindings-haskell-and-c)
 so they recognize `.tel` files.
 
-The [local store](docs/store.md) now defaults to `.telomare/store`.
+The [local store](docs/store.md) defaults to `.telomare/store` for tests.
+Pass `--store DIR` to share work across checks and [native builds](docs/store.md#native-builds).
 This language succeeds [Classic Telomare](https://github.com/Stand-in-Language/stand-in-language).
 Both use `.tel`. Programs written for Classic Telomare need to be ported
 to the [current language](surface-language.md).

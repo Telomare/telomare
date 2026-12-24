@@ -1,6 +1,6 @@
 -- Host framing only. Sibling selection and traversal of the import graph
 -- happen in the compiled Telomare step.
-module SourceBundle (requestFiles, bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
+module SourceBundle (requestFiles, selectedTests, bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
 
 import Control.Monad (forM)
 import Data.Char (chr, ord)
@@ -19,10 +19,15 @@ forecastBundle = requestFiles (N 5)
 spanBundle = requestFiles (N 6)
 timeBundle = requestFiles (N 7)
 
+selectedTests :: [String] -> Val
+selectedTests = listV . map text
+
+text :: String -> Val
+text = listV . map (N . fromIntegral . ord)
+
 requestFiles :: Val -> String -> [(String,String)] -> [(String,String)] -> Val
 requestFiles version name siblings libraries = pairV version (pairV (text name) (listV files))
   where
-    text = listV . map (N . fromIntegral . ord)
     files = map (file 0) siblings ++ map (file 1) libraries
     file k (n,src) = pairV (N k) (pairV (text n) (text src))
 

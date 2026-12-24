@@ -167,9 +167,11 @@ inferModule entryName earlier (ParsedModule shipped owner tokens items) =
     Right scope -> checkDeclarations fuel owner (sameText entryName owner) shipped (overlay scope base) items
       (concatMap described earlier) (concatMap declared earlier)
 
-inferAll entryName earlier [] = Right (reverse earlier)
-inferAll entryName earlier (m:rest) = case inferModule entryName earlier m of
+inferWith finish entryName earlier [] = finish (reverse earlier)
+inferWith finish entryName earlier (m:rest) = case inferModule entryName earlier m of
   Left e -> Left (moduleName m,e)
-  Right checked -> inferAll entryName (checked:earlier) rest
+  Right checked -> inferWith finish entryName (checked:earlier) rest
+
+inferAll entryName earlier modules = inferWith Right entryName earlier modules
 
 inferBundle entryName files = bindRight (loadModules entryName files) (inferAll entryName [])

@@ -54,22 +54,33 @@ callee _ = Nothing
 skipDebit k = if k < 2 then 0 else k
 
 -- Collect direct callees and count expression leaves for scheduling.
-codeUses (Use i) (n,m) = (n+1,if i < 6 || i == 17 then m else insertMap compare i () m)
-codeUses (Before _ x) m = codeUses x m
-codeUses (LetSlot a b) m = codeUses a (codeUses b m)
-codeUses (Fan a b) m = codeUses a (codeUses b m)
-codeUses (DivPart _ a b) m = codeUses a (codeUses b m)
-codeUses (Seq a b) m = codeUses a (codeUses b m)
-codeUses (Test p a b) m = codeUses p (codeUses a (codeUses b m))
-codeUses _ (n,m) = (n+1,m)
-flowUses (Finish x) m = codeUses x m
-flowUses (Notify _ x) m = flowUses x m
-flowUses (Restart x) m = codeUses x m
-flowUses (Recur args) m = foldr codeUses m args
-flowUses (Local x y) m = codeUses x (flowUses y m)
-flowUses (Store _ x y) m = codeUses x (flowUses y m)
-flowUses (Change x y) m = codeUses x (flowUses y m)
-flowUses (Branch p a b) m = codeUses p (flowUses a (flowUses b m))
-routineUses (Straight x) m = codeUses x m
-routineUses (Recursive x body) m = codeUses x (flowUses body m)
-routineUses (Framed _ body) m = flowUses body m
+walkCode event (Use i) (n,m) = (n+1,if i < 6 || i == 17 then m else insertMap compare i () m)
+walkCode event (Before e x) m = walkCode event x (event e m)
+walkCode event (LetSlot a b) m = walkCode event a (walkCode event b m)
+walkCode event (Fan a b) m = walkCode event a (walkCode event b m)
+walkCode event (DivPart _ a b) m = walkCode event a (walkCode event b m)
+walkCode event (Seq a b) m = walkCode event a (walkCode event b m)
+walkCode event (Test p a b) m = walkCode event p (walkCode event a (walkCode event b m))
+walkCode event _ (n,m) = (n+1,m)
+walkFlow event (Finish x) m = walkCode event x m
+walkFlow event (Notify e x) m = walkFlow event x (event e m)
+walkFlow event (Restart x) m = walkCode event x m
+walkFlow event (Recur args) m = foldr (walkCode event) m args
+walkFlow event (Local x y) m = walkCode event x (walkFlow event y m)
+walkFlow event (Store _ x y) m = walkCode event x (walkFlow event y m)
+walkFlow event (Change x y) m = walkCode event x (walkFlow event y m)
+walkFlow event (Branch p a b) m = walkCode event p (walkFlow event a (walkFlow event b m))
+walkRoutine event (Straight x) m = walkCode event x m
+walkRoutine event (Recursive x body) m = walkCode event x (walkFlow event body m)
+walkRoutine event (Framed _ body) m = walkFlow event body m
+
+-- Offers are optional. They never make a routine reachable, but its
+-- assigned symbol, when present, changes the bytes of the caller.
+ignoreEvent _ m = m
+codeUses = walkCode ignoreEvent
+routineUses = walkRoutine ignoreEvent
+
+eventSymbol (Offer i _ _ _) (n,m) = (n,insertMap compare i () m)
+eventSymbol (Batch i _ _) (n,m) = (n,insertMap compare i () m)
+eventSymbol Joined m = m
+routineSymbols c = mapKeys (snd (walkRoutine eventSymbol c (0,emptyMap)))

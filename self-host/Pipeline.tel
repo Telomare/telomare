@@ -7,22 +7,54 @@ import Link
 import Promises
 import Queries
 import SourceRequest
-import Specialize
+import ClosedPromise
 import Verify
 import Work
 
-compileBundle emit mode entry files = case loadModules entry files of
+-- Check dependency groups without any downstream clients in scope.
+-- The prefix includes every earlier declaration, including its promises.
+-- Give each group its own work budget so edits downstream cannot change it.
+moduleSize (ParsedModule _ _ tokens _) n = foldr space n tokens
+
+dependencies _ earlier [] = Right earlier
+dependencies size earlier (m:ms) =
+  let fuel = workList (2048 + 64 * size)
+      finish checked =
+        let pending = drop (length earlier) checked
+        in case link fuel checked of
+          Left e -> Left (moduleName m,e)
+          Right world -> mapRight (const pending) (verifyModules world checked pending)
+  in mapRight (append earlier) (inferWith finish [] (reverse earlier) (m:ms))
+
+-- The implicit library and explicit imports have different reuse lifetimes.
+-- The entry is always last. A direct build of Prelude has no dependencies.
+checkBundle entry modules =
+  let shipped (ParsedModule library _ _ _) = library
+  in case reverse modules of
+    [] -> Left (entry,Limit)
+    root:rest -> case span shipped (reverse rest) of
+      (library,local) ->
+        let size = foldr moduleSize 0 library
+        in case dependencies size [] library of
+          Left issue -> Left issue
+          Right base -> case dependencies (foldr moduleSize size local) base local of
+            Left issue -> Left issue
+            Right earlier -> case inferModule entry (reverse earlier) root of
+              Left e -> Left (entry,e)
+              Right main -> Right (append earlier [main],main)
+
+compileBundle emit mode selected entry files = case loadModules entry files of
   Left issue -> reportIssue issue
-  Right modules -> case inferAll entry [] modules of
+  Right modules -> case checkBundle entry modules of
     Left issue -> reportIssue issue
-    Right checked ->
+    Right (checked,main) ->
       let size (FileText _ _ xs) n = length xs + n
           fuel = workList (2048 + 8 * foldr size 0 files)
           failure e = reportIssue (entry,e)
-          inspect world = case query mode fuel entry modules checked world of
+          inspect world = case query mode selected fuel entry modules checked world of
             Left e -> failure e
             Right rows -> (0,rows)
-          metadata = mode == 3 || (mode >= 10 && mode <= 13)
+          metadata = mode == 3 || (mode >= 10 && mode <= 13) || mode >= 16
           finish world program = if metadata then inspect world
             else if mode == 14 || mode == 15 then case inspect world of
               (0,rows) -> case emit fuel program of
@@ -32,11 +64,14 @@ compileBundle emit mode entry files = case loadModules entry files of
             else emit fuel program
       in case link fuel checked of
         Left e -> failure e
-        Right world -> case verifyModules world checked of
+        Right world -> case verifyModules world checked [main] of
           Left issue -> reportIssue issue
           Right _ -> if (metadata || mode == 15) && isNothing (target world "step") then inspect world
-            else case specialize world entry [] of
-              Left e -> failure e
-              Right initial -> case verified fuel initial (specialize world entry) of
+            else
+              let prepared = verificationWorld world
+                  build = specializeEntry prepared
+              in case build [] of
                 Left e -> failure e
-                Right program -> finish world program
+                Right initial -> case verified (work prepared) initial build of
+                  Left e -> failure e
+                  Right program -> finish world program

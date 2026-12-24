@@ -1,5 +1,5 @@
 -- Host adapter for the source-bundle protocol used by BuildMain.
-module CompilerHost (Compiler, Selection(..), maxCells, load, fromStep, sources, check, build, native, forecast, profile, time) where
+module CompilerHost (Compiler, Selection(..), maxCells, load, fromStep, compilerReply, sources, check, build, native, forecast, profile, time) where
 
 import Control.Concurrent (forkFinally, killThread, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, finally, throwIO)
@@ -44,8 +44,10 @@ sources requestFiles file = do
   pure (requestFiles (takeBaseName file) files libraryFiles)
 
 fromStep :: (Val -> Val) -> Compiler
-fromStep evaluate input = do
-  let result = evaluate (boundary zeroV input)
+fromStep evaluate input = compilerReply (evaluate (boundary zeroV input))
+
+compilerReply :: Val -> IO Val
+compilerReply result =
   if isZero result || not (isZero (fstV result)) then die "invalid compiler state"
     else pure (sndV result)
 

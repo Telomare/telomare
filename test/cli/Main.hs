@@ -2,7 +2,8 @@ module Main (main) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM_, replicateM, unless, when)
-import Data.List (isInfixOf, isPrefixOf)
+import Data.List (isInfixOf, isPrefixOf, sort)
+import System.Environment (getArgs)
 import System.Directory
 import System.Exit
 import System.FilePath ((</>))
@@ -82,33 +83,65 @@ contentStore dir = do
           (fail (show (code,out,err,messages)))
       failed = ExitFailure 1
       old = copyFile "examples/surface/Counts.tel" helper
-      warm = runTests [] ExitSuccess ["tests [cached]","0 ran, 3 cached, 0 failed"]
+      warm = runTests [] ExitSuccess ["tests [cached]","0 compiled, 3 images reused","0 ran, 3 cached, 0 failed"]
   old
   copyFile "examples/surface/CountTests.tel" file
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   exists <- doesDirectoryExist root
   when exists (fail "--no-cache populated the store")
-  runTests [] ExitSuccess ["tests [miss]","3 ran, 0 cached, 0 failed"]
+  runTests [] ExitSuccess ["tests [miss]","dependency groups 2 checked, 0 reused","3 compiled, 0 images reused","3 ran, 0 cached, 0 failed"]
   warm
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
   runTests [] failed ["PASS testEmpty [ran]","FAIL testThree [ran]","PASS testSum [cached]",
-                      "tests [miss]",
+                      "tests [miss]","dependency groups 1 checked, 1 reused",
+                      "specializations 2 built, 1 reused","proofs 2 checked, 1 reused",
+                      "2 compiled, 1 image reused",
                       "2 ran, 1 cached, 1 failed"]
   runTests [] failed ["FAIL testThree [cached]","0 ran, 3 cached, 1 failed"]
   old
   warm
   writeFile file "export (testRenamed)\nimport Counts\ntestRenamed = tally [2,5,7] == 3\n"
-  runTests [] ExitSuccess ["tests [miss]","PASS testRenamed [cached]"]
+  runTests [] ExitSuccess ["tests [miss]","dependency groups 0 checked, 2 reused","0 compiled, 1 image reused","PASS testRenamed [cached]"]
+  appendFile file "unrelated x = x + 1\n"
+  runTests [] ExitSuccess ["tests [miss]","dependency groups 0 checked, 2 reused",
+                           "specializations 0 built, 1 reused","proofs 0 checked, 1 reused",
+                           "0 compiled, 1 image reused"]
+  -- Requirements of a newly added assertion belong only to its binding.
+  appendFile file "extra = assert (\\_ -> True) True\n"
+  runTests [] ExitSuccess ["specializations 1 built, 1 reused","PASS testRenamed"]
+  appendFile file "law wrong = False\n"
+  check (["test",file] ++ flags) "" failed "" ["cannot prove"]
+  writeFile file "import Counts\ntestRenamed = tally [2,5,7] == 3\n"
   appendFile file "test_bad = 1\n"
   check (["test",file] ++ flags) "" failed "" ["test_bad","must have type Bool"]
   writeFile file "export (x)\nx = 1\ntest_private = True\n"
-  runTests [] ExitSuccess ["PASS test_private [cached]"]
+  runTests [] ExitSuccess ["1 compiled, 0 images reused","PASS test_private [cached]"]
+  writeFile file "test_private requires False\ntest_private = True\n"
+  check (["test",file] ++ flags) "" failed "" ["(97)"]
+  writeFile file "testA = False\ntestB = False\n"
+  runTests [] failed ["1 compiled, 1 image reused","FAIL testA","FAIL testB","2 failed"]
   -- Erasing this annotation would give exactly the same term as above.
   writeFile file "test_private = assert (\\_ -> False) True\n"
   check (["test",file] ++ flags) "" failed "" ["cannot prove"]
   writeFile file "x = True\n"
   check (["test",file] ++ flags) "" failed "" ["no tests found"]
+  -- A check can supply both dependency groups to a later test plan.
+  -- The call and its implementation stay identical across this contract edit.
+  writeFile file "import Counts\nvia x = keep x\ntestGood = via 2 == 2\ntestOther = True\n"
+  let guardAt n = writeFile helper ("keep x requires x > " ++ n ++ "\nkeep x = x\n")
+  guardAt "0"
+  check (["check",file] ++ flags) "" ExitSuccess "ok\n" ["check [miss]","dependency groups 1 checked, 1 reused"]
+  runTests [] ExitSuccess ["dependency groups 0 checked, 2 reused","specializations 0 built, 2 reused","PASS testGood"]
+  guardAt "1"
+  runTests [] ExitSuccess ["specializations 2 built, 1 reused","proofs 1 checked, 2 reused","0 compiled, 2 images reused"]
+  guardAt "2"
+  forM_ [flags,["--no-cache"]] $ \options ->
+    check (["test",file] ++ options) "" failed "" ["(97)","precondition"]
+  guardAt "0"
+  appendFile helper "law invalid = False\n"
+  check (["test",file] ++ flags) "" failed "" ["Counts:","(99)"]
+  old
   -- A checksum failure must cause evaluation, even on an otherwise warm run.
   copyFile "examples/surface/CountTests.tel" file
   let results = root </> "artifacts"
@@ -116,8 +149,73 @@ contentStore dir = do
   forM_ shards $ \shard -> do
     files <- listDirectory (results </> shard)
     forM_ files $ \f -> writeFile (results </> shard </> f) "true"
-  runTests [] ExitSuccess ["tests [miss]","3 ran, 0 cached, 0 failed"]
+  runTests [] ExitSuccess ["tests [miss]","dependency groups 2 checked, 0 reused","3 compiled, 0 images reused","3 ran, 0 cached, 0 failed"]
   warm
+
+entryStore :: FilePath -> IO ()
+entryStore dir = do
+  let file = dir </> "Incremental.tel"
+      helper = dir </> "Counts.tel"
+      args cmd = [cmd,file,"--store",dir </> "cache"]
+      objects = do
+        let root = dir </> "cache" </> "objects"
+        shards <- listDirectory root
+        let paths shard = map ((root </> shard) </>) <$> listDirectory (root </> shard)
+        sort . concat <$> mapM paths shards
+      build = check (args "build") "" ExitSuccess
+                (unlines [dir </> "Incremental.step",dir </> "Incremental.cost"])
+      reused = "specializations 0 built, 3 reused"
+      lowered = "native bodies 0 lowered, 4 reused"
+      stream = args "stream" ++ ["--jobs","2"]
+      compile options messages = do
+        (status,_,err) <- readProcessWithExitCode "telomare" (args "compile" ++ options) ""
+        unless (status == ExitSuccess && all (`isInfixOf` err) messages)
+          (fail (show (status,err)))
+      forecast path = do
+        result@(status,_,_) <- readProcessWithExitCode path ["--jobs","2"] "3\n"
+        unless (status == ExitSuccess) (fail (show result))
+        pure result
+  copyFile "examples/surface/Incremental.tel" file
+  copyFile "examples/surface/Counts.tel" helper
+  check (args "check") "" ExitSuccess "ok\n" ["check [miss]"]
+  build ["build [miss]",reused,"native bodies 4 lowered, 0 reused"]
+  build ["build [cached]"]
+  -- Different bundle modes can use the same individual machine routines.
+  compile [] ["compile [miss]",reused,lowered,"native routines 0 emitted, 2 reused"]
+  compile ["--emit","native-cost"] ["compile [miss]",lowered,"native routines 0 emitted,"]
+  paired <- forecast (dir </> "Incremental.cost")
+  single <- forecast (dir </> "Incremental.native-cost")
+  unless (paired == single) (fail (show (paired,single)))
+  check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [cached]"]
+  before <- objects
+  appendFile file "-- unrelated edit\n"
+  check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [miss]",reused,lowered,"native routines 0 emitted, 2 reused"]
+  after <- objects
+  unless (before == after && not (null after)) (fail "duplicate reply after a comment edit")
+  -- A damaged reply must be rebuilt and repaired for both source keys.
+  forM_ after (\path -> writeFile path "damaged")
+  check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [miss]","native routines 0 emitted, 2 reused"]
+  copyFile "examples/surface/Incremental.tel" file
+  check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [cached]"]
+  writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
+  check stream "3\n" ExitSuccess "(5, 6)\n"
+    ["specializations 2 built, 1 reused","native bodies 1 lowered, 3 reused","native routines 1 emitted, 1 reused"]
+  -- An unchanged entry must still wait for independent obligations.
+  appendFile file "law invalid = False\n"
+  check stream "3\n" (ExitFailure 1) "" ["cannot prove law"]
+  -- A new constant leaves the other member's resume labels alone.
+  -- A non-tail call allocates a new label in their shared frame.
+  let mutual base suffix output counts = do
+        writeFile file (unlines
+          ["f 0 = " ++ base, "f n = g (n-1)" ++ suffix, "g 0 = 3", "g n = f (n-1)"
+          ,"step ((_,n),_) = (0,(f n,g n))"])
+        check stream "5\n" ExitSuccess (output ++ "\n") [counts]
+  mutual "1" "" "(3, 1)" "native bodies 3 lowered, 2 reused"
+  mutual "2" "" "(3, 2)" "native bodies 1 lowered, 4 reused"
+  mutual "2" " + 1" "(6, 4)" "native bodies 2 lowered, 3 reused"
+  forM_ ["build","compile","stream"] $ \cmd ->
+    check (args cmd ++ ["--compiler","unused"]) "" (ExitFailure 1) "" ["only supports the bundled compiler"]
+
 proofStore :: FilePath -> IO ()
 proofStore dir = do
   let file = dir </> "Incremental.tel"
@@ -702,9 +800,22 @@ nativeTests dir = do
 
 main :: IO ()
 main = do
+  args <- getArgs
+  case args of
+    ["--content-store"] -> storeTests
+    [] -> allTests
+    _ -> fail "expected --content-store or no arguments"
+
+storeTests :: IO ()
+storeTests = do
+  withScratch contentStore
+  when (arch == "x86_64" && os == "linux") (withScratch entryStore)
+
+allTests :: IO ()
+allTests = do
   withScratch compilerTests
   withScratch terminalTests
-  withScratch contentStore
+  storeTests
   when (arch == "x86_64" && os == "linux") $ do
     withScratch proofStore
     withScratch typedTests

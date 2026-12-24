@@ -217,3 +217,12 @@ argumentTypes _ = []
 
 shadows (Store _ _ _ _ notes) = reverse notes
 shadow p name (Store n cells limit layers notes) = Store n cells limit layers ((p,name):notes)
+
+-- Prefix types distinguish application from a qualified name. Variable
+-- indices are local to the scheme in interface and graph queries.
+typeCode (Known n) = 0:length n:n
+typeCode (Slot i) = [1,i]
+typeCode (Applied f a) = 2:append (typeCode f) (typeCode a)
+typeCode (ChildType i) = [3,i]
+typeCode (Rigid i) = [4,i]
+typeCode (Meta i) = [5,i]

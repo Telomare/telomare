@@ -4,6 +4,8 @@ module Seed (compilerImage) where
 
 import Data.ByteString (ByteString)
 import Data.List (nub)
+import qualified Data.IntMap as IM
+import Surface.IR (progInsts, instName)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Runtime.Image as Image
@@ -15,7 +17,7 @@ import Surface.Resolve (patVars, reachableDefs)
 import Surface.Sources
 import Surface.Syntax
 
-compilerImage :: IO (Either String ByteString)
+compilerImage :: IO (Either String (ByteString,[(Int,String)]))
 compilerImage = do
   sources <- loadSources "self-host/BuildMain.tel"
   pure $ do
@@ -27,7 +29,8 @@ compilerImage = do
         mainModule = Module [] [] (M.elems (M.restrictKeys defs used))
     (attempt,_) <- lower False Nothing primitives (M.singleton "BuildMain" mainModule) "BuildMain"
     (program,_,_,_) <- attempt S.empty Nothing
-    pure (Image.snapshot (Image.resolve (Image.executable program)))
+    let executable = Image.executable program
+    pure (Image.snapshot (Image.resolve executable), IM.toList (IM.map instName (progInsts executable)))
 
 -- Resolve source names before flattening the import graph. Each constructor
 -- carries its branch and the number of alternatives for pattern erasure.

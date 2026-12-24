@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module StoreHost (testCommand) where
+module StoreHost (testCommand, reportCache) where
 
 import Control.Monad (forM, when)
 import System.Exit (die,exitFailure)
@@ -8,13 +8,27 @@ import Store.Artifact
 import Runtime.Value (Val(..),zeroV)
 import Options (storeOptions)
 import Runtime.Image (snapshot, evaluate)
-import Telomare (testFile)
+import Telomare (CacheStats(..), testFileWithStats)
+
+reportCache :: (String -> IO ()) -> String -> CacheStats -> IO ()
+reportCache write label stats = do
+  write ("store: " ++ label ++ if cacheHit stats then " [cached]" else " [miss]")
+  let report kind action checked reused = when (checked + reused > 0) $
+        write ("store: " ++ kind ++ " " ++ show checked ++ " " ++ action ++ ", " ++ show reused ++ " reused")
+  report "dependency groups" "checked" (dependenciesChecked stats) (dependenciesReused stats)
+  report "specializations" "built" (specializationsBuilt stats) (specializationsReused stats)
+  report "proofs" "checked" (proofsChecked stats) (proofsReused stats)
+  report "native bodies" "lowered" (bodiesLowered stats) (bodiesReused stats)
+  report "native routines" "emitted" (routinesEmitted stats) (routinesReused stats)
 
 testCommand :: [String] -> IO ()
 testCommand args = do
   (file,dir,cache) <- either die pure (storeOptions args)
-  (tests,warm) <- testFile (if cache then Just dir else Nothing) file >>= either die pure
-  when cache (putStrLn ("store: tests " ++ if warm then "[cached]" else "[miss]"))
+  (tests,stats,compiled) <- testFileWithStats (if cache then Just dir else Nothing) file >>= either die pure
+  when cache (reportCache putStrLn "tests" stats)
+  let reused = length tests - compiled
+  when cache (putStrLn ("store: " ++ show compiled ++ " compiled, " ++
+                        show reused ++ (if reused == 1 then " image reused" else " images reused")))
   results <- forM tests $ \(name,term) -> do
     let image = snapshot term
         result = artifactKey ("test/3/image/zero/bool/" <> image) []

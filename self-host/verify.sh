@@ -7,6 +7,7 @@ case "${1:-}" in
     jq -e -f self-host/boundary.jq dist-newstyle/cache/plan.json
     cabal test telomare-test linear-test obligation-test --test-show-details=direct
     cabal test build-test --test-options=--queries --test-show-details=direct
+    cabal test cli-test --test-options=--content-store --test-show-details=direct
     exit 0
     ;;
   full) ;;

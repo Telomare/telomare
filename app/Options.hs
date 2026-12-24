@@ -30,12 +30,12 @@ options switches params = go Nothing []
       | Just _ <- file = Left ("unexpected argument " ++ arg)
       | otherwise = go (Just arg) opts rest
 
-data Program = Program { programFile :: FilePath, compiler :: Maybe Selection }
+data Program = Program { programFile :: FilePath, compiler :: Maybe Selection, programStore :: Maybe FilePath }
 
 programOptions :: [String] -> [String] -> [String] -> Either String (Program,Options)
 programOptions switches params args = do
   let capacity = "--compiler-cells"
-  (file,opts) <- options switches ("--compiler":capacity:params) args
+  (file,opts) <- options switches ("--store":"--compiler":capacity:params) args
   if takeExtension file /= ".tel" then Left "expected a .tel source file" else pure ()
   selected <- case lookup "--compiler" opts of
     Nothing | Just _ <- lookup capacity opts -> Left "--compiler-cells requires --compiler"
@@ -44,15 +44,13 @@ programOptions switches params args = do
     Just path -> do
       cells <- optionalLimit opts capacity 1 maxCells
       pure (Just (Selection path cells))
-  pure (Program file selected,opts)
-
-checkOptions :: [String] -> Either String (Program,Maybe FilePath)
-checkOptions args = do
-  (file,opts) <- programOptions [] ["--store"] args
   case lookup "--store" opts of
     Just "" -> Left "empty store directory"
-    Just _ | Just _ <- compiler file -> Left "check --store only supports the bundled compiler"
-    dir -> pure (file,dir)
+    Just _ | Just _ <- selected -> Left "--store only supports the bundled compiler"
+    dir -> pure (Program file selected dir,opts)
+
+checkOptions :: [String] -> Either String Program
+checkOptions = fmap fst . programOptions [] []
 
 storeOptions :: [String] -> Either String (String,FilePath,Bool)
 storeOptions args = do
@@ -75,7 +73,7 @@ streamOptions args = do
      "--output-bytes","--instructions"] args
   let forward (key,value)
         | key == "--parallel-stats" = [key]
-        | key == "--compiler" || key == "--compiler-cells" = []
+        | key `elem` ["--compiler","--compiler-cells","--store"] = []
         | otherwise = [key,value]
   pure (input,concatMap forward (reverse opts))
 

@@ -29,4 +29,4 @@ generate target fuel program = case nativePlan (summarize (target == 7)) fuel pr
     let plan = share original
     in emitPlan (if target == 7 then predictTime equations plan else plan)
 
-step (_,(_,input)) = (0,requestBuild (\target _ -> compileBundle (generate target) target) input)
+step (_,(state,input)) = (0,requestBuild (\target -> compileBundle (generate target) target state) input)

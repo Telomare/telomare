@@ -2,10 +2,15 @@
 -- Public portable compiler API. Only the bootstrap component sees the seed.
 module Telomare
   ( Compiled, compileFile, inspectFile, terminalFile, cBindings, typesFile, schemaFile, schemaSources
-  , checkFile, testFile, bundled
+  , Definition(..), graphFile, checkFile, checkFileWithStats, testFile, CacheStats(..), testFileWithStats, bundled, cachedCompiler
   ) where
 
-import Data.Binary (encode)
+import Control.Monad.Except (liftEither, runExceptT, throwError)
+import Control.Monad (unless, when)
+import Data.Maybe (isNothing)
+import Control.Monad.IO.Class (liftIO)
+import Data.Binary (decodeOrFail)
+import qualified Data.Map.Strict as M
 import qualified Data.ByteString.Lazy as L
 import qualified Data.ByteString.Char8 as B
 import System.Directory (doesFileExist)
@@ -16,10 +21,12 @@ import Backend.X86.ELF (ElfInput)
 import Bindgen.Schema (Schema(..))
 import NativeReply (decodeNative)
 import BundledCompiler (compilerImage)
+import CompilerCache (CacheStats(..), emptyStats, Session(..), compilerKey, prepare, cached)
 import CompilerHost (Compiler, fromStep)
 import FrontReply (decodeProgram)
+import GraphReply (Definition(..), decodeGraph)
 import QueryReply (decodeTypes, decodeSchema)
-import Runtime.Image (Image, runImage, executable, resolve)
+import Runtime.Image (Image, runImage, executable, resolve, snapshot)
 import Runtime.Value
 import SourceBundle
 import Store.Artifact
@@ -31,38 +38,59 @@ type Files = [(String,String)]
 bundled :: Compiler
 bundled = fromStep (runImage compilerImage)
 
--- The entry and all sibling names participate, including potential
--- shadows of library imports. Never reuse a reply across compiler images.
-query :: Maybe FilePath -> Int -> String -> Files -> IO (Either String Val,Bool)
-query store mode name files = do
-  let key = artifactKey ("bundle/1/" <> L.toStrict (encode (mode,name,files,libraryFiles)))
-                        [artifactKey compilerImage []]
-  cached <- case store of
-    Nothing -> pure Nothing
-    Just dir -> loadArtifact dir key
-  case cached >>= either (const Nothing) Just . parseVal . B.unpack of
-    Just reply -> pure (Right reply,True)
-    Nothing -> do
-      reply <- bundled (requestFiles (N (fromIntegral mode)) name files libraryFiles)
-      if isZero reply || not (isZero (fstV reply))
-        then pure (Left (diagnostic reply),False)
-        else do
-          mapM_ (\dir -> storeArtifact dir key (B.pack (showVal reply))) store
-          pure (Right reply,False)
+checkedReply :: Val -> Either String Val
+checkedReply reply
+  | isZero reply || not (isZero (fstV reply)) = Left (diagnostic reply)
+  | otherwise = Right reply
+
+sessionStats :: Maybe Session -> CacheStats
+sessionStats = maybe (emptyStats {cacheHit = True}) runStats
+
+query :: Maybe FilePath -> Int -> String -> Files -> IO (Either String Val,CacheStats)
+query Nothing mode name files = do
+  reply <- bundled (requestFiles (N (fromIntegral mode)) name files libraryFiles)
+  pure (checkedReply reply,emptyStats)
+query (Just dir) mode name files = do
+  (reply,run) <- cachedQuery dir mode name files
+  pure (reply,sessionStats run)
+
+openSession :: FilePath -> Int -> String -> Files -> IO Session
+openSession dir mode name files =
+  prepare dir (requestFiles (N (fromIntegral mode)) name files libraryFiles)
+
+cachedQuery :: FilePath -> Int -> String -> Files -> IO (Either String Val,Maybe Session)
+cachedQuery dir mode name files = do
+  (reply,run) <- cached dir (requestFiles (N (fromIntegral mode)) name files libraryFiles)
+  pure (checkedReply reply,run)
+
+cachedCompiler :: FilePath -> (CacheStats -> IO ()) -> Compiler
+cachedCompiler dir report input = do
+  (reply,run) <- cached dir input
+  case checkedReply reply of
+    Right _ -> report (sessionStats run)
+    Left _ -> pure ()
+  pure reply
 
 request :: Maybe FilePath -> Int -> FilePath -> (Files -> Val -> Either String a)
-        -> IO (Either String (a,Bool))
-request store mode path decode = do
+        -> IO (Either String (a,CacheStats))
+request store mode path decode = withSources path $ \name files -> do
+  (reply,stats) <- query store mode name files
+  pure ((,stats) <$> (reply >>= decode files))
+
+withSources :: FilePath -> (String -> Files -> IO (Either String a)) -> IO (Either String a)
+withSources path use = do
   exists <- doesFileExist path
   if not exists || takeExtension path /= ".tel"
     then pure (Left ("expected an existing .tel file, got " ++ path))
     else do
       files <- readSources (takeDirectory path)
-      (reply,hit) <- query store mode (takeBaseName path) files
-      pure ((,hit) <$> (reply >>= decode files))
+      use (takeBaseName path) files
 
 checkFile :: Maybe FilePath -> FilePath -> IO (Either String ([String],Bool))
-checkFile dir file = request dir 13 file $ \_ -> traverse warning . fromListV . sndV
+checkFile dir file = fmap (fmap (\(warnings,stats) -> (warnings,cacheHit stats))) (checkFileWithStats dir file)
+
+checkFileWithStats :: Maybe FilePath -> FilePath -> IO (Either String ([String],CacheStats))
+checkFileWithStats dir file = request dir 13 file $ \_ -> traverse warning . fromListV . sndV
   where
     warning v | (119,n) <- row v =
       let pos = show . spineLen . fstV
@@ -80,6 +108,9 @@ inspectFile :: FilePath -> IO (Either String String)
 inspectFile path = fmap (fmap fst) $ request Nothing 9 path $ \_ ->
   fmap (ppProgram . executable) . decodeProgram
 
+graphFile :: FilePath -> IO (Either String [Definition])
+graphFile path = fmap (fmap fst) (request Nothing 16 path (const decodeGraph))
+
 typesFile :: FilePath -> IO (Either String [String])
 typesFile path = fmap (fmap fst) $ request Nothing 11 path $ \files ->
   decodeTypes libraryFiles files
@@ -93,7 +124,57 @@ schemaSources name files = do
   pure (reply >>= decodeSchema name)
 
 testFile :: Maybe FilePath -> FilePath -> IO (Either String ([(String,Compiled)],Bool))
-testFile dir file = request dir 10 file $ \_ reply -> tests (fromListV (sndV reply))
+testFile dir file = fmap (fmap (\(tests,stats,_) -> (tests,cacheHit stats))) (testFileWithStats dir file)
+
+-- A plan hit and an image hit are independent. A missing image, including
+-- one discarded after a checksum failure, goes back through the compiler.
+testFileWithStats :: Maybe FilePath -> FilePath -> IO (Either String ([(String,Compiled)],CacheStats,Int))
+testFileWithStats Nothing file = fmap (fmap report) (request Nothing 10 file (const testPrograms))
+  where report (tests,stats) = (tests,stats,length tests)
+testFileWithStats (Just dir) file = withSources file $ \owner files -> runExceptT $ do
+  -- The same closure serves the plan and every missing image. Its checked
+  -- world lives only for this invocation, even if the plan is persisted.
+  (reply,session) <- liftIO (cachedQuery dir 17 owner files)
+  plan <- liftEither (reply >>= testPlan)
+  let keys = M.fromList plan
+      unique = M.fromList [(key,n) | (n,key) <- plan]
+  cached <- liftIO (M.traverseWithKey (\key _ -> loadImage dir key) unique)
+  let known = M.mapMaybe id cached
+      missing = M.difference unique known
+      selected = [n | (n,key) <- plan, M.lookup key missing == Just n]
+  (programs,active) <- if null selected then pure ([],session) else do
+    run <- liftIO (maybe (openSession dir 17 owner files) pure session)
+    body <- liftIO (runSession run (selectedTests selected))
+    compiled <- liftEither (checkedReply body >>= testPrograms)
+    when (isNothing session) (liftIO (publishResults run))
+    pure (compiled,Just run)
+  unless (map fst programs == selected) (throwError "unexpected test selection")
+  let fresh = M.fromList [(keys M.! n,image) | (n,image) <- programs]
+      images = M.union known fresh
+  liftIO $ mapM_ (\(key,image) -> storeArtifact dir key (snapshot image)) (M.toList fresh)
+  pure ([(n,images M.! key) | (n,key) <- plan],sessionStats active,length selected)
+
+loadImage :: FilePath -> Digest -> IO (Maybe Image)
+loadImage dir key = do
+  bytes <- loadArtifact dir key
+  pure $ bytes >>= \bs -> case decodeOrFail (L.fromStrict bs) of
+    Right (rest,_,image) | L.null rest -> Just image
+    _ -> Nothing
+
+testPlan :: Val -> Either String [(String,Digest)]
+testPlan reply = do
+  let (headers,body) = span ((==110) . fst . row) (fromListV (sndV reply))
+      names = map (decodeText . snd . row) headers
+  graph <- decodeGraph (pairV zeroV (listV body))
+  let keys = M.fromList [(definitionName d,artifactKey ("test/image/1/" <> B.pack (definitionId d))
+                                            [compilerKey]) | d <- graph]
+      resolveTest n = maybe (Left "missing test definition") (Right . (n,)) (M.lookup n keys)
+  if null names || length names /= M.size (M.fromList [(n,()) | n <- names])
+    then Left "invalid test plan"
+    else traverse resolveTest names
+
+testPrograms :: Val -> Either String [(String,Compiled)]
+testPrograms = tests . fromListV . sndV
   where
     tests (header:rest) | (110,name) <- row header = do
       let (body,more) = break ((==110) . fst . row) rest

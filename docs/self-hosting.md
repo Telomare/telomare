@@ -31,7 +31,8 @@ ELF objects and invokes a C compiler to link the runtime.
 
 The CLI and public Haskell library depend on the portable runtime and
 the embedded image. Only the bootstrap splice and reference tests can
-import the private seed library. The splice exports bytes. All commands
+import the private seed library. The splice exports image bytes and a table of
+specialized function names. All commands
 send source to the compiler implemented in Telomare. `check`, `compile`,
 `build` and `stream` also accept `--compiler PATH` to run a trusted native
 compiler. Protocol errors and child failures stop the command.
@@ -49,10 +50,9 @@ See the [protocol](../self-host/README.md#bundle-protocol) and
 ### Cost of the switch
 
 Keeping the seed for incremental checks would leave two compilers
-deciding which programs pass. The host instead caches successful bundle
-replies. A change anywhere in the bundle requires another check. The
-compiler can eventually expose finer dependencies without teaching the
-host how to resolve names or verify proofs.
+deciding which programs pass. The host caches successful bundle replies
+and [dependency checks](store.md#dependency-groups). The self-hosted
+compiler determines import order and which proofs must hold.
 
 A single local timing of `telomare check examples/hello.tel` on x86-64
 Linux during the migration took 0.18 seconds with the previous seed
@@ -75,6 +75,264 @@ be byte-identical. Rebuild a modified source tree and check that a changed
 diagnostic reaches the running compiler. A fixed point alone could still
 reproduce a compiler bug. Exercise positive and negative sources against
 an independent reference as well.
+
+## Definition graph experiment
+
+The [graph query](store.md#inspect-definition-identities) lets us measure
+the effect of a source edit before choosing a cache policy. Compare
+`telomare graph` on `src/BuildMain.tel` and `edited-src/BuildMain.tel`
+under the rebuild directory. The latter changes diagnostic 90 to 190 in
+`Ranks.selectRanks`. In the first experiment, 16 of 1,404 definition IDs
+changed. Following incoming references from the edited definition reached
+exactly those 16 nodes, including `step`. The existing bundle key changes
+for the whole request.
+
+The graph also gave the same ID to `Parser.applyTwo` and `Providers.binary`.
+They construct the same syntax with different parameter names. Comparing
+specialized code alone would miss this relationship when the two helpers
+are inlined into different callers. The graph measures potential reuse.
+Both runs still perform inference and verification for the bundle.
+
+The first consumer is [test compilation](store.md#content-addressed-tests).
+In the first version, planning and compiling missing images used
+separate requests. A combined request helped an empty store, but
+changing `Counts.tally` still checked the same bundle twice.
+
+The [embedded interpreter](../runtime/hs/Runtime/Image.hs) now fixes the
+input and leaves state open. The compiler reads the selection from state
+only after checking the bundle. The interpreter evaluates the shared
+prefix of the entry block once, including calls into the compiler. At
+the first use of state or its size, it returns a function that executes
+the remainder for each selection. The host asks for the plan with empty
+state and supplies the missing names in a second call. The checked world
+never crosses the interpreter boundary. Reading state earlier would
+reduce sharing without changing the answer.
+
+Local timings for the three [CountTests](../examples/surface/CountTests.tel)
+examples illustrate the tradeoff. These are single runs in seconds, with
+different machine load between runs.
+
+| Run | Separate requests with cold batching | Shared prefix |
+| --- | ---: | ---: |
+| Cache disabled | 5.7 | 4.7 |
+| Fresh store | 6.5 | 5.2 |
+| Exact repeat | 0.5 | 0.4 |
+| Changed tally, two compiled and one reused | 11.1 | 5.2 |
+
+The second check dominated partial hits. Building the graph still costs
+time. At this point any bundle edit triggered inference and verification
+of all imported modules.
+
+As a counterexample to using hit rate as a performance measure, we tried
+100 tests of `tally [i,5,7] == 3` for distinct literals `i` plus one test
+of a separate helper. Editing only that helper reused 100 of 101 images.
+Across three local edits the median was 7.32 seconds with the store and
+7.11 seconds without it. Peak resident memory fell from roughly 640 MiB
+to 483 MiB. This led us to measure checking the unchanged dependencies.
+
+### Reusing inference and verification
+
+A computational ID omits the very facts on which a proof can depend.
+For example, changing `keep x requires x > 1` to `keep x requires x > 2`
+leaves the body `keep x = x` intact. A test calling `keep 2` must now fail
+verification. The [CLI regression](../test/cli/Main.hs) checks this with
+a warm store and with caching disabled.
+
+[Pipeline](../self-host/Pipeline.tel) separates the leading shipped
+modules, remaining dependencies and entry module. Each dependency group
+runs [inferWith](../self-host/CheckModules.tel) with a continuation that
+links the current prefix, verifies the new declarations and returns their
+inferred representations. Later modules cannot supply proof evidence to
+earlier groups. A failed dependency proof can now appear before a type
+error in the client. The dependency work budget is based on token counts
+and string sizes across the prefix, so changing a client cannot raise or
+lower an import's budget.
+
+The [host](../self-host/CompilerCache.hs) memoizes those applications
+in the embedded interpreter. The bootstrap function table selects calls
+by name. A rename can lose reuse. The key uses the image digest, instance
+number and exact tree arguments, including captured values. Static parts
+of the continuation are compiled into the instance. The host publishes
+misses only after a successful enclosing reply. A native compiler executes
+the same checks directly.
+
+With dependency caching enabled, the same 101-test experiment took a
+median of 3.56 seconds across three edits, compared with 7.29 seconds
+without the store. Both dependency groups and 100 test images were
+reused. A fresh store took 8.39 seconds. For CountTests, changing the
+imported `tally` reused just the shipped group and took 2.63 seconds
+versus 5.56 seconds uncached. These are local measurements. The cost
+of serializing inferred modules can outweigh reuse for cheap checks.
+
+### Reusing individual proofs
+
+The unit of reuse is a call to [verifyPasses](../self-host/Verify.tel).
+Its first-order program already includes assumptions, obligations and
+the bodies of reachable specialized instances. The key also contains the
+initial facts, verification modes and actual work budget. The result can
+include a rank assignment. The compiler retains responsibility for
+rebuilding a specialization and retrying after an unsuccessful pass.
+Any rebuilt program must match its own verifier key.
+
+[Runtime.Image](../runtime/hs/Runtime/Image.hs) walks the call graph
+backwards from the selected instances. Only their callers need to
+participate in nested lookups. The verifier itself runs in the ordinary
+interpreter, including its list-coverage retry. A hit for an enclosing
+group skips its entire computation. Misses are available locally before
+publication, so repeated proof inputs within a request share work.
+
+The exact source-size budget made unrelated edits change every proof
+key. [ClosedPromise](../self-host/ClosedPromise.tel) rounds specialization
+and verification budgets up to a multiple of 65,536 for independent
+proofs and the executable entry in both cached and uncached runs.
+This can allow a proof near the former resource limit to complete.
+Native emission, test image generation and application execution retain
+their original limits.
+
+The 101 small tests above gave 101 proof hits but little timing benefit.
+A more demanding example used four declarations of the following form
+with distinct names. Each sums seven independent indicators.
+
+```telomare
+gap a b c d e f g ensures \r -> r <= 7
+gap a b c d e f g = (if a == 0 then 1 else 0) + (if b == 0 then 1 else 0) + (if c == 0 then 1 else 0) + (if d == 0 then 1 else 0) + (if e == 0 then 1 else 0) + (if f == 0 then 1 else 0) + (if g == 0 then 1 else 0)
+```
+
+With Prelude already cached, checking all four took 19.05 seconds in a
+local run. Appending an unrelated definition reused all four checks in
+2.81 seconds. Changing one bound to 8 reused three in 6.89 seconds.
+A bound of 6 failed with diagnostic 98 both with and without the store.
+
+### Reusing specialization
+
+The executable term ID omits contracts. Using it to recover a proof
+program could hide a strengthened precondition several calls away.
+Using the entire linked world would make an unrelated declaration
+invalidate every specialization. [ClosedPromise](../self-host/ClosedPromise.tel)
+instead builds a small linked world for each independent proof.
+
+The binding traversal collects free names and expression indices from
+clauses, patterns and headers. Each reachable definition keeps its own
+scope entries, type, recursion flag and inferred requirements for those
+indices. The visited map closes cycles. The compiler also supplies the
+implicit list and unit constructors. Generated values can refer to
+private definitions indirectly, so the compiler uses the full world
+when it encounters them or cannot finish collecting dependencies.
+
+The call to `assemble` carries the ordered targets and a continuation
+capturing the root, arguments, writer, proof mode, budget and retry
+targets. A hit recovers the program together with its retry index.
+Names, source positions and expression indices still affect reuse.
+Initially even appending a comment to CountTests missed all three
+specializations because the exact budget changed. Rounding it as above
+reused all three. Keeping only the relevant requirements also let an
+unrelated assertion introduce new obligations without disturbing an
+existing proof.
+
+To isolate specialization, a local experiment defined `add0 x = x + 1`
+and twelve helpers, each applying its predecessor twice. Five Boolean
+declarations compared `add12 i` with the expected literal for inputs
+1 through 5. With Prelude cached, building all five took 7.98 seconds.
+Appending an unrelated identity function reused all five in 2.64 seconds.
+Changing one input and its expected result rebuilt one in 3.90 seconds.
+Changing the increment in `add0` rebuilt all five in 8.04 seconds.
+All four runs reused all five verifier results. Checking a Boolean
+declaration does not require its value to be true.
+
+The 101 small tests expose a limit of this approach. Swapping operands
+in an early helper preserved 100 specializations. Adding operations to
+the same line shifted the module-wide expression indices and rebuilt
+all 101, even though 100 test images and all 101 proof results hit.
+Both edits took 3.43 seconds locally. Renumbering expressions within
+each binding would also require remapping their inferred requirements.
+For these small declarations the extra traversal has little room to pay
+for itself.
+
+### Sharing the executable entry
+
+The entry is already a linked target. Starting the same dependency walk
+at `step` captures both its definition and its callees. This gives
+`check`, `build`, `compile` and `stream` a common specialization key.
+The entry still passes through verification, including retries, after
+the compiler checks all independent obligations.
+
+In a local run the chain above had thirteen helpers after `add0` and
+a single entry returning `add13 1` with unchanged state. With Prelude
+already cached, checking the entry took 5.08 seconds. Appending an
+unused identity function took 2.78 seconds and reused the specialization
+and verification. Changing `add0` rebuilt both in 4.90 seconds.
+
+[CompilerCache](../self-host/CompilerCache.hs) also stores successful
+replies to complete requests. The binary tree key includes the emission
+mode and every source file. A paired build and a single native compile
+have separate replies. Symbol naming, linking, input and resumed state
+are host operations outside this boundary. The request index points to
+a content-addressed reply so edits that produce identical code need only
+a new index entry.
+
+### Reusing native control flow
+
+[Machine.translate](../self-host/Machine.tel) takes a scheduled body,
+its ordered registers, the labels of its recursive group and the next
+free resume label. It produces a value expression or control transfer
+and any new resume blocks. Only the outer call for each body crosses
+the cache boundary. The translation can serve step code and forecasts.
+A bundle miss still repeats grouping, liveness analysis, scheduling,
+frame construction and sharing. Register renumbering and positions on
+surviving calls can cause conservative misses.
+
+Initially each member received every preceding member's translated
+blocks. Changing the first base case in a mutually recursive pair
+therefore invalidated both members. Translation only prepends blocks
+and never inspects the earlier ones. Starting each member with an empty
+block list and appending the old blocks afterwards preserves order and
+lets that edit reuse the second member. The next free label still
+matters. Changing a tail call to a non-tail call can allocate a resume
+block and change the labels available to the next member.
+
+To isolate this pass, I compared object builds before and after enabling
+translation caching. Both versions had warm specialization, proof and
+assembly caches. Each trial appended a comment and produced identical
+object bytes. These are local medians over three edits, with allocation
+measured by the Haskell runtime.
+
+| Input | Previous build | With translation cache | Change in heap allocation per build |
+| --- | ---: | ---: | ---: |
+| 200 bindings like `a1 = x + 1` returned as a list | 3.38 s | 3.42 s | +97 MB |
+| 400 additions like `a2 = a1 + x` returning the last result | 3.79 s | 3.88 s | −25 MB |
+
+All three bodies hit on every edit. Neither workload showed a consistent
+speedup. The key includes live register sets at each site. Serializing
+these sets can repeat shared subtrees when many values stay live.
+Before extending this cache, measure the cost of constructing and
+serializing the scheduled body on representative builds.
+
+### Reusing native routines
+
+Once the backend assigns routine numbers, [assembleRoutine](../self-host/X86.tel) takes a routine and the
+sorted list of symbol assignments it can read. This keeps unrelated
+symbols and the routine's own output position out of the key. The cached
+rows include text, frame size, relocations and root masks. The caller
+puts them in the current module order.
+
+Using just the direct call graph would miss an input to the assembler.
+An optional parallel offer encodes its worker number when the worker is
+available. Offers cannot by themselves keep workers alive. The shared
+[traversal](../self-host/MachineCode.tel) ignores offers for reachability
+and includes their targets when collecting assembly inputs.
+
+In a local run, the paired build of Incremental emitted eleven routines.
+A subsequent single compile reused both step routines. Changing the
+increment in the imported tally emitted one routine and reused one.
+For [MapFib](../bench/native/MapFib.tel), cold and reused output matched
+the previous compiler byte for byte in all five emission modes.
+
+With the module check already cached, compiling MapFib's span forecast
+took 4.16 seconds locally. Appending a comment twice reused all seventeen
+routines in 3.68 and 3.65 seconds. Lowering, forecasting and linking still
+run. Storing whole replies under request keys had duplicated the same
+603,631-byte reply on every edit. With a shared reply object each edit
+added a 64-byte index record, excluding filesystem overhead.
 
 ## The module front end
 

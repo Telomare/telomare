@@ -1,0 +1,75 @@
+-- A promise needs the lexical scope of each reachable binding, including
+-- the predicates of its callees. Keep the proof program and its retry
+-- index together. The verifier still checks the resulting program.
+export (specializePromise, specializeEntry, verificationWorld)
+import Bindings
+import Bundle
+import Closures
+import Environment
+import Link
+import Map
+import Specialize
+import Tokens
+import Work
+
+-- Pattern matching looks up the implicit list and unit constructors too.
+-- Generated values can contain deferred references and private methods.
+-- Leave those on the ordinary path until their dependencies are explicit.
+capture (World globals values fuel) (ModuleInfo name env goals) d =
+  case bindingUses fuel d of
+    Left _ -> Nothing
+    Right (names,indices) ->
+      let takeEntry n = case entry env n of
+            Nothing -> []
+            Just e -> [(n,e)]
+          entries = concatMap takeEntry (append ["Cons","Nil","Unit"] names)
+          local = Scope emptyMap (mapFromList nameOrder entries)
+          facts i = fmapMaybe (\xs -> (i,xs)) (lookupMap compare i goals)
+          needed = mapFromList compare (mapMaybe facts indices)
+          keys = map (compose symbol snd) entries
+          modeled k = memberMap nameOrder k values
+          dependency k = memberMap nameOrder k globals
+      in if elemBy sameText "structure" names || any modeled keys then Nothing
+         else Just (ModuleInfo name local needed,filter dependency keys)
+
+collect _ _ [] found = Just (mapEntries found)
+collect _ [] _ _ = Nothing
+collect world (_:fuel) (key:rest) found =
+  if memberMap nameOrder key found then collect world fuel rest found
+  else case target world key of
+    Nothing -> Nothing
+    Just (Target owner (Defined k rec ty d)) -> case capture world owner d of
+      Nothing -> Nothing
+      Just (home,more) ->
+        let ref = Target home (Defined k rec ty d)
+        in collect world fuel (append more rest) (insertMap nameOrder key ref found)
+
+-- Only the compact inputs cross this boundary. In particular the finish
+-- function must not close over the original world.
+assemble finish globals [] = finish globals
+assemble finish globals ((key,ref):rest) =
+  assemble finish (insertMap nameOrder key ref globals) rest
+
+specializePromise world owner d args theorem w targets =
+  let ordinary = \_ -> promise world owner d args theorem w targets
+      fuel = work world
+  in case capture world owner d of
+    Nothing -> ordinary ()
+    Just (home,keys) -> case collect world fuel keys emptyMap of
+      Nothing -> ordinary ()
+      Just refs ->
+        let finish globals = promise (World globals emptyMap fuel) home d args theorem w targets
+        in assemble finish emptyMap refs
+
+-- Keep specialization and verifier inputs stable across small source edits.
+verificationWorld (World globals values fuel) =
+  World globals values (workList (((workLimit fuel + 65535) / 65536) * 65536))
+
+-- The entry itself is a linked target. Include it in the same traversal
+-- as its callees so recursive references share a single definition.
+specializeEntry world targets =
+  let fuel = work world
+      finish globals = specialize (World globals emptyMap fuel) targets
+  in case collect world fuel ["step"] emptyMap of
+    Nothing -> specialize world targets
+    Just refs -> assemble finish emptyMap refs

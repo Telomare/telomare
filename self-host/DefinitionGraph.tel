@@ -1,0 +1,136 @@
+-- Computational definitions before specialization. Only references carry
+-- global keys. The host substitutes content addresses for these edges.
+export (definitionGraph)
+import Bindings
+import Bundle
+import CheckModules
+import Closures
+import Environment
+import InferTypes
+import Link
+import Map
+import Providers
+import Set
+import Structures
+import Syntax
+import Tokens
+import Theories
+
+data Piece = Edge (List Nat) | TokenData (List Nat)
+data Job = Expression (List (List Nat)) (Fix Indexed)
+         | Bind (List (List Nat)) (List (Fix Pattern)) (Fix Indexed)
+         | Group (List (List Nat)) (Binding (Fix Indexed))
+
+-- Constructors retain their nominal identity and representation. The
+-- same encoding is used in expressions and patterns.
+global world env n = case entry env n of
+  Nothing -> TokenData (0:n)
+  Just (Entry key kind _) -> case kind of
+    Function -> if isJust (target world key) then Edge key else TokenData (0:key)
+    Constructor i counts -> TokenData (1:i:length counts:append counts key)
+    Selector -> TokenData (2:key)
+    Provider -> Edge key
+    Shape -> Edge key
+
+variable world env locals n = case find (compose (sameText n) snd) (numbered 0 locals) of
+  Just (i,_) -> TokenData [3,i]
+  Nothing -> global world env n
+
+arm locals (pat,x) = Bind locals [pat] x
+walk _ _ _ [] acc = Right (reverse acc)
+walk _ _ [] _ _ = Left Limit
+walk world env (_:fuel) (job:rest) acc =
+  let more jobs out = walk world env fuel jobs out
+      emit code jobs = more jobs (TokenData code:acc)
+  in case job of
+    Group locals (Binding _ _ ar rows _ _) ->
+      emit [4,ar,length rows] (append (map (arm locals) rows) rest)
+    Bind locals [] x -> more (Expression locals x:rest) acc
+    Bind locals (PackFix pat:ps) x ->
+      let next ns pats = Bind ns pats x:rest
+          done = next locals ps
+      in case pat of
+        PVar _ n -> emit [5] (next (n:locals) ps)
+        PWild -> emit [6] done
+        PUnit _ -> emit [7] done
+        PNil _ -> emit [8] done
+        PNat _ n -> emit [9,n] done
+        PPair _ a b -> emit [10] (next locals (a:b:ps))
+        PCons _ a b -> emit [11] (next locals (a:b:ps))
+        PCon _ n args -> more (next locals (append args ps))
+          (global world env n:TokenData [12,length args]:acc)
+        PAliases _ -> Left Limit
+    Expression locals (PackFix (Indexed _ expr)) ->
+      let child = Expression locals
+          apply f a = emit [13] (child f:child a:rest)
+      in case expr of
+        EVar _ n -> more rest (variable world env locals n:acc)
+        EUnit _ -> emit [14] rest
+        ENat _ n -> emit [15,n] rest
+        EPair a b -> emit [16] (child a:child b:rest)
+        EIf _ c a b -> emit [17] (child c:child a:child b:rest)
+        ECase _ x arms -> emit [18,length arms] (child x:append (map (arm locals) arms) rest)
+        ELambda _ ar pat x -> emit [19,ar] (Bind locals [pat] x:rest)
+        EAnn _ x _ -> more (child x:rest) acc
+        ELet _ ds x -> case groupDeclarations ds of
+          Left e -> Left e
+          Right groups ->
+            let inner = append (map bindingName groups) locals
+            in emit [20,length groups] (append (map (Group inner) groups) (Expression inner x:rest))
+        EApp f x -> case (f,x) of
+          (PackFix (Indexed _ (EVar _ k)),PackFix (Indexed _ (EVar _ n))) ->
+            if sameText k "structure" then more rest (global world env (shapeName n):acc)
+            else apply f x
+          (PackFix (Indexed _ (EApp (PackFix (Indexed _ (EVar _ k))) _)),_) ->
+            if sameText k "assert" then more (child x:rest) acc else apply f x
+          _ -> apply f x
+
+-- Methods are private bindings. Follow them even when a client only
+-- mentions the implementation. Structure interpreters observe labels.
+generatedNodes world theories (Inferred owner _ _ shapes _ providers _ _ _) =
+  let provider (ProviderInfo _ name theory _ params fields) =
+        let field ((_,n,_),(d,_)) = [TokenData (25:n),Edge (localSymbol owner (bindingName d))]
+            methods = concatMap field (zip (members theories theory) fields)
+        in (localSymbol owner name,TokenData [21,length params]:methods)
+      shape (Description _ _ key _ cs) =
+        let branch (n,ts) = TokenData (22:length n:append n (concatMap typeCode ts))
+        in (append "@shape:" key,TokenData (23:key):map branch cs)
+      -- Generated layer operations close over the shape and, for
+      -- dictionaries with a map, the Prelude mapper (Generated.tel).
+      layerNodes (Description _ _ key _ _) =
+        let mapper = localSymbol "Prelude" "deriveMap"
+            dependency = if isJust (target world mapper) then [Edge mapper] else []
+            item suffix =
+              let refs = if elemBy sameText suffix ["embed","project"] then [] else dependency
+              in (localSymbol key suffix,TokenData (24:suffix):Edge (append "@shape:" key):refs)
+        in map item ["embed","project","Layer.functor","recursive","corecursive","iso"]
+  in concat [map provider providers,map shape shapes,concatMap layerNodes (filter recursive shapes)]
+
+piece (Edge key) = (0,0,124,key)
+piece (TokenData xs) = (0,0,125,xs)
+follow (Edge key) pending = key:pending
+follow _ pending = pending
+
+visit _ _ _ _ _ [] out = Right (concat (reverse out))
+visit _ _ _ _ [] _ _ = Left Limit
+visit world extra roots seen (_:fuel) (key:rest) out =
+  if memberSet nameOrder key seen then visit world extra roots seen fuel rest out
+  else
+    let body = case target world key of
+          Just (Target owner (Defined _ _ _ d)) -> walk world (scope owner) (work world) [Group [] d] []
+          Nothing -> maybe (Left Limit) Right (lookupMap nameOrder key extra)
+    in case body of
+      Left e -> Left e
+      Right pieces ->
+        let name = fromMaybe [] (lookupMap nameOrder key roots)
+            header = (length name,0,123,append name key)
+            rows = header:map piece pieces
+        in visit world extra roots (insertSet nameOrder key seen) fuel (foldr follow rest pieces) (rows:out)
+
+definitionGraph world checked env defs =
+  let root d = case bindingName d of
+        64:_ -> []
+        n -> maybe [] (\e -> [(symbol e,n)]) (entry env n)
+      roots = mapFromList nameOrder (concatMap root defs)
+      extra = mapFromList nameOrder (concatMap (generatedNodes world (concatMap declared checked)) checked)
+  in visit world extra roots emptySet (work world) (mapKeys roots) []

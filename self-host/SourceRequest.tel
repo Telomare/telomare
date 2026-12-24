@@ -1,12 +1,14 @@
 -- Version two accepts (2,entry,[(origin,name,source)]). A character
 -- must be an actual numeral, including inside unused source files.
-export (requestBundle, requestBuild, reportIssue)
+export (requestBundle, requestBuild, selection, reportIssue)
 import Bundle
 import Parse
 import Tokens
 
 scalar x = withNat Nothing (\n -> if isChar n then Just n else Nothing) x
 text (PackFix xs) = traverseMaybe scalar xs
+
+selection (PackFix names) = traverseMaybe text names
 
 file (PackFix (version:name:src)) = withNat Nothing (\k ->
   if k > 1 then Nothing else bindMaybe (text name)
@@ -15,14 +17,15 @@ file _ = Nothing
 
 -- BuildMain also accepts check (3), native (4), cost (5), span (6), time (7) and paired build (8),
 -- portable (9), tests (10), interface (11) binding schema (12) and check with warnings (13),
--- and a schema with portable (14) or native (15) code.
+-- a schema with portable (14) or native (15) code, graphs (16) and incremental tests (17).
+-- Request 17 uses the state for test selection after the bundle check.
 -- The other front ends retain their version 2 protocol.
-requestBundle accept = request False (\_ _ -> accept)
+requestBundle accept = request False (\_ -> accept)
 requestBuild accept = request True accept
 
 request build accept (PackFix (version:entry:files)) =
-  withNat (1,[]) (\n -> if (n == 2 && not build) || (build && n >= 3 && n <= 15) then case (text entry,traverseMaybe file files) of
-    (Just name,Just sources) -> if nonempty name then accept n (n == 3) name sources else (1,[])
+  withNat (1,[]) (\n -> if (n == 2 && not build) || (build && n >= 3 && n <= 17) then case (text entry,traverseMaybe file files) of
+    (Just name,Just sources) -> if nonempty name then accept n name sources else (1,[])
     _ -> (1,[])
    else (1,[])) version
 request _ _ _ = (1,[])
