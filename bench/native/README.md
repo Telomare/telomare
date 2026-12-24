@@ -258,6 +258,25 @@ before collecting. Instruction bytes for the compiler itself grew from
 29.9 to 30.7 million (2.8%) with the inline sequences, and compiling with
 the revised emitter takes 1.2% more debits.
 
+## Comparing lists with small numbers
+
+A list compares with a number by its length. The runtime used to measure
+both spines before comparing them, so testing a long list against a small
+tag cost a walk over the list that no debit recorded. On the self-build
+request above, 46 million `==` tests walked 1.8 billion links and took 14%
+of the samples in a one-worker profile. `==` and `<` now stop at the end of
+the shorter spine. Only an operand whose length needs a limb still takes
+the full walk.
+
+Each time is the mean of two runs on that request, using the compiler at
+`21acc07` and the same compiler linked with the new runtime. The replies
+matched byte for byte.
+
+| Workers | Full walk | Early exit | Time saved |
+| ---: | ---: | ---: | ---: |
+| 1 | 20.7 s | 18.4 s | 11% |
+| 4 | 22.0 s | 19.4 s | 12% |
+
 ## Parallel records
 
 Run `python3 bench/native/parallel.py` from the repository root. Set

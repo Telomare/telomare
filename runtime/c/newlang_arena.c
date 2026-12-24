@@ -669,11 +669,37 @@ static nl_val skip_pairs(const nl_session *s, uint64_t k, nl_val v) {
   return v;
 }
 
+/* Order two values by the length of their right spines. A list compared
+   with a small tag must not cost a walk over the list, so stop at the end
+   of the shorter spine. Two wide lengths, or a wide length and an ordinary
+   prefix, still need the arithmetic banks. */
+typedef enum { SPINE_LT, SPINE_EQ, SPINE_GT, SPINE_WIDE } spine_order;
+
+static spine_order compare_spines(const nl_session *s, nl_val x, nl_val y) {
+  while (x != y) {
+    if (x >= NL_LIMB_TAG || y >= NL_LIMB_TAG) return SPINE_WIDE;
+    if (x == 0) return SPINE_LT;
+    if (y == 0) return SPINE_GT;
+    bool px = is_ordinary(x), py = is_ordinary(y);
+    if (!px && !py) return x < y ? SPINE_LT : SPINE_GT;
+    x = px ? s->vm.second[addr_of(x)] : x - 1ULL;
+    y = py ? s->vm.second[addr_of(y)] : y - 1ULL;
+  }
+  return SPINE_EQ;
+}
+
 static nl_status exec_primitive(nl_session *s, int32_t site, nl_prim op, nl_val x, nl_val *out) {
   nl_val roots[2] = {x, 0};
   nl_ctx ctx = ctx_roots(site, roots, 1);
   bool take_tail = !is_ordinary(x);
   nl_val l = take_tail ? 0 : s->vm.first[addr_of(x)];
+  if (!take_tail && (op == NL_PRIM_LT || op == NL_PRIM_EQ)) {
+    spine_order order = compare_spines(s, l, s->vm.second[addr_of(x)]);
+    if (order != SPINE_WIDE) {
+      *out = order == (op == NL_PRIM_LT ? SPINE_LT : SPINE_EQ);
+      return NL_OK;
+    }
+  }
   uint64_t pb = 0;
   nl_val tb = 0;
   if (take_tail) {
@@ -943,6 +969,13 @@ nl_status nl_x86_prim2(nl_session *s, uint64_t site, uint32_t prim2,
   nl_val roots[3] = {l, r_val, 0};
   nl_ctx ctx = ctx_roots((int32_t)site, roots, 2);
   nl_x86_prim2_op op = (nl_x86_prim2_op)prim2;
+  if (op == NL_X86_PRIM_LT || op == NL_X86_PRIM_EQ) {
+    spine_order order = compare_spines(s, l, r_val);
+    if (order != SPINE_WIDE) {
+      *out = order == (op == NL_X86_PRIM_LT ? SPINE_LT : SPINE_EQ);
+      return NL_OK;
+    }
+  }
   uint64_t pb = 0;
   nl_val tb = 0;
   spine_of(s, r_val, &pb, &tb);

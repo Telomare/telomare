@@ -415,6 +415,24 @@ nativeChecks run = do
     result <- execute [] (unlines (map showVal inputs))
     unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
       (fail ("native tree arithmetic: " ++ show result))
+  -- Comparisons stop at the end of the shorter spine. Cover ties and
+  -- near ties between numerals, ordinary prefixes and wide suffixes
+  -- through both helpers.
+  orders :| orderBodies <- emit "native spine order"
+    [ "  let split i = Seq (Fan First Second) (Use i)"
+    , "      root = Seq (sn Second) (Fan nil (fields [split 3,split 4,Use 3,Use 4]))"
+    , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
+  linked orders orderBodies $ \execute -> do
+    let limit = 2^(63::Int)
+        ordinary n = pairV (N 5) (N n)
+        values = [zeroV,N 1,N 2,N 3,listV [N 7,N 8],listV [zeroV,N 8],listV [N 7,N 8,N 9],
+                  N (limit-1),N limit,N (limit+1),N (2*limit),N (limit*limit),
+                  ordinary (limit-2),ordinary (limit-1),ordinary limit,ordinary (2*limit-1)]
+        inputs = [pairV x y | x <- values, y <- values]
+        answer v = let rs = [primVal p v | p <- take 2 (drop 3 allPrims)] in listV (rs ++ rs)
+    result <- execute [] (unlines (map showVal inputs))
+    unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
+      (fail ("native spine order: " ++ show result))
   -- Raw division is total even though source divisors must be positive.
   -- A remainder can retain the actual subtree, including its left fields.
   parts :| partBodies <- emit "native division"
