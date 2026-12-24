@@ -277,6 +277,54 @@ matched byte for byte.
 | 1 | 20.7 s | 18.4 s | 11% |
 | 4 | 22.0 s | 19.4 s | 12% |
 
+## A separate continuation stack (prototype)
+
+A pending call used to be a linked list of arena cells. Now each job has a
+contiguous stack. A frame holds the fields its resume block reads, plus a
+label when a group has more than one resume point. A group that saves
+nothing counts its frames in a slot. Generated code also checks inline
+whether any worker is idle, instead of calling the scheduler twice at
+every fork. The baseline is `146f7ab`.
+
+These runs used a Ryzen 7 7840HS, not the Ryzen 9 of the reference runs.
+Its logical CPUs come in pairs on one core, so the parallel runs were
+pinned to CPUs 8, 10, 12 and 14. CPUs 4-7 are only two cores here. Times
+are medians, in microseconds per dispatch, then milliseconds per record.
+
+| Step | Baseline | Stack | Fresh cells before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Tree, 1,023 pairs | 19.9 | 9.1 | 4,094 | 2 |
+| Fib, 15 | 19.1 | 9.0 | 3,946 | 2 |
+
+| Record | Baseline, 1 worker | 4 workers | Stack, 1 worker | 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| Fib, 32 | 90.9 | 70.3 | 32.6 | 13.2 |
+| FibBatches, 48 | 8.98 | 11.5 | 3.54 | 1.75 |
+| MapFib, 28 | 123 | 101 | 41.4 | 19.3 |
+| Tree, numeral 100,000 | 1.84 | 2.57 | 0.98 | 1.40 |
+
+The self-build takes 14% less time with one worker and 11% less with four.
+
+**Space per worker.** A stolen task starts with an empty stack and runs a
+subtree of the serial call tree, so it should never need more stack than
+the serial run. We searched for the smallest stack that completes each of
+21 records serially, then gave each of four workers exactly that much.
+All 315 runs finished with the right answer and no retry or serial finish.
+They stole 5,244 tasks.
+
+**Open problems.** This is not ready to merge.
+
+* Zero frames no longer compress. Counting the numeral 100,000 as a tree
+  took 3 cells and now takes about 200,000 stack words. Folds that save a
+  zero for every element of a numeral have the same problem.
+* The stack has no forecast. `native-cost` keeps exact debits, but its cell
+  counts still include frames wherever a closed formula applies. The
+  runtime borrows `--cells` as the limit for each stack.
+* `build-test --native` fails on cell counts, on the two compressed cases,
+  and where it expects parallel records to run out of space.
+* A chain with nothing worth sharing still runs 40% slower with several
+  workers. Idle workers make every fork ask the scheduler.
+
 ## Parallel records
 
 Run `python3 bench/native/parallel.py` from the repository root. Set

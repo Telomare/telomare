@@ -145,6 +145,11 @@ pieces group (Labels n entries) (Member inst body) =
 data Stack = NoStack | Counter | Bare | Tagged
 data Frame = Frame Nat Nat Stack
 tag count i = literal (count-1-i)
+entry (Frame width count kind) label args =
+  let padded = append args (replicate (width-length args) nil)
+  in case kind of
+    Counter -> append padded [label,nil]
+    _ -> if count == 1 then args else append padded [label]
 target (Frame width count kind) label stack args =
   let extra = case kind of
         NoStack -> [label]
@@ -225,8 +230,7 @@ regular key numbered (Labels count blocks) =
       run = select frame blocks
       wrap (i,d) =
         let args = map ReadSlot (indices (arity d))
-            base = if separate frame then StackTop else nil
-            start = fields (target frame (tag count i) base args)
+            start = fields (entry frame (tag count i) args)
         in (entryKey (instanceId d),Framed (Arguments (arity d) []) (Finish (Seq start (Use key))))
   in case numbered of
     [(_,d)] ->
@@ -235,8 +239,9 @@ regular key numbered (Labels count blocks) =
                   else Arguments (arity d) (if stacked then append label [0] else [])
       in Right [(entryKey (instanceId d),Framed input run)]
     _ ->
-      let size = width + (if stacked then 2 else 1)
-      in Right ((key,Framed (Arguments size []) run):map wrap numbered)
+      let input = if separate frame then Stacked (width+1) []
+                  else Arguments (width + (if stacked then 2 else 1)) []
+      in Right ((key,Framed input run):map wrap numbered)
 
 component _ _ [] = Left Limit
 component emit fuel (inst:more) =

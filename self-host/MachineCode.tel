@@ -7,7 +7,7 @@ import Map
 -- selects the second field (remainder), False the first (quotient).
 data Event = Offer Nat Bool (List Code) (List Code) | Batch Nat (List Code) (List Code) | Joined
 data Code = Pass | First | Second | Use Nat | Skip Nat | CountNodes | IsNumeral | IsWide
-          | Before Event Code | Ready | Taken | Workers | StackTop
+          | Before Event Code | Ready | Taken | Workers
           | LetSlot Code Code | ReadSlot Nat | NatCode Nat
           | DivPart Bool Code Code
           | Fan Code Code | Seq Code Code | Test Code Code Code | BadCode

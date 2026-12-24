@@ -125,7 +125,6 @@ price peak d code = case code of
   Ready -> mark 2 nil
   Taken -> free nil
   Workers -> free Workers
-  StackTop -> free nil
   Use 17 -> free nil
   Use i -> if i >= 32 then Use i else BadCode
   NatCode n -> pay peak code (literal (literalCells n))

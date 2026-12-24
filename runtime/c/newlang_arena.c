@@ -60,11 +60,15 @@ struct nl_session {
   uint32_t jobs;
   nl_val taken;
   /* Pending native continuations. Generated code pushes and pops whole
-     frames between frames_base and frames_end. Each job has its own. */
-  nl_val *frames_top, *frames_end, *frames;
+     frames between frames and frames_end. Each job has its own. */
+  nl_val *frames_top, *frames_end;
+  /* Generated code counts nested forks and only calls the scheduler to
+     offer work while it wants some, or to join an outstanding offer. */
+  const unsigned *wanted;
+  uint64_t level, offered;
+  nl_val *frames;
   struct nl_pool *pool;
   struct nl_task *pending;
-  uint64_t level;
   nl_history history[NL_HISTORY];
   int32_t region_end;
   nl_parallel_stats stats;
@@ -103,6 +107,9 @@ typedef char nl_chk_jobs[(offsetof(struct nl_session, jobs) == 60) ? 1 : -1];
 typedef char nl_chk_taken[(offsetof(struct nl_session, taken) == 64) ? 1 : -1];
 typedef char nl_chk_frames[(offsetof(struct nl_session, frames_top) == 72 &&
                             offsetof(struct nl_session, frames_end) == 80) ? 1 : -1];
+typedef char nl_chk_forks[(offsetof(struct nl_session, wanted) == 88 &&
+                           offsetof(struct nl_session, level) == 96 &&
+                           offsetof(struct nl_session, offered) == 104) ? 1 : -1];
 typedef char nl_chk_off_first[(offsetof(nl_vm_state, first) == 0) ? 1 : -1];
 typedef char nl_chk_off_second[(offsetof(nl_vm_state, second) == 8) ? 1 : -1];
 typedef char nl_chk_off_frame[(offsetof(nl_vm_state, frame) == 16) ? 1 : -1];
@@ -435,6 +442,13 @@ static inline int32_t free_link(const nl_session *s, int32_t i) {
 
 static inline void set_free_link(nl_session *s, int32_t i, int32_t next) {
   s->vm.second[i] = (nl_val)((int64_t)next - i - 1);
+}
+
+/* A serial session points at a count of idle workers that stays zero. */
+static const unsigned no_workers;
+static void go_serial(nl_session *s) {
+  s->parallel = 0;
+  s->wanted = &no_workers;
 }
 
 static void clear_marks(nl_session *s) {
@@ -945,7 +959,7 @@ nl_status nl_x86_tail(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
 nl_status nl_x86_nodes(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
   /* The node counter uses the collector's stack and mark table. */
   if (s->parallel && s->region_end >= 0) return NL_ERR_EXHAUSTED;
-  s->parallel = 0;
+  go_serial(s);
   bool used_marks;
   nl_status st = count_nodes(s, v, out, &used_marks);
   s->native_counts |= used_marks;
@@ -1164,12 +1178,16 @@ typedef struct nl_pool {
   pthread_mutex_t lock;
   pthread_cond_t work, done;
   bool stop;
-  unsigned count, busy, available;
+  unsigned count, busy;
   nl_session *owner;
   nl_val boundary;
   int32_t high, next, remaining, threshold, base, inspected;
   nl_parallel_stats *stats;
   nl_task tasks[NL_MAX_JOBS-1];
+  /* Every job polls this count at every fork. Keep it on its own line. */
+  char before[64];
+  unsigned available;
+  char after[64];
   nl_worker workers[];
 } nl_pool;
 
@@ -1332,7 +1350,6 @@ nl_status nl_x86_offer(nl_session *s, uint64_t site, uint32_t target,
   bool batch = (flags & 64) != 0;
   *out = 0;
   if (!s->parallel) return NL_OK;
-  ++s->level;
   if (!target || !capacity(p) || s->vm.instructions < NL_MIN_WORK ||
       (!internal && s->call_depth >= 512)) return NL_OK;
   if (target > (uint32_t)s->module->body_count || n > NL_TASK_ARGS || local > NL_TASK_ARGS ||
@@ -1360,6 +1377,7 @@ nl_status nl_x86_offer(nl_session *s, uint64_t site, uint32_t target,
     t->level = s->level;
     t->outer = s->pending;
     s->pending = t;
+    s->offered = t->level;
     t->target = target;
     t->room = room;
     t->count = n;
@@ -1411,6 +1429,7 @@ static nl_status finish_task(nl_session *s, nl_val *ready, int64_t *spent) {
   if (s == p->owner && !t->outer && !t->batch)
     h->cells = (t->room - p->remaining) * (t->state == OFFERED ? 2LL : 1LL);
   s->pending = t->outer;
+  s->offered = t->outer ? t->outer->level : 0;
   t->state = FREE_TASK;
   availability(p, capacity(p) + 1);
   pthread_mutex_unlock(&p->lock);
@@ -1420,7 +1439,6 @@ static nl_status finish_task(nl_session *s, nl_val *ready, int64_t *spent) {
 static int64_t drain(nl_session *s) {
   int64_t spent = 0;
   while (s->pending) finish_task(s, NULL, &spent);
-  s->level = 0;
   return spent;
 }
 
@@ -1438,7 +1456,7 @@ static bool finish_serially(nl_session *s, int64_t discarded) {
      discarded children must not occupy addresses alongside their
      replacements beyond the forecast's fresh-space bound. */
   if (discarded) s->vm.next_free = 0;
-  s->parallel = 0;
+  go_serial(s);
   s->region_end = -1;
   return true;
 }
@@ -1446,10 +1464,8 @@ static bool finish_serially(nl_session *s, int64_t discarded) {
 nl_status nl_x86_join(nl_session *s, uint64_t site, nl_val *ready) {
   (void)site;
   *ready = 0;
-  if (!s->parallel) return NL_OK;
-  if (!s->level) return NL_ERR_INVALID_ARG;
-  uint64_t depth = s->level--;
-  if (!s->pending || s->pending->level != depth) return NL_OK;
+  /* The caller has already left this level. */
+  if (!s->parallel || !s->pending || s->pending->level != s->level + 1) return NL_OK;
   int64_t spent = 0;
   nl_status st = finish_task(s, ready, &spent);
   if (st != NL_OK && s == s->pool->owner && finish_serially(s, spent)) return NL_OK;
@@ -1483,6 +1499,7 @@ static void *worker_main(void *arg) {
 
     s->active = s->module + t->target;
     s->frames_top = s->frames;
+    s->level = 0;
     s->call_depth = t->depth;
     memcpy(s->vm.frame, t->args, t->count * sizeof(nl_val));
     /* An internal transfer already pays the group header, but it
@@ -1553,6 +1570,7 @@ nl_status nl_session_set_jobs(nl_session *s, unsigned jobs) {
     child->module = s->module;
     child->limits = s->limits;
     child->parallel = 1;
+    child->wanted = &p->available;
     child->jobs = jobs;
     child->vm.first = s->vm.first;
     child->vm.second = s->vm.second;
@@ -1588,17 +1606,19 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
   nl_pool *p = s->pool;
   s->stats = (nl_parallel_stats){.peak_workers = 1};
   s->frames_top = s->frames;
+  s->level = 0;
   s->vm.instructions = s->limits.instructions;
   if (p && s->vm.cap - s->vm.in_use >= 2*NL_REGION && s->vm.instructions >= 256) {
     memset(s->history, 0, sizeof(s->history));
     s->parallel = 1;
+    s->wanted = &p->available;
     p->base = s->vm.in_use;
     p->boundary = boundary;
     /* Use the normal allocator until the first admitted fork or GC. */
     s->region_end = -1;
     nl_status st = s->module->dispatch(s, boundary, result);
     drain(s);
-    s->parallel = 0;
+    go_serial(s);
     if (s->region_end < 0) {
       s->stats.debits = s->limits.instructions -
                         (s->vm.instructions > 0 ? s->vm.instructions : 0);
@@ -1645,6 +1665,7 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
   if (!s) return NL_ERR_OOM;
   s->slots = slots;
   s->jobs = 1;
+  go_serial(s);
   s->module = s->active = module;
   s->limits = lim;
   s->vm.instructions = lim.instructions;

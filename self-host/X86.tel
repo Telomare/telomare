@@ -200,7 +200,11 @@ resident _ _ = Nothing
 -- Only a fixed frame offers work. Stage already resident operands in
 -- consecutive scratch slots. The helper copies them before returning
 -- and roots them at batch checkpoints. Every offer balances a join.
-enabled = bytes [131,123,56,0]
+-- ADD qword [RBX+96],1 enters a fork. Only call the scheduler while
+-- the count at [RBX+88] says that a worker is idle.
+wanted = block [bytes [72,131,67,96,1],bytes [72,139,75,88],bytes [131,57,0]]
+-- Leave the fork. An offer made at this level matches [RBX+104].
+matched = block [bytes [72,139,75,96],bytes [72,131,107,96,1],bytes [72,59,75,104]]
 offer env locals d target kind args local =
   let n = length args
       m = length local
@@ -211,9 +215,9 @@ offer env locals d target kind args local =
                           output [77,141,132,36] d,output [77,141,140,36] (d+length xs)]
         in block (append (zipWith stage (indices (length xs)) xs) [invoke (d+length xs) 6 send])
       work = case (lookupMap compare target env,traverseMaybe (resident locals) (append args local)) of
-        (Just i,Just xs) -> if n <= 16 && m <= 16 then post i xs else post 0 []
-        _ -> post 0 []
-  in block [enabled,immediate [15,132] (size work),arms work (bytes [])]
+        (Just i,Just xs) -> if n <= 16 && m <= 16 then post i xs else bytes []
+        _ -> bytes []
+  in block [wanted,immediate [15,132] (size work),arms work (bytes [])]
 notice env locals d (Offer target internal args local) =
   offer env locals d target (if internal then 1 else 0) args local
 notice env locals d (Batch target args peers) = offer env locals d target 64 args peers
@@ -280,10 +284,9 @@ popField i = immediate [72,139,129] (8*i)
 
 compile env locals d code = case code of
   Before event body -> join (notice env locals d event) (compile env locals d body)
-  Ready -> choose enabled (invoke d 7 (output [73,141,148,36] d)) (bytes [49,192])
+  Ready -> choose matched (bytes [49,192]) (invoke d 7 (output [73,141,148,36] d))
   Taken -> bytes [72,139,67,64]
   Workers -> bytes [139,67,60]
-  StackTop -> stackTop
   Pass -> state d locals
   First -> environment d locals
   Second -> right d
