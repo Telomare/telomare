@@ -1,7 +1,5 @@
 -- Check the open mapping operation by induction over an arbitrary input.
-mapped f xs ensures \ys -> length ys == length xs
-mapped f xs = map f xs
-law mapLength f xs = length (mapped f xs) == length xs
+law mapLength f xs = length (map f xs) == length xs
 
 -- Executable laws. Each input supplies a fresh finite list.
 sameList = equalBy (==)

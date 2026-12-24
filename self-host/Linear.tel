@@ -41,7 +41,10 @@ valueOf (Linear (Diff a b) xs) = if mapSize xs == 0 && b == 0 then Just a else N
 
 -- Divide every coefficient by the gcd, rounding the constant toward
 -- minus infinity. The negative side therefore uses ceiling division.
-divide n (Diff a b) = if n <= 1 then Diff a b else Diff (a / n) ((b + n - 1) / n)
+divide n x requires n > 1
+divide n (Diff a b) = Diff (a / n) ((b + n - 1) / n)
+
+tighten :: Linear -> Linear
 tighten (Linear c xs) =
   let n = foldMapEntries (\_ v d -> gcd d (magnitude v)) 0 xs
   in if n <= 1 then Linear c xs else Linear (divide n c) (mapWithKey (\_ -> divide n) xs)

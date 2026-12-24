@@ -238,6 +238,14 @@ typedTestsWith observe dir = do
     "  fmap _ _ = Nothing"]) "law lose.identity"
   reject 99 "BrokenListMap" (functional ["implementation lose :: Functor List where",
     "  fmap _ _ = []"]) "law lose.identity"
+  -- A postcondition must be checked independently of structural induction.
+  let mapping contract =
+        ["transform f xs " ++ contract,
+         "transform _ [] = []", "transform f (x:xs) = f x : transform f xs",
+         "implementation mapped :: Functor List where", "  fmap = transform"]
+  accept "MapPost" (mapping "ensures \\ys -> length ys == length xs")
+  reject 98 "MapBadPost" (mapping "ensures \\ys -> length ys == length xs + 1") "postcondition"
+  reject 97 "MapRestricted" (mapping "requires nonempty xs") "law mapped.identity"
   reject 99 "InheritedMap" (functional ["import FunctionalInstances",
     "implementation lose :: Traversable List where","  fmap _ _ = []",
     "  foldRight = foldr","  traverse = traverseList"]) "law lose.identity"
@@ -706,6 +714,17 @@ typedTestsWith observe dir = do
   reject 92 "FilteredGuard" (mappedCallback "null (filter (\\_ -> False) xs)")
     "no clause of @FilteredGuard.pick matches"
   reject 97 "FreshCallback" ["use rank x requires rank x < 5","use rank x = x"] "cannot prove"
+  -- The divisor is a capture in the specialized map. Every call,
+  -- including the back edge, must establish its inferred lower bound.
+  let divide = ["divide n x requires n > 1", "divide n x = x / n"]
+      guarded body = divide ++ ["scaleAll :: Nat -> List Nat -> List Nat",
+                                "scaleAll n xs = if n <= 1 then " ++ body ++ " else map (divide n) xs"]
+  accept "GuardedDivide" (guarded "xs")
+  reject 97 "SecondDivisor" (guarded "map (divide n) xs") "precondition"
+  reject 97 "ChangingDivisor" (divide ++
+    ["loop n [] = []", "loop n (x:xs) = divide n x : loop (n-1) xs",
+     "checked :: Nat -> List Nat -> List Nat",
+     "checked n xs = if n <= 1 then xs else loop n xs"]) "precondition"
   let lists = concat [replicateM n [0,1,2 :: Int] | n <- [0..3]]
       trees = lists ++ [[0..11],reverse [0..11],[4,2,6,3,5,7,1,0,4],[3,1,2],[1,3,2]]
       collections = program

@@ -111,7 +111,15 @@ checkProvider theories defs proven descriptions owner impl params alg carrier =
       let symbol = "@" ++ owner ++ ".@impl." ++ impl ++ "." ++ m
           hyp = Key (Witness symbol []) m [k | MapLaw _ n k <- mapLaws alg,n == m]
       key <- root defs [] symbol
-      d <- maybe (Left "unknown mapping") Right (M.lookup key defs)
+      methodDef <- maybe (Left "unknown mapping") Right (M.lookup key defs)
+      -- An independently checked postcondition adds no input restriction.
+      -- Unfold the actual clauses without assuming the claim.
+      let d = case defHeader methodDef of
+            Just (Header _ ps Nothing (Just _) Nothing) | all binder ps -> methodDef { defHeader = Nothing }
+            _ -> methodDef
+          binder PVar{} = True
+          binder PWild = True
+          binder _ = False
       let var = EVar noPos
           opaque i = Data (Unknown (i,[]))
           inputs = map (snd . parameter theories) params

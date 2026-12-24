@@ -370,6 +370,29 @@ ordinary recursive helper gets checked through its callers. A nullary
 cycle still needs checking on entry to the store. The driver checks the
 specialized `step` separately.
 
+### Contracts on callbacks
+
+The structural mapping proof can inspect a recursive map with a result
+contract on unrestricted parameters. It uses the clauses for identity
+and composition. The independent header check must still prove the
+postcondition. In a Boolean length proof, the Haskell reference prover
+keeps each arbitrary callback result bound to a fresh symbolic value
+when it removes the proof statements from the recursive body.
+
+In [Linear](../self-host/Linear.tel), `tighten` checks the divisor before
+passing `divide n` to a traversal. Specialization turns the captured
+`n` into an instance parameter. The local proof of that instance starts
+with an arbitrary parameter, so it loses the caller's bound.
+
+After a failed precondition, [Verify](../self-host/Verify.tel) tries
+strict comparisons between parameters and constants or other parameters
+as entry invariants. It checks each proposed inequality on every incoming
+call, including back edges and calls inside proofs. Callers with these
+obligations use the full symbolic walk. A failed retry preserves the
+original diagnostic. This works for a divisor of any size. Enumerating
+small spine lengths instead ran out of the 24,000-step budget on
+`tighten` and could not distinguish two divisors above the cutoff.
+
 ## Native loop sharing
 
 [Machine](../self-host/Machine.tel) lowers a verified program to a

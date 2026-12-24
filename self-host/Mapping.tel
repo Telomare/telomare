@@ -71,18 +71,26 @@ mapType t = case splitInputs 2 t [] of
   Just ([fn,Applied f x],Applied g y) -> sameTy f g && sameTy fn (arrow x y)
   _ -> False
 
-structuralMap theories env (Binding _ n ar rows _ Nothing) =
+-- Postconditions are checked on the original definition. Only a header
+-- with unrestricted inputs can expose the same structural map.
+unrestricted _ Nothing = True
+unrestricted ar (Just (Header _ pat [(Ensures,_)])) =
+  let plain (PackFix PWild) = True
+      plain p = isJust (binder p)
+  in all plain (unpackParameters ar pat)
+unrestricted _ _ = False
+
+structuralMap theories env (Binding _ n ar rows _ hdr) =
   let methods t = filter (mapping theories t) (map (\(_,m,_) -> m) (members theories t))
       dictionary (Applied (Known key) _) = fmapMaybe methods (findTheory theories key)
       dictionary _ = Nothing
       complete maps = case traverseMaybe (row env n maps) rows of
         Just ((i,k):rest) -> equalBy (==) (sort (i:map fst rest)) (range 0 k)
         _ -> False
-  in if ar < 2 then Nothing else case entry env n of
+  in if ar < 2 || not (unrestricted ar hdr) then Nothing else case entry env n of
     Just (Entry _ Function (Scheme _ t)) -> case splitInputs (ar-2) t [] of
       Just (prefix,ty) -> case traverseMaybe dictionary prefix of
         Just maps -> if mapType ty && complete maps then Just (length maps) else Nothing
         _ -> Nothing
       _ -> Nothing
     _ -> Nothing
-structuralMap _ _ _ = Nothing

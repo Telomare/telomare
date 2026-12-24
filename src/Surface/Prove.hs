@@ -1288,8 +1288,7 @@ provesBody prog = snd (checks prog)
 
 checks :: Program -> ([Failure], Int -> Bool)
 checks prog =
-  let erased = eraseProgram prog
-      einsts = progInsts erased
+  let einsts = IM.map (\f -> f { instBody = computation (instBody f), instMeasure = Nothing }) insts
       sccs = T.bodyGroups insts
       insts = progInsts prog
       cx0 = context insts sccs einsts

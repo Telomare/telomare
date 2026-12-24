@@ -6,7 +6,7 @@ module Surface.IR
   ( Name, Path, Origin, CallOrigin (..), callOrigin
   , Atom (..), Rhs (..), Stmt (..), Block (..), Oblig (..)
   , Inst (..), Program (..)
-  , erase, eraseProgram, dce
+  , erase, eraseProgram, computation, dce
   , blockCalls, rhsCalls, freeVarsBlock, freeVarsStmts
   , ppProgram, ppBlock
   ) where
@@ -103,11 +103,20 @@ data Program = Program
 
 -- | Remove everything that exists only for proofs (5.2: no trace is left).
 erase :: Block -> Block
-erase (Block ss r) = dce (Block (concatMap stmt ss) r)
+erase = strip False
+
+-- A symbolic computation still needs the binders for arbitrary callback
+-- results. Each evaluation draws a fresh value, even on a recursive edge.
+computation :: Block -> Block
+computation = strip True
+
+strip :: Bool -> Block -> Block
+strip inputs (Block ss r) = dce (Block (concatMap stmt ss) r)
   where
     stmt s = case s of
       SLet x (RIf c a b) -> [SLet x (RIf c (er a) (er b))]
       SLet _ _ -> [s]
+      SUniversal{} | inputs -> [s]
       _ -> []
     er (Block ss' r') = Block (concatMap stmt ss') r'
 
