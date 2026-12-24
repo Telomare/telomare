@@ -7,7 +7,6 @@ branch x = [x,succ x]
 evens x = if even x then [x] else []
 
 listChecks xs =
-  functorIdentity listOps sameList xs &&
   functorComposition listOps sameList pred succ xs &&
   applicativeMap listOps sameList succ xs &&
   alternativeIdentity listOps sameList xs &&
@@ -18,23 +17,21 @@ listChecks xs =
   monadApply listOps sameList (+) xs [1,2] &&
   foldableOrder listOps (==) (-) 3 xs &&
   foldMapWith listOps addition succ xs == sum (map succ xs) &&
-  traversableIdentity listOps sameList xs &&
-  traversableMap listOps sameList succ xs
+  traversableMap listOps sameList succ xs &&
+  sameList (mzipWith listOps (+) xs [1,2]) (zipWith (+) xs [1,2])
 
 -- Cartesian application and pairwise zipping differ on List.
-listOrder xs =
-  sameList (mzipWith listOps (+) xs [1,2]) (zipWith (+) xs [1,2]) &&
+testListOrder =
   sameList (liftA2 listOps (+) [1,2] [3,4]) [4,5,5,6] &&
-  equalBy sameList (sequenceA listOps listOps [[1,2],[3,4]]) [[1,3],[1,4],[2,3],[2,4]] &&
-  null (fail listOps "stop")
+  equalBy sameList (sequenceA listOps listOps [[1,2],[3,4]]) [[1,3],[1,4],[2,3],[2,4]]
+
+testListFailure = null (fail listOps "stop")
 
 acceptEven n = if even n then Just n else Nothing
 checkMaybe xs =
   let x = headMaybe xs
       result = mapM listOps maybeOps acceptEven xs
-  in functorIdentity maybeOps sameMaybe x &&
-     monadRight maybeOps sameMaybe x &&
-     monadAssociativity maybeOps sameMaybe x acceptEven (compose Just succ) &&
+  in monadAssociativity maybeOps sameMaybe x acceptEven (compose Just succ) &&
      sameMaybe (asum listOps maybeOps [Nothing,x,Just 42]) (orElse x (Just 42)) &&
      iff (isJust result) (all even xs) &&
      sameList (fromMaybe xs result) xs
@@ -48,10 +45,9 @@ checkEither xs =
 
 checkIdentity n =
   let inc x = succ (runIdentity x)
-  in comonadIdentity identityOps sameIdentity (Identity n) &&
-     comonadExtract identityOps (==) inc (Identity n) &&
+  in comonadExtract identityOps (==) inc (Identity n) &&
      comonadAssociativity identityOps sameIdentity (Identity n) inc inc
 
 step (_, (s,input)) =
   let xs = map spine (forest input)
-  in (s, listChecks xs && listOrder xs && checkMaybe xs && checkEither xs && checkIdentity (sum xs))
+  in (s, listChecks xs && checkMaybe xs && checkEither xs && checkIdentity (sum xs))

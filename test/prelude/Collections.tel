@@ -62,17 +62,22 @@ arrays xs =
        Just c -> fromMaybe 0 (indexArray n b) == 42 &&
                  same (arrayToList (mapArray succ c)) (map succ (append xs [7]))
 
+testEmptyQueue = isNothing (dequeue emptyQueue)
+
 queues xs =
   let q = foldl (flip enqueue) (queueFromList [1]) xs
-  in isNothing (dequeue emptyQueue) && case dequeue q of
+  in case dequeue q of
     Nothing -> False
     Just (x,rest) -> x == 1 && case dequeue (enqueue 2 rest) of
       Just (y,more) -> same (y:queueToList more) (append xs [2])
       Nothing -> False
 
-bytes xs =
+testByteOverflow =
   isNothing (packBytes [256]) && isNothing (emitByte 256 emptyBuilder) &&
-  isNothing (emitLittleEndian 1 256 emptyBuilder) && case packBytes xs of
+  isNothing (emitLittleEndian 1 256 emptyBuilder)
+
+bytes xs =
+  case packBytes xs of
     Nothing -> False
     Just chunk ->
       let parts = splitBytes 2 chunk

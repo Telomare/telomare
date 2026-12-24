@@ -1,22 +1,23 @@
 -- The error case is observable, including which failure is reported.
-firstError = case sequenceEither [Right 1, Left 2, Left 3] of
+testFirstError = case sequenceEither [Right 1, Left 2, Left 3] of
   Left 2 -> True
   _ -> False
 
-safe =
+testMissingValues =
   isNothing (headMaybe []) && isNothing (atMay 2 [1,2]) &&
   isNothing (maximumMaybe []) && isNothing (quotRem 4 0) &&
-  isNothing (sequenceMaybe [Just 1, Nothing]) && firstError &&
-  fromMaybe 0 (lookup 2 [(1,3),(2,4),(2,5)]) == 4
+  isNothing (sequenceMaybe [Just 1, Nothing])
+
+testFirstLookup = fromMaybe 0 (lookup 2 [(1,3),(2,4),(2,5)]) == 4
 
 sameText = equalBy (==)
-textExamples =
+testText =
   equalBy sameText (lines "a\n\nb\n") ["a", "", "b"] &&
   sameText (unwords (words " a  b\tc ")) "a b c" &&
   sameText (unlines ["a","b"]) "a\nb\n" &&
   isNothing (parseNat "") && isNothing (parseNat "2x")
 
-stable = equalBy (==) (map snd (sortOn fst [(1,7),(0,4),(1,3)])) [4,7,3]
+testStableSort = equalBy (==) (map snd (sortOn fst [(1,7),(0,4),(1,3)])) [4,7,3]
 
 numbers n =
   fromMaybe (n + 1) (parseNat (showNat n)) == n &&
@@ -26,4 +27,4 @@ numbers n =
     Nothing -> False
     Just (q,r) -> n == 3 * q + r && r < 3
 
-step (_, (s,i)) = (s, safe && textExamples && stable && numbers (readNat 0 i))
+step (_, (s,i)) = (s, numbers (readNat 0 i))

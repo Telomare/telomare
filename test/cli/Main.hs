@@ -803,8 +803,16 @@ main = do
   args <- getArgs
   case args of
     ["--content-store"] -> storeTests
+    ["--prelude-examples"] -> preludeExamples
     [] -> allTests
-    _ -> fail "expected --content-store or no arguments"
+    _ -> fail "expected --content-store, --prelude-examples or no arguments"
+
+preludeExamples :: IO ()
+preludeExamples =
+  forM_ ["Collections","Examples","FunctionalChecks","Generic"] $ \name -> do
+    let file = "test/prelude" </> name ++ ".tel"
+    (code,out,err) <- readProcessWithExitCode "telomare" ["test",file,"--no-cache"] ""
+    unless (code == ExitSuccess) (fail (file ++ "\n" ++ out ++ err))
 
 storeTests :: IO ()
 storeTests = do
@@ -816,6 +824,7 @@ allTests = do
   withScratch compilerTests
   withScratch terminalTests
   storeTests
+  preludeExamples
   when (arch == "x86_64" && os == "linux") $ do
     withScratch proofStore
     withScratch typedTests

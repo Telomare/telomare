@@ -229,9 +229,13 @@ fold, split, traversal and sorting checks on finite inputs. The
 [generic checks](test/prelude/Generic.tel) compare the two columns
 above and exercise a foldable container with no map. The
 [examples module](test/prelude/Examples.tel) exercises error order,
-decimal round trips, text and stable sorting. `cabal test cli-test` runs
-these examples on both backends. Finite checks provide evidence only
-for the tested inputs.
+decimal round trips, text and stable sorting.
+
+`cabal test cli-test` runs the closed examples as named Boolean tests
+and sends generated inputs to the remaining `step` functions. To run
+just the closed examples, use `cabal test cli-test --test-options=--prelude-examples`.
+For one module, run `telomare test test/prelude/Examples.tel`.
+Finite checks provide evidence only for the tested inputs.
 
 ## At the host boundary
 

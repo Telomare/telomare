@@ -65,3 +65,19 @@ implementation matrices :: Semiring ((Nat,Nat),(Nat,Nat)) where
   combine = addMatrix2 naturals
   one = identityMatrix2 naturals
   times = multiplyMatrix2 naturals
+
+law xorGroupChecks b =
+  iff (leftDivide xorGroup b (combine xorGroup b True)) True &&
+  iff (solveLeft xorLoop b False) b &&
+  not (commutator xorGroup b True)
+
+law logicChecks b =
+  iff (difference logic b False) b &&
+  iff (pseudoComplement material b) (not b) &&
+  iff (meetAll logic []) True &&
+  not (joinAll logic []) &&
+  iff (star reachability b) True &&
+  iff (combine bits b b) False &&
+  iff (combine reachability b b) b &&
+  iff (fromMaybe False (divideMaybe bits not b True)) b &&
+  isNothing (divideMaybe bits not b False)
