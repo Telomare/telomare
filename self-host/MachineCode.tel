@@ -17,15 +17,16 @@ data Code = Pass | First | Second | Use Nat | Skip Nat | CountNodes | IsNumeral 
 -- binding keeps the current environment, a change replaces it entirely.
 data Flow = Finish Code | Restart Code | Recur (List Code) | Local Code Flow | Store Nat Code Flow
           | Branch Code Flow Flow | Change Code Flow | Notify Event Flow
-          | Push Nat (List Code) Flow | Pop Nat Nat Flow | Pending Nat Flow Flow
+          | Push Nat Nat (List Code) Flow | Pop Nat Nat Flow | Pending Nat Flow Flow
 -- A framed body sees only indexed values. It cannot observe the incoming
 -- tuple or the locals as a tree. Recur assigns all parameters in parallel.
 -- Arguments unpacks the incoming spine and appends immediate initializers.
 -- Stacked also appends the address of the stack top. Nothing in the
 -- component changes that slot, so it marks where the caller's part of the
--- continuation stack ends. Push, Pop and Pending name the slot. Push writes
--- its fields in order. Pop binds the top fields in the order they were
--- pushed. Pending tests for a frame above the mark.
+-- continuation stack ends. Push, Pop and Pending name the slot. Push saves
+-- a label and its fields. Pending tests for a frame above the mark and
+-- binds its label in the first arm. Pop removes a frame and binds its
+-- fields in the order they were pushed.
 data Inputs = Arguments Nat (List Nat) | Stacked Nat (List Nat) | Boundary
 data Routine = Straight Code | Recursive Code Flow | Framed Inputs Flow
 data NativePlan = NativePlan (List (Nat,Routine)) Routine
@@ -75,7 +76,7 @@ walkFlow event (Recur args) m = foldr (walkCode event) m args
 walkFlow event (Local x y) m = walkCode event x (walkFlow event y m)
 walkFlow event (Store _ x y) m = walkCode event x (walkFlow event y m)
 walkFlow event (Change x y) m = walkCode event x (walkFlow event y m)
-walkFlow event (Push _ xs y) m = foldr (walkCode event) (walkFlow event y m) xs
+walkFlow event (Push _ _ xs y) m = foldr (walkCode event) (walkFlow event y m) xs
 walkFlow event (Pop _ _ y) m = walkFlow event y m
 walkFlow event (Pending _ a b) m = walkFlow event a (walkFlow event b m)
 walkFlow event (Branch p a b) m = walkCode event p (walkFlow event a (walkFlow event b m))

@@ -134,8 +134,8 @@ visit f (Local x body) s = case f x s of
 visit f (Branch p a b) s = case visit f a s of
   (x,t) -> case visit f b t of
     (y,u) -> (Branch p x y,u)
-visit f (Push i xs body) s = case visit f body s of
-  (b,t) -> (Push i xs b,t)
+visit f (Push i k xs body) s = case visit f body s of
+  (b,t) -> (Push i k xs b,t)
 visit f (Pop i n body) s = case visit f body s of
   (b,t) -> (Pop i n b,t)
 visit f (Pending i a b) s = case visit f a s of

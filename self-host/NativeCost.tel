@@ -178,8 +178,8 @@ slotOf i = Seq First (pick i)
 pushed (ReadSlot i) = slotOf i
 pushed x = x
 popped i n rest =
-  let field j more = Change (advance (extend (free (fs (Seq (slotOf (i+j)) (Skip (n-1-j))))))) more
-  in foldr field (Change (advance (store (i+n) (free (Seq (slotOf (i+n)) (Skip n))))) rest) (indices n)
+  let field j more = Change (advance (extend (free (fs (Seq (slotOf (i+j)) (Skip (n-j))))))) more
+  in foldr field (Change (advance (store (i+n) (free (Seq (slotOf (i+n)) (Skip (n+1)))))) rest) (indices n)
 flow peak d body =
   let eval = price peak d
       go = flow peak d
@@ -191,11 +191,13 @@ flow peak d body =
     Local x y -> Change (advance (extend (eval x))) (flow peak (d+1) y)
     Store i x y -> Change (advance (store i (eval x))) (go y)
     Change x y -> Change (advance (eval x)) (flow peak 0 y)
-    Push i xs y ->
-      let saved = foldl (\rest x -> Fan (pushed x) rest) (slotOf i) xs
+    Push i k xs y ->
+      let saved = Fan (literal k) (foldl (\rest x -> Fan (pushed x) rest) (slotOf i) xs)
       in Change (advance (store i (free saved))) (go y)
     Pop i n y -> popped i n (flow peak (d+n) y)
-    Pending i a b -> choice (free (slotOf i)) (go a) (go b)
+    Pending i a b ->
+      let label = Change (advance (extend (free (fs (slotOf i)))))
+      in choice (free (slotOf i)) (label (flow peak (d+1) a)) (go b)
     Branch p a b -> choice (eval p) (go a) (go b)
 
 routine peak (Straight x) = Straight (thenCost tick (price peak 0 x))

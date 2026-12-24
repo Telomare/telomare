@@ -1519,10 +1519,11 @@ static void *worker_main(void *arg) {
 }
 
 /* An untouched page costs nothing, so give every job room for the
-   deepest serial path. */
+   deepest serial path. Popping a frame of zeros writes them above the
+   top, so leave room for the largest frame beyond the limit. */
 static bool open_frames(nl_session *s) {
   size_t words = (size_t)s->limits.cells + 1U;
-  s->frames = s->frames_top = calloc(words, sizeof(nl_val));
+  s->frames = s->frames_top = calloc(words + (size_t)s->slots, sizeof(nl_val));
   if (!s->frames) return false;
   s->frames_end = s->frames + words;
   return true;
@@ -1569,6 +1570,7 @@ nl_status nl_session_set_jobs(nl_session *s, unsigned jobs) {
     child->pool = p;
     child->module = s->module;
     child->limits = s->limits;
+    child->slots = s->slots;
     child->parallel = 1;
     child->wanted = &p->available;
     child->jobs = jobs;

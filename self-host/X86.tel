@@ -8,7 +8,7 @@ import Map
 -- and external relocation is written once in the final traversal.
 data Part = Bytes Nat Nat | External Nat Nat | Together Part Part
           | ReadAt Nat | WriteAt Nat | EitherArm Part Part | BackEdge Nat
-          | LocalScope Nat Nat Part | Address Nat
+          | LocalScope Nat Nat Part | Address Nat | Detour Part Part
 data Fragment = Fragment Nat Part | Invalid
 
 size (Fragment n _) = n
@@ -20,6 +20,12 @@ join (Fragment a x) (Fragment b y) = Fragment (a+b) (Together x y)
 join _ _ = Invalid
 arms (Fragment a x) (Fragment b y) = Fragment (a+b) (EitherArm x y)
 arms _ _ = Invalid
+-- Lay out a rare case after code that never falls through, then JMP
+-- back to the start of that code.
+detour (Fragment a x) rare = case join rare (back [233] (a+size rare+5)) of
+  Fragment b y -> Fragment (a+b) (Detour x y)
+  Invalid -> Invalid
+detour Invalid _ = Invalid
 block = foldr join (bytes [])
 
 wordLimit = 65536 * 65536
@@ -267,19 +273,65 @@ operands d (j,x,y) a b finish =
     _ -> finish x y
 
 -- The session holds the address of the next free stack word at offset 72
--- and the limit at 80. Check a whole frame at once, then store its
--- fields. Every operand is resident, so no call can intervene.
--- MOV RCX,[RBX+72] / LEA RDX,[RCX+8*n] / CMP RDX,[RBX+80] / JBE fits
--- Return Exhausted, or store the fields and MOV [RBX+72],RDX.
-stackTop = bytes [72,139,67,72]
-pushFrame xs =
+-- and the limit at 80. A frame is its fields, then a label below 65536.
+-- Consecutive frames with one label and only zero fields share a word,
+-- which holds the label plus 65536 for each frame. Every operand is
+-- resident, so no call can intervene.
+runUnit = 65536
+stackTop = bytes [72,139,75,72]
+exhausted = join (bytes [184,5,0,0,0]) leave
+-- Skip the refusal unless its condition holds. OP is the jump around it.
+unless op = join (bytes [op,size exhausted]) exhausted
+-- LEA RDX,[RCX+8*n] / CMP RDX,[RBX+80] / JBE / MOV [RBX+72],RDX
+store n xs =
   let field (i,x) = join (rax x) (immediate [72,137,129] (8*i))
-      check = block [bytes [72,139,75,72],immediate [72,141,145] (8*length xs),
-                     bytes [72,59,83,80,118,size leave+5],bytes [184,5,0,0,0],leave]
-  in block [check,block (map field (zip (indices (length xs)) xs)),bytes [72,137,83,72]]
--- MOV RCX,[RBX+72] / SUB RCX,8*n / MOV [RBX+72],RCX. The words stay
--- readable through RCX until the next push.
-dropFrame n = block [bytes [72,139,75,72],immediate [72,129,233] (8*n),bytes [72,137,75,72]]
+      check = block [immediate [72,141,145] (8*n),bytes [72,59,83,80],unless 118]
+  in block [check,block (map field (zip (indices n) xs)),bytes [72,137,83,72]]
+-- Extend the run on top of this component's part of the stack. The test
+-- of the count (JNS) keeps the word an immediate value for the collector.
+zeroFrame base label =
+  let extend = block [immediate [72,129,194] runUnit,unless 121,bytes [72,137,81,248]]
+      fresh = store 1 [Immediate (runUnit+label)]
+      other op rest = join (bytes [op,size rest]) rest
+      again = other 114 (join extend (bytes [235,size fresh]))
+      same = block [bytes [72,139,81,248,15,183,194],immediate [61] label]
+      test = join (immediate [72,129,250] runUnit) again
+  in block [slot [73,59,140,36] base,other 116 (block [same,other 117 test]),fresh]
+anyField [] = bytes []
+anyField (x:xs) = case xs of
+  [] -> join (rax x) (bytes [72,133,192])
+  _ -> block (rax x:map (move [] [73,11,132,36] [72,13]) xs)
+nonzero (Immediate n) = n > 0
+nonzero _ = False
+-- Rarely test op usual rare jumps to the rare case when OP holds. It
+-- goes after the rest of the block, to which both cases continue.
+data Access = Always Fragment | Rarely Fragment Nat Fragment Fragment
+access (Always x) offset rest = join x (rest (offset+size x))
+access (Rarely test op usual rare) offset rest =
+  let body = rest (offset+size test+6+size usual)
+  in block [test,immediate [15,op] (size usual+size body),usual,detour body rare]
+pushFrame base label xs =
+  let n = length xs
+      zeros = zeroFrame base label
+      ordinary = store (n+1) (append xs [Immediate label])
+  in if label >= runUnit then Always Invalid
+     else if n == 0 then Always (join stackTop zeros)
+     else if any nonzero xs then Always (join stackTop ordinary)
+     else Rarely (join stackTop (anyField xs)) 132 ordinary zeros
+-- Leave RCX at the first field, which is the new top. A frame inside a
+-- run has no fields in memory, so write its zeros above the top. The
+-- runtime leaves room there for one frame. The words stay readable
+-- through RCX until the next push.
+-- SUB RDX / MOV [RCX-8],RDX / LEA RAX,[RCX-8] / CMP RDX / CMOVB RCX,RAX
+dropFrame n =
+  let zero i = immediate [72,137,129] (8*i)
+      shorten = block [bytes [72,139,81,248],immediate [72,129,234] runUnit,
+                       bytes [72,137,81,248],bytes [72,141,65,248],
+                       immediate [72,129,250] runUnit,bytes [72,15,66,200]]
+      run = block (shorten:bytes [49,192]:map zero (indices n))
+      test = block [stackTop,bytes [72,129,121,248],word runUnit]
+  in if n == 0 then Always (join stackTop shorten)
+     else Rarely test 131 (immediate [72,129,233] (8*(n+1))) run
 popField i = immediate [72,139,129] (8*i)
 
 compile env locals d code = case code of
@@ -339,6 +391,9 @@ analyse (Together a b) live = case analyse b live of
 analyse (EitherArm a b) live = case analyse b live of
   (rightLive,y) -> case analyse a live of
     (leftLive,x) -> (unionMap compare leftLive rightLive,Series x y)
+analyse (Detour a b) live = case analyse a live of
+  (before,x) -> case analyse b before of
+    (rareLive,y) -> (unionMap compare before rareLive,Series x y)
 analyse (LocalScope n d body) live = case analyse body live of
   (before,plan) -> (before,Region n d before plan)
 
@@ -466,22 +521,28 @@ transfer env (Fixed n slots) d offset (Store i x y) = case atMay i slots of
     let scope = Fixed n slots
         arg = join (compile env scope d x) (save home)
     in join arg (transfer env scope d (offset+size arg) y)
-transfer env locals d offset (Push _ xs y) = case traverseMaybe (resident locals) xs of
-  Nothing -> Invalid
-  Just ys -> let arg = pushFrame ys in join arg (transfer env locals d (offset+size arg) y)
+transfer env locals d offset (Push i label xs y) =
+  case (lookupSlot locals i,traverseMaybe (resident locals) xs) of
+    (Just (InFrame base),Just ys) ->
+      access (pushFrame base label ys) offset (\start -> transfer env locals d start y)
+    _ -> Invalid
 transfer _ (Open _) _ _ (Pop _ _ _) = Invalid
 transfer env (Fixed n slots) d offset (Pop _ k y) =
   let ids = map (\i -> d+i) (indices k)
-      begin = dropFrame k
-      start = offset+size begin+k*size (join (popField 0) (save d))
+      begin = bytes [72,137,75,72]
+      skipped = size begin+k*size (join (popField 0) (save d))
       bind i rest = block [popField i,scope (Fixed n slots) (d+i) (join (save (d+i)) rest)]
-      body = transfer env (Fixed n (append (reverse ids) slots)) (d+k) start y
-  in join begin (foldr bind body (indices k))
-transfer env locals d offset (Pending i a b) = case lookupSlot locals i of
-  Just (InFrame base) ->
-    let test = join stackTop (slot [73,59,132,36] base)
+      body start = transfer env (Fixed n (append (reverse ids) slots)) (d+k) (start+skipped) y
+  in access (dropFrame k) offset (\start -> join begin (foldr bind (body start) (indices k)))
+transfer _ (Open _) _ _ (Pending _ _ _) = Invalid
+-- The label is the low half-word of the top. MOVZX EAX,[RCX-8]
+transfer env (Fixed n slots) d offset (Pending i a b) = case atMay i slots of
+  Just base ->
+    let locals = Fixed n slots
+        test = join stackTop (slot [73,59,140,36] base)
+        label = join (bytes [15,183,65,248]) (save d)
         start = offset+size test+6
-        yes = transfer env locals d start a
+        yes = scope locals d (join label (transfer env (Fixed n (d:slots)) (d+1) (start+size label) a))
         no = transfer env locals d (start+size yes) b
     in block [test,immediate [15,132] (size yes),arms yes no]
   _ -> Invalid
@@ -510,7 +571,7 @@ prepare _ (Arguments n extra) = initialize n extra
 prepare _ (Stacked n extra) = case initialize n extra of
   (slots,start) ->
     let base = length slots
-        after = block [start,stackTop,save base]
+        after = block [start,bytes [72,139,67,72],save base]
     in (indices (base+1),after)
 prepare env Boundary =
   let n = length boundaryFields
