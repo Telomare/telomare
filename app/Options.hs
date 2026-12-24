@@ -69,7 +69,7 @@ buildOptions args = do
 streamOptions :: [String] -> Either String (Program,[String])
 streamOptions args = do
   (input,opts) <- programOptions ["--parallel-stats"]
-    ["--state","--jobs","--cells","--bank-words","--input-bytes","--parse-slots",
+    ["--state","--jobs","--cells","--stack","--bank-words","--input-bytes","--parse-slots",
      "--output-bytes","--instructions"] args
   let forward (key,value)
         | key == "--parallel-stats" = [key]

@@ -27,8 +27,31 @@ nl_status __wrap_nl_x86_prim2(nl_session *s, uint64_t site, uint32_t op,
   return __real_nl_x86_prim2(s, site, op, a, b, out);
 }
 
+/* Rerun the step with other limits to find the least stack it needs.
+   The ABI keeps the stack top at offset 72 and its end at 80. */
+static nl_status least_stack(nl_session *s, nl_val boundary, int64_t budget, int64_t *least) {
+  nl_vm_state *vm = (nl_vm_state *)s;
+  nl_val **stack = (nl_val **)s, *base = stack[9], *end = stack[10];
+  int64_t low = -1, high = end - base;
+  while (high - low > 1) {
+    int64_t middle = low < 0 ? 0 : low == 0 ? 1 : high > 2 * low ? 2 * low : low + (high - low) / 2;
+    nl_val ignored;
+    stack[9] = base;
+    stack[10] = base + middle;
+    vm->instructions = budget;
+    nl_status status = nl_main_native_prog[0].dispatch(s, boundary, &ignored);
+    if (status == NL_OK) high = middle;
+    else if (status == NL_ERR_STACK_EXHAUSTED) low = middle;
+    else return status;
+  }
+  stack[9] = base;
+  stack[10] = end;
+  *least = high;
+  return NL_OK;
+}
+
 static nl_status measure(nl_session *s, nl_val boundary, nl_val *out) {
-  const nl_vm_state *vm = (const nl_vm_state *)s;
+  nl_vm_state *vm = (nl_vm_state *)s;
   int64_t start = vm->instructions;
   int32_t before = vm->in_use;
   nl_status status = nl_main_native_prog[0].dispatch(s, boundary, out);
@@ -36,9 +59,12 @@ static nl_status measure(nl_session *s, nl_val boundary, nl_val *out) {
   /* With ample space and no collection, occupied cells grow monotonically.
      A net increase is always a lower bound on cumulative allocation. */
   if (vm->in_use < before || vm->upper == vm->cap) return NL_ERR_EXHAUSTED;
-  printf("(%" PRId64 ", %d, %d)\n", start - vm->instructions,
-         vm->in_use, vm->in_use - before);
-  return NL_OK;
+  int64_t spent = start - vm->instructions, stack = 0;
+  int32_t live = vm->in_use;
+  status = least_stack(s, boundary, start, &stack);
+  printf("(%" PRId64 ", %d, %d, %" PRId64 ")\n", spent, live, live - before, stack);
+  vm->instructions = start - spent;
+  return status;
 }
 
 int main(int argc, char **argv) {
@@ -48,6 +74,7 @@ int main(int argc, char **argv) {
   memcpy(module, nl_main_native_prog, bytes);
   module[0].dispatch = measure;
   nl_limits limits = nl_default_limits();
+  limits.cells = 1 << 22;
   nl_session *s = NULL;
   nl_status status = nl_session_open_native(module, &limits, &s);
   if (status == NL_OK) status = nl_session_seed_str(s, argv[1], strlen(argv[1]), 4096);

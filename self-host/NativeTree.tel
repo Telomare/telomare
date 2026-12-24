@@ -1,62 +1,58 @@
 -- Measure the two child paths of a scheduled tree count. A path has
--- both a fork depth and a number of live continuation cells. A zero
--- live count means the whole stack is still a compressed numeral.
+-- both a fork depth and a number of live stack words.
 export (treeShape, treeSummary)
 import MachineCode
 
 two = literal 2
-twice x = times two x
-four x = times (literal 4) x
-maximumOf a b = Test (Seq (Fan a b) (Use 3)) b a
+times4 x = times (literal 4) x
+less a b = Seq (Fan a b) (Use 3)
+maximumOf a b = Test (less a b) b a
 
--- A numeral represents a right chain. Above a nonnumeric stack every
--- frame costs two links. Otherwise, visiting right first compresses
--- the whole descent. Visiting left first saves only the first result
--- at the root, except at a singleton where both children are empty.
-chain rightFirst x live =
-  let down = sn (twice x)
-      fresh = if rightFirst then down else Test (sn x) (sn (four x)) x
-      high = if rightFirst then Test (sn x) two x else down
-  in (Test live (four x) fresh,Test live (plus live (twice x)) high)
+-- The first frame saves the sibling and the second saves the first
+-- count. Both save one field. A zero field makes a run, which shares a
+-- word with the frame below when that is in a run of the same label.
+-- Top is 1 or 2 when the stack ends in such a run, and otherwise 0.
+save field label live top =
+  let run = Test (Seq (Fan top (literal label)) (Use 4)) nil unit
+  in (plus live (Test field two run),Test field nil (literal label))
+
+-- A numeral is a right chain with empty left children. Down the chain
+-- one of the frames always saves zero and the other never does until
+-- the end, so the descent keeps one run and then needs two more words.
+chain rightFirst x top =
+  let label = literal (if rightFirst then 1 else 2)
+      run = Test (Seq (Fan top label) (Use 4)) two (literal 3)
+  in Test (less x (literal 3)) x run
 
 treeShape rightFirst =
   let x = ReadSlot 0
       todo = ReadSlot 1
       depth = ReadSlot 2
       live = ReadSlot 3
-      nodes = ReadSlot 4
-      height = ReadSlot 5
-      fresh = ReadSlot 6
+      top = ReadSlot 4
+      nodes = ReadSlot 5
+      height = ReadSlot 6
       peak = ReadSlot 7
       first = if rightFirst then sn x else fs x
       second = if rightFirst then fs x else sn x
-      -- Tag zero and a saved empty sibling compress together. Tag
-      -- one always allocates, even when the first count is zero.
-      firstCost = Test live two (Test second two nil)
-      secondCost = Test live two (Test first two unit)
-      later = Fan second (Fan (inc depth) (plus live secondCost))
-      push = Recur [first,Fan later todo,inc depth,plus live firstCost,
-                    inc nodes,height,plus fresh (plus firstCost secondCost),peak]
       pending = fs todo
       start = Arguments 1 [0,0,0,0,0,0,0]
-  in case chain rightFirst x live of
-    (cells,high) ->
-      let n = plus nodes x
+  in case (save second 1 live top,save first 2 live top) of
+    ((live1,top1),(live2,top2)) ->
+      let later = Fan second (Fan (inc depth) (Fan live2 top2))
+          push = Recur [first,Fan later todo,inc depth,live1,top1,inc nodes,height,peak]
+          n = plus nodes x
           h = maximumOf height (plus depth x)
-          f = plus fresh cells
-          p = maximumOf peak high
-          pop = Recur [fs pending,sn todo,fs (sn pending),sn (sn pending),n,h,f,p]
-          done = Finish (Fan n (Fan h (Fan f p)))
+          p = maximumOf peak (plus live (chain rightFirst x top))
+          state = sn (sn pending)
+          pop = Recur [fs pending,sn todo,fs (sn pending),fs state,sn state,n,h,p]
+          done = Finish (Fan n (Fan h p))
       in Framed start (Branch (Seq x IsNumeral) (Branch todo pop done) push)
 
--- Both forecasts require immediate counts, sums and compressed stacks.
--- A path can contain at most two stack links per node.
+-- Both forecasts require immediate counts.
 treeSummary key result =
   let measure = Seq (fields [ReadSlot 0]) (Use key)
       row = ReadSlot 0
       n = fs row
-      height = fs (sn row)
-      fresh = fs (sn (sn row))
-      peak = sn (sn (sn row))
-      small = Test (Seq (twice n) IsWide) nil unit
-  in (Just measure,small,result n (plus two (four n)) height fresh peak)
+      small = Test (Seq n IsWide) nil unit
+  in (Just measure,small,result n (plus two (times4 n)) (fs (sn row)) (sn (sn row)))

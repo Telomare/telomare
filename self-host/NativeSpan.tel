@@ -23,24 +23,18 @@ minus x y = Seq (Fan x y) (Use 1)
 immediate n = Test (Seq n IsNumeral) (Test (Seq n IsWide) nil unit) nil
 
 -- Each internal visit forks once and adds two transfers with two
--- resumes. The longest path always takes the smaller decrement.
--- A zero second argument compresses both links of the tag-zero
--- frame. A zero first result compresses one link under tag one.
-binaryTrace table (a,b) zeroLeaf =
+-- resumes. Only the sums can need cells.
+binaryTrace table lags zeroLeaf size =
   let n = ReadSlot 0
       rank = ReadSlot 1
       row = ReadSlot 0
       forks = fs (sn row)
-      digits = fs (sn (sn row))
-      first = sn (sn (sn row))
-      depth = if min a b == 1 then sn rank else DivPart False rank (literal 2)
-      pushes = times (literal 4) forks
-      work = plus (literal 2) pushes
+      digits = sn (sn row)
+      depth = forkDepth lags rank
+      work = plus (literal 2) (times (literal 4) forks)
       path = plus (literal 2) (times (literal 2) depth)
       summary = event work path forks depth
-      compressed = plus (Test (less (literal b) rank) nil (literal 2)) (Test first nil unit)
-      frames = minus pushes compressed
-      result = Fan (fs row) (Fan summary (plus frames digits))
+      result = Fan (fs row) (Fan summary (Fan (times depth (literal size)) digits))
       leaf = Fan (fs row) (Fan (literal 2) nil)
       count = Test n (Seq (fields [sn n]) (Use table)) (Fan (literal zeroLeaf) nil)
   in LetSlot count (Test forks result leaf)
@@ -48,7 +42,8 @@ binaryTrace table (a,b) zeroLeaf =
 -- Run the translated loop with one trip. The caller already paid for
 -- the real argument tuple. The probe's tuple belongs to the predictor.
 once slow x = Seq (fields [unit,x]) (Use slow)
-allocation row = sn (sn row)
+allocation row = sn (sn (sn row))
+stackWords row = fs (sn (sn row))
 
 -- In an additive update every changing sum lies between the incoming
 -- and outgoing accumulator. Price a whole run within one limb width
@@ -97,7 +92,7 @@ repeatTrace slow groups =
       rest = fields [sn count,fs row,stride,literal wide]
       split = plus (allocation row) (Seq rest (Use groups))
       cells = Test (Seq value IsWide) (Test stride split uniform) uniform
-      result = Fan value (Fan (repeated count (ReadSlot 0)) cells)
+      result = Fan value (Fan (repeated count (ReadSlot 0)) (Fan (stackWords row) cells))
       run = LetSlot probe (LetSlot delta (LetSlot final (LetSlot stats result)))
   in (Nothing,safe,run)
 
@@ -117,20 +112,20 @@ spanDefinitions limbs translate facts defs =
               in (key,entry):(helper,routine):(slow,original):prior
         in case lookupMap compare key candidates of
           Just (SpineFold fold) -> if allowed [] target then
-            let result x ticks cells _ _ = Fan x (Fan ticks cells)
+            let result x ticks most cells _ _ = Fan x (Fan ticks (Fan most cells))
             in case foldSummary helper limbs fold result of
               (arity,body,cells) -> (known,save arity body cells)
             else skip
-          Just (BinarySum lags seeds _ True) -> if allowed [] target then
-            let fast = binaryTrace helper lags (fst seeds)
+          Just (BinarySum lags seeds size True) -> if allowed [] target then
+            let fast = binaryTrace helper lags (fst seeds) size
                 body = (Nothing,immediate (ReadSlot 0),fast)
                 table = binaryWindow lags seeds (Just limbs)
             in (insertMap compare key () known,save 1 body table)
             else skip
           Just (BothChildren rightFirst) -> if allowed [] target then
-            let result n ticks height cells peak =
+            let result n ticks height most =
                   let path = plus (literal 2) (times (literal 2) height)
-                  in Fan n (Fan (event ticks path n height) cells)
+                  in Fan n (Fan (event ticks path n height) (Fan most nil))
             in (known,save 1 (treeSummary helper result) (treeShape rightFirst))
             else skip
           Just (Additive calls) ->
@@ -147,7 +142,7 @@ spanDefinitions limbs translate facts defs =
 tailSpace forks memory =
   let workers = Test (less forks Workers) (inc forks) Workers
       padding = Test (less unit workers) (times workers (literal 127)) nil
-  in plus (sn memory) padding
+  in plus (fs (sn memory)) padding
 
 -- State is (pending, work, span, saved, forks, depth, peak, memory).
 -- Save the prefix on entering a fork and the left span on switching.

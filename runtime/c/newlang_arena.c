@@ -138,6 +138,7 @@ nl_limits nl_default_limits(void) {
   l.cells = 65536;
   l.bank_words = 256;
   l.instructions = 2000000;
+  l.stack = 0;
   return l;
 }
 
@@ -156,6 +157,7 @@ const char *nl_status_name(nl_status st) {
     case NL_ERR_INPUT_LIMIT: return "InputLimit";
     case NL_ERR_PARSE_STACK_FULL: return "ParseStackFull";
     case NL_ERR_OUTPUT_LIMIT: return "OutputLimit";
+    case NL_ERR_STACK_EXHAUSTED: return "StackExhausted";
     default: return "UnknownError";
   }
 }
@@ -1522,7 +1524,7 @@ static void *worker_main(void *arg) {
    deepest serial path. Popping a frame of zeros writes them above the
    top, so leave room for the largest frame beyond the limit. */
 static bool open_frames(nl_session *s) {
-  size_t words = (size_t)s->limits.cells + 1U;
+  size_t words = (size_t)(s->limits.stack ? s->limits.stack : s->limits.cells);
   s->frames = s->frames_top = calloc(words + (size_t)s->slots, sizeof(nl_val));
   if (!s->frames) return false;
   s->frames_end = s->frames + words;
@@ -1659,7 +1661,8 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
   if (!out) return NL_ERR_INVALID_ARG;
   *out = NULL;
   nl_limits lim = limits ? *limits : nl_default_limits();
-  if (lim.cells < 0 || lim.bank_words < 1 || lim.instructions < 0) {
+  if (lim.cells < 0 || lim.bank_words < 1 || lim.instructions < 0 ||
+      lim.stack < 0 || lim.stack > PTRDIFF_MAX / 16) {
     return NL_ERR_INVALID_CAPACITY;
   }
 

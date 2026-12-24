@@ -31,6 +31,7 @@ static void usage(const char *prog) {
           "  --jobs N           native workers including the caller (1..64, default 1)\n"
           "  --parallel-stats   print scheduling counters per record to stderr\n"
           "  --cells N          value arena capacity (65536)\n"
+          "  --stack N          continuation words per worker (default: --cells)\n"
           "  --bank-words N     64-bit words per scratch bank (256)\n"
           "  --input-bytes N    UTF-8 bytes per record (1048576)\n"
           "  --parse-slots N    pending values and delimiters (65536)\n"
@@ -78,6 +79,12 @@ int main(int argc, char **argv) {
         return 1;
       }
       lim.cells = (int32_t)n;
+    } else if (strcmp(arg, "--stack") == 0) {
+      if (!parse_i64_range(val, 1, INT64_C(1) << 40, &n)) {
+        fprintf(stderr, "invalid --stack value: %s\n", val);
+        return 1;
+      }
+      lim.stack = n;
     } else if (strcmp(arg, "--bank-words") == 0) {
       if (!parse_i64_range(val, 1, INT32_MAX / 32, &n)) {
         fprintf(stderr, "invalid --bank-words value: %s\n", val);

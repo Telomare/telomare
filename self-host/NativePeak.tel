@@ -10,25 +10,23 @@ import NativeTree
 import Order
 
 thenReport a b = Seq (Fan a b) (Use 30)
-charge cells = report nil nil cells cells nil
-retain price x = Seq x (Seq (Fan Pass price) (report First nil Second Second nil))
+charge cells = report nil nil nil cells cells nil
+retain price x = Seq x (Seq (Fan Pass price) (report First nil nil Second Second nil))
 
 -- The window returns (value,A). A+1 leaves bound all results, and
 -- one further increment covers compression at the output boundary.
-binary table zeroLeaf (largest,total) =
+binary table lags zeroLeaf size =
   let n = ReadSlot 0
       count = Test n (Seq (fields [sn n]) (Use table)) (Fan (literal zeroLeaf) nil)
       width = Seq (plus (sn (ReadSlot 0)) (literal 2)) limbs
       digits = ReadSlot 0
       visits = sn (ReadSlot 1)
       ticks = plus (literal 2) (times (literal 4) visits)
-      allocated = times visits (plus (literal total) digits)
-      stack = times (sn (ReadSlot 2)) (plus (literal largest) digits)
-      extra = plus stack (times (literal 2) digits)
-      result = report (fs (ReadSlot 1)) ticks allocated digits extra
-      -- Even an all-zero stack must fit in an immediate numeral.
-      tooLarge = Seq (times n (literal largest)) IsWide
-      safe = Test (Seq n IsNumeral) (Test tooLarge nil unit) nil
+      allocated = times visits digits
+      depth = forkDepth lags (ReadSlot 2)
+      extra = times (plus depth (literal 2)) digits
+      result = report (fs (ReadSlot 1)) ticks (times depth (literal size)) allocated digits extra
+      safe = Test (Seq n IsNumeral) (Test (Seq n IsWide) nil unit) nil
   in (Nothing,safe,LetSlot count (LetSlot width result))
 
 -- A suffix of zero arguments compresses into its length. The last
@@ -48,7 +46,7 @@ copies ((key,n),count) =
   let result = call key [literal n]
       scale x = times (literal count) x
   in if count == 1 then result else Seq result
-       (report (scale First) (scale (time Pass)) (scale (fresh Pass))
+       (report (scale First) (scale (time Pass)) (words Pass) (scale (fresh Pass))
                (scale (held Pass)) (temp Pass))
 accumulate calls =
   let grouped = mapFromListWith (comparePair compare compare) (\a b -> a+b)
@@ -67,16 +65,16 @@ accumulate calls =
       ticks = plus (literal 2) (times count (inc (time batch)))
       allocated = times count (plus (fresh batch) additions)
       extra = plus additions (plus (held batch) (temp batch))
-      result = report value ticks allocated digits extra
+      result = report value ticks (words batch) allocated digits extra
       full = LetSlot round (LetSlot total (LetSlot (Seq (ReadSlot 0) limbs) result))
-  in (Nothing,safe,Test k full (report seed (literal 2) nil nil nil))
+  in (Nothing,safe,Test k full (report seed (literal 2) nil nil nil nil))
 
 -- Zero stands for any numeral that stays immediate when incremented
 -- by a compressed output pair. At zero trips use the actual seed.
 arithmetic rank safe =
   let n = ReadSlot rank
       output = Test n nil (ReadSlot (1-rank))
-  in (Nothing,safe,report output (plus (literal 2) n) nil nil nil)
+  in (Nothing,safe,report output (plus (literal 2) n) nil nil nil nil)
 
 data PeakSummary = Exact Nat | OutputOnly Nat
 
@@ -98,12 +96,12 @@ prepare defs facts =
               Just (Exact 1) -> Just (i,n)
               _ -> Nothing
         in case lookupMap compare key candidates of
-          Just (BinarySum lags (a,b) sizes _) ->
+          Just (BinarySum lags (a,b) size _) ->
             if allowed [] target then
-              save 1 (binary (name+1) a sizes) ((name+1,binaryWindow lags (a,b) Nothing):helpers)
+              save 1 (binary (name+1) lags a size) ((name+1,binaryWindow lags (a,b) Nothing):helpers)
             else skip
           Just (BothChildren rightFirst) -> if allowed [] target then
-            let result n ticks height cells peak = report n ticks cells nil peak
+            let result n ticks height most = report n ticks most nil nil nil
             in save 1 (treeSummary (name+1) result) ((name+1,treeShape rightFirst):helpers)
             else skip
           Just (SpineFold fold) -> if allowed [] target then
@@ -124,7 +122,7 @@ prepare defs facts =
 -- One predictor slot per original binding. Only paid bindings need
 -- a projection. Absolute levels keep earlier slots stable across lets.
 data Binding = PlainValue Code | Paid Code
-described (PlainValue x) = report x nil nil nil nil
+described (PlainValue x) = report x nil nil nil nil nil
 described (Paid x) = x
 prefix x (PlainValue y) = PlainValue (LetSlot x y)
 prefix x (Paid y) = Paid (LetSlot x y)
@@ -236,7 +234,7 @@ finish =
       parallel = Seq (Fan unit Workers) (Use 3)
       cells = plus (fs Second) (plus (sn Second) (Test parallel (fresh First) live))
       allocated = plus (sn Second) (fresh First)
-      answer = Fan (fs (fs First)) (Fan (inc (time First)) (Fan cells allocated))
+      answer = Fan (fs (fs First)) (Fan (inc (time First)) (Fan cells (Fan allocated (words First))))
   in \result -> Seq (Fan result (Fan (Seq boundary reserve) split)) answer
 
 predictPeak [] plan = forecast plan

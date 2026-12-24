@@ -29,7 +29,8 @@ typedef enum {
   NL_ERR_INVALID_SYNTAX,
   NL_ERR_INPUT_LIMIT,
   NL_ERR_PARSE_STACK_FULL,
-  NL_ERR_OUTPUT_LIMIT
+  NL_ERR_OUTPUT_LIMIT,
+  NL_ERR_STACK_EXHAUSTED
 } nl_status;
 
 typedef enum {
@@ -41,10 +42,13 @@ typedef enum {
   NL_PRIM_DIVMOD
 } nl_prim;
 
+/* Each job has its own continuation stack of at most stack 64-bit words.
+   Zero allows as many words as cells. Untouched pages cost nothing. */
 typedef struct {
   int32_t cells;
   int32_t bank_words;
   int64_t instructions;
+  int64_t stack;
 } nl_limits;
 
 typedef struct {

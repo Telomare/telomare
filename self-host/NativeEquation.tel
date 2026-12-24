@@ -1,6 +1,6 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
-export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, allowed,
+export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, forkDepth, allowed,
         Schedule, BinarySum, Additive, BothChildren, SpineFold, Arithmetic, guarded,
         Fold, Uniform, SumHeads, HeadMode, CarriedSum, FixedSeed, SeedArgument,
         Traversal, Countdown, RightSpine, Accumulation, Carry, OnReturn)
@@ -111,7 +111,7 @@ data Traversal = Countdown | RightSpine
 data Accumulation = Carry Nat | OnReturn Nat
 data HeadMode = CarriedSum Nat | FixedSeed Nat | SeedArgument Nat
 data Fold = Uniform Traversal Accumulation Nat | SumHeads HeadMode
-data Schedule = BinarySum (Nat,Nat) (Nat,Nat) (Nat,Nat) Bool
+data Schedule = BinarySum (Nat,Nat) (Nat,Nat) Nat Bool
               | Additive (List (Nat,Nat)) | BothChildren Bool
               | SpineFold Fold | Arithmetic Nat
 
@@ -207,7 +207,7 @@ leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
 leaves _ _ = Nothing
 
 -- The first suspension saves the second argument. The second saves
--- the first result. Only these two fields can compress at the root.
+-- the first result.
 paired (SiteOf x first (Spawn _ _ _)) (SiteOf _ second Sync) (Register y) =
   mapSize first == 1 && memberMap compare y first &&
   mapSize second == 1 && memberMap compare x second
@@ -223,7 +223,7 @@ frames rank calls (Bind site op rest) = case op of
         let m = 1 + mapSize l
             n = 1 + mapSize r
         in if final i rest && ((a == x && b == y) || (a == y && b == x))
-           then Just ((max m n,m+n),paired first second arg) else Nothing
+           then Just (max m n,paired first second arg) else Nothing
     _ -> Nothing
   _ -> Nothing
 frames _ _ _ = Nothing
@@ -232,7 +232,7 @@ frames _ _ _ = Nothing
 -- the two resume tags differ even when the final sum commutes.
 binary [rank] first second (Bind _ _ (Decide _ _ base more _)) =
   case (leaves rank base,frames rank [] more) of
-    (Just seeds,Just (sizes,fork)) -> Just (BinarySum (first,second) seeds sizes fork)
+    (Just seeds,Just (size,fork)) -> Just (BinarySum (first,second) seeds size fork)
     _ -> Nothing
 binary _ _ _ _ = Nothing
 
@@ -324,7 +324,7 @@ window lags width =
 -- Start at rank one. Rank zero needs its own leaf even with no steps.
 -- Bind the new sum once. During the update it precedes the counter,
 -- the two visit counts and the two values. For span also accumulate
--- addition charges and save the first child's value for the root frame.
+-- addition charges.
 binaryWindow (a,b) (zeroLeaf,oneLeaf) charges =
   let lags = [a,b]
       value = windowSum nil 2 lags
@@ -342,8 +342,11 @@ binaryWindow (a,b) (zeroLeaf,oneLeaf) charges =
     Just limbs ->
       let digits = Test (Seq sum IsWide) (Seq sum limbs) nil
           total = windowSum digits 5 lags
-          answer = Fan result (Fan visits (Fan (ReadSlot 5) (ReadSlot 7)))
-      in build [0,0,0] [total,ReadSlot 6,ReadSlot (3+a)] answer
+      in build [0,0] [total,ReadSlot 6] (Fan result (Fan visits (ReadSlot 5)))
+
+-- The longest path always takes the smaller decrement. Count its
+-- internal visits, each of which has one frame pending below it.
+forkDepth (a,b) rank = if min a b == 1 then sn rank else DivPart False rank (literal 2)
 
 -- Bind a structural measure once for both the guard and the report.
 -- With an unconditional proof, leave the fallback unreachable so

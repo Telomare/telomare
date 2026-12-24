@@ -12,14 +12,10 @@ nextLimit limit =
   let radix = literal (2*wide)
   in Test (less limit radix) radix (times limit radix)
 
--- A compressed stack grows to height h and shrinks back to zero.
-stackCells h limit = plus (minus (inc h) limit) (minus h limit)
-
 -- Each threshold through the final sum contributes one retained limb.
--- Only the numeric suffix of the cursor pays for decrements. An empty
--- resume frame increments the compressed stack on descent, then its
--- pop takes a predecessor. At most two versions of each value coexist.
-countCells resume stride =
+-- Only the numeric suffix of the cursor pays for decrements. At most
+-- two versions of each value coexist.
+countCells stride =
   let n = ReadSlot 0
       seed = ReadSlot 1
       value = ReadSlot 2
@@ -31,9 +27,7 @@ countCells resume stride =
       below = DivPart False (minus (sn limit) seed) (literal stride)
       sums = minus n below
       steps = minus cursor limit
-      frames = if resume then stackCells n limit else nil
-      charge f = let pair = plus (f sums) (f steps)
-                 in if resume then plus pair (f frames) else pair
+      charge f = plus (f sums) (f steps)
       more = Recur [n,seed,value,nextLimit limit,cursor,plus total (charge id),
                     inc kept,plus peak (charge live)]
       done = Finish (Fan total (Fan kept (minus peak kept)))
@@ -52,51 +46,45 @@ sumHeads resume limbs result =
       prior = ReadSlot 5
       limit = ReadSlot 6
       scratch = ReadSlot 7
-      -- Only the right fold needs these slots. plain counts the
-      -- uncompressed links on the target's continuation stack.
+      -- Only the right fold needs these slots. A frame takes two
+      -- words, but a run of zero heads shares one. gap is set while
+      -- the top of the stack is such a run.
       saved = ReadSlot 8
-      plain = ReadSlot 9
-      returning = ReadSlot 10
+      height = ReadSlot 9
+      gap = ReadSlot 10
+      returning = ReadSlot 11
       two = literal 2
       twice x = times two x
       ticks = plus two (if resume then twice n else n)
-      done = Finish (result acc ticks fresh held (plus prior scratch))
+      most = if resume then height else nil
+      done = Finish (result acc ticks most fresh held (plus prior scratch))
       width = Test (Seq acc IsWide) (Seq acc limbs) nil
       remember next = Store 5 held (Store 4 width next)
       add items next = Store 1 (plus acc (fs items)) (remember next)
       advance = add xs (Recur [sn xs,acc,inc n,plus fresh held,held,prior,nil,nil])
-      -- The target pushes just the head. The links allocate from
-      -- the first nonempty head until descent ends.
-      links = Test (Test plain unit (fs xs)) (inc plain) nil
-      push = Recur [sn xs,acc,inc n,nil,nil,nil,nil,nil,Fan (fs xs) saved,links,nil]
-      pop = add saved (Recur [nil,acc,n,plus fresh held,held,prior,nil,scratch,sn saved,nil,unit])
+      joined = Test gap height (inc height)
+      push = Recur [sn xs,acc,inc n,nil,nil,nil,nil,nil,Fan (fs xs) saved,
+                    Test (fs xs) (plus height two) joined,Test (fs xs) nil unit,nil]
+      pop = add saved (Recur [nil,acc,n,plus fresh held,held,prior,nil,scratch,sn saved,height,nil,unit])
       -- A numeric suffix adds zero repeatedly. Price it before
       -- replaying saved heads, or after all carried additions.
       count = plus n xs
-      -- If any ordinary frames exist, every remaining push is
-      -- ordinary too. Otherwise the whole stack is compressed.
-      ordinary = Test plain (plus plain xs) nil
-      height = Test plain (minus n plain) count
       steps = minus xs limit
-      frames = if resume then stackCells height limit else nil
-      charge f = if resume then plus (f steps) (f frames) else f steps
-      extra = if resume then [saved,plain,nil] else []
-      more = Recur (append [xs,acc,n,plus fresh (charge id),held,prior,
-                            nextLimit limit,plus scratch (charge live)] extra)
+      extra = if resume then [saved,height,gap,nil] else []
+      more = Recur (append [xs,acc,n,plus fresh steps,held,prior,
+                            nextLimit limit,plus scratch (live steps)] extra)
       -- Separate the last two additions even when the run has
       -- length one. The caller already paid for the original seed.
-      unwind = Recur [nil,acc,count,plus fresh ordinary,held,prior,nil,
-                      plus scratch ordinary,saved,nil,unit]
-      finish = if resume then unwind else Finish (result acc (plus two count) fresh held (plus prior scratch))
+      unwind = Recur [nil,acc,count,fresh,held,prior,nil,scratch,saved,Test xs joined height,nil,unit]
+      finish = if resume then unwind else Finish (result acc (plus two count) nil fresh held (plus prior scratch))
       run = remember (Store 3 (plus fresh (times xs held))
         (Store 5 (Test (less unit xs) held prior) finish))
       suffix = if resume then Branch xs run unwind else run
-      needed = if resume then Test (less height limit) (less limit xs) unit else less limit xs
-      price = Store 6 (Test limit limit (literal wide)) (Branch needed more suffix)
+      price = Store 6 (Test limit limit (literal wide)) (Branch (less limit xs) more suffix)
       descent = Branch (Seq xs IsNumeral) price push
       body = if resume then Branch returning (Branch saved pop done) descent
              else Branch (Seq xs IsNumeral) (Branch xs price done) advance
-  in Framed (Arguments 2 (replicate (if resume then 9 else 6) 0)) body
+  in Framed (Arguments 2 (replicate (if resume then 10 else 6) 0)) body
 
 foldSummary key limbs (SumHeads mode) result =
   let build arity cursor seed safe resume =
@@ -111,7 +99,8 @@ foldSummary key _ (Uniform walk mode stride) result =
   countSummary key walk mode stride result
 
 -- Bind the trip count once above the original arguments. A positive
--- stride bounds every suffix, frame stack and sum by the final value.
+-- stride bounds every suffix and sum by the final value. An empty frame
+-- only counts in the run at the top of the stack.
 countSummary key walk mode stride result = case mode of
   Carry i -> countFrom key walk stride result i False (\d -> ReadSlot (d+2-i))
   OnReturn x -> countFrom key walk stride result 0 True (\_ -> literal x)
@@ -136,10 +125,11 @@ countFrom key walk stride result rank resume seed =
       row = ReadSlot 0
       trips = ReadSlot 2
       ticks = plus (literal 2) (if resume then times (literal 2) trips else trips)
-      answer = result (ReadSlot 1) ticks (fs row) (fs (sn row)) (sn (sn row))
+      most = if resume then unit else nil
+      answer = result (ReadSlot 1) ticks most (fs row) (fs (sn row)) (sn (sn row))
       run = LetSlot value (LetSlot cells answer)
-      body = Test n run (result (seed 0) (literal 2) nil nil nil)
-  in (arity,(Just measure,safe,body),countCells resume stride)
+      body = Test n run (result (seed 0) (literal 2) nil nil nil nil)
+  in (arity,(Just measure,safe,body),countCells stride)
 
 -- Bound other straight-line updates twice. Static bounds find an
 -- invariant for the back edge. The generated guard checks every

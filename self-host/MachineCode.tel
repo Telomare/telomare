@@ -24,7 +24,8 @@ data Flow = Finish Code | Restart Code | Recur (List Code) | Local Code Flow | S
 -- Stacked also appends the address of the stack top. Nothing in the
 -- component changes that slot, so it marks where the caller's part of the
 -- continuation stack ends. Push, Pop and Pending name the slot. Push saves
--- a label and its fields. Pending tests for a frame above the mark and
+-- a label below runUnit and its fields. Consecutive frames with one label
+-- and only zero fields share a word, the label plus runUnit per frame. Pending tests for a frame above the mark and
 -- binds its label in the first arm. Pop removes a frame and binds its
 -- fields in the order they were pushed.
 data Inputs = Arguments Nat (List Nat) | Stacked Nat (List Nat) | Boundary
@@ -36,6 +37,7 @@ boundaryFields = [fs First,sn First,fs Second,sn Second]
 fs x = Seq x First
 sn x = Seq x Second
 wide = 9223372036854775808
+runUnit = 65536
 nil = Use 17
 inc x = Fan nil x
 unit = NatCode 1

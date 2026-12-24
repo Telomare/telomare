@@ -3,40 +3,46 @@
 -- fields together through control transfers and across routine calls.
 export (forecast, profile, meter, meterDefinitions, reserve, limbs, root,
         peakHelpers, peakRoutine, peakPrice, peakPrimitive, tailReport,
-        report, time, fresh, held, temp, combine)
+        report, time, words, fresh, held, temp, combine)
 import MachineCode
+import Map
 import NativeSpan
 
--- Time and span use (value,time,fresh). For a serial peak, also
+-- Time and span use (value,time,words,fresh). Words is the most stack
+-- space in use at once above the point of entry. For a serial peak, also
 -- track retained cells and the largest temporary allowance. Ordinary
 -- operations retain their whole charge. Evaluate that charge once.
-costs t f r p = Fan t (Fan f (Fan r p))
-report x t f r p = Fan x (costs t f r p)
-allocated x = fs (sn x)
-retained x = fs (sn (sn x))
-extra x = sn (sn (sn x))
+costs t w f r p = Fan t (Fan w (Fan f (Fan r p)))
+report x t w f r p = Fan x (costs t w f r p)
+stacked x = fs (sn x)
+allocated x = fs (sn (sn x))
+retained x = fs (sn (sn (sn x)))
+extra x = sn (sn (sn (sn x)))
 time x = fs (sn x)
+words x = stacked (sn x)
 fresh x = allocated (sn x)
 held x = retained (sn x)
 temp x = extra (sn x)
 maximumOf a b = Test (Seq (Fan a b) (Use 3)) b a
 mergeCosts =
   let add f = plus (f First) (f Second)
-  in costs (add fs) (add allocated) (add retained) (maximumOf (extra First) (extra Second))
+      most f = maximumOf (f First) (f Second)
+  in costs (add fs) (most stacked) (add allocated) (add retained) (most extra)
 combine value = Straight (Fan value (Seq (Fan (sn First) (sn Second)) mergeCosts))
 
-pay peak x a = if peak then Seq (Fan x a) (report First nil Second Second nil)
-               else Fan x (Fan nil a)
--- Zero fresh cells have zero retained and temporary charges too.
+pay peak x a = if peak then Seq (Fan x a) (report First nil nil Second Second nil)
+               else Fan x (Fan nil (Fan nil a))
+-- Zero words and fresh cells mean the other charges are zero too.
 -- All projections of zero are zero in either layout.
 noCells x t = Fan x (Fan t nil)
 free x = noCells x nil
 mark n x = noCells x (Seq (literal n) (Use 28))
 
--- Helper 27 merges all four counters for a peak forecast. The
+-- Helper 27 merges all the counters for a peak forecast. The
 -- other forecasts only need it to combine debits or span traces.
 totals peak a b = if peak then Seq (Fan a b) (Use 27) else
-  Fan (Seq (Fan (fs a) (fs b)) (Use 27)) (plus (sn a) (sn b))
+  Fan (Seq (Fan (fs a) (fs b)) (Use 27))
+    (Fan (maximumOf (stacked a) (stacked b)) (plus (sn (sn a)) (sn (sn b))))
 notice (Offer _ _ _ _) = mark 1 Pass
 notice (Batch _ _ _) = mark 1 Pass
 notice Joined = mark 3 Pass
@@ -153,6 +159,8 @@ initial n [] = (n,frame)
 initial n extra =
   let args = foldr Fan (fields (map literal extra)) (map pick (indices n))
   in (n+length extra,free (Fan args nil))
+ownsFrames (Stacked _ _) = True
+ownsFrames _ = False
 incoming _ (Arguments n extra) = initial n extra
 incoming _ (Stacked n extra) = initial n (append extra [0])
 incoming peak Boundary = (length boundaryFields,thenCost (vector peak 0 boundaryFields) frame)
@@ -172,41 +180,74 @@ choice p a b =
   let restore = Fan (sn First) Second
   in Change (advance (tested p))
        (Branch (fs First) (Change restore a) (Change restore b))
--- The target's continuation stack takes no arena cells. The predictor
--- keeps it as a list in the slot that holds its base in the target.
+-- The target's continuation stack takes no arena cells. In place of the
+-- base address the predictor keeps (words,frames), with the same words
+-- as the target in a list. The stack slot is the last one of the header.
 slotOf i = Seq First (pick i)
-pushed (ReadSlot i) = slotOf i
-pushed x = x
+less x y = Seq (Fan x y) (Use 3)
+heldBy i = fs (slotOf i)
+framesOf i = sn (slotOf i)
+topOf i = fs (framesOf i)
+ordinary i = less (topOf i) (literal runUnit)
+minus x n = Seq (Fan x (literal n)) (Use 1)
+saved (ReadSlot i) = slotOf i
+saved x = x
+-- The new stack also gives the space in use at this point.
+restack i x = advance (store i (Seq x (Fan Pass (Fan nil (Fan First nil)))))
+pushed i label xs =
+  let fields = map saved xs
+      frame = Fan (literal label) (foldl (\rest x -> Fan x rest) (framesOf i) fields)
+      extend = Fan (heldBy i) (Fan (plus (topOf i) (literal runUnit)) (sn (framesOf i)))
+      start = Fan (inc (heldBy i)) (Fan (literal (runUnit+label)) (framesOf i))
+      same = Seq (Fan (DivPart True (topOf i) (literal runUnit)) (literal label)) (Use 4)
+      zeros = Test (ordinary i) start (Test same extend start)
+      nonzero = foldr (\x more -> Test x unit more) nil fields
+  in if null xs then zeros
+     else Test nonzero (Fan (plus (heldBy i) (literal (1+length xs))) frame) zeros
 popped i n rest =
-  let field j more = Change (advance (extend (free (fs (Seq (slotOf (i+j)) (Skip (n-j))))))) more
-  in foldr field (Change (advance (store (i+n) (free (Seq (slotOf (i+n)) (Skip (n+1)))))) rest) (indices n)
-flow peak d body =
-  let eval = price peak d
-      go = flow peak d
+  let field j more =
+        let k = i+j
+            x = Test (ordinary k) (fs (Seq (framesOf k) (Skip (n-j)))) nil
+        in Change (advance (extend (free x))) more
+      k = i+n
+      single = less (topOf k) (literal (2*runUnit))
+      frame = Fan (minus (heldBy k) (n+1)) (Seq (framesOf k) (Skip (n+1)))
+      last = Fan (minus (heldBy k) 1) (sn (framesOf k))
+      shorter = Fan (heldBy k) (Fan (minus (topOf k) runUnit) (sn (framesOf k)))
+      dropped = Test (ordinary k) frame (Test single last shorter)
+  in foldr field (Change (advance (store k (free dropped))) rest) (indices n)
+
+-- A callee's frames go above any that are pending here.
+above d x =
+  let own = words First
+      raised = Fan (fs First) (Fan (time First) (Fan (plus own Second) (sn (sn (sn First)))))
+  in Seq (Fan x (heldBy (d-1))) (Test own raised First)
+calls x = mapSize (snd (codeUses x (0,emptyMap))) > 0
+flow peak stack d body =
+  let eval x = if stack && calls x then above d (price peak d x) else price peak d x
+      go = flow peak stack d
   in case body of
     Finish x -> Finish (advance (eval x))
     Notify event y -> Change (advance (notice event)) (go y)
     Restart x -> Restart (advance (thenCost (eval x) tick))
     Recur args -> Restart (advance (thenCost (vector peak d args) (noCells (Fan Pass nil) unit)))
-    Local x y -> Change (advance (extend (eval x))) (flow peak (d+1) y)
+    Local x y -> Change (advance (extend (eval x))) (flow peak stack (d+1) y)
     Store i x y -> Change (advance (store i (eval x))) (go y)
-    Change x y -> Change (advance (eval x)) (flow peak 0 y)
-    Push i k xs y ->
-      let saved = Fan (literal k) (foldl (\rest x -> Fan (pushed x) rest) (slotOf i) xs)
-      in Change (advance (store i (free saved))) (go y)
-    Pop i n y -> popped i n (flow peak (d+n) y)
+    Change x y -> Change (advance (eval x)) (flow peak False 0 y)
+    Push i label xs y -> Change (restack i (pushed i label xs)) (go y)
+    Pop i n y -> popped i n (flow peak stack (d+n) y)
     Pending i a b ->
-      let label = Change (advance (extend (free (fs (slotOf i)))))
-      in choice (free (slotOf i)) (label (flow peak (d+1) a)) (go b)
+      let label = extend (free (DivPart True (topOf i) (literal runUnit)))
+      in choice (free (framesOf i)) (Change (advance label) (flow peak stack (d+1) a)) (go b)
     Branch p a b -> choice (eval p) (go a) (go b)
 
 routine peak (Straight x) = Straight (thenCost tick (price peak 0 x))
 routine peak (Recursive start body) =
-  Recursive (thenCost (thenCost tick (price peak 0 start)) tick) (flow peak 0 body)
+  Recursive (thenCost (thenCost tick (price peak 0 start)) tick) (flow peak False 0 body)
 routine peak (Framed input body) = case incoming peak input of
   (n,start) -> case body of
     Finish x -> Straight (thenCost (thenCost tick start) (price peak n x))
-    _ -> Recursive (thenCost (thenCost tick start) tick) (flow peak n body)
+    _ -> Recursive (thenCost (thenCost tick start) tick) (flow peak (ownsFrames input) n body)
 
 peakHelpers = append [(27,Straight mergeCosts),(28,Straight nil)] (helpers True)
 peakRoutine = routine True
@@ -236,8 +277,9 @@ describe mode facts (NativePlan defs entry) =
         Straight code -> code
         _ -> BadCode
       cost = sn First
-      fresh = sn cost
-      report = spanReport tracing (fs cost) (Fan (plus Second fresh) fresh)
+      fresh = sn (sn cost)
+      memory = Fan (plus Second fresh) (Fan fresh (fs (sn cost)))
+      report = spanReport tracing (fs cost) memory
       finish = Fan (fs (fs First)) report
       output = case mode of
         Debits -> Seq described (Fan (fs First) (fs Second))

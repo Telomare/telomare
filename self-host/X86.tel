@@ -273,13 +273,10 @@ operands d (j,x,y) a b finish =
     _ -> finish x y
 
 -- The session holds the address of the next free stack word at offset 72
--- and the limit at 80. A frame is its fields, then a label below 65536.
--- Consecutive frames with one label and only zero fields share a word,
--- which holds the label plus 65536 for each frame. Every operand is
--- resident, so no call can intervene.
-runUnit = 65536
+-- and the limit at 80. Every operand of a push is resident, so no call
+-- can intervene.
 stackTop = bytes [72,139,75,72]
-exhausted = join (bytes [184,5,0,0,0]) leave
+exhausted = join (bytes [184,13,0,0,0]) leave
 -- Skip the refusal unless its condition holds. OP is the jump around it.
 unless op = join (bytes [op,size exhausted]) exhausted
 -- LEA RDX,[RCX+8*n] / CMP RDX,[RBX+80] / JBE / MOV [RBX+72],RDX
