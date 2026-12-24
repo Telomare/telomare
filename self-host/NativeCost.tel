@@ -125,6 +125,7 @@ price peak d code = case code of
   Ready -> mark 2 nil
   Taken -> free nil
   Workers -> free Workers
+  StackTop -> free nil
   Use 17 -> free nil
   Use i -> if i >= 32 then Use i else BadCode
   NatCode n -> pay peak code (literal (literalCells n))
@@ -149,10 +150,12 @@ price peak d code = case code of
 -- pays for each source evaluated in the old frame, including wide literals.
 vector peak d xs = foldr (\x rest -> both peak (price peak d x) rest (free Pass)) (free nil) xs
 frame = free (Fan Pass nil)
-incoming _ (Arguments n []) = (n,frame)
-incoming _ (Arguments n extra) =
+initial n [] = (n,frame)
+initial n extra =
   let args = foldr Fan (fields (map literal extra)) (map pick (indices n))
   in (n+length extra,free (Fan args nil))
+incoming _ (Arguments n extra) = initial n extra
+incoming _ (Stacked n extra) = initial n (append extra [0])
 incoming peak Boundary = (length boundaryFields,thenCost (vector peak 0 boundaryFields) frame)
 
 -- At every edge the accumulator describes the current state. Locals in
@@ -166,6 +169,18 @@ store i x =
       suffix = Fan (fs First) (Seq slots (Skip (i+1)))
       updated = foldr (\k xs -> Fan (Seq slots (pick k)) xs) suffix (indices i)
   in Seq (Fan x Pass) (Fan (Fan updated (sn Second)) (sn First))
+choice p a b =
+  let restore = Fan (sn First) Second
+  in Change (advance (tested p))
+       (Branch (fs First) (Change restore a) (Change restore b))
+-- The target's continuation stack takes no arena cells. The predictor
+-- keeps it as a list in the slot that holds its base in the target.
+slotOf i = Seq First (pick i)
+pushed (ReadSlot i) = slotOf i
+pushed x = x
+popped i n rest =
+  let field j more = Change (advance (extend (free (fs (Seq (slotOf (i+j)) (Skip (n-1-j))))))) more
+  in foldr field (Change (advance (store (i+n) (free (Seq (slotOf (i+n)) (Skip n))))) rest) (indices n)
 flow peak d body =
   let eval = price peak d
       go = flow peak d
@@ -177,10 +192,12 @@ flow peak d body =
     Local x y -> Change (advance (extend (eval x))) (flow peak (d+1) y)
     Store i x y -> Change (advance (store i (eval x))) (go y)
     Change x y -> Change (advance (eval x)) (flow peak 0 y)
-    Branch p a b ->
-      let restore = Fan (sn First) Second
-      in Change (advance (tested (eval p)))
-           (Branch (fs First) (Change restore (go a)) (Change restore (go b)))
+    Push i xs y ->
+      let saved = foldl (\rest x -> Fan (pushed x) rest) (slotOf i) xs
+      in Change (advance (store i (free saved))) (go y)
+    Pop i n y -> popped i n (flow peak (d+n) y)
+    Pending i a b -> choice (free (slotOf i)) (go a) (go b)
+    Branch p a b -> choice (eval p) (go a) (go b)
 
 routine peak (Straight x) = Straight (thenCost tick (price peak 0 x))
 routine peak (Recursive start body) =

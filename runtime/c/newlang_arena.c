@@ -59,12 +59,13 @@ struct nl_session {
   int32_t parallel;
   uint32_t jobs;
   nl_val taken;
+  /* Pending native continuations. Generated code pushes and pops whole
+     frames between frames_base and frames_end. Each job has its own. */
+  nl_val *frames_top, *frames_end, *frames;
   struct nl_pool *pool;
   struct nl_task *pending;
   uint64_t level;
   nl_history history[NL_HISTORY];
-  int32_t compressed;
-  const nl_native_program *detached;
   int32_t region_end;
   nl_parallel_stats stats;
 
@@ -100,6 +101,8 @@ typedef char nl_chk_vm_prefix[(offsetof(struct nl_session, vm) == 0) ? 1 : -1];
 typedef char nl_chk_parallel[(offsetof(struct nl_session, parallel) == 56) ? 1 : -1];
 typedef char nl_chk_jobs[(offsetof(struct nl_session, jobs) == 60) ? 1 : -1];
 typedef char nl_chk_taken[(offsetof(struct nl_session, taken) == 64) ? 1 : -1];
+typedef char nl_chk_frames[(offsetof(struct nl_session, frames_top) == 72 &&
+                            offsetof(struct nl_session, frames_end) == 80) ? 1 : -1];
 typedef char nl_chk_off_first[(offsetof(nl_vm_state, first) == 0) ? 1 : -1];
 typedef char nl_chk_off_second[(offsetof(nl_vm_state, second) == 8) ? 1 : -1];
 typedef char nl_chk_off_frame[(offsetof(nl_vm_state, frame) == 16) ? 1 : -1];
@@ -471,8 +474,10 @@ static void collect(nl_session *s, int32_t site,
   gc_push(s, &top, s->state);
   gc_push(s, &top, s->state_size);
   for (int32_t i = 0; i < extra_count; i++) gc_push(s, &top, extra[i]);
-  if (site >= 0)
+  if (site >= 0) {
     trace_frame(s, &top, s->active, s->vm.frame, site);
+    for (const nl_val *p = s->frames; p < s->frames_top; p++) gc_push(s, &top, *p);
+  }
   for (const nl_caller *c = s->caller; c; c = c->parent)
     trace_frame(s, &top, c->program, c->frame, c->site);
 
@@ -926,14 +931,7 @@ nl_status nl_x86_call(nl_session *s, uint64_t site, uint32_t target,
 
 nl_status nl_x86_cons(nl_session *s, uint64_t site, nl_val x, nl_val y, nl_val *out) {
   if (x != 0) return allocate_cell(s, x86_ctx(site), NL_PAIR_TAG, x, y, out);
-  if (y >= NL_PAIR_TAG - 1) return cons_val(s, x86_ctx(site), x, y, out);
-  /* An internal transfer on a detached worker starts with an empty
-     continuation stack. A zero field there can compress even though it
-     would have needed a cell above the caller's stack. Ordinary calls
-     start with an empty stack on either path. */
-  if (s->active == s->detached && s->compressed < s->vm.cap) ++s->compressed;
-  *out = y + 1;
-  return NL_OK;
+  return cons_val(s, x86_ctx(site), x, y, out);
 }
 
 nl_status nl_x86_tail(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
@@ -1186,26 +1184,22 @@ static void begin_regions(nl_session *s) {
   p->inspected = 0;
   for (unsigned i = 0; i < p->count; ++i) {
     nl_session *w = &p->workers[i].local;
-    w->compressed = w->region_end = w->vm.upper = w->vm.in_use = 0;
+    w->region_end = w->vm.upper = w->vm.in_use = 0;
   }
 }
 
-/* Called only by the owner after all published work has joined. Check
-   the serial allocation bound before dropping any temporary values. */
-static bool end_regions(nl_session *s) {
+/* Called only by the owner after all published work has joined. */
+static void end_regions(nl_session *s) {
   nl_pool *p = s->pool;
   s->vm.upper = p->high;
   s->vm.next_free = p->next;
-  int64_t extra = 0;
   for (unsigned i = 0; i < p->count; ++i) {
     nl_session *w = &p->workers[i].local;
     s->vm.in_use += w->vm.in_use;
     w->vm.in_use = 0;
-    extra += w->compressed;
   }
   s->stats.fresh += s->vm.in_use - p->base;
   p->base = s->vm.in_use;
-  return extra <= s->vm.cap - s->vm.in_use;
 }
 
 /* The first gap in the free list ends the claim. Above high the suffix
@@ -1243,7 +1237,7 @@ static bool claim_cells(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val 
        Pin the retry boundary here too so later offers remain possible. */
     if (s->region_end < 0) begin_regions(s);
     if (p->remaining <= p->threshold) {
-      if (!end_regions(s)) return false;
+      end_regions(s);
       collect_at(s, ctx, tag, x, y, p->boundary);
       ++s->stats.collections;
       p->base = s->vm.in_use;
@@ -1252,7 +1246,7 @@ static bool claim_cells(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val 
     return take_region(s, 0);
   }
   pthread_mutex_lock(&p->lock);
-  /* Leave enough headroom to check detached stack compression. */
+  /* Keep room for the owner to finish serially. */
   bool ok = take_region(s, p->threshold / 2);
   pthread_mutex_unlock(&p->lock);
   if (!ok && s == p->owner) finish_serially(s, 0);
@@ -1318,7 +1312,7 @@ static bool batch_checkpoint(nl_session *s, uint64_t site, const nl_val *args,
     return true;
   }
   if (p->inspected - start < p->remaining / expansion) return true;
-  if (!end_regions(s)) return false;
+  end_regions(s);
   nl_val roots[2*NL_TASK_ARGS + 1];
   memcpy(roots, args, (n+peers)*sizeof(nl_val));
   roots[n+peers] = p->boundary;
@@ -1436,7 +1430,7 @@ static int64_t drain(nl_session *s) {
    this record. A failed accounting check still takes the full retry. */
 static bool finish_serially(nl_session *s, int64_t discarded) {
   discarded += drain(s);
-  if (!end_regions(s)) return false;
+  end_regions(s);
   s->stats.serial_finishes++;
   s->stats.attempt_debits = discarded;
   s->vm.instructions += discarded;
@@ -1488,7 +1482,7 @@ static void *worker_main(void *arg) {
     pthread_mutex_unlock(&p->lock);
 
     s->active = s->module + t->target;
-    s->detached = t->internal ? s->active : NULL;
+    s->frames_top = s->frames;
     s->call_depth = t->depth;
     memcpy(s->vm.frame, t->args, t->count * sizeof(nl_val));
     /* An internal transfer already pays the group header, but it
@@ -1507,6 +1501,16 @@ static void *worker_main(void *arg) {
   return NULL;
 }
 
+/* An untouched page costs nothing, so give every job room for the
+   deepest serial path. */
+static bool open_frames(nl_session *s) {
+  size_t words = (size_t)s->limits.cells + 1U;
+  s->frames = s->frames_top = calloc(words, sizeof(nl_val));
+  if (!s->frames) return false;
+  s->frames_end = s->frames + words;
+  return true;
+}
+
 static void close_pool(nl_pool *p) {
   if (!p) return;
   pthread_mutex_lock(&p->lock);
@@ -1517,6 +1521,7 @@ static void close_pool(nl_pool *p) {
     nl_worker *w = &p->workers[i];
     pthread_join(w->thread, NULL);
     free(w->local.vm.frame);
+    free(w->local.frames);
     free(w->local.banks);
   }
   pthread_cond_destroy(&p->work);
@@ -1555,9 +1560,10 @@ nl_status nl_session_set_jobs(nl_session *s, unsigned jobs) {
     child->bank_cap = s->bank_cap;
     child->banks = calloc(4*(size_t)s->bank_cap, sizeof(uint32_t));
     child->vm.frame = calloc((size_t)s->slots, sizeof(nl_val));
-    if (!child->vm.frame || !child->banks ||
+    if (!child->vm.frame || !child->banks || !open_frames(child) ||
         pthread_create(&w->thread, NULL, worker_main, child)) {
       free(child->vm.frame);
+      free(child->frames);
       free(child->banks);
       pthread_mutex_unlock(&p->lock);
       close_pool(p);
@@ -1581,6 +1587,7 @@ nl_parallel_stats nl_session_parallel_stats(const nl_session *s) {
 static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result) {
   nl_pool *p = s->pool;
   s->stats = (nl_parallel_stats){.peak_workers = 1};
+  s->frames_top = s->frames;
   s->vm.instructions = s->limits.instructions;
   if (p && s->vm.cap - s->vm.in_use >= 2*NL_REGION && s->vm.instructions >= 256) {
     memset(s->history, 0, sizeof(s->history));
@@ -1597,7 +1604,7 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
                         (s->vm.instructions > 0 ? s->vm.instructions : 0);
       return st;
     }
-    if (!end_regions(s)) st = NL_ERR_EXHAUSTED;
+    end_regions(s);
     if (st == NL_OK) {
       s->stats.debits = s->limits.instructions - s->vm.instructions;
       return NL_OK;
@@ -1605,6 +1612,7 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
     s->stats.retries = 1;
     s->stats.attempt_debits = s->limits.instructions -
                              (s->vm.instructions > 0 ? s->vm.instructions : 0);
+    s->frames_top = s->frames;
     collect(s, -1, &boundary, 1);
     s->vm.instructions = s->limits.instructions;
   }
@@ -1653,7 +1661,7 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
   s->banks = (uint32_t *)calloc((size_t)(4 * s->bank_cap), sizeof(uint32_t));
 
   if (!s->vm.first || !s->vm.second || !s->marks || !s->stack || !s->memo || !s->vm.frame ||
-      !s->banks) {
+      !s->banks || !open_frames(s)) {
     nl_session_close(s);
     return NL_ERR_OOM;
   }
@@ -1675,6 +1683,7 @@ void nl_session_close(nl_session *s) {
   free(s->stack);
   free(s->memo);
   free(s->vm.frame);
+  free(s->frames);
   free(s->banks);
   free(s);
 }

@@ -142,7 +142,7 @@ pieces group (Labels n entries) (Member inst body) =
 -- Every label in a component uses the same physical frame. The first
 -- width slots hold arguments (or one returned value), followed by the
 -- label and stack pointer when needed. Clear padding on every transfer.
-data Stack = NoStack | Tagged | Bare
+data Stack = NoStack | Counter | Bare | Tagged
 data Frame = Frame Nat Nat Stack
 tag count i = literal (count-1-i)
 target (Frame width count kind) label stack args =
@@ -151,19 +151,15 @@ target (Frame width count kind) label stack args =
         _ -> [label,stack]
   in if count == 1 then args else append args (append (replicate (width-length args) nil) extra)
 
--- A frame on the value stack is a label followed by exactly the fields
--- its resume block reads, directly above the previous stack. Numbering
--- labels backwards gives the last resume tag zero. Repeated pushes of
--- that tag alone compress into a numeral above the empty stack.
--- A sole resume label is implied by a nonempty stack. Leave it out
--- whenever a saved field already guarantees at least one link.
+-- Continuations live on a separate stack, never in the arena. A frame is
+-- exactly the fields its resume block reads with the label on top. The
+-- stack slot holds the address where this component's frames begin.
+-- A sole resume label is implied by a pending frame, so leave it out.
+-- If that frame saves nothing either, count the frames in the slot. A
+-- numeral of any depth then takes no space.
 stackKind count n ((_,Transfer (Restore k _)):_) =
-  if count == n+1 && k > 0 then Bare else Tagged
+  if count /= n+1 then Tagged else if k > 0 then Bare else Counter
 stackKind _ _ _ = Tagged
-restore 0 _ body = body
-restore n k body =
-  Local (fs (ReadSlot k))
-    (Store (k+1) (sn (ReadSlot (k+1))) (restore (n-1) (k+1) body))
 
 -- k is the index of the stack slot relative to the newest local.
 -- A return computes its result once before inspecting the stack.
@@ -172,22 +168,29 @@ direct frame k body = case frame of
     Call i args -> Recur (target frame (tag count i) (ReadSlot k) args)
     Return x ->
       let stack = ReadSlot (k+1)
-          pop label rest = Local x (Branch stack (Recur (target frame label rest [ReadSlot 0]))
-                                                (Finish (ReadSlot 0)))
+          done = Finish (ReadSlot 0)
+          again label base result = Recur (target frame label base [result])
       in case kind of
         NoStack -> Finish x
-        Tagged -> pop (fs stack) (sn stack)
-        Bare -> pop nil stack
+        Counter -> Local x (Branch stack (again nil (sn stack) (ReadSlot 0)) done)
+        Bare -> Local x (Pending (k+1) (again nil stack (ReadSlot 0)) done)
+        Tagged -> Local x (Pending (k+1)
+          (Pop (k+1) 1 (again (ReadSlot 0) (ReadSlot (k+2)) (ReadSlot 1))) done)
     BindTail x y -> Local x (direct frame (k+1) y)
     Signal event y -> Notify event (direct frame k y)
-    Restore n y -> restore n k (direct frame (k+n) y)
+    Restore 0 y -> direct frame k y
+    Restore n y -> Pop k n (direct frame (k+n) y)
     Suspend i captured y ->
-      let saved = foldr Fan (ReadSlot k) captured
-          stack = case kind of
-            Bare -> saved
-            _ -> Fan (tag count i) saved
-      in Store k stack (direct frame k y)
+      let rest = direct frame k y
+      in case kind of
+        Counter -> Store k (inc (ReadSlot k)) rest
+        Bare -> Push k captured rest
+        _ -> Push k (append captured [tag count i]) rest
     ChooseTail p a b -> Branch p (direct frame k a) (direct frame k b)
+
+separate (Frame _ _ NoStack) = False
+separate (Frame _ _ Counter) = False
+separate _ = True
 
 select _ [] = Finish BadCode
 select frame ((i,body):rest) = case frame of
@@ -222,12 +225,15 @@ regular key numbered (Labels count blocks) =
       run = select frame blocks
       wrap (i,d) =
         let args = map ReadSlot (indices (arity d))
-            start = fields (target frame (tag count i) nil args)
+            base = if separate frame then StackTop else nil
+            start = fields (target frame (tag count i) base args)
         in (entryKey (instanceId d),Framed (Arguments (arity d) []) (Finish (Seq start (Use key))))
   in case numbered of
     [(_,d)] ->
-      let extra = if stacked then append (replicate (width-arity d) 0) [count-1,0] else []
-      in Right [(entryKey (instanceId d),Framed (Arguments (arity d) extra) run)]
+      let label = append (replicate (width-arity d) 0) [count-1]
+          input = if separate frame then Stacked (arity d) label
+                  else Arguments (arity d) (if stacked then append label [0] else [])
+      in Right [(entryKey (instanceId d),Framed input run)]
     _ ->
       let size = width + (if stacked then 2 else 1)
       in Right ((key,Framed (Arguments size []) run):map wrap numbered)

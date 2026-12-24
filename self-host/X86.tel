@@ -94,12 +94,10 @@ r8 = move [73,137,192] [77,139,132,36] [65,184]
 cons d a b = invoke d 1 (block [rdx a,rcx b,output [77,141,132,36] d])
 -- A literal zero above an immediate numeral is its successor. The
 -- largest immediate becomes negative and takes the call. RCX survives.
--- Parallel records call too, since a detached worker counts these links.
--- LEA RAX,[RCX+1] / CMP [RBX+56],0 / JNE slow / TEST RAX,RAX / JNS done
+-- LEA RAX,[RCX+1] / TEST RAX,RAX / JNS done
 pair d (Immediate 0) b =
   let slow = invoke d 1 (block [rdx (Immediate 0),output [77,141,132,36] d])
-  in block [rcx b,bytes [72,141,65,1],bytes [131,123,56,0,117,5],
-            bytes [72,133,192,121,size slow],slow]
+  in block [rcx b,bytes [72,141,65,1],bytes [72,133,192,121,size slow],slow]
 pair d a b = cons d a b
 consFrom d i = pair d (InFrame i) Accumulator
 apply d symbol i = invoke d symbol (join (immediate [186] i) (output [72,137,193,77,141,132,36] d))
@@ -264,11 +262,28 @@ operands d (j,x,y) a b finish =
     (_,Accumulator) -> join b (finish x y)
     _ -> finish x y
 
+-- The session holds the address of the next free stack word at offset 72
+-- and the limit at 80. Check a whole frame at once, then store its
+-- fields. Every operand is resident, so no call can intervene.
+-- MOV RCX,[RBX+72] / LEA RDX,[RCX+8*n] / CMP RDX,[RBX+80] / JBE fits
+-- Return Exhausted, or store the fields and MOV [RBX+72],RDX.
+stackTop = bytes [72,139,67,72]
+pushFrame xs =
+  let field (i,x) = join (rax x) (immediate [72,137,129] (8*i))
+      check = block [bytes [72,139,75,72],immediate [72,141,145] (8*length xs),
+                     bytes [72,59,83,80,118,size leave+5],bytes [184,5,0,0,0],leave]
+  in block [check,block (map field (zip (indices (length xs)) xs)),bytes [72,137,83,72]]
+-- MOV RCX,[RBX+72] / SUB RCX,8*n / MOV [RBX+72],RCX. The words stay
+-- readable through RCX until the next push.
+dropFrame n = block [bytes [72,139,75,72],immediate [72,129,233] (8*n),bytes [72,137,75,72]]
+popField i = immediate [72,139,129] (8*i)
+
 compile env locals d code = case code of
   Before event body -> join (notice env locals d event) (compile env locals d body)
   Ready -> choose enabled (invoke d 7 (output [73,141,148,36] d)) (bytes [49,192])
   Taken -> bytes [72,139,67,64]
   Workers -> bytes [139,67,60]
+  StackTop -> stackTop
   Pass -> state d locals
   First -> environment d locals
   Second -> right d
@@ -448,6 +463,25 @@ transfer env (Fixed n slots) d offset (Store i x y) = case atMay i slots of
     let scope = Fixed n slots
         arg = join (compile env scope d x) (save home)
     in join arg (transfer env scope d (offset+size arg) y)
+transfer env locals d offset (Push _ xs y) = case traverseMaybe (resident locals) xs of
+  Nothing -> Invalid
+  Just ys -> let arg = pushFrame ys in join arg (transfer env locals d (offset+size arg) y)
+transfer _ (Open _) _ _ (Pop _ _ _) = Invalid
+transfer env (Fixed n slots) d offset (Pop _ k y) =
+  let ids = map (\i -> d+i) (indices k)
+      begin = dropFrame k
+      start = offset+size begin+k*size (join (popField 0) (save d))
+      bind i rest = block [popField i,scope (Fixed n slots) (d+i) (join (save (d+i)) rest)]
+      body = transfer env (Fixed n (append (reverse ids) slots)) (d+k) start y
+  in join begin (foldr bind body (indices k))
+transfer env locals d offset (Pending i a b) = case lookupSlot locals i of
+  Just (InFrame base) ->
+    let test = join stackTop (slot [73,59,132,36] base)
+        start = offset+size test+6
+        yes = transfer env locals d start a
+        no = transfer env locals d (start+size yes) b
+    in block [test,immediate [15,132] (size yes),arms yes no]
+  _ -> Invalid
 transfer env locals d offset (Branch p a b) =
   let test = predicate locals d (\j -> compile env locals j p)
       start = offset+size test+6
@@ -461,7 +495,7 @@ unpack _ 0 = bytes []
 unpack d 1 = join left (save d)
 unpack d n = block [save d,left,exchange d,right (d+1),unpack (d+1) (n-1)]
 
-prepare _ (Arguments n extra) =
+initialize n extra =
   let initSlot i x = if x < wordLimit then join (rax (Immediate x)) (save (n+i)) else Invalid
       start = block (zipWith initSlot (indices (length extra)) extra)
       loadArgs = unpack 0 n
@@ -469,6 +503,12 @@ prepare _ (Arguments n extra) =
       -- worker frame. No arena value has this address.
       skipArgs = block [bytes [72,131,248,255],immediate [15,132] (size loadArgs)]
   in (indices (n+length extra),block [skipArgs,loadArgs,start])
+prepare _ (Arguments n extra) = initialize n extra
+prepare _ (Stacked n extra) = case initialize n extra of
+  (slots,start) ->
+    let base = length slots
+        after = block [start,stackTop,save base]
+    in (indices (base+1),after)
 prepare env Boundary =
   let n = length boundaryFields
       slots = append (map (\i -> i+1) (indices (n-1))) [0]
