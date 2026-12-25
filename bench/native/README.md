@@ -321,9 +321,66 @@ serial run. We searched for the smallest `--stack` that completes each of
 437 runs finished with the right answer and no retry or serial finish,
 including 92 with sanitizers. They stole 7,373 tasks.
 
-**Remaining cost.** A chain with nothing worth sharing still runs about
-45% slower with several workers. Idle workers make every fork ask the
-scheduler. The baseline has the same problem.
+**Remaining cost.** A chain with nothing worth sharing still ran about
+45% slower with several workers. Idle workers made every fork ask the
+scheduler. The baseline had the same problem. The [debit
+clock](#a-debit-clock) removes most of it.
+
+## A debit clock
+
+The scheduler used to offer work whenever a worker was idle, so the tasks
+depended on timing. Now a task turns its oldest waiting fork into a new
+task after every 4,000 debits of its own work. Debits depend only on the
+program and its input, so every run with at least two workers creates the
+same tasks. Each fork writes a record inline and calls the runtime only if
+it became a task. The baseline is `7b6c7fe`.
+
+These runs also used the Ryzen 7 7840HS, pinned to CPUs 0, 2, 4 and 6,
+which are separate cores. Times are medians in milliseconds per record.
+
+| Record | Baseline, 1 worker | 4 workers | Clock, 1 worker | 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| Fib, 28 | 4.40 | 1.81 | 5.00 | 1.74 |
+| MapFib, 28 | 44.8 | 20.3 | 45.0 | 15.8 |
+| MapCalls, 1,000,000 | 13.3 | 3.54 | 13.4 | 3.51 |
+| Tree, numeral 1,000,000 | 9.25 | 13.7 | 9.61 | 11.3 |
+| FibBatches, 400 | 30.8 | 14.6 | 29.5 | 22.8 |
+
+FibBatches is slower than before with four workers. Its groups are short,
+so few forks are old enough to become tasks before their join. A clock of
+10,000 debits made it worse. Fib takes 13% longer with one worker, and we
+have not explained that. MapFib and FibBatches run the same recursion
+without the cost.
+
+**Self-build.** With 1.4 billion cells, enough to avoid any collection,
+the dispatch that compiles BuildMain took these times in seconds. Each is
+the median of three runs.
+
+| Scheduler | 1 worker | 4 workers | Speedup |
+| --- | ---: | ---: | ---: |
+| Baseline | 12.84 | 10.85 | 1.18x |
+| Clock | 12.71 | 9.63 | 1.32x |
+| Clock, regions of 8,192 cells | | 8.71 | 1.46x |
+
+A simulation over the recorded forks predicted 1.47x with four workers
+and 1.63x with any number. The last row changes how many cells a worker
+reserves at once. It is not the default because the parallel forecasts
+[charge up to 127 unused cells](../../docs/execution.md#reading-the-parallel-forecast)
+for every region. Clocks between 2,000 and 10,000 debits gave about the
+same time.
+
+**No gain at the usual size.** With 260 million cells the same compile
+takes 19.6 to 20.7 s with four workers and 18.4 to 18.9 s with one, much
+like the baseline. The caller can only collect once it has joined all its
+tasks. Space runs out while some are outstanding, so it finishes with one
+worker. Fixing this needs tasks that can collect their own cells.
+
+**Checks.** We ran five programs 1,296 times on two, four and eight
+workers with a clock of 300 debits, varying the arena and the instruction
+limit. Two thirds of the runs used thread, address or undefined behavior
+sanitizers. Every result and refusal matched one worker. Where neither
+limit was tight, we also compared the task counts, and they were the same
+on every run.
 
 ## Parallel records
 
@@ -353,9 +410,10 @@ numeral 1,023 both cost 4,095 debits and expose 1,023 pairs of calls.
 Their ideal spans are 23 and 2,049 respectively. A high fork count alone
 is a poor admission rule.
 
-For ordinary pairs the scheduler samples both operand vectors, following at most seven
-pair links per operand. It requires remaining credits, two free regions
-and a task slot. An early run compiling Tree with BuildMain exposed
+The rest of this section describes the scheduler before the
+[debit clock](#a-debit-clock). It sampled both operand vectors of a pair,
+following at most seven links per operand. It required remaining credits,
+two free regions and a task slot. An early run compiling Tree with BuildMain exposed
 67,927 offers in 8,603,522 debits. Backing off for 2,048 local debits
 after a withdrawn offer or a steal of fewer than 1,024 debits reduced
 that to 4,697 offers in one run. Compiling still took 425 ms with four
@@ -391,7 +449,8 @@ could prevent more profitable work later in the record.
 
 ### Ordered maps and the compiler self-build
 
-The current scheduler backs off per target. [MapCalls](MapCalls.tel)
+These measurements predate the [debit clock](#a-debit-clock). That
+scheduler backed off per target. [MapCalls](MapCalls.tel)
 isolates the effect with eight independent loops of 100,000 increments.
 The output distinguishes all eight lanes. Run it alongside the other
 small benchmarks using `parallel.py`.

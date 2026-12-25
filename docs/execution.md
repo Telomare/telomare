@@ -116,7 +116,7 @@ for a single function.
 ### Automatic parallelism within a record
 
 The self-hosted native compiler identifies independent calls. Run the
-generated executable with `--jobs P` to let idle workers take the second
+generated executable with `--jobs P` to let other workers take the second
 call while the current worker evaluates the first. The default is one.
 The limit is 64 including the caller. No source annotations are needed.
 The host processes records in order, so this also works for stateful
@@ -128,8 +128,8 @@ calls another routine. A full group of four elements can use up to
 three additional workers. For example, compile
 [`MapCalls.tel`](../bench/native/MapCalls.tel) and run it on
 `100000` with `--jobs 4 --parallel-stats`. The eight results stay in
-source order regardless of which worker finishes first. Short groups
-run locally. The compiler needs no special name for the map function.
+source order regardless of which worker finishes first. The compiler
+needs no special name for the map function.
 
 ```sh
 work=$(mktemp -d)
@@ -145,41 +145,43 @@ All participants share the configured cell arena. Each has its own
 thread stack, native frames and arithmetic banks outside that limit, and
 its own continuation stack of up to `--stack` words. Memory for that
 stack is only used as far as calls go.
-An offer lends half the remaining instruction credits to the child.
-The caller can collect between groups of tasks and reuse the freed
-cells. If space runs short during a fork, it can discard pending work,
-refund its credits and finish from the current frame with one worker.
-Repeated cheap or unclaimed offers slow down further offers to the same
-function. Other functions can still use the workers. A large map batch
-can trigger collection before it starts or run locally if it appears
-too large for the arena.
-If recovery in place is unsafe, for example after the caller exhausts
-its own instruction slice, the host retries the whole record once
-serially. Only the host commits. **Allow up to two instruction budgets
+The instruction meter decides what runs in parallel. After every 4,000
+debits of its own work, a task turns its oldest waiting call into a new
+task. Debits depend only on the program and its input, so the same tasks
+exist on every run with two or more workers. Threads only decide who runs
+each one and when. A record that costs less than 4,000 debits stays on one
+worker.
+The caller can collect whenever it has joined every task. If space runs
+short while tasks are outstanding, it drops them and finishes from the
+current frame with one worker. The host retries the whole record once
+serially when recovery in place is unsafe, for example when a worker
+reaches the instruction limit.
+Only the host commits. **Allow up to two instruction budgets
 per record** when planning physical work with multiple workers. The logical meter excludes
 scheduling, worker entry overhead, collection and I/O. Use one worker
-when a single attempt is required.
+when a single attempt is required. Workers share one tally of their debits,
+so an attempt can pass its budget by at most 4,000 debits for each task
+that has started and not finished.
 
-`--parallel-stats` prints offers, steals, peak participants including
-the caller and the final meter debits on stderr. `collections` counts
+`--parallel-stats` prints tasks, steals, peak participants including
+the caller and the final meter debits on stderr. A steal is a task that
+ran on another worker. `collections` counts
 collections that reopen parallel allocation. `serial_finishes` records
 a switch to one worker within a record. `retries` counts whole-record
 restarts. `attempt_debits` counts discarded work in either recovery path.
 `attempt_cells` counts cumulative allocations through the end of parallel
-allocation, including the prefix before the first offer. It can exceed
-`--cells` when storage is reused. `batch_offers` and `batch_stolen`
-count the subset of offers and steals for map elements. `batch_debits`
-counts the work returned directly to the caller by successful map
-steals, including work their descendants performed. These counters
-describe scheduling activity and can include work before a retry.
-Scheduling varies between runs.
+allocation, including the prefix before the first task. It can exceed
+`--cells` when storage is reused. The number of tasks is the same on every
+run unless space runs short. Steals vary.
 See the [measurements](../bench/native/README.md#parallel-records).
 
 C hosts can call `nl_session_set_jobs` once after opening a native session
 and read `nl_session_parallel_stats` after a step. Rebuild the runtime
 when linking new objects. Recompile C hosts against the updated
 `nl_parallel_stats` and `nl_limits` definitions. A zero in the new `stack`
-field selects the default. Objects without offers run serially.
+field selects the default. Objects that call `nl_x86_offer` still link
+and run serially. Rebuild objects that call `nl_x86_fork`, which no longer
+exists.
 
 ### Predicting instruction debits
 

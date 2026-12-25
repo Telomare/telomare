@@ -12,7 +12,7 @@ import Data.List.NonEmpty (NonEmpty(..))
 import qualified Data.List.NonEmpty as NE
 import qualified Fixtures
 import Data.Either (isLeft)
-import Data.List (intercalate, isInfixOf, isPrefixOf, mapAccumL)
+import Data.List (intercalate, isInfixOf, isPrefixOf, mapAccumL, stripPrefix)
 import Numeric.Natural (Natural)
 import System.Directory (getTemporaryDirectory, removeFile)
 import System.Environment (getArgs)
@@ -564,18 +564,23 @@ parallelChecks run = do
       (status,out,err) <- attempt "104" "9\n3\n"
       unless (status /= ExitSuccess && out == "[10, 9, 1]\n" && "InstructionLimit" `isInfixOf` err)
         (fail ("map rollback: " ++ show (status,out,err)))
-    (status,out,err) <- execute ["--state","7","--jobs","4","--parallel-stats"] "4\n"
-    unless (status == ExitSuccess && out == "[11, 10, 9, 1]\n" && "batch_offers=3" `elem` words err)
-      (fail ("missing map offers: " ++ show (status,out,err)))
+    -- The debit clock makes the same tasks for every worker count.
+    counts <- forM ["2","3","4","4"] $ \jobs -> do
+      (status,out,err) <- execute ["--state","7","--jobs",jobs,"--parallel-stats"] "300\n"
+      unless (status == ExitSuccess && out == showVal (listV (map N ([307,306..9] ++ [1]))) ++ "\n")
+        (fail ("map tasks: " ++ show (status,out,err)))
+      pure (counter "tasks" err)
+    unless (all (== take 1 (concat counts)) counts && all (all (> 0)) counts && counts /= [[],[],[],[]])
+      (fail ("task counts: " ++ show counts))
   -- An evolving argument disqualifies the loop even if the calls
   -- within an iteration can still be scheduled as an independent pair.
   carry :| more <- compile nativeBundle (mapping "(k+1)")
   linked carry more $ \execute -> do
     (status,out,err) <- execute ["--state","7","--jobs","4","--parallel-stats"] "4\n"
-    unless (status == ExitSuccess && out == "[11, 11, 11, 1]\n" && "batch_offers=0" `elem` words err)
+    unless (status == ExitSuccess && out == "[11, 11, 11, 1]\n" && counter "tasks" err == [0])
       (fail ("loop-carried argument: " ++ show (status,out,err)))
   -- Short pairs and several collections must leave the later map eligible.
-  -- Check offers, since an actual steal depends on worker wakeup time.
+  -- Check tasks, since an actual steal depends on worker wakeup time.
   prefix :| rest <- compile nativeBundle (unlines
     [ "f 0 x = x", "f n x = f (n-1) (x+1)"
     , "g 0 x = x", "g k x = g (k-1) (f 80 x + f 81 x)"
@@ -587,7 +592,7 @@ parallelChecks run = do
     (status,out,err) <- execute ["--state","7","--jobs","4","--cells","13000",
                                 "--parallel-stats"] "50000\n"
     unless (status == ExitSuccess && out == "[50001, 50002, 50003, 50004]\n" &&
-            "batch_offers=3" `elem` words err && "collections=0" `notElem` words err)
+            all (>= 3) (counter "tasks" err) && "collections=0" `notElem` words err)
       (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
   profile dependent "8\n" "(15, 15, 0, 0, 3, 0, 6, 3)\n"
   profile independent "0\n8\n" "(6, 4, 1, 1, 260, 0, 9, 6)\n(22, 12, 1, 1, 260, 0, 9, 6)\n"
@@ -688,13 +693,13 @@ parallelChecks run = do
               "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
               "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
   noFork :| noDefs <- compile nativeBundle dependent
-  when ("nl_x86_fork" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
+  when ("nl_x86_claim" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
     (fail "fork across a transitive data dependency")
   pair :| helpers <- compile nativeBundle independent
   linked pair helpers $ \execute -> do
     (status,out,err) <- execute ["--state","7","--jobs","2","--parallel-stats"] "100000\n100001\n"
     unless (status == ExitSuccess && out == "(100010, 100015)\n(100012, 100018)\n" &&
-            map (elem "offers=1" . words) (lines err) == [True,True] &&
+            counter "tasks" err == [1,1] &&
             "debits=200006 " `isInfixOf` err && "debits=200008 " `isInfixOf` err)
       (fail ("independent calls: " ++ show (status,out,err)))
     -- Both children allocate wide results. The second record reads
@@ -754,6 +759,9 @@ parallelChecks run = do
     unless (failure /= ExitSuccess && next == "73786976294838212467\n" &&
             "InstructionLimit" `isInfixOf` report && "retries=1" `elem` words report)
       (fail ("rollback after collection: " ++ show (failure,next,report)))
+
+counter :: String -> String -> [Integer]
+counter name err = [read value | Just value <- map (stripPrefix (name ++ "=")) (words err)]
 
 -- Read the runtime counters independently of the generated forecast.
 -- The measured stack is the least --stack that completes the step.

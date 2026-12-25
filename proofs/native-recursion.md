@@ -998,12 +998,12 @@ bindings from the unchanged suffix. No choice, previously paired call or
 discarded invocation moves across the cut.
 
 The [machine](../self-host/Machine.tel) evaluates the first call
-locally. By the slice property, the offered arguments equal the arguments
+locally. By the slice property, the recorded arguments equal the arguments
 the second call sees on the serial path. A worker starts with that vector
 in fixed slots and a private continuation stack. Induct on the finite
 call tree. A successful worker returns the value the local second call
 would deliver to its continuation. The owner consumes the result once
-or abandons the offer and takes the original edge. It executes
+or drops the task and takes the original edge. It executes
 the same enclosing continuations in either case. A joining thread waits
 only for a running descendant. This strict order precludes a wait cycle,
 including on an error path that drains outstanding children.
@@ -1027,7 +1027,7 @@ it to its accumulator. At the phase change the remaining work is the
 reversed input. After processing any prefix of this reversed list, the
 output accumulator contains the mapped suffix of the original input in
 source order. A full group saves four heads and their remaining tail.
-Three nested offers surround one local call. Joins are in reverse offer
+Three nested forks surround one local call. Joins are in reverse
 order, so the four results enter the frame in traversal order. Prepending
 them successively preserves the invariant. With fewer than four heads
 the loop consumes one per visit. Both phases terminate and the final
@@ -1042,20 +1042,31 @@ ordinary call arguments and saving and resuming continuations. An
 external steal pays the usual function entry. A detached internal
 transfer pays the same group header as the local jump and receives
 one credit for the extra function entry. Thus total successful logical
-debits are invariant. An offer subtracts its credits from the parent's
-balance before publication. A successful join returns just the unused
-credits. An unused offer returns the entire reservation.
+debits are invariant. A join subtracts exactly what the task spent.
 
-When the root caller switches to serial execution it drains all pending
-offers. None of their results has reached a continuation. Their charges,
-including nested work, lie in disjoint reservations. The caller refunds
-these charges once and disables further offers and retries for this
-record. It still has the inputs to evaluate every discarded child. Thus
-the final debit is unchanged, and discarded work costs at most one extra
-meter budget. If the current frame has already unwound, the runtime
-instead discards the whole attempt and retries
-once. The two recovery paths are mutually exclusive. Scheduling and
-the extra worker entry are unmetered.
+**The same tasks on every run.** Give each task a clock that counts the
+debits of its own code, leaving out the tasks it joins. Induct on the finite
+call tree. The clock of a task at each instruction depends only on its target
+and arguments. Its fork stack is a function of its control path, so at each
+beat the oldest record is too. Whether a task runs on another thread or in
+place, its clock starts at zero with no records, so it makes the same tasks.
+Hence the tree of tasks is a function of the program, state and input. This
+holds while no allocation fails.
+
+**The budget.** Every task can spend the parent's remaining credits. All of
+its work is needed, because calls are pure and the parent always joins. A
+shared tally adds each task's debits at every beat. The tally never exceeds
+the true cost of the record, so passing the limit there proves that the serial
+run would too. Each thread adds its debits at least once per beat, so an
+attempt passes the limit by at most one beat per thread.
+
+When the root caller switches to serial execution it drops all outstanding
+tasks. None of their results has reached a continuation, and their debits
+have not been charged to the caller. It still has the inputs to evaluate
+every discarded child. Thus the final debit is unchanged. If the current
+frame has already unwound, the runtime instead discards the whole attempt
+and retries once. The two recovery paths are mutually exclusive. Scheduling
+and the extra worker entry are unmetered.
 
 The forecast takes the serial edge. Its trace nests an opening marker,
 the local stretch, a switch, the second stretch and a close. Both calls
@@ -1163,35 +1174,25 @@ recurrence preserves both cases without reconstructing the additions.
 
 ### Shared arena
 
-The ordinary allocator runs until the first admitted fork or collection.
+The ordinary allocator runs until the first task or collection.
 Either transition starts shared allocation with the original retry
 boundary still live. Between collections each worker owns a disjoint
 range of free cells. A claim removes up to 128 consecutive addresses
 from the free list, stopping at the first gap. Above the high-water mark
 all remaining cells are consecutive. Published values are immutable.
 The pool mutex orders allocation claims, publication and completion.
-Each of the at most `P - 1` outstanding tasks has one owner. Its slot
-remains occupied until the owner joins. Private frames, scratch banks
+Each task has one owner, which joins or drops it. Private frames, scratch banks
 and task descriptors are outside the value arena.
 
-Every worker drains its descendants before publishing completion. An
-empty pending stack on the root caller therefore implies that no task
-can access the arena until the caller publishes another offer. At an
+Every worker drains its descendants before publishing completion. When
+the root caller has no outstanding tasks, no thread can therefore access
+the arena until the caller makes another. At an
 allocation in this state, the caller can restore the shared high-water
 mark, combine allocation counts and collect with its ordinary frame
 maps and helper operands. It pins the original boundary for a possible
 retry. A joined result has already entered the ordinary value flow.
 Dead worker frames are never traced. The sweep rebuilds the free list
-and invalidates every private allocation range before the next offer.
-
-The first offer of a map group can also collect in this quiescent state.
-All arguments and peer heads are staged in scratch slots. The helper
-passes those values explicitly to the collector along with the boundary.
-The usual frame maps cover the remaining serial path. A size probe
-uses the idle collector stack and pushes at most one pending child per
-visited pair. Its limit is below the arena capacity, even for a shared
-input whose unfolding is much larger. Neither the probe nor the
-per-target admission history changes a continuation or charges credits.
+and invalidates every private allocation range before the next task.
 
 A detached group allocates exactly the cells it would on the serial path,
 since its continuations live on the worker's own

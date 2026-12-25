@@ -26,7 +26,7 @@ decodeNative :: String -> Val -> Either String (NonEmpty ElfInput)
 decodeNative prefix reply = case fromListV reply of
   N 0 : header : rows
     | [N 0,N 0,N 10,N version,N count] <- fromListV header
-    , version >= 1 && version <= 3
+    , version >= 1 && version <= 4
     , count > 0, fromIntegral (length rows) == min 3 (version + 1) * count -> do
         functions <- decodeFunctions version rows
         case functions of
@@ -51,7 +51,7 @@ decodeNative prefix reply = case fromListV reply of
               bits <- concat <$> traverse (rootMap n) masks
               Right (k,bits,rs)
             _ -> Left "invalid native root maps"
-          relocs <- calls (version >= 3) text (if version >= 2 then Just sites else Nothing) 0 fixups
+          relocs <- calls (version >= 4) text (if version >= 2 then Just sites else Nothing) 0 fixups
           let f = ElfInput prefix text relocs (fromIntegral n) (fromIntegral sites) bitmap
           (f:) <$> decodeFunctions version more
     decodeFunctions _ _ = Left "invalid native function rows"
@@ -74,15 +74,15 @@ prefixMaps n =
   [ fromIntegral (2 ^ max 0 (min 8 (d - 8*j)) - 1 :: Int)
   | d <- [0..n-1], j <- [0..(n-1) `div` 8] ]
 
--- Older code leaves fork levels to the runtime. Its names for helpers 6
--- and 7 decline every offer, so it runs correctly on one worker.
+-- Version 4 records forks inline and only calls to join a task. Older code
+-- announces each fork. Its helpers decline them all, so it runs serially.
 calls :: Bool -> BS.ByteString -> Maybe Int -> Int -> [Val] -> Either String [Reloc]
 calls _ _ _ _ [] = Right []
-calls levels text sites prev (N pos:N sym:rest)
+calls inline text sites prev (N pos:N sym:rest)
   | pos > fromIntegral prev, pos + 4 <= fromIntegral (BS.length text)
   , let offset = fromIntegral pos
   , BS.take 5 (BS.drop (offset-1) text) == BS.pack [232,0,0,0,0] = do
-      -- Versions 2 and 3 place MOV ESI,site immediately before CALL rel32.
+      -- Versions 2 and up place MOV ESI,site immediately before CALL rel32.
       case sites of
         Nothing -> pure ()
         Just n -> do
@@ -97,8 +97,8 @@ calls levels text sites prev (N pos:N sym:rest)
         3 -> Right "nl_x86_call"
         4 -> Right "nl_x86_prim2"
         5 -> Right "nl_x86_nodes"
-        6 | Just _ <- sites -> Right (if levels then "nl_x86_fork" else "nl_x86_offer")
-        7 | Just _ <- sites -> Right (if levels then "nl_x86_claim" else "nl_x86_join")
+        6 | Just _ <- sites, not inline -> Right "nl_x86_offer"
+        7 | Just _ <- sites -> Right (if inline then "nl_x86_claim" else "nl_x86_join")
         _ -> Left "invalid native helper"
-      (Reloc (fromIntegral pos) name (-4) :) <$> calls levels text sites (offset+4) rest
+      (Reloc (fromIntegral pos) name (-4) :) <$> calls inline text sites (offset+4) rest
 calls _ _ _ _ _ = Left "invalid native call relocation"

@@ -46,12 +46,17 @@ enter = block [bytes [83,65,84,65,85,72,137],bytes [251,76,139,99,16,73,137],
 leave = bytes [65,93,65,92,91,195]
 success = join (bytes [73,137,69,0,49,192]) leave
 
--- sub qword [rbx+32],n / jnc ok / return InstructionLimit
--- Both immediate forms sign-extend. Reject an unencodable count.
+-- sub qword [rbx+32],n / jnc ok / ask the session for more credits
+-- Both immediate forms sign-extend. Reject an unencodable count. The
+-- call takes RAX in RSI and returns it in RAX, with a status in EDX.
+-- MOV RSI,RAX / MOV RDI,RBX / CALL [RBX+128] / TEST EDX,EDX / JZ ok
 debit n =
   let sub = if n < 128 then bytes [72,131,107,32,n]
             else if n < 2147483648 then immediate [72,129,107,32] n else Invalid
-  in block [sub,bytes [115,size leave+5,184,7,0,0,0],leave]
+      refuse = join (bytes [137,208]) leave
+      ask = block [bytes [72,137,198,72,137,223],immediate [255,147] 128,
+                   bytes [133,210,116,size refuse],refuse]
+  in block [sub,bytes [115,size ask],ask]
 charge = debit 1
 save d = write [73,137,132,36] d
 load d = slot [73,139,132,36] d
@@ -203,31 +208,38 @@ resident _ (NatCode n) = if n < wordLimit then Just (Immediate n) else Nothing
 resident locals (ReadSlot i) = lookupSlot locals i
 resident _ _ = Nothing
 
--- Only a fixed frame offers work. Stage already resident operands in
--- consecutive scratch slots. The helper copies them before returning
--- and roots them at batch checkpoints. Every offer balances a join.
--- ADD qword [RBX+96],1 enters a fork. Only call the scheduler while
--- the count at [RBX+88] says that a worker is idle.
-wanted = block [bytes [72,131,67,96,1],bytes [72,139,75,88],bytes [131,57,0]]
--- Leave the fork. An offer made at this level matches [RBX+104].
+-- Only a fixed frame records forks. Every operand is resident and stays
+-- in its slot until the join, so copying it takes no call. A record holds
+-- a word for the task it may become, the fork's level, the target, the
+-- frame and the arguments. The session has no room when it runs alone.
+-- ADD qword [RBX+96],1 / MOV RDX,[RBX+112] / CMP RDX,[RBX+120]
+recordSize = 160
+enterFork = block [bytes [72,131,67,96,1],bytes [72,139,83,112],bytes [72,59,83,120]]
+record i kind args =
+  let field (k,x) = join (rax x) (immediate [72,137,130] (32+8*k))
+      n = length args
+  in block [bytes [72,139,67,96],bytes [72,137,66,8],bytes [72,137,67,104],
+            immediate [72,199,2] 0,immediate [184] (i+67108864*(n+32*kind)),
+            bytes [72,137,66,16],bytes [76,137,98,24],
+            block (map field (zip (indices n) args)),
+            immediate [72,129,194] recordSize,bytes [72,137,83,112]]
+-- Leave the fork. A record made at this level matches [RBX+104]. Drop it
+-- and restore the level of the one below, unless it became a task.
 matched = block [bytes [72,139,75,96],bytes [72,131,107,96,1],bytes [72,59,75,104]]
-offer env locals d target kind args local =
-  let n = length args
-      m = length local
-      post i xs =
-        let stage k x = join (rax x) (save (d+k))
-            flags = if i == 0 then 0 else 256*m + 2*n + kind
-            send = block [immediate [186] i,immediate [185] flags,
-                          output [77,141,132,36] d,output [77,141,140,36] (d+length xs)]
-        in block (append (zipWith stage (indices (length xs)) xs) [invoke (d+length xs) 6 send])
-      work = case (lookupMap compare target env,traverseMaybe (resident locals) (append args local)) of
-        (Just i,Just xs) -> if n <= 16 && m <= 16 then post i xs else bytes []
-        _ -> bytes []
-  in block [wanted,immediate [15,132] (size work),arms work (bytes [])]
-notice env locals d (Offer target internal args local) =
-  offer env locals d target (if internal then 1 else 0) args local
-notice env locals d (Batch target args peers) = offer env locals d target 64 args peers
-notice _ _ _ Joined = bytes []
+untouched = block [bytes [72,139,83,112],immediate [72,129,234] recordSize,bytes [72,131,58,0]]
+dropRecord = block [bytes [72,137,83,112],back [72,139,138] (recordSize-8),
+                    bytes [72,137,75,104],bytes [49,192]]
+joinFork d =
+  let claim = invoke d 7 (output [73,141,148,36] d)
+  in choose matched (bytes [49,192]) (choose untouched claim dropRecord)
+offer env locals target kind args =
+  case (lookupMap compare target env,traverseMaybe (resident locals) args) of
+    (Just i,Just xs) -> if length xs <= 16 && i < 67108864 then record i kind xs else bytes []
+    _ -> bytes []
+notice env locals (Offer target internal args _) =
+  Just (offer env locals target (if internal then 1 else 0) args)
+notice env locals (Batch target args _) = Just (offer env locals target 0 args)
+notice _ _ Joined = Nothing
 
 -- Compare the two sources in their own environments. The second
 -- binding sees one extra slot. Only resident operands can be reloaded
@@ -332,8 +344,12 @@ dropFrame n =
 popField i = immediate [72,139,129] (8*i)
 
 compile env locals d code = case code of
-  Before event body -> join (notice env locals d event) (compile env locals d body)
-  Ready -> choose matched (bytes [49,192]) (invoke d 7 (output [73,141,148,36] d))
+  Before event body ->
+    let rest = compile env locals d body
+    in case notice env locals event of
+      Nothing -> rest
+      Just work -> block [enterFork,immediate [15,131] (size work),arms work (bytes []),rest]
+  Ready -> joinFork d
   Taken -> bytes [72,139,67,64]
   Workers -> bytes [139,67,60]
   Pass -> state d locals
@@ -488,8 +504,10 @@ parallel env (Fixed n slots) d args =
 -- the header, either in RAX or in the fixed parameter slots.
 transfer env locals d offset (Finish x) = join (compile env locals d x) success
 transfer env locals d offset (Notify event body) =
-  let arg = notice env locals d event
-  in join arg (transfer env locals d (offset+size arg) body)
+  let rest start = transfer env locals d start body
+  in case notice env locals event of
+    Nothing -> rest offset
+    Just work -> access (Rarely enterFork 130 (bytes []) work) offset rest
 transfer env locals d offset (Restart x) =
   let arg = compile env locals d x
   in join arg (back [233] (offset+size arg+5))
@@ -628,4 +646,4 @@ emitPlan (NativePlan defs root) =
       ordered = concat (mapValues bySize)
   in case sequenceMaybe (map (assembleOne env) ordered) of
     Nothing -> (4,[])
-    Just rows -> (0,(0,0,10,[3,length tasks]):concat (mapValues (mapFromList compare rows)))
+    Just rows -> (0,(0,0,10,[4,length tasks]):concat (mapValues (mapFromList compare rows)))
