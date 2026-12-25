@@ -216,7 +216,12 @@ checkBlock start fuel ((trial,(listsChecked,guards)),group,(known,sizes)) source
       Left _ -> ordinary
       Right ids ->
         let used = filter (\inst -> elem (instanceId inst) ids) known
-        in if k == reason TheoremHolds then run False (append (mapMaybe induction used) sizes) []
+        in if k == reason TheoremHolds then
+             case run False (append (mapMaybe induction used) sizes) [] of
+               Left (Invalid _ tag _) -> case layers fuel xs used of
+                 [] -> ordinary
+                 more -> if tag == k then run False (append more sizes) [] else ordinary
+               answer -> answer
            else
              let lengths = append (mapMaybe (affine fuel) used) sizes
              in if k == reason Nonempty then

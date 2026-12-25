@@ -99,7 +99,7 @@ batched key n index slots =
       workers = range 1 width
       offer i cont =
         let peers = if i+1 == width then map (compose ReadSlot headAt) (indices i) else []
-        in Notify (Batch key (args saved (ReadSlot (headAt i))) peers) cont
+        in Notify (Offer key Batch (args saved (ReadSlot (headAt i))) peers) cont
       call i cont =
         let input = fields (args (saved+i) (ReadSlot ((headAt i)+i)))
         in Local (Seq input (Test Ready Taken (Use key))) (Notify Joined cont)

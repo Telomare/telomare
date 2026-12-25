@@ -30,3 +30,17 @@ sameAtom (Constant a) (Constant b) = a == b
 sameAtom (Register i) (Register j) = i == j
 sameAtom _ _ = False
 instanceId (Instance i _ _ _ _ _) = i
+
+-- Bound every binder in the caller, including both arms and proof
+-- expressions. A failed scan cannot supply a fresh namespace.
+registerLimit _ [] n = Just n
+registerLimit [] _ _ = Nothing
+registerLimit (_:fuel) (PackFix s:xs) n =
+  let next ys = registerLimit fuel (append ys xs)
+  in case s of
+    Assign i _ -> next [] (max n (i+1))
+    Choose i _ a _ b _ -> next (append a b) (max n (i+1))
+    Require _ _ ys _ -> next ys n
+    Assume ys _ -> next ys n
+    SetRank _ ys _ -> next ys n
+    Impossible _ -> next [] n

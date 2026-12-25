@@ -47,9 +47,85 @@ These three steps preserve state. Process startup and external I/O are
 excluded. The final call counts use a [separate instrumented link](calls.c)
 to count calls from generated code into the runtime.
 
+## Reusing tree folds across stream steps
+
+[GrowingTree](GrowingTree.tel) prepends each input to the state and
+reports the weights of the previous state and the input. Its ordinary
+recursive function charges three per pair. The native compiler derives
+`weight t = 3 * nodes t` and reads both sizes straight from the host.
+[Tree](Tree.tel) has weight one, so the call disappears entirely.
+The runtime already updates these summaries when committing a new state.
+The C references in `run.sh` still traverse Tree, so this case now
+compares two algorithms. Use [SelectedTree](SelectedTree.tel) to
+exercise the recursive native traversal.
+Neither program needs a new checkpoint format.
+
+```sh
+work=$(mktemp -d)
+telomare build bench/native/GrowingTree.tel -o "$work"
+printf '[7]\n0\n3\n' | "$work/GrowingTree.step" --state '[1,2,2]' --instructions 1
+printf '[7]\n0\n3\n' | "$work/GrowingTree.cost" --state '[1,2,2]'
+```
+
+The results are `(24, 24)`, `(51, 0)`, and `(54, 9)`. Starting at eight
+nodes, each update adds one link and the input's logical size. A run of
+96 generated inputs matched direct evaluation and the earlier compiler.
+The generator nested up to three pairs around numerals from zero to six.
+Predicted and measured step debits agreed on each record. The total fell from 388,152 to 96.
+
+For timings, start each process at `[1,2,2]` and send repeated lines of
+`[7]`. These local x86-64 medians include process startup, pipes, parsing
+and commit. The runs alternated compilers with the same arena runtime
+for one warmup and seven timed trials.
+
+| Records | Recursive step (ms) | Size-based step (ms) |
+| ---: | ---: | ---: |
+| 128 | 9.87 | 1.67 |
+| 512 | 124.00 | 1.97 |
+
+A single instruction debit bounds neither arithmetic on large numerals
+nor host work. The [derivation](../../proofs/native-recursion.md#reusing-a-boundary-size)
+requires a zero base and an additive contribution from each child.
+For example, duplicating the left result makes the answer depend on
+shape. For edits that only construct trees, an [ordered fold](#keeping-only-the-fold-result)
+can instead use its result as the checkpoint.
+
+### Weighing the updated state
+
+[EditedTree](EditedTree.tel) reports the weight **after** adding the
+input to the state. Each edit contributes three times the input size
+plus three for the new link. The example prints 51, 54 and 66.
+
+```sh
+work=$(mktemp -d)
+telomare build bench/native/EditedTree.tel -o "$work"
+printf '[7]\n0\n3\n' | "$work/EditedTree.step" --state '[1,2,2]' --instructions 1
+printf '[7]\n0\n3\n' | "$work/EditedTree.cost" --state '[1,2,2]'
+```
+
+With the same timing procedure as above, the baseline compiler already
+recognized folds on incoming state and input. It still traversed the
+new pair. Both versions matched the direct formula on 96 generated
+records. Predicted and measured debits agreed on every record, totaling
+388,344 before and 96 after tracking constructed sizes.
+
+| Records | Traversing updated state (ms) | Using known sizes (ms) |
+| ---: | ---: | ---: |
+| 128 | 9.86 | 1.52 |
+| 512 | 121.59 | 2.13 |
+
+The simplest hand-written equivalent is
+`step ((a,b),(s,i)) = (treeCons i s,3*(a+b+1))`. Both versions cost
+one debit. The compiler emits `3*a + 3*b + 3`, which can allocate an
+extra wide intermediate. With state and input both equal to `2^65`,
+the generated forecast is `(1, 0, 21, 10)` and the hand-written version
+gives `(1, 0, 19, 8)`. Tracking three coefficients bounds the number of
+operations even when the same subtree occurs many times. It leaves
+factoring common coefficients as a separate optimization.
+
 ## Reference run
 
-These results predate [inline arithmetic](#inline-arithmetic). The
+These results predate [inline arithmetic](#inline-arithmetic) and boundary size reuse. The
 benchmark-only wrapper now affects only calls that reach the helper.
 
 Backend revision `b46725a`, Ryzen 9 9950X, logical CPU 4, GCC 16.2.0
@@ -330,11 +406,13 @@ scheduler. The baseline has the same problem.
 Run `python3 bench/native/parallel.py` from the repository root. Set
 `TELOMARE` or `COMPILER` as above. The script starts one persistent
 process per worker count, rotates the order, checks every output and
-times a complete input/output exchange. Tree and Fib use one million
+times a complete input/output exchange. SelectedTree and Fib use one million
 cells. FibBatches uses 110,000. The script prints
 scheduling counters from a separate run. Each median
 uses 15 records after three warm-ups.
 
+The original Tree timings below predate boundary size reuse. The script
+now uses [SelectedTree](SelectedTree.tel) to keep the traversal.
 On a Ryzen 9 9950X pinned to CPUs 4–7, the median of three such runs
 gave these times in milliseconds per record.
 
@@ -727,12 +805,14 @@ columns bound live cells in the step.
 | Conditional Fib | 18 | 1,166,336 | 39 | 16,725 | 39 |
 | [Length](../../examples/surface/Length.tel) | 1,000 | 104,095 | 17 | 5 | 5 |
 | [TailLength](TailLength.tel) | 1,000 | 35,087 | 17 | 5 | 5 |
-| [Tree](Tree.tel) | 1,000 | 288,095 | 19 | 2,004 | 7 |
+| [SelectedTree](SelectedTree.tel) | 1,000 | 288,095 | 21 | 2,004 | 5 |
 
+The historical tree columns used Tree before size reuse. The current
+columns use SelectedTree with the same traversal.
 The conditional and direct Fibonacci steps both fit in 34 cells.
 The [tree rule](../../proofs/native-recursion.md#space-for-structural-counts)
-uses the compressed continuation stack on this numeral input. Its
-fresh bound remains 2,001. With `--jobs 4` the reserve remains 2,004.
+uses three stack words on this numeral input. It predicts five live
+cells and two fresh cells with either one or four workers.
 The [tree shape measurements](#predicting-tree-shapes) below cover
 ordinary trees. The meter omits time spent scanning a spine or counting
 nodes inside a runtime helper.
@@ -783,7 +863,8 @@ for src in examples/surface/SumList.tel bench/native/TailLength.tel \
 done
 ```
 
-The Tree predictor reads the input size already supplied by the host.
+The Tree row records the earlier forecast optimization. Both the step
+and predictor now use the input size supplied by the host and cost one debit.
 The three list predictors can still scan the right spine inside an
 arithmetic primitive. One meter debit therefore gives no constant
 wall-time guarantee. See the [derivation](../../proofs/native-recursion.md#structural-recursion).
@@ -925,7 +1006,9 @@ crossings to price the two additions in each batch.
 
 ### Predicting tree shapes
 
-[Tree](Tree.tel) counts both children of every pair. With state 42,
+[SelectedTree](SelectedTree.tel) counts the checkpoint on a zero command
+and the input otherwise. Its selected argument keeps the recursive walk.
+The historical columns used the original Tree traversal. With state 42,
 the first two inputs below both cost 4,095 step debits and expose
 1,023 forks. The [shape summary](../../proofs/native-recursion.md#tree-height-and-live-frames)
 counts a numeric subtree as a right chain of known height. Ordinary
@@ -933,9 +1016,9 @@ pairs add one level to each child's path.
 
 | Input | Depth | Span | Span predictor debits at `b8341af` | Span predictor debits now | Old serial reserve | Serial reserve now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Balanced, 1,023 nodes | 10 | 23 | 519,348 | 2,211 | 2,562 | 536 |
-| Numeral 1,023 | 1,023 | 2,049 | 521,918 | 167 | 7 | 7 |
-| Numeral 1 trillion | 1 trillion | 2,000,000,000,003 | unmeasured | 167 | 7 | 7 |
+| Balanced, 1,023 nodes | 10 | 23 | 519,348 | 2,224 | 2,562 | 516 |
+| Numeral 1,023 | 1,023 | 2,049 | 521,918 | 180 | 7 | 5 |
+| Numeral 1 trillion | 1 trillion | 2,000,000,000,003 | unmeasured | 180 | 7 | 5 |
 
 Use four workers for `native-span` and one for the `native-cost`
 reserve. The predictor's own debit count appears in `--parallel-stats`.
@@ -944,25 +1027,17 @@ reserve. The predictor's own debit count appears in `--parallel-stats`.
 work=$(mktemp -d)
 awk 'BEGIN { x = "0"; for (i=0; i<10; i++) x = "(" x "," x ")"; print x }' > "$work/trees"
 printf '1023\n1000000000000\n' >> "$work/trees"
-telomare compile bench/native/Tree.tel --emit native-span -o "$work/span"
-telomare compile bench/native/Tree.tel --emit native-cost -o "$work/cost"
+telomare compile bench/native/SelectedTree.tel --emit native-span -o "$work/span"
+telomare compile bench/native/SelectedTree.tel --emit native-cost -o "$work/cost"
 "$work/span" --state 42 --jobs 4 --parallel-stats --instructions 3000 < "$work/trees"
 "$work/cost" --state 42 --jobs 1 --parallel-stats --instructions 3000 < "$work/trees"
 ```
 
-To compare with the previous compiler, omit the trillion-node input
-and raise the instruction limit to 600,000. The seven span fields
-agree for both smaller inputs. For the balanced tree the tighter
-serial reserve costs more to predict. The memory predictor now
-spends 2,063 debits instead of 1,552. The linked step runs in the
-predicted 536 cells, including 511 ordinary input cells and at most
-20 live stack cells.
-
-Size and height alone cannot determine allocation. The numeral `3`
-and `(0,(1,0))` both have three nodes and height three, but their
-fresh charges are 7 and 11 cells. The inner pair in the second
-input must save a nonempty sibling, preventing the two frame links
-from compressing on that descent.
+The balanced tree takes 2,065 debits to predict with native-cost.
+The step runs with the predicted 516 cells and 19 stack words.
+A numeral of either size takes five cells and three stack words.
+All three steps allocate two fresh cells. The continuation stack
+has its own limit, so its frames no longer contribute to that count.
 
 ### Predicting counter loops
 
@@ -1107,3 +1182,304 @@ input, `foldr` takes 24 cost predictor debits and 138 span predictor
 debits. When frames were cells, saving seven first made all trillion
 subsequent frames ordinary, and the step needed a trillion cells. Now the
 trillion zero heads share one stack word.
+
+## Does regrouping a lawful fold help?
+
+Run `python3 bench/native/regroup.py` from the repository root. Set
+`TELOMARE` to use an existing CLI. The script compiles five source
+variants, checks the output against an independent left-to-right
+calculation and compares both native debit forecasts to the step meter.
+It times warm streams with 15 measured records after three warmups,
+rotating the order. Stats come from separate single-record runs.
+
+[Regroup.tel](Regroup.tel) uses a user-defined monoid of affine functions.
+At base 10 with zero loop iterations, the second field spells 12345678.
+Reversing the halves would give 56781234. The compiler proves a generic
+law for four arbitrary elements followed by an arbitrary suffix result
+`z`. Swapping the arguments to the outer `combine` on the right of
+`split` fails that proof. The law covers the regrouping of values, leaving
+callback evaluation, list traversal and resource accounting to the compiler.
+
+* Direct uses `foldMapWith listOps` to keep the original right fold.
+  It can already run the recursive call and the current element's loop
+  independently.
+* Automatic uses `mapFold`. The benchmark checks that both forecasts
+  match Split and differ from Direct.
+* Mapped materializes all eight results using the existing batched map,
+  then folds them in order.
+* Prefix maps four elements and uses the right half's result as the
+  initial value for a right fold over those four. This preserves all
+  parentheses and requires no associativity.
+* Split reduces two four-element lists independently, then combines
+  their summaries in order. Only this change needs the law.
+
+The list is a literal. Splitting costs no traversal here. On a dynamic
+linked list, finding a midpoint and copying a prefix could erase a win.
+
+### Local x86-64 measurements
+
+These measurements predate the separate continuation stack and include
+frames in the fresh cell counts. Each callback ran 100,000 iterations at base 10. Times are milliseconds
+per record, taking the median of nine runs of the comparison loop on
+the same executables. The first two timing columns compare the previous
+half split with the current reservation policy at four workers and two
+million credits. The last two use the new policy. A compiler rebuild and
+tests were running concurrently.
+
+| Schedule | Old 4 workers, 2M | 4 workers, 2M | 4 workers, 16M | 1 worker, 2M | Fork depth | Fresh cells |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 1.934 | 0.920 | 1.074 | 1.484 | 8 | 70 |
+| Automatic | 0.780 | 0.573 | 0.687 | 1.167 | 5 | 76 |
+| Mapped | 0.807 | 0.752 | 0.756 | 1.487 | 3 | 103 |
+| Prefix | 0.611 | 0.632 | 0.597 | 1.450 | 5 | 91 |
+| Split | 0.572 | 0.565 | 0.579 | 1.157 | 5 | 76 |
+
+Direct and Split had nearly identical logical spans (100019 and
+100011). The old [runtime](../../runtime/c/newlang_arena.c) lent each
+offer half the remaining credits. Three outstanding offers left about
+250,000 of two million credits for a suffix needing over 500,000.
+Direct replayed the record in all seven samples at four workers. With
+the new policy it replayed none of them. The final debit stayed 800035.
+At that exact budget both versions still retried and the new policy
+discarded more work before retrying (about 757,000 versus 400,000 debits).
+
+Dividing every offer by the worker count fixed that 2M case but gave
+a balanced pair of 400,000-iteration loops too little per child at
+850,000 credits. All seven samples finished serially. The compiler
+now distinguishes calls made alongside a continuing loop from ordinary
+binary forks. Four-lane batches also share credits evenly. Mapped at
+its exact 800056-debit budget went from seven retries to zero in seven
+samples with four workers.
+
+Using all free slots in the loop estimate starved short folds on large
+pools. With 16 workers, Automatic fell back to serial execution in all
+seven 2M samples. Limiting a chain to four offers and keeping four
+shares for its caller avoided those fallbacks. The same policy avoided
+replay on 32- and 128-element lists with 25,000 and 6,250 iterations
+per element at 4, 8, 16, 32 and 64 workers. The cost is a ceiling on
+how many workers a single descending traversal can occupy. Independent
+branches can each start their own chain.
+
+Timing varies with scheduling and machine load. Automatic ranged from
+0.563 to 0.770 ms at 2M with four workers. Prefix was competitive while
+preserving the original parentheses. The automatic split used fewer
+fresh cells than Prefix in the forecast.
+
+Even the allocation ranking depends on the input. With no loop work,
+switching the base from 10 to ten billion changed Direct's forecast
+from 70 to 129 fresh cells and Split's from 76 to 119. Regrouping
+changes the widths of intermediate products. A rewrite must forecast
+the chosen code afresh.
+
+### What the compiler chooses
+
+[Link.tel](../../self-host/Link.tel) gives the bundled Prelude's
+`mapFold` its own three-argument closure for entry specialization.
+This preserves the implementation through partial application.
+[Calls.tel](../../self-host/Calls.tel) looks for the complete list
+among the last 16 statements of the current block. For at least eight
+known cells, it builds a prefix from the existing head values and
+reuses the original suffix. Both calls use the original definition.
+The final `combine` selects a method from the same implementation.
+This gives one split, with the extra element on the right for odd
+lengths. A shared input can keep the original prefix live as well.
+
+The threshold is experimental. Cheap callbacks may just pay for an
+extra identity and combine. Unknown tails, short lists and ordinary
+`foldr` keep their old schedules. The compiler verifies the chosen
+program before lowering. If certification fails, it retries with the
+ordinary definition. The rule relies on the shipped definition of
+`mapFold` and the Monoid laws. The compiler does not search user laws
+or compare alternative forecasts at run time.
+
+[Scanner.tel](../../self-host/Scanner.tel) already reads digits with
+the same affine update. Most source numerals are short and the current
+loop avoids computing powers of ten. It makes a useful negative control.
+The more tempting [X86.tel](../../self-host/X86.tel) block builder
+has a different obstacle. Joining fragments constructs a `Together`
+tree. Two associations produce structurally different values. Equality
+of the emitted bytes alone would leave the other consumers of that tree
+unchecked.
+
+## Keeping only the fold result
+
+[OrderedTree.tel](OrderedTree.tel) scores a leaf as zero and a pair as
+`1 + 2*left + right`. A two-link left chain scores 3 and a two-link
+right chain scores 2. The result depends on both order and grouping.
+
+```sh
+work=$(mktemp -d)
+telomare build bench/native/OrderedTree.tel -o "$work"
+printf '[1,2]\n[2,2]\n[3,0]\n0\n' | "$work/OrderedTree.step"
+python3 bench/native/stream_fold.py
+```
+
+The example prints 5, 13, 40 and 40. Send `[0,t]` to replace the
+tree, `[1,t]` to attach `t` on the left, `[2,t]` to attach it on the
+right, or `[3,0]` to pair the old tree with itself. The second field
+of command 3 is ignored. Other inputs read the current score.
+
+[StreamFold.tel](StreamFold.tel) runs the same polymorphic edit in
+two ways. `replay 0 score change` constructs the next tree and folds it.
+`maintain 0 score encode decode change` stores only its score. The edit
+can inspect the command, but the signature of `change` keeps the old
+value abstract. The user opts into this representation at the call site.
+Ordinary specialization then produces the incremental update.
+
+The compiler checks two laws that meet at `advance`, the update on a
+folded value. The first holds for **any** leaf value and binary operation.
+Let `F = reduceTree leaf node`. For every old tree `s` and raw input
+`i`, including malformed commands, `simulation` states
+
+```text
+snd (replay leaf node change s i) = advance leaf node (F s) i
+```
+
+The [one-layer proof](../../docs/self-hosting.md#opening-a-verified-call)
+uses `F(treeCons l r) = node (F l) (F r)`. Either child can be the old
+tree, including both at once. The [nonempty test](../../docs/self-hosting.md#repeated-patterns)
+keeps both evaluations of the command parser consistent.
+
+For every score `n` and input `i`, `checkpoint` checks that running
+`summary` from `encode n` returns `(encode next,next)`, where
+`next = advance 0 score n i`. The codec laws cover initialization and
+round trips. Together these laws let us apply the same argument at the
+next record. They establish agreement between the two implementations.
+The independent model below checks the intended meaning of the tags.
+Rebuild the compiler to check the new laws. Earlier versions report
+error 99.
+
+**Checkpoint migration is one way.** Start at zero or fold the old
+checkpoint once with `reduceTree 0 score` and encode that result.
+Never pass a raw tree directly as a score. Recovering the original tree
+requires an earlier raw checkpoint or the input history. An edit that
+needs to inspect old children, such as deletion at a key, needs more
+state. See the interval tree below.
+
+The [driver](stream_fold.py) compares both programs with an independent
+tree model on 116 commands and again after a restart. Predicted and
+measured debits agreed throughout, totaling 1,302 for the summary and
+16,432 for replay on the original stream. Starting at zero, 90 consecutive
+duplications returned `(3^90-1)/2` at one debit per command. This still
+requires wide arithmetic. Inserting a fresh tree costs a fold of that tree.
+
+Local x86-64 medians for repeated `[1,2]` include startup, pipes and
+commit. The driver alternates versions for one warmup and seven trials.
+
+| Records | Summary (ms) | Replay (ms) |
+| ---: | ---: | ---: |
+| 128 | 1.73 | 4.54 |
+| 512 | 2.22 | 50.89 |
+
+An earlier version built and interpreted an explicit edit tree. A
+duplication cost seven debits and a query cost three. Passing constructors
+directly brought both to one. Supplying the leaf explicitly also removed
+72 bytes of code for decoding zero. The resulting native step object
+matched a hand-written update byte for byte with the same entry name.
+
+## Incremental ordered folds across stream steps
+
+[SegmentFold.tel](SegmentFold.tel) explores an opt-in persistent interval
+tree in Telomare. [EditFold.tel](EditFold.tel) stores affine functions at
+keys 0 through 1023 and applies them in increasing key order. Send
+`[key,a,b]` to set a function `x -> a*x+b`, `[key]` to delete it, or
+`0` to read the result. Out-of-range keys leave the state unchanged.
+
+```sh
+python3 bench/native/edit_fold.py
+```
+
+The driver builds both versions in a temporary directory. Set `TELOMARE`
+to an existing CLI and optionally `COMPILER` to a native compiler.
+For a short example, send these lines to the built EditFold.step program.
+
+```text
+[3,1,2]
+[2,0,5]
+[4,1,1]
+[2]
+```
+
+The answers are `(1, 2)`, `8`, `9`, and `(1, 3)`. The host prints
+`(0,b)` as the numeral `b+1`. The second edit resets the input to 5
+before the addition at key 3. Deleting the reset restores the dependence
+on the input. A single running aggregate loses information here.
+For example, adding any constant at key 1 leaves the reset result
+unchanged, yet that constant matters once the reset is deleted.
+
+Both versions copy the edited path, share untouched siblings and prune
+empty branches. `recompute` stores just the children at each branch and
+folds the occupied tree after each command. `incremental` also stores
+the left-to-right summary at each branch. An edit rebuilds at most one
+summary per level and a query reads the root. The checked `regroup` law
+justifies replacing an interval by its summary before any suffix.
+It covers the algebraic step only. Callers must supply a round-tripping
+codec and a valid checkpoint. Start with zero and replay edits if changing
+the representation, width, monoid or codec. Loading a raw cached tree
+trusts its summaries.
+
+The driver checks both versions against direct evaluation at 0 and 1,
+compares forecast and measured debits on 119 commands per version,
+and checks commit at the exact instruction limit and rollback one debit
+below it. Timings use 1,024 replacements per run, alternating versions
+with one warmup and seven measured runs. Each run starts with the first
+N keys populated. The [timing host](edit_fold.c) measures generated
+dispatch inside the complete committing step, excluding line I/O.
+These edits preserve the tree shape and use small coefficients. The
+host checks after every edit that live cells equal the initial count.
+Sample medians in microseconds per edit on x86-64 follow.
+
+| N | Cached dispatch | Plain dispatch | Cached step | Plain step | Cached live cells | Plain live cells |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2.14 | 2.78 | 2.74 | 3.28 | 32 | 12 |
+| 16 | 1.93 | 4.33 | 2.70 | 4.94 | 95 | 53 |
+| 256 | 1.97 | 42.35 | 3.04 | 45.84 | 1,283 | 769 |
+| 1,024 | 1.93 | 158.98 | 3.10 | 171.36 | 5,117 | 3,071 |
+
+At full occupancy the first edit costs 23 debits and 85 fresh cells
+with summaries versus 4,117 debits and 7,208 fresh cells without.
+The following query costs 1 versus 4,095 debits. Those measurements included
+continuations in the arena. With separate stacks, the cached edit uses
+20 stack words and 65 fresh cells. Recomputing uses 30 words and
+2,073 fresh cells. The cached tree retains about 67% more cells after the stream.
+
+### Where the host spends time
+
+In a separate instrumented run on the full cached tree, a step took
+47.73 µs before the [arena changes](../../runtime/c/newlang_arena.c).
+Clearing the mark bytes with a single memset brought this to 42.28 µs.
+Skipping the collection after counting a parsed input with an immediate
+size brought it to 33.82 µs. Reusing immediate sizes of surviving pairs
+brought it to 12.31 µs. The last change reduced candidate counting from
+21.86 to 0.27 µs. The experiment timed input counting through staging
+cleanup, candidate counting through mark cleanup, and commit separately
+with a monotonic clock. These probes are omitted from the regular driver.
+
+At that point tracing and sweeping at commit still took 9.58 µs.
+A shared subtree contributes its logical size once per occurrence.
+Deciding when its storage can be freed requires knowing which references
+remain. The [incremental collector](../../docs/execution.md) tracks
+those references on committed cells. In another instrumented run
+commit took 0.63 µs on the full tree. The index for 5,117 cells used
+40,940 bytes outside the arena. The plain fold creates enough garbage
+to stay on the full collector.
+
+Why start indexing at 256 live cells? In a sweep of smaller cached
+trees, indexing increased host time at 135 cells from 0.79 to 1.06 µs
+per edit. At 252 cells both approaches took about 1 µs. By 489 cells
+indexing reduced host time from 1.54 to 1.15 µs. This crossover depends
+on how many cells each edit allocates. The cutoff is a heuristic.
+
+Simply postponing collection until three quarters of the arena was in
+use changed which inputs the host accepted. In a 240-cell arena, store
+a list of 160 ones, clear the state, then send the list again. The
+second load failed with `InputTooLarge` because the parser needed
+those dead cells before the next commit. Incremental reclamation passed
+this case. [BuildCheck](../../self-host/BuildCheck.hs) also covers
+repeatedly sharing a subtree, promoting one of its children back to the
+root and rolling back after an output limit failure.
+
+With bounded arithmetic and codecs, the fold updates logarithmically
+many summaries. Incremental commit visits the fresh cells and released
+cells. The full step can still clear marks across the arena, rebuild
+the index or trigger a full collection.

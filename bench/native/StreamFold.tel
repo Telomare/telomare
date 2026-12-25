@@ -1,0 +1,20 @@
+-- A constructor-only edit can run on the tree or on its folded value.
+-- Give the edit a polymorphic signature as in OrderedTree.tel.
+export (reduceTree, replay, maintain)
+
+reduceTree :: a -> (a -> a -> a) -> Fix List -> a
+reduceTree leaf node (PackFix []) = leaf
+reduceTree leaf node (PackFix (x:xs)) =
+  node (reduceTree leaf node x) (reduceTree leaf node (PackFix xs))
+
+-- Reference implementation with the entire tree as checkpoint.
+replay leaf node update state input =
+  let next = update treeCons id state input
+  in (next,reduceTree leaf node next)
+
+-- The zero checkpoint denotes a leaf. Require decode (encode x) == x.
+-- Only trees supplied by the edit to its second argument are traversed.
+maintain leaf node encode decode update state input =
+  let inject = reduceTree leaf node
+      next = update node inject (decode state) input
+  in (encode next,next)

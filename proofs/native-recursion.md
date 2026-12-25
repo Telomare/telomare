@@ -427,7 +427,7 @@ V((x,xs)) = 1 + r + V(x) + V(xs)
 Equivalently, there are `N` internal calls and `N + 1` leaf calls.
 This is the existing unit countdown equation with fixed charge `2 + r`
 and argument `N`. The step and component entries add two more debits.
-The [Tree benchmark](../bench/native/Tree.tel) saves two continuations
+The [selected tree benchmark](../bench/native/SelectedTree.tel) saves two continuations
 per pair, giving `3 + 4 * N`.
 
 The [boundary](../spec.txt) supplies exact sizes for state and input.
@@ -437,6 +437,56 @@ uses the runtime node counter. Both paths count shared subtrees once per
 occurrence and compressed numerals by their logical size. The
 [native tests](../self-host/BuildCheck.hs) check the emitted references
 to the counter as well as the resulting predictions.
+
+#### Reusing a boundary size
+
+A visit count does not by itself determine a result. For a unary fold
+on both children, [NativeEquation](../self-host/NativeEquation.tel)
+checks the zero base and interprets the addition suffix. Initially
+the two call results are available. Each addition consumes its
+register operands and makes one new sum available. Literal operands
+contribute to a running total `k`. A successful return consumes the
+only remaining sum. Thus no partial sum can contribute twice or go
+missing. All values in these additions are numerals by induction.
+This matters because addition on arbitrary trees need not commute.
+
+For `F(0) = 0` and a pair with children `l` and `r`, the induction step is
+
+```text
+F((l,r)) = F(l) + F(r) + k
+         = k * N(l) + k * N(r) + k
+         = k * N((l,r)).
+```
+
+The visit equation separately checks that both calls target the
+same function and cover opposite children of the tested parameter.
+Two calls on the left pass a termination check but violate this
+partition. Even with a valid partition, `F(l) + F(l) + F(r) + 1`
+would reuse a consumed register. Equal-sized inputs of different
+shapes can give different answers in either case.
+
+The native entry also knows sizes of trees assembled during the step.
+Let `S` and `I` be the logical sizes of the incoming state and input.
+[TreeSize](../self-host/TreeSize.tel) records a triple `(c,x,y)` for
+an operand `a` only when `N(a) = c + x*S + y*I`. The invariant follows
+by induction over the entry block.
+
+* A numeral `n` contains `n` pairs. This covers literals and the two
+  size registers. The payloads themselves have sizes `S` and `I`.
+* Copies and projections forwarded to a known operand preserve its size.
+* Pairing adds the two triples and increments the constant by one.
+  This counts both occurrences of a shared child, even when the runtime
+  stores only one copy. Compressing a numeral preserves its logical size.
+* Each choice arm inherits the incoming facts. Facts established in
+  either arm stay local to that arm.
+
+Thus a proven fold on a known operand returns `k*c + k*x*S + k*y*I`.
+An unknown child prevents deriving a fact for the pair. In particular,
+the size of an arbitrary projection cannot be recovered from the size
+of its parent. Such calls and calls on unknown choice results remain
+recursive. Replacement happens after verification and before liveness
+and scheduling, so the forecasts price the same operations as the step.
+No cached value is needed in the checkpoint.
 
 ### Nested calls
 
@@ -1045,6 +1095,28 @@ one credit for the extra function entry. Thus total successful logical
 debits are invariant. An offer subtracts its credits from the parent's
 balance before publication. A successful join returns just the unused
 credits. An unused offer returns the entire reservation.
+
+For a balance `b`, all reservation policies lend at most `floor(b/2)`.
+Binary forks and detached transfers use that amount. An external call
+offered alongside a local recursive transfer gets `floor(b/(k+4))`.
+The first such offer takes `k` from the available slots under the pool
+lock, capped at four. Each consecutive pending loop offer caps its
+own `k` at its predecessor's value minus one. Zero skips publication.
+The count belongs to the pending task, so joining or draining restores
+the previous bound without a separate counter. With no intervening
+work and stable capacity, the successive fractions retained by the
+caller telescope to at least `4/(k+4)` of its original balance. Rounding
+loans down and losing slots can only increase that fraction. This is
+a scheduling estimate. A long local traversal or an expensive child
+can still exhaust its budget.
+
+The first offer of a map batch divides by the number of lanes, using
+the peer count already staged for the allocation probe. Subsequent
+offers cap the half split at the preceding lane's original reservation
+when available. A worker may concurrently spend its own budget, so the
+caller reads only the immutable reservation. A skipped offer need not
+leave a predecessor. The half bound holds in either case. Each worker
+still has a disjoint budget and the join protocol is unchanged.
 
 When the root caller switches to serial execution it drains all pending
 offers. None of their results has reached a continuation. Their charges,

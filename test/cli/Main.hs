@@ -438,7 +438,7 @@ nativeTimeTests compile = do
   cheap "Spines" "1" "8" "29"
   cheap "Spines" "1" "[7]" "8"
   cheap "Spines" "1" "[1,2,2]" "14"
-  -- Opposite child orders. One call in walk is a tail transfer.
+  -- The count reads the state size directly. One call in walk is a tail transfer.
   -- Read both size fields after the previous input becomes state.
   compareTime "Folds"
     [ "count (PackFix []) = 0"
@@ -446,12 +446,12 @@ nativeTimeTests compile = do
     , "walk (PackFix []) a = a"
     , "walk (PackFix (x:xs)) a = walk x (walk (PackFix xs) (a+1))"
     , "step (_, (s,i)) = (i,count s + walk i 0)" ] "1"
-  cheap "Folds" "1" "1000000000000" "3000000000005"
+  cheap "Folds" "1" "1000000000000" "3000000000003"
   -- Same node count, different height. A numeral anywhere in a
   -- tree must be measured without expanding its chain of pairs.
   writeFile "Tree.tel" (unlines
     [ "count (PackFix []) = 0", "count (PackFix (x:xs)) = 1 + count x + count (PackFix xs)"
-    , "step (_, (s,i)) = (s,count i)" ])
+    , "step ((_,n),(s,i)) = (s,count (if n == 0 then s else i))" ])
   compile ["compile","Tree.tel","--emit","native-span"]
   let balanced = iterate (\x -> "(" ++ x ++ "," ++ x ++ ")") "0" !! 10
       checkSpan name limit inputs expected = do

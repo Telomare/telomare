@@ -1,0 +1,21 @@
+chunk :: Monoid a -> a -> a -> a -> a -> a -> a
+chunk m a b c d z = combine m a (combine m b (combine m c (combine m d z)))
+
+law split m a b c d z =
+  chunk m a b c d z === combine m (chunk m a b c d (empty m)) z
+
+-- Each pair represents the function t -> a*t+b. Combining in source
+-- order applies the left function first, like reading decimal digits.
+implementation affine :: Monoid (Nat,Nat) where
+  empty = (1,0)
+  combine (a,b) (c,d) = (a*c,b*c+d)
+
+spin 0 x = x
+spin n x = spin (n-1) (x+1)
+
+step (_, (s,i)) =
+  let n = readNat 0 i
+      base = readNat 10 s
+      f x = (base,spin n x)
+      xs = [1,2,3,4,5,6,7,8]
+  in (s,mapFold affine f xs)

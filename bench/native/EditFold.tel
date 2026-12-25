@@ -1,0 +1,17 @@
+import SegmentFold
+
+-- Compose in increasing key order. (0,b) resets to b, (1,b) adds b.
+implementation affine :: Monoid (Nat,Nat) where
+  empty = (1,0)
+  combine (a,b) (c,d) = (a*c,b*c+d)
+
+encode (a,b) = treeCons (natTree a) (natTree b)
+decode t = (readNat 1 (firstTree t),readNat 0 (restTree t))
+
+command (PackFix [key]) = fmapMaybe (\k -> (k,Nothing)) (decodeNat key)
+command (PackFix [key,a,b]) = case (decodeNat key,decodeNat a,decodeNat b) of
+  (Just k,Just x,Just y) -> Just (k,Just (x,y))
+  _ -> Nothing
+command _ = Nothing
+
+step (_, (s,i)) = incremental affine encode decode 1024 s (command i)

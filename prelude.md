@@ -38,6 +38,13 @@ bothTotals = mapFold (productMonoid addition multiplication) (\x -> (x,x))
 `bothTotals [2,3,4]` gives `(9,24)` and `bothTotals []` gives `(0,1)`.
 The prelude proves the product laws once for arbitrary monoids.
 
+When the compiler can see a list of at least eight elements, it may
+split a `mapFold` into two independent reductions and combine the
+left result with the right. Associativity and identity justify the
+[split](bench/native/README.md#does-regrouping-a-lawful-fold-help).
+Element order stays fixed even for noncommutative operations. If you
+rely on tight native budgets, regenerate the forecast when rebuilding.
+
 | Everyday call | Explicit choice |
 | --- | --- |
 | `map f xs` | `fmap listOps f xs` |

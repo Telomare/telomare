@@ -60,7 +60,7 @@ readExpr world (Here owner env) index x args rest vs w plan rank =
         ([Pointwise ty],[a,b]) -> case probes (argumentTypes ty) w of
           (xs,next) ->
             let apply fn = Do (Use q fn xs)
-            in stepOn (apply a:apply b:CompareResults q:after) vs next plan rank
+            in stepOn (apply a:apply b:ApplyResults q (closure [] (Builtin "@sides") 2 []) []:after) vs next plan rank
         _ -> case resolveName world owner q n of
           Left e -> Left e
           Right v -> push (Do (Use q v args):after)
@@ -131,8 +131,8 @@ move world (Join test outer yes a) rest (b:vs) (Writer i no) plan rank =
   case joinValues (retrying plan) (work world) atStart test yes a no b (Writer i outer) of
     Left e -> Left e
     Right (v,next) -> deliver v rest vs next plan rank
-move world (CompareResults p) rest (b:a:vs) w plan rank =
-  stepOn (Do (Use p (closure [] (Builtin "@sides") 2 []) [a,b]):rest) vs w plan rank
+move world (ApplyResults p fn args) rest (b:a:vs) w plan rank =
+  stepOn (Do (Use p fn (append args [a,b])):rest) vs w plan rank
 move world (LiftMap p key probe input later) rest (v:vs) w plan rank = case runtime p v of
   Left e -> Left e
   Right body -> case assign (Abstract (0:2:key) [probe,body,input]) w of

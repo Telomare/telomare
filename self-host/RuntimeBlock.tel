@@ -1,18 +1,19 @@
 -- Only statements needed by the result survive. Going backwards makes
 -- a discarded call as cheap to remove as a discarded projection.
 export (Body, Yield, Bind, Decide, Site, SiteOf, Phase, Serial, Spawn, Sync,
-        final, reads, nativeBlock)
+        final, reads, nativeBlock, entryBlock)
 import Bundle
 import IR
 import Map
 import TreeFold
+import TreeSize
 
 -- The suffix needs its result and these other registers. Operands
 -- used only to produce the result are absent from this set.
 data Phase = Serial | Spawn Nat (List Atom) (List Atom) | Sync
 data Site = SiteOf Nat (Map Nat ()) Phase
 data Body = Yield Atom | Bind Site Operation Body | Decide Site Atom Body Body Body
-data Frame = Save Nat Operation | Merge Nat Atom
+data Frame = Save Nat Operation | Merge Nat Atom | Compute (List (Nat,Operation))
 
 -- A call whose result is returned directly needs no resume label.
 final i (Yield (Register j)) = i == j
@@ -48,23 +49,29 @@ rewrite ctx op =
     Invoke p j args -> Invoke p j (map get args)
     Abstract _ _ -> op
 
-assign ctx i op rest =
-  let remember opValue = (insertMap compare i opValue ctx,rest)
-      x = rewrite ctx op
-  in case x of
-    Copy _ -> Continue (remember x)
-    PairOf _ _ -> Children (Save i x) (remember x) []
-    _ -> Children (Save i x) (ctx,rest) []
+assign scales base ctx sizes i op rest =
+  let remember value = insertMap compare i value ctx
+      save x = Children (Save i x) (ctx,sizes,rest) []
+  in case rewrite ctx op of
+    Copy a -> Continue (remember (Copy a),sizes,rest)
+    PairOf a b ->
+      let next = if null scales then sizes else pairSize sizes i a b
+      in Children (Save i (PairOf a b)) (remember (PairOf a b),next,rest) []
+    x -> case weighted scales sizes base i x of
+      Nothing -> save x
+      Just (a,steps) ->
+        let next = (remember (Copy a),sizes,rest)
+        in if null steps then Continue next else Children (Compute steps) next []
 
-visit (ctx,Block [] a) =
+visit scales base (ctx,sizes,Block [] a) =
   let x = source ctx a in Right (Leaf (Yield x,use x emptyMap))
-visit (ctx,Block (PackFix s:xs) r) =
+visit scales base (ctx,sizes,Block (PackFix s:xs) r) =
   let rest = Block xs r
-      next = (ctx,rest)
+      next = (ctx,sizes,rest)
   in case s of
-    Assign i op -> Right (assign ctx i op rest)
+    Assign i op -> Right (assign scales base ctx sizes i op rest)
     Choose i test a x b y ->
-      Right (Children (Merge i (source ctx test)) next [(ctx,Block a x),(ctx,Block b y)])
+      Right (Children (Merge i (source ctx test)) next [(ctx,sizes,Block a x),(ctx,sizes,Block b y)])
     _ -> Right (Continue next)
 
 -- Pair calls within one straight-line region. Walk backwards through
@@ -97,6 +104,10 @@ schedule i (Invoke pos j xs) rest = case candidate rest [] of
         in Just (foldr (place Serial) left early)
 schedule _ _ _ = Nothing
 
+join (Compute steps) [(rest,live)] =
+  let keep (i,op) (body,needed) = if memberMap compare i needed
+        then place Serial (i,op) (body,needed) else (body,needed)
+  in Right (foldr keep (rest,live) steps)
 join (Save i op) [(rest,live)] =
   if memberMap compare i live then
     case schedule i op rest of
@@ -111,4 +122,11 @@ join (Merge i test) [(rest,live),(yes,a),(no,b)] =
   else Right (rest,live)
 join _ _ = Left Limit
 
-nativeBlock fuel b = mapRight fst (foldTree visit join Limit fuel (emptyMap,b))
+-- Simplify before liveness and fork pairing. An eliminated call must
+-- neither retain its argument nor leave an offer at a sibling call.
+entryBlock scales fuel (Block xs a) =
+  let run weights base = mapRight fst (foldTree (visit weights base) join Limit fuel (emptyMap,emptyMap,Block xs a))
+  in if null scales then run [] 0 else case registerLimit fuel xs 4 of
+    Nothing -> run [] 0
+    Just base -> run scales base
+nativeBlock = entryBlock []

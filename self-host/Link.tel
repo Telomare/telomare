@@ -53,6 +53,16 @@ link fuel checked =
       add acc m = bindRight acc (\world -> linkModule theories world m)
   in foldl add (Right (World emptyMap emptyMap fuel)) checked
 
+-- Only executable specialization gets a choice of schedules. An entry
+-- file called Prelude is user source and can define an unrelated mapFold.
+-- Keep the ordinary target for the fallback and the two child calls.
+mapFoldKey = localSymbol "Prelude" "mapFold"
+schedules entryName (World globals values fuel) =
+  let original = World globals values fuel
+  in if sameText entryName "Prelude" || not (memberMap nameOrder mapFoldKey globals)
+     then [original]
+     else [World globals (insertMap nameOrder mapFoldKey (closure "Prelude" OrderedFold 3 []) values) fuel,original]
+
 arity (Applied (Applied (Known op) _) t) = if sameText op "->" then 1 + arity t else 0
 arity _ = 0
 

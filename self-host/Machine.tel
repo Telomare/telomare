@@ -6,6 +6,7 @@ import Bulk
 import IR
 import MachineCode
 import Map
+import NativeEquation
 import Ranks
 import RuntimeBlock
 import Verify
@@ -82,14 +83,13 @@ projected _ _ _ _ _ = Nothing
 -- continuations still run, even when a worker supplies the second value.
 signal event (Value x) = Value (Before event x)
 signal event (Transfer x) = Transfer (Signal event x)
-begin (Spawn j args local) group env (body,labels) =
-  let internal = case lookup j group of
-        Just _ -> True
-        Nothing -> False
-      target = if internal && length group > 1 then 0 else entryKey j
-      event = Offer target internal (map (get env) args) (map (get env) local)
+begin external (Spawn j args local) group env (body,labels) =
+  let offer target kind = Offer target kind (map (get env) args) (map (get env) local)
+      event = case lookup j group of
+        Just _ -> offer (if length group > 1 then 0 else entryKey j) Detached
+        Nothing -> offer (entryKey j) external
   in (signal event body,labels)
-begin _ _ _ result = result
+begin _ _ _ _ result = result
 end Sync body = signal Joined body
 end _ body = body
 request Sync (Seq args callee) = Seq args (Test Ready Taken callee)
@@ -102,7 +102,7 @@ translate group env (Bind (SiteOf i live phase) op rest) labels =
   let ordinary _ = case translate group (i:env) rest labels of
         (suffix,more) ->
           let code = request phase (effect env op)
-          in begin phase group env (bindCode (final i rest) code (end phase suffix),more)
+          in begin BinaryFork phase group env (bindCode (final i rest) code (end phase suffix),more)
   in case jump group op of
     Nothing -> case rest of
       Bind (SiteOf j after _) next body -> case projected env i op next after of
@@ -114,7 +114,7 @@ translate group env (Bind (SiteOf i live phase) op rest) labels =
       (names,captured) -> case translate group names rest labels of
         (suffix,more) ->
           let child = receive phase (Call label (map (get env) args))
-          in begin phase group env (save (final i rest) captured (end phase suffix) child more)
+          in begin LoopFork phase group env (save (final i rest) captured (end phase suffix) child more)
 translate group env (Decide (SiteOf i live _) test yes no rest) labels =
   let p = get env test
       tailCall = final i rest
@@ -189,9 +189,11 @@ nativeGroup summarize key numbered members labels = case members of
         let captures = item:map snd slots
             callback = Framed (Arguments (length captures) []) (Finish (straight captures kernel))
             caller = batched key (length params) index (map fst slots)
-        in Right ([(key,callback),(entryKey i,caller)],facts (Just key))
-      Nothing -> mapRight (\defs -> (defs,facts Nothing)) (regular key numbered labels)
-  _ -> mapRight (\defs -> (defs,[])) (regular key numbered labels)
+        in Right ([(key,callback),(entryKey i,caller)],facts (Just key),[])
+      Nothing ->
+        let scales = maybe [] (\k -> [(i,k)]) (treeWeight i params body)
+        in mapRight (\defs -> (defs,facts Nothing,scales)) (regular key numbered labels)
+  _ -> mapRight (\defs -> (defs,[],[])) (regular key numbered labels)
 
 regular key numbered (Labels count blocks) =
   let arity d = length (parameters d)
@@ -234,9 +236,9 @@ nativePlan summarize fuel certified = case inspectCertified certified of
       Left e -> Left e
       Right groups -> case build (append (map singleton kernels) groups) of
         Left e -> Left e
-        Right defs -> case nativeBlock fuel main of
+        Right defs -> case entryBlock (concatMap (\(_,_,xs) -> xs) defs) fuel main of
           Left e -> Left e
           Right body ->
             let root = straight [0,1,2,3] body
-                plan = NativePlan (concatMap fst defs) (Framed Boundary (Finish root))
-            in Right (plan,concatMap snd defs)
+                plan = NativePlan (concatMap (\(xs,_,_) -> xs) defs) (Framed Boundary (Finish root))
+            in Right (plan,concatMap (\(_,xs,_) -> xs) defs)

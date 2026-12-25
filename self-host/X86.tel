@@ -224,9 +224,12 @@ offer env locals d target kind args local =
         (Just i,Just xs) -> if n <= 16 && m <= 16 then post i xs else bytes []
         _ -> bytes []
   in block [wanted,immediate [15,132] (size work),arms work (bytes [])]
-notice env locals d (Offer target internal args local) =
-  offer env locals d target (if internal then 1 else 0) args local
-notice env locals d (Batch target args peers) = offer env locals d target 64 args peers
+offerFlags BinaryFork = 0
+offerFlags Detached = 1
+offerFlags Batch = 64
+offerFlags LoopFork = 128
+notice env locals d (Offer target kind args local) =
+  offer env locals d target (offerFlags kind) args local
 notice _ _ _ Joined = bytes []
 
 -- Compare the two sources in their own environments. The second

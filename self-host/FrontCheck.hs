@@ -33,6 +33,34 @@ checkProjectionOrder = do
   result <- runBoth client "projection order" zeroV
   unless (result == N 1) (fail "lost the first minimum-cost projection")
 
+-- A trial goal and two sibling extensions must leave the shared graph
+-- intact. Check the same rows with the lower bound inserted last.
+checkDifferenceBounds :: IO ()
+checkDifferenceBounds = do
+  client <- loadClient "self-host/Linear.tel"
+    [ "import Linear"
+    , "step _ ="
+    , "  let x = variable 0"
+    , "      y = variable 1"
+    , "      z = variable 2"
+    , "      edges = [strictly y x,atLeast (plus z (constant 2)) y]"
+    , "      lower = atLeast x (constant 5)"
+    , "      base = extend unconstrained edges"
+    , "      left = extend base [lower]"
+    , "      right = extend base [atLeast (constant 0) z]"
+    , "      check path = impliesRow path (atLeast z (constant 4)) &&"
+    , "                   not (impliesRow path (strictly z (constant 4)))"
+    , "      cycle = extend base [atLeast x y]"
+    , "      balanced = extend base [atLeast (plus x (constant 1)) y]"
+    , "      mixed = extend left [atLeast (times 2 z) (plus y (constant 5)),atLeast (constant 5) z]"
+    , "      ok = check left && check (extend unconstrained (lower:edges)) &&"
+    , "           inconsistent cycle && not (inconsistent balanced) &&"
+    , "           not (inconsistent right) && not (impliesRow base lower) &&"
+    , "           inconsistent mixed"
+    , "  in (0,if ok then 1 else 0)" ]
+  result <- runBoth client "difference bounds" zeroV
+  unless (result == N 1) (fail "incorrect incremental difference bounds")
+
 -- Observe the requested proofs before any of them can fail. In particular,
 -- a safe use of a signed function can't tell us if its own proof ran.
 checkRequests :: IO ()
@@ -132,6 +160,7 @@ main = do
   case options of
     [] -> do
       checkProjectionOrder
+      checkDifferenceBounds
       checkRequests
       let swap = "step (_, (s,i)) = (i,s)"
       result <- runBoth compiler swap (input swap)

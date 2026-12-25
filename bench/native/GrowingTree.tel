@@ -1,0 +1,6 @@
+-- Charge three units per pair in the previous state and the new input.
+-- Each edit keeps both subtrees. The next step can reuse their sizes.
+weight (PackFix []) = 0
+weight (PackFix (x:xs)) = weight x + weight (PackFix xs) + 3
+
+step (_, (s,i)) = (treeCons i s,(weight s,weight i))

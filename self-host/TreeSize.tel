@@ -1,0 +1,40 @@
+-- Logical sizes in the entry block are affine in the two boundary
+-- sizes. Keep the coefficients, not an expression tree: sharing a
+-- child doubles its contribution without duplicating its calculation.
+export (Size, pairSize, weighted)
+import IR
+import Map
+
+data Size = Size Nat Nat Nat
+
+size facts (Constant n) = Just (Size n 0 0)
+size facts (Register i) =
+  if i == 0 || i == 2 then Just (Size 0 1 0)
+  else if i == 1 || i == 3 then Just (Size 0 0 1)
+  else lookupMap compare i facts
+
+pairSize facts i a b = case (size facts a,size facts b) of
+  (Just (Size c x y),Just (Size d u v)) ->
+    insertMap compare i (Size (1+c+d) (x+u) (y+v)) facts
+  _ -> facts
+
+term _ _ 0 = (zero,[])
+term _ x 1 = (x,[])
+term i x k = (Register i,[(i,Primitive Mul (Constant k) x)])
+
+add _ (Constant 0) y = (y,[])
+add _ x (Constant 0) = (x,[])
+add i x y = (Register i,[(i,Primitive Add x y)])
+
+-- Each fold needs at most two products and two sums. Only referenced
+-- terms generate instructions, and an unweighted payload is a copy.
+linear start k (Size c x y) =
+  case (term start (Register 0) (k*x),term (start+1) (Register 1) (k*y)) of
+    ((a,l),(b,r)) -> case add (start+2) a b of
+      (total,both) -> case add (start+3) total (Constant (k*c)) of
+        (result,last) -> (result,append l (append r (append both last)))
+
+weighted scales facts base i (Invoke _ j [a]) = case lookup j scales of
+  Nothing -> Nothing
+  Just k -> fmapMaybe (linear (base+4*i) k) (size facts a)
+weighted _ _ _ _ _ = Nothing

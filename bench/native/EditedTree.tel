@@ -1,0 +1,7 @@
+-- Report the weight after the edit, including the new link.
+weight (PackFix []) = 0
+weight (PackFix (x:xs)) = weight x + weight (PackFix xs) + 3
+
+step (_, (s,i)) =
+  let next = treeCons i s
+  in (next,weight next)

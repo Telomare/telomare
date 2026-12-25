@@ -1,0 +1,6 @@
+-- A zero command selects the checkpoint. Otherwise count the input.
+-- The selected tree can come from either boundary slot.
+count (PackFix []) = 0
+count (PackFix (x:xs)) = 1 + count x + count (PackFix xs)
+
+step ((_,n),(s,i)) = (s,count (if n == 0 then s else i))

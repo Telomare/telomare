@@ -209,6 +209,91 @@ queryChecks run = do
     expect k "testGood = True\nlaw wrong = False" 99
     expect k "testGuard requires False\ntestGuard = True" 97
     expect k "testGood = assert (\\_ -> False) True" 96
+  -- Unfold a known pair once. Unknown children are independent, even
+  -- when their spine lengths agree or a second function visits them.
+  let pairLaw rhs = unlines
+        [ "visit (PackFix []) = 0"
+        , "visit (PackFix (x:xs)) = 1 + 2*visit x + visit (PackFix xs)"
+        , "other (PackFix []) = 1"
+        , "other (PackFix (x:xs)) = 1 + 2*other x + other (PackFix xs)"
+        , "law pair x xs = visit (PackFix (x:xs)) === " ++ rhs
+        , "step (_, (s,i)) = (s,visit i)" ]
+  _ <- rows 9 (pairLaw "1 + 2*visit x + visit (PackFix xs)")
+  forM_ [ "1 + 2*visit (PackFix xs) + visit x"
+        , "1 + 2*visit x + visit x"
+        , "1 + 2*other x + visit (PackFix xs)"
+        , "2 + 2*visit x + visit (PackFix xs)" ] $ \rhs ->
+    expect 9 (pairLaw rhs) 99
+  -- Substitution exposes a literal to a projection that originally
+  -- read a formal. The tail of numeral two is still nonempty.
+  let literalLaw n = unlines
+        [ "has (PackFix []) = False"
+        , "has (PackFix (_:_)) = True"
+        , "visit (PackFix []) = 0"
+        , "visit (PackFix (_:xs)) = if has (PackFix xs) then 1 + visit (PackFix xs) else 1"
+        , "law singleton = visit (natTree " ++ n ++ ") === 1"
+        , "step (_, (s,i)) = (s,visit i)" ]
+  _ <- rows 9 (literalLaw "1")
+  expect 9 (literalLaw "2") 99
+  _ <- rows 9 $ unlines
+    [ "first (PackFix (x:_)) = x"
+    , "first _ = PackFix []"
+    , "rest (PackFix (_:xs)) = PackFix xs"
+    , "rest _ = PackFix []"
+    , "law twice i = first (rest i) === first (rest i)"
+    , "step (_, (s,i)) = (s,i)" ]
+  let genericLaw l r = unlines
+        [ "foldTree leaf node (PackFix []) = leaf"
+        , "foldTree leaf node (PackFix (x:xs)) = node (foldTree leaf node x) (foldTree leaf node (PackFix xs))"
+        , "law pair leaf node x xs = foldTree leaf node (PackFix (x:xs)) ==="
+        , "  node (foldTree leaf node " ++ l ++ ") (foldTree leaf node " ++ r ++ ")"
+        , "step (_, (s,i)) = (s,i)" ]
+  _ <- rows 9 (genericLaw "x" "(PackFix xs)")
+  expect 9 (genericLaw "(PackFix xs)" "x") 99
+  -- Nested matches test the tail before the outer guard has established
+  -- nonemptiness. Repeating the match must agree on both paths.
+  let parseLaw rhs fallback = unlines
+        [ "parse (PackFix [x,y]) = (x,y)"
+        , "parse _ = (PackFix [],PackFix [])"
+        , "again (PackFix [x,y]) = " ++ rhs
+        , "again _ = " ++ fallback
+        , "law repeated i = parse i === again i"
+        , "step (_, (s,i)) = (s,parse i)" ]
+      blank = "(PackFix [],PackFix [])"
+  _ <- rows 9 (parseLaw "(x,y)" blank)
+  expect 9 (parseLaw "(y,x)" blank) 99
+  expect 9 (parseLaw "(x,y)" "(natTree 1,PackFix [])") 99
+  -- The exact match and the open prefix have different complements.
+  -- Neither test needs to split on every possible missing link.
+  let width = 12 :: Int
+      exact = "[" ++ intercalate "," (replicate width "_") ++ "]"
+      prefix = "(" ++ concat (replicate width "_:") ++ "_)"
+      shapeLaw pat cond = unlines
+        [ "tag (PackFix " ++ pat ++ ") = 1"
+        , "tag _ = 0"
+        , "law bound i = tag i == (if " ++ cond ++ " then 1 else 0)"
+        , "step (_, (s,i)) = (s,tag i)" ]
+  _ <- rows 9 (shapeLaw exact "spine i == 12")
+  _ <- rows 9 (shapeLaw prefix "11 < spine i")
+  expect 9 (shapeLaw exact "11 < spine i") 99
+  expect 9 (shapeLaw prefix "spine i == 12") 99
+  let fields = "[x," ++ concat (replicate (width-2) "_,") ++ "y]"
+      ends result = unlines
+        [ "pick (PackFix " ++ fields ++ ") = (x,y)"
+        , "pick _ = " ++ blank
+        , "other (PackFix " ++ fields ++ ") = " ++ result
+        , "other _ = " ++ blank
+        , "law repeated i = pick i === other i"
+        , "step (_, (s,i)) = (s,pick i)" ]
+  _ <- rows 9 (ends "(x,y)")
+  expect 9 (ends "(y,x)") 99
+  let tailLaw condition result = unlines
+        [ "law bound n = let t = n-1 in if " ++ condition ++ " then " ++ result ++ " else True"
+        , "step (_, (s,i)) = (s,i)" ]
+  _ <- rows 9 (tailLaw "0 < n" "t < n")
+  _ <- rows 9 (tailLaw "0 < t" "1 < n")
+  expect 9 (tailLaw "0 < t" "2 < n") 99
+  expect 9 (tailLaw "t == 0" "n == 0") 99
   warnings <- rows 13 "f x = (\\x -> x) x"
   unless ([decodeText n | (119,n) <- warnings] == ["x"]) (fail "missing shadow warning")
   lib <- rows 15 library
@@ -265,6 +350,43 @@ nativeChecks run = do
     result <- execute ["--cells","128"] (tree ++ tree ++ "0\n0\n")
     unless (result == (ExitSuccess,"0\n1\n0\n1\n",""))
       (fail ("native tree equality: " ++ show result))
+  -- The output formatter borrows the size table for i, which survives
+  -- as a child of the next state. Rotate it out and reuse its address.
+  let rotateSource = "step ((s,_),(old,i)) = (treeCons i (firstTree old),(s,i))"
+  rotate <- run (nativeBundle "Root" [("Root",rotateSource)] libraryFiles)
+  rotating :| helpers <- either fail pure (decode rotate)
+  linked rotating helpers $ \execute -> do
+    let inputs = take 24 (cycle [pairV (N k) zeroV | k <- [1,19,2,2^(65::Int),7]])
+        states = scanl (\old i -> pairV i (fstV old)) zeroV inputs
+        expected = zipWith (\s i -> showVal (pairV (N (nodeCount s)) i)) states inputs
+    result <- execute ["--cells","48"] (unlines (map showVal inputs))
+    unless (result == (ExitSuccess,unlines expected,""))
+      (fail ("native retained subtree sizes: " ++ show result))
+  -- Retain both edges of each diamond, then promote one child to the
+  -- root. Logical size grows past a machine word in a small arena.
+  let shareSource = unlines
+        [ "step ((n,_),(old,i)) = case readNat 0 i of"
+        , "  1 -> (treeCons old old,n)"
+        , "  2 -> (firstTree old,n)"
+        , "  3 -> (emptyTree,n)"
+        , "  4 -> (emptyTree,100000)"
+        , "  _ -> (i,n)" ]
+  share <- run (nativeBundle "Root" [("Root",shareSource)] libraryFiles)
+  sharing :| children <- either fail pure (decode share)
+  linked sharing children $ \execute -> do
+    let seed = showVal (listV (replicate 320 (N 1)))
+        inputs = [seed] ++ replicate 70 "1" ++ replicate 70 "2" ++ ["3"]
+        sizes = take 71 (iterate (\n -> 2*n+1) (640 :: Integer))
+        expected = map show (0 : sizes ++ reverse (init sizes))
+        twice xs = unlines (xs ++ xs)
+    result <- execute ["--cells","512"] (twice inputs)
+    unless (result == (ExitSuccess,twice expected,""))
+      (fail ("native shared commit: " ++ show result))
+    (status,out,err) <- execute ["--cells","340","--output-bytes","4"]
+      (unlines [seed,"1","4","2","3",seed,"3"])
+    unless (status /= ExitSuccess && "OutputLimit" `isInfixOf` err &&
+            out == "0\n640\n1281\n640\n0\n640\n")
+      (fail ("native shared rollback: " ++ show (status,out,err)))
   numeral <- run (request "step (_, (_,i)) = (0,withNat 0 (\\_ -> 1) i)")
   tag :| moreTags <- either fail pure (decode numeral)
   unless (null moreTags) (fail "withNat emitted a traversal")
@@ -380,6 +502,7 @@ nativeChecks run = do
     unless (result == (ExitSuccess,unlines (map answers inputs),""))
       (fail ("wide frame roots: " ++ show result))
   forecastChecks run
+  orderedFoldChecks run
   parallelChecks run
   let emit label body = do
         program <- loadClient "self-host/X86.tel"
@@ -546,6 +669,29 @@ parallelChecks run = do
         , "work k (x:xs) = (if x < 2 then x else f x k) : work " ++ next ++ " xs"
         , "build 0 = []", "build n = n:build (n-1)"
         , "step ((s,n),_) = (s+1,work s (build n))" ]
+  -- These budgets fit the local suffix or lane with its siblings
+  -- pending. The previous geometric loans forced a full retry even
+  -- when no worker stole an offer. Withdrawals can throttle the next batch.
+  let credits label rows budget debit expected = do
+        let source = unlines (["f 0 x = x","f n x = f (n-1) (x+1)"] ++ rows ++
+              ["step ((s,n),_) = (s+1,work n [1,2,3,4,5,6,7,8])"])
+        code :| defs <- compile nativeBundle source
+        linked code defs $ \execute -> do
+          let attempt jobs n = execute ["--jobs",jobs,"--instructions",show (n :: Int),"--parallel-stats"] "100000\n"
+          forM_ ["4","16"] $ \jobs -> do
+            (status,out,err) <- attempt jobs budget
+            unless (status == ExitSuccess && out == expected ++ "\n" &&
+                    "offers=0" `notElem` words err && all (\x -> x `elem` words err)
+                      ["retries=0","attempt_debits=0","debits=" ++ show debit])
+              (fail (label ++ " credit split: " ++ show (status,out,err)))
+          (ok,answer,_) <- attempt "4" debit
+          (bad,refused,why) <- attempt "4" (debit-1)
+          unless (ok == ExitSuccess && answer == expected ++ "\n" && bad /= ExitSuccess && null refused &&
+                  "InstructionLimit" `isInfixOf` why) (fail (label ++ " instruction threshold"))
+  credits "recursive suffix" ["work k [] = 0","work k (x:xs) = f k x + work k xs"]
+    1600000 800035 "800036"
+  credits "map lanes" ["work k [] = []","work k (x:xs) = f k x : work k xs"]
+    800038 800038 "[100001, 100002, 100003, 100004, 100005, 100006, 100007, 100008]"
   profile (unlines (sharingProgram "+1" "n")) "1\n5\n11\n"
     (unlines (replicate 3 "(2, 2, 0, 0, 3, 0, 6, 3)"))
   profile (mapping "k") "0\n3\n4\n8\n9\n" (unlines
@@ -677,14 +823,14 @@ parallelChecks run = do
   -- subtree entered with an ordinary continuation already pending.
   let countTree expr = unlines
         [ "walk (PackFix []) = 0", "walk (PackFix (x:xs)) = " ++ expr
-        , "step (_, (s,i)) = (s,walk i)" ]
+        , "step ((_,n),(s,i)) = (s,walk (if n == 0 then s else i))" ]
       trees = "0\n1\n3\n(0,(1,0))\n(1,1)\n[7]\n"
   profileWithin "200" (countTree "1 + walk x + walk (PackFix xs)") trees
-    (unlines ["(3, 3, 0, 0, 1, 0, 4, 1)", "(7, 5, 1, 1, 256, 1, 5, 2)",
+    (unlines ["(31, 17, 7, 7, 510, 3, 5, 2)", "(7, 5, 1, 1, 256, 1, 5, 2)",
               "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
               "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
   profileWithin "200" (countTree "walk (PackFix xs) + walk x + 1") trees
-    (unlines ["(3, 3, 0, 0, 1, 0, 4, 1)", "(7, 5, 1, 1, 256, 1, 5, 2)",
+    (unlines ["(31, 17, 7, 7, 510, 3, 5, 2)", "(7, 5, 1, 1, 256, 1, 5, 2)",
               "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
               "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
   noFork :| noDefs <- compile nativeBundle dependent
@@ -777,6 +923,34 @@ checkDispatch (entry :| bodies) initial inputs reports =
       unless (ticks == time && live <= space && fresh <= allocation && stack == words)
         (fail ("native dispatch " ++ observed ++ " exceeds forecast " ++ report))
 
+-- Two monoids over the same carrier, an odd split, partial applications
+-- and a captured input. Each split adds two debits to the unsplit 41.
+orderedFoldChecks :: Runner -> IO ()
+orderedFoldChecks run = do
+  let source = unlines
+        [ "implementation affine :: Monoid (Nat,Nat) where"
+        , "  empty = (1,0)"
+        , "  combine (a,b) (c,d) = (a*c,b*c+d)"
+        , ""
+        , "step (_, (s,i)) ="
+        , "  let n = readNat 0 i"
+        , "      digits = mapFold affine (\\x -> (10,x+n))"
+        , "      total = mapFold (productMonoid addition multiplication) (\\x -> (x,x))"
+        , "      xs = [1,2,3,4,5,6,7,8,9]"
+        , "  in (s,(digits xs,total [1,2,3,4,5,6,7,8,9]))" ]
+      inputs = "0\n1\n"
+      outputs = "((1000000000, 123456789), 45, 362880)\n((1000000000, 234567900), 45, 362880)\n"
+  reply <- run (buildBundle "Root" [("Root",source)] libraryFiles)
+  (step :| bodies, cost :| helpers) <- either fail pure (decodeBuild reply)
+  linked cost helpers $ \predict -> do
+    result@(status,out,err) <- predict ["--jobs","4"] inputs
+    unless (status == ExitSuccess && null err && lines out == replicate 2 "(45, 15, 53, 52)")
+      (fail ("ordered fold forecast " ++ show result))
+    checkDispatch (step :| bodies) "0" (lines inputs) out
+  linked step bodies $ \execute -> forM_ ["1","4"] $ \jobs -> do
+    result <- execute ["--jobs",jobs,"--instructions","45"] inputs
+    unless (result == (ExitSuccess,outputs,"")) (fail ("ordered fold " ++ show result))
+
 -- The independent forecast stream must advance the original state. Check
 -- each prediction at the exact instruction threshold and one debit below.
 forecastChecks :: Runner -> IO ()
@@ -795,7 +969,7 @@ forecastChecks run = do
         let source = unlines
               [ "walk (PackFix []) = 0"
               , "walk (PackFix (x:xs)) = walk x + walk (PackFix xs) + 1"
-              , "step (_, (s,i)) = (s," ++ expr ++ ")" ]
+              , "step ((_,n),(s,i)) = (s," ++ expr ++ ")" ]
         code :| defs <- compile timeBundle source >>= decode
         let calls = map relSymbol (concatMap elfRelocs (code:defs))
         unless (null defs && ("nl_x86_nodes" `elem` calls) == recount)
@@ -804,9 +978,27 @@ forecastChecks run = do
           result <- predict ["--instructions","1"] "8\n[7]\n[1,2,2]\n"
           unless (result == (ExitSuccess,unlines (replicate 3 expected),""))
             (fail ("tree predictor " ++ expr ++ show result))
-  treeClock "walk i" False "35"
+  treeClock "walk i" False "1"
   -- Count both occurrences of the shared input and the two new links.
-  treeClock "walk (PackFix [i,i])" True "75"
+  treeClock "walk (PackFix [i,i])" False "1"
+  -- A single unknown child prevents reuse for the entire pair.
+  treeClock "walk (PackFix [i,if n == 0 then s else i])" True "75"
+  -- Replacing both calls before pairing must remove the fork too.
+  -- Two list links and two references to the old state contribute 2+2*n.
+  let weighted = unlines
+        [ "walk (PackFix []) = 0"
+        , "walk (PackFix (x:xs)) = walk (PackFix xs) + walk x + 3"
+        , "step (_, (s,i)) = (PackFix [s,s],(walk s,walk i))" ]
+  weightedRoot :| weightDefs <- compile nativeBundle weighted >>= decode
+  unless (null weightDefs && all (\r -> relSymbol r `notElem` ["nl_x86_nodes","nl_x86_offer","nl_x86_fork"])
+                              (elfRelocs weightedRoot))
+    (fail "boundary fold still traverses or offers work")
+  linked weightedRoot weightDefs $ \execute -> do
+    let big = 2^(65::Int) :: Integer
+        records = unlines ["[7]",show big,"3"]
+        expected = unlines ["(24, 24)","(54, " ++ show (3*big) ++ ")","(114, 9)"]
+    result <- execute ["--state","[1,2,2]","--instructions","1","--jobs","4"] records
+    unless (result == (ExitSuccess,expected,"")) (fail ("weighted fold " ++ show result))
   -- Branching recursion with an invariant inner loop. Every non-base
   -- visit pays for two calls, two resumes and a seven-debit helper.
   let nested = unlines
@@ -946,15 +1138,36 @@ forecastChecks run = do
     "2" "50" [("6","18446744073709551629","(51, 10, 10, 7)"),("18","4181","(16723, 34, 5, 2)")]
   let countBody expr = ["walk (PackFix []) = 0","walk (PackFix (x:xs)) = " ++ expr,
                         "step (_, (s,i)) = (s,walk i)"]
-      tree = countBody "1 + walk x + walk (PackFix xs)"
+      -- Selecting either boundary tree at runtime retains the real
+      -- traversal and exercises stack pricing in both visit orders.
+      selected expr = take 2 (countBody expr) ++
+        ["step ((_,n),(s,i)) = (s,walk (if n == 0 then s else i))"]
+      tree = selected "1 + walk x + walk (PackFix xs)"
       links = countBody "1 + walk (PackFix xs)"
       tailLinks seed = ["go (PackFix []) a = a","go (PackFix (_:xs)) a = go (PackFix xs) (a+1)",
                         "step ((s,_),(_,i)) = (s,go i " ++ seed ++ ")"]
+  composed "boundary size" (countBody "1 + walk x + walk (PackFix xs)") "42" "24"
+    [("0","0","(1, 0, 4, 1)"),("1000000000000","1000000000000","(1, 0, 4, 1)"),
+     ("[1,2,2]","8","(1, 0, 7, 1)")]
+  -- The temporary list is used only for the fold. Its two links
+  -- disappear, but both occurrences of i contribute to the sum.
+  composed "virtual tree"
+    (take 2 tree ++ ["step (_, (s,i)) = (s,walk (PackFix [i,i]))"]) "42" "32"
+    [("8","18","(1, 0, 4, 1)"),("[7]","18","(1, 0, 5, 1)"),("[1,2,2]","18","(1, 0, 7, 1)")]
+  -- Keep the inner tree as state and use it twice in the outer fold.
+  -- The result is 6*(stateSize+inputSize)+18, including wide values.
+  composed "weighted edited tree"
+    (take 2 (countBody "walk x + walk (PackFix xs) + 3") ++
+     ["step (_, (s,i)) = let next = PackFix [s,i] in (next,walk (PackFix [next,next]))"])
+    "[1,2,2]" "150"
+    [("[7]","114","(1, 0, 10, 3)"),
+     ("36893488147419103232","221360928884514619518","(1, 0, 22, 9)"),
+     ("3","221360928884514619548","(1, 0, 24, 9)")]
   composed "compressed tree stack" tree "42" "24"
-    [("0","0","(3, 0, 4, 1)"),("1","1","(7, 1, 5, 2)"),("1000","1000","(4003, 3, 5, 2)")]
-  composed "ordinary tree stack" tree "42" "32"
+    [("0","42","(171, 3, 5, 2)"),("1","1","(7, 1, 5, 2)"),("1000","1000","(4003, 3, 5, 2)")]
+  composed "ordinary tree stack" tree "42" "34"
     [("[7]","8","(35, 4, 6, 2)"),("[1,2,2]","8","(35, 7, 8, 2)")]
-  composed "opposite child order" (countBody "walk (PackFix xs) + walk x + 1") "42" "40"
+  composed "opposite child order" (selected "walk (PackFix xs) + walk x + 1") "42" "40"
     [("8","8","(35, 3, 5, 2)"),("(3,(0,(0,(2,4))))","13","(55, 8, 9, 2)")]
   -- Runs of zero frames end, resume and change label along one path.
   composed "zero runs in a tree" tree "42" "80"
@@ -1039,7 +1252,15 @@ forecastChecks run = do
   -- preserves the schedule but invalidates the result equation.
   suspended "overlapping children" (countBody "1 + walk x + walk x") "4"
     [("[7]","3"),("8","1")] Nothing
-  suspended "different increment" (countBody "2 + walk x + walk (PackFix xs)") "4"
+  -- The visit equation holds here, but the left result contributes
+  -- twice. These two trees have the same size and different weights.
+  suspended "reused child sum"
+    (countBody "let l = walk x in let r = walk (PackFix xs) in l+l+r+1") "48"
+    [("8","8"),("[7]","15")] Nothing
+  suspended "nonzero tree leaf"
+    ("walk (PackFix []) = 1" : drop 1 (countBody "walk x + walk (PackFix xs) + 1")) "48"
+    [("0","1"),("[7]","17")] Nothing
+  suspended "different increment" (selected "2 + walk x + walk (PackFix xs)") "4"
     [("8","16"),("[7]","16")] Nothing
   composed "two invariant calls" (accumulating "go (k-1) (g 3 + x + g 4)") "2" "60"
     [("1","2","(38, 6, 9, 6)"),("0","89","(357, 18, 7, 4)")]

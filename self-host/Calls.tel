@@ -182,6 +182,42 @@ witness world p code fields args later rest vs w plan rank =
       in resume p bundle later rest vs w plan rank
     _ -> Left (Invalid p 99 [])
 
+-- Walk backwards in the current block only. A known cons contributes
+-- its head and the original suffix, so splitting copies only the prefix.
+-- Stop at the first unknown tail. Never replay an element expression.
+knownSpine (Constant 0) _ = Just []
+knownSpine (Register i) (PackFix (Assign j (PairOf x xs)):more) =
+  if i == j then fmapMaybe (Cons (x,xs)) (knownSpine xs more)
+  else knownSpine (Register i) more
+knownSpine (Register i) (_:more) = knownSpine (Register i) more
+knownSpine _ _ = Nothing
+
+-- Allow two batches of four or more, with a bounded search even when
+-- the list is dynamic. The shared suffix needs no new allocation.
+splitFold (PackFix (Runtime x _)) (Writer _ body) =
+  case knownSpine x (take 16 body) of
+    Just cells ->
+      let n = length cells
+          prefix = take (n / 2) cells
+      in if n < 8 then Nothing else case reverse prefix of
+        (_,suffix):_ -> Just (map fst prefix,suffix)
+        _ -> Nothing
+    _ -> Nothing
+splitFold _ _ = Nothing
+
+-- The bundled Prelude defines mapFold as foldMapWith listOps. Keep
+-- its resolved Monoid argument for both halves and the ordered join.
+orderedFold world p [m,f,xs] rest vs w plan rank = case global world p mapFoldKey of
+  Left e -> Left e
+  Right original ->
+    let run part = Do (Use p original [m,f,part])
+        join = ApplyResults p (closure [] (Select "combine") 1 []) [m]
+    in case splitFold xs w of
+      Nothing -> stepOn (run xs:rest) vs w plan rank
+      Just (prefix,suffix) -> case tuple (append prefix [zero]) w of
+        (left,next) -> stepOn (run (dynamic left):run (dynamic suffix):join:rest) vs next plan rank
+orderedFold _ _ _ _ _ _ _ _ = Left Limit
+
 saturated world p (Code owner ref ar) env args later rest vs w plan rank =
   let home = Here owner env
       code = Code owner ref ar
@@ -191,6 +227,7 @@ saturated world p (Code owner ref ar) env args later rest vs w plan rank =
   in case ref of
     Builtin n -> builtin p n args later rest vs w plan rank
     Construct i counts -> result p (construct p i counts args w) later rest vs w plan rank
+    OrderedFold -> orderedFold world p args (Continue p later:rest) vs w plan rank
     Named def -> call owner def
     Deferred key -> case target world key of
       Nothing -> Left (Invalid p 14 key)

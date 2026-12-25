@@ -1,7 +1,7 @@
 -- Each row states that its affine form is nonnegative. Signed integers
 -- are normalized differences of naturals. Projection only reports a
 -- contradiction when a consequence has a strictly negative constant.
-export (Linear, constant, variable, plus, minus, times, atLeast, strictly,
+export (Constraints, unconstrained, extend, inconsistent, Linear, constant, variable, plus, minus, times, atLeast, strictly,
         equalLinear, valueOf, refuted, refutedByCases, impliesRow, equivalent)
 import Map
 
@@ -96,11 +96,61 @@ eliminate (_:fuel) rows =
       Nothing -> False
       Just next -> eliminate fuel (filter (compose not trivial) next)
 
+-- A vertex stores a feasible natural value and its outgoing edges.
+-- Vertex zero is fixed at zero. Register i uses vertex i+1.
+-- An edge (x,y,d) requires y >= x+d, with a signed offset.
+data Index = Feasible (Map Nat (Nat,List (Nat,Signed))) | Conflict | General
+data Constraints = Rows (List Linear) Index
+unconstrained = Rows [] (Feasible emptyMap)
+vertex g i = fromMaybe (0,[]) (lookupMap compare i g)
+
+edge (Linear c xs) =
+  let d = neg c
+  in case mapEntries xs of
+    [] -> Just (0,0,d)
+    [(i,Diff 1 0)] -> Just (0,i+1,d)
+    [(i,Diff 0 1)] -> Just (i+1,0,d)
+    [(i,Diff 1 0),(j,Diff 0 1)] -> Just (j+1,i+1,d)
+    [(i,Diff 0 1),(j,Diff 1 0)] -> Just (i+1,j+1,d)
+    _ -> Nothing
+
+-- Only a strictly raised bound can invalidate outgoing edges. Raising
+-- the new edge's source again witnesses a positive cycle. Running out
+-- of work only disables the index, leaving every original row intact.
+raiseBounds _ _ g [] = Feasible g
+raiseBounds 0 _ _ _ = General
+raiseBounds fuel source g ((i,n):todo) = case vertex g i of
+  (old,links) ->
+    if n <= old then raiseBounds (fuel-1) source g todo
+    else if i == 0 || i == source then Conflict
+    else let push (j,Diff a b) rest = (j,n+a-b):rest
+         in raiseBounds (fuel-1) source (insertMap compare i (n,links) g) (foldr push todo links)
+
+-- Share this walk between branch extensions and temporary negated goals.
+insertRows (Feasible g) (row:rest) = case edge row of
+  Nothing -> General
+  Just (x,y,Diff a b) -> case vertex g x of
+    (n,links) ->
+      let next = insertMap compare x (n,(y,Diff a b):links) g
+      in insertRows (raiseBounds 512 x next [(y,n+a-b)]) rest
+insertRows index _ = index
+
+extend (Rows rows index) extra = Rows (append extra rows) (insertRows index extra)
+
 refuted rows =
   let live = filter (compose not trivial) (map tighten rows)
   in eliminate (concatMap variables live) live
-impliesRow rows row = trivial row || any (equalLinear row) rows ||
-  (not (bad row) && refuted (strictly (constant 0) row:rows))
+
+inconsistent (Rows _ Conflict) = True
+inconsistent (Rows _ (Feasible _)) = False
+inconsistent (Rows rows General) = refuted rows
+
+impliesRow (Rows rows index) row =
+  let opposite = strictly (constant 0) row
+  in trivial row || case insertRows index [opposite] of
+    Conflict -> True
+    Feasible _ -> False
+    General -> any (equalLinear row) rows || (not (bad row) && refuted (opposite:rows))
 equivalent rows a b = equalLinear a b || (impliesRow rows (minus a b) && impliesRow rows (minus b a))
 
 -- Integer projection can leave holes between successive multiples.
@@ -118,7 +168,8 @@ substitute i n (Linear c xs) =
   let a = fromMaybe nil (lookupMap compare i xs)
   in Linear (add c (scale n a)) (deleteMap compare i xs)
 
-refutedByCases rows =
+refutedByCases (Rows _ (Feasible _)) = False
+refutedByCases (Rows rows _) =
   let smaller a b = if snd a <= snd b then a else b
   in case foldlMaybe smaller (concatMap intervals rows) of
     Just (i,limit) -> limit < 32 && all (\n -> refuted (map (substitute i n) rows)) (indices (limit+1))

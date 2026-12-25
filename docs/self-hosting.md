@@ -370,6 +370,190 @@ ordinary recursive helper gets checked through its callers. A nullary
 cycle still needs checking on entry to the store. The driver checks the
 specialized `step` separately.
 
+### Opening a verified call
+
+Consider the law that folding a pair equals combining the two folded
+children. Evaluating only calls with fully known results loses both
+children when the arguments are arbitrary. A size equation also loses
+the distinction between equally long trees with different heads.
+
+When an ordinary theorem proof and the existing spine induction both
+fail, [Verify](../self-host/Verify.tel) can retry the block with
+[FoldCall](../self-host/FoldCall.tel) opening one layer of previously
+verified callees. A local environment maps formals and intermediate
+values to caller atoms. A choice follows an arm only when the symbolic
+branch analysis rules out the other arm. Unknown choices, missing
+operands and the 96-task limit discard the speculative facts. The
+whole call then stays opaque.
+
+Every nested call stays opaque too. Its identity consists of its
+specialized instance and the ordered list of argument roots. Copies
+share a root, and projections use that root to identify the same field.
+Substitution can expose a literal to a projection, so a numeral `n`
+projects to zero on the left and saturated `n-1` on the right. Treating
+both fields as zero incorrectly proved a two-element list was a singleton.
+
+The retry reserves 96 registers per call above the caller's highest
+binder, including both arms and proof-only code. Each task needs at most
+one. The original verification walk still checks entry conditions and
+recursive descent. The pending theorem never enters the callee's facts.
+In [OrderedTree](../bench/native/OrderedTree.tel), this suffices to
+verify the edit for an arbitrary combining function. Exchanging the
+children or replacing the combining function fails the check.
+
+On the local x86-64 rebuild the compiler executable grew from
+29,871,880 to 31,793,232 bytes with this retry and the projection
+changes. The proof disappears from the application. The benchmark's
+step object still matched the hand-written update byte for byte.
+
+### Repeated patterns
+
+Matching `[k,t]` tests a tail before the outer list is known to be
+nonempty. Its length is initially `max(0,n-1)`. A second match on
+the same path may already know that `n > 0` and use `n-1`. Recording
+only a comparison against the first length lost the connection between
+the two tests.
+
+[Symbolic](../self-host/Symbolic.tel) represents `0 < x` as a flag
+on the original operand. Branching on this flag passes the truth value
+through to `x`. For a saturated difference `x = a-b`, a positive test
+therefore establishes both `a > b` and `x = a-b` in ordinary integer
+arithmetic. A negative test allows every `a <= b`. This also handles
+zero tests outside pattern matching.
+
+Always comparing the original lengths fixed repeated matches too,
+but lost a valid proof. For `t = n-1` computed before a guard, the
+verifier must still establish `t < n` inside the `0 < n` branch.
+The flag preserves this refinement and proves the converse bound
+`1 < n` when `0 < t`. The [query tests](../self-host/BuildCheck.hs)
+also reject a swapped payload, an inconsistent fallback and an
+overly strong lower bound.
+
+#### One constraint for a run of list tests
+
+[Match](../self-host/Match.tel) emits a conjunction of nonempty tests
+and, for an exact list, a final empty test. Splitting the negative
+branch at each conjunction spends the branch budget on all the ways
+the input can be too short. `SpineTest` records the original length
+`n`, the number of required links `k`, the last tested length while
+the prefix is open, and equations valid on success.
+
+| Pattern | Success | Failure |
+| --- | --- | --- |
+| Open prefix of k links | n ≥ k | n < k |
+| Exactly k links | n = k | n < k or n > k |
+
+The first nonempty test establishes one link. Extend the run only
+when the next test observes a saturated subtraction of exactly one
+from the last tested length. On success that last length was positive,
+so the subtraction is exact. A nonempty tail adds a required link.
+An empty tail closes the run. The equations for intermediate lengths
+are valid only on success. Fields retain their own identities through
+the ordinary projection rules. An unrelated test uses the ordinary
+conjunction rules, including their 32-step limit.
+
+The verifier does this before refining both arithmetic operands. Under
+strict evaluation, doing that work first repeatedly invokes elimination
+on intermediate lengths. The runtime still tests just the projections
+required by the pattern. Comparing the length of the entire input
+against a literal there could scan a long list for a short pattern.
+
+For a repeated match, `holds` and `fails` can use an existing length
+constraint directly. This matters when the remaining field constraints
+would take general elimination past its row limit. Without that lookup
+the following probe still failed at 64 elements.
+
+```sh
+work=$(mktemp -d)
+for n in 8 12 16 24 32 64 128 256 512; do
+  fields=$(python3 -c 'import sys; print("x" + ",_" * (int(sys.argv[1])-1))' "$n")
+  cat > "$work/Pick.tel" <<EOF
+pick (PackFix [$fields]) = x
+pick _ = emptyTree
+law repeated i = pick i === pick i
+step (_, (s,i)) = (s,i)
+EOF
+  time telomare check "$work/Pick.tel" --compiler "$compiler"
+done
+```
+
+With ordinary conjunctions the original 32-step budget reached
+length seven. Doubling it passed 8 and 12 but failed at 16, 24 and 32.
+The length rule passed through 64 with the original limits.
+Before incremental solving, in a local x86-64 run, 32 took 5.9 seconds
+and checking 64 took 23.2 seconds. This still builds and checks the
+individual projections. At 64, changing the claimed length to 63 or
+65 in a separate comparison against `spine` failed, as did swapping
+the first and last fields.
+
+The local native compiler executable grew from 31,809,616 to
+32,665,680 bytes. An experimental version called the arithmetic
+fallback at two sites and grew to 34,619,472 bytes. Returning an
+optional test first lets specialization share the fallback.
+
+### Incremental difference constraints
+
+Each new projection extends a path with facts about lengths. Repeating
+elimination on the whole path made even feasible branches expensive.
+Here are median wall times for the 64-element probe above, including
+CLI startup, over three local runs per variant in alternating order.
+
+| Branch feasibility check | Seconds |
+| --- | ---: |
+| General elimination | 20.81 |
+| Try assigning every variable zero or every variable one first | 10.09 |
+| Cache those two candidates across extensions | 10.15 |
+| Maintain the least feasible assignment for difference constraints | 0.55 |
+
+Caching saves a scan but loses both candidates as soon as a length
+must exceed one. The graph can assign a different value to each tail.
+In a separate run it checked 128, 256 and 512 elements in 0.62, 0.98
+and 3.84 seconds respectively. At 512 the checker rejected lengths
+511 and 513 and a swap of the first and last fields. These timings
+measure verification of this law. The local compiler grew from
+32,665,680 to 33,001,640 bytes.
+
+`Linear.Constraints` keeps the original rows alongside a persistent
+graph. A row `c + y - x >= 0` gives an edge from x to y with offset
+−c. A fixed zero vertex covers missing operands. Initially every
+natural variable is zero. On insertion, check the new edge and
+propagate only strict increases along outgoing edges.
+
+Every increase is necessary in every solution, by induction from the
+old lower bounds. Once the queue empties all edges hold, so the bounds
+themselves give the least solution. Raising fixed zero is impossible.
+Raising the new edge's source is also impossible. Every strict increase
+traces back to that edge, and subtraction clamped to zero can never
+produce a strict increase. Returning to the source with a higher value
+therefore witnesses a cycle with positive total offset.
+
+To prove `r >= 0`, temporarily insert `-1 - r >= 0`. A conflict proves
+the goal and a feasible assignment supplies a counterexample. Sibling
+branches retain the original graph. If a row falls outside this form
+or one insertion needs more than 512 work items, the checker falls
+back to the existing conservative solver with the full row list.
+Internal callers of `impliesRow`, `equivalent` and `refutedByCases`
+can wrap a list with `extend unconstrained rows`. The raw `refuted`
+entry point still runs elimination directly.
+
+The fallback can still leave valid claims unproved. Insert 20 copies
+of `z >= y`, then `y + i >= x` for i from 0 through 33, then `x >= 40`.
+The newest outgoing edge runs first. Raising y from 7 through 40
+revisits all 20 copies each time, exhausting the graph budget. General
+projection also hits its limit when asked to prove `z >= 40`. Reversing
+the input order proves the same claim.
+
+An experiment kept just the strongest edge per destination in a
+second map. It proved the redundant example in both orders. It added
+61,480 bytes to the compiler and checked the 512-element probe in
+3.34 and 3.39 seconds against 3.13 and 3.15 with adjacency lists in
+the same session. Keep lists for now. Revisit merging if real laws
+produce enough parallel edges to hit the limit.
+
+`FrontCheck.checkDifferenceBounds` exercises reordered insertion,
+sibling branches, positive and balanced cycles, and a contradiction
+that needs both earlier bounds and a general row with coefficient two.
+
 ### Contracts on callbacks
 
 The structural mapping proof can inspect a recursive map with a result
@@ -603,7 +787,22 @@ the compiler checks the returned sum and saved registers in addition
 to the visit schedule. This distinguishes an empty list continuation
 from a tree continuation holding a pending sibling.
 
-For a tree count, [NativeTree](../self-host/NativeTree.tel) generates
+For a [weighted tree count](../proofs/native-recursion.md#reusing-a-boundary-size),
+[Machine](../self-host/Machine.tel) passes the derived weights to the entry
+block. Alongside copy and projection forwarding, [RuntimeBlock](../self-host/RuntimeBlock.tel)
+tracks the sizes of constructed pairs. [TreeSize](../self-host/TreeSize.tel)
+uses three coefficients per known size, so repeated sharing never expands
+into a tree of duplicated expressions. Each arm inherits the outer facts.
+
+A known size takes at most two products and two sums to scale and evaluate.
+The compiler reserves four temporary register numbers per assignment above
+the highest original binder in either arm. If the scan exhausts its fuel,
+lowering skips the optimization. Backwards liveness removes pairs used
+only by the fold and retains those returned as state. Replacing calls before
+fork pairing also removes both halves of any scheduling event that would
+have involved the fold. The ordinary function remains available elsewhere.
+
+For a remaining tree count, [NativeTree](../self-host/NativeTree.tel) generates
 one traversal shared by the span and memory predictors. Each pending
 subtree carries its fork depth and the height of its incoming stack.
 These can differ even on paths of the same length because runs of zero
@@ -760,6 +959,20 @@ compiler built the next stage in about 40 seconds.
 
 ### Scheduling independent calls
 
+For [ordered list reductions](../bench/native/README.md#what-the-compiler-chooses),
+the choice happens earlier, while the implementation argument is still
+available. [Pipeline](../self-host/Pipeline.tel) tries the split schedule
+first and retains the ordinary definition as a fallback if verification
+fails. Each candidate gets fresh specialization and proof results.
+
+The shape of this fallback matters to the compiler itself. Two explicit
+branches that each called the verifier and emitter grew the compiler's
+native code from 29,590,464 to 37,790,386 bytes in a local build.
+Iterating over the candidates with one recursive function and emitting
+once produced 29,580,840 bytes. The compiler inlines nonrecursive
+helpers, so giving a repeated expression a local name can still leave
+two copies of its code.
+
 [RuntimeBlock](../self-host/RuntimeBlock.tel) pairs adjacent live
 calls inside a straight-line block. It slices backwards from the second
 call's arguments through any intervening assignments. A slice that needs
@@ -774,6 +987,15 @@ second argument tuple or saves the second continuation. In a worker,
 the reserved entry word `UINT64_MAX` selects arguments copied directly
 to fixed slots. A detached recursive call starts with an empty stack.
 This keeps both continuations and the observable state on the parent.
+
+An offer carries one of four [kinds](../self-host/MachineCode.tel).
+An internal second call is a detached transfer. For an external second
+call, the first call determines whether the parent continues its own
+recursive group or starts an ordinary binary fork. A map batch supplies
+its own kind. All four produce the same forecast marker. Bit 7 of the
+runtime flags identifies an external offer alongside a local loop.
+Older objects leave it clear and older runtimes ignore it. Recompile
+and relink to pick up the new [credit policy](../proofs/native-recursion.md#work-and-span).
 
 The [emitter](../self-host/X86.tel) accepts up to 16 arguments on
 each side, all resident slots or immediate numerals. Internal transfers

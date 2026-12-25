@@ -1,7 +1,7 @@
 -- Evaluate an already verified callee on known inputs.
 -- The local environment contains only values from the caller. No
 -- callee register can escape, even if two calls share the same body.
-export (summarize, Summary, Exact, AtMost, prediction, induction)
+export (summarize, Summary, Exact, AtMost, prediction, induction, layers)
 import IR
 import Linear
 import Map
@@ -10,7 +10,7 @@ import Symbolic
 
 -- Exact offsets and sums refer to argument positions. The same
 -- expression is instantiated at the induction step and at each call.
-data Summary = Exact Nat (List Nat) | AtMost Nat Nat | ReturnsInput | Reflexive
+data Summary = Exact Nat (List Nat) | AtMost Nat Nat | ReturnsInput | Reflexive | ExpandCall Nat Instance
 prediction facts args offset positions =
   let argument k = fmapMaybe (measure facts) (headMaybe (drop k args))
   in fmapMaybe (foldl plus (constant offset)) (traverseMaybe argument positions)
@@ -132,6 +132,66 @@ induction inst =
       _ -> Nothing
     _ -> Nothing
 
+-- On a failed theorem, open one layer of verified code. Residual calls
+-- are opaque, identified by the instance and the actual argument roots.
+-- Never apply the theorem being checked as a rewrite rule.
+opaque facts i j args = case facts of
+  Facts values _ _ ->
+    let keys = map (root facts) args
+        matches (_,Value _ _ (Called k xs)) = j == k && equalBy sameAtom keys xs
+        matches _ = False
+    in case find matches (mapValues values) of
+      Just entry -> record facts i entry
+      Nothing -> bind facts i (Value (variable i) Unknown (Called j keys))
+
+layers fuel xs known = case registerLimit fuel xs 4 of
+  Nothing -> []
+  Just base -> map (\inst -> (instanceId inst,ExpandCall base inst)) known
+
+resolve _ (Constant n) = Just (Constant n)
+resolve env (Register i) = lookup i env
+
+-- Substitute into the caller's symbolic domain. An undecided branch
+-- or a missing binding discards all temporary facts for this attempt.
+openLayer _ _ [] env facts result = fmapMaybe (\a -> (facts,a)) (resolve env result)
+openLayer 0 _ _ _ _ _ = Nothing
+openLayer n i (task:rest) env facts result =
+  let get = resolve env
+      resume tasks = openLayer (n-1) (i+1) tasks
+      save k a next = resume rest ((k,a):env) next result
+      put k next = save k (Register i) next
+      both k op x y = case (get x,get y) of
+        (Just a,Just b) -> put k (assign facts i (op a b))
+        _ -> Nothing
+  in case task of
+    Return k a -> bindMaybe (get a) (\x -> save k x facts)
+    Run (PackFix s) -> case s of
+      Assign k op -> case op of
+        Copy a -> bindMaybe (get a) (\x -> save k x facts)
+        Project side a -> bindMaybe (get a) (\x -> put k (project facts i side x))
+        PairOf a b -> both k PairOf a b
+        Primitive p a b -> both k (Primitive p) a b
+        Invoke _ j args -> bindMaybe (traverseMaybe get args) (\as -> put k (opaque facts i j as))
+        Abstract key args -> bindMaybe (traverseMaybe get args) (\as -> put k (abstract facts i key as))
+      Choose k test yes a no b ->
+        let arm xs x = resume (append (map Run xs) (Return k x:rest)) env facts result
+        in case get test of
+          Nothing -> Nothing
+          Just x -> if null (branch facts False x) then arm yes a
+                    else if null (branch facts True x) then arm no b else Nothing
+      Impossible _ -> Nothing
+      _ -> resume rest env facts result
+
+expandCall facts i base (Instance j _ _ params (Block xs result) _) args =
+  -- One task consumes at most one fresh register. Different calls
+  -- have distinct destinations, even in separate arms of a choice.
+  let limit = 96
+      start = base + limit*i
+      env = zip params args
+  in case openLayer limit start (map Run xs) env facts result of
+    Just (next,x) -> copy next i x
+    Nothing -> opaque facts i j args
+
 summarize facts i (known,sizes,relations) j args =
   let result = bindMaybe (find (\d -> instanceId d == j) known) (unfold facts args)
       source k = headMaybe (drop k args)
@@ -141,6 +201,7 @@ summarize facts i (known,sizes,relations) j args =
     Just (Built a b) -> assign facts i (PairOf a b)
     Nothing ->
       let base = case lookup j sizes of
+            Just (ExpandCall start inst) -> expandCall facts i start inst args
             Just (Exact offset ps) -> maybe fresh (plain facts i) (prediction facts args offset ps)
             Just (AtMost k n) -> maybe fresh (\x -> bounded facts i n (measure facts x)) (source k)
             Just ReturnsInput -> maybe fresh (copy facts i) (source 0)

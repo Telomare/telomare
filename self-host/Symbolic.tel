@@ -10,15 +10,16 @@ import Tokens
 
 data Origin = Unknown | Parameter Nat | Child Nat Linear
 data Meaning = Input Nat | PathOf Atom (List (List (List Nat))) | App (List Nat) (List Atom) | Plain | Image Atom (List (Nat,Nat)) | Padded Atom | Capped Nat Linear | Numeric | Invert Atom | Flag Atom | RemainderOf Linear Linear | Pair Atom Atom | Comparison Linear | Equality Linear Linear
-             | Difference Linear Linear | SumOf Atom Atom | Product Atom Atom | Division Atom Atom
+             | Difference Linear Linear | SumOf Atom Atom | Product Atom Atom | Division Atom Atom | Called Nat (List Atom)
+             | SpineTest Linear Nat (Maybe Linear) (List Linear)
 data Value = Value Linear Origin Meaning
 -- Remember the defining atom through copies and projections. Two trees
 -- of the same spine length need not have the same heads.
-data Facts = Facts (Map Nat (Atom,Value)) (List Linear) (List (Nat,Bool,Atom))
+data Facts = Facts (Map Nat (Atom,Value)) Constraints (List (Nat,Bool,Atom))
 
-empty = Facts emptyMap [] []
+empty = Facts emptyMap unconstrained []
 constraints (Facts _ rows _) = rows
-addRows (Facts values rows fields) extra = Facts values (append extra rows) fields
+addRows (Facts values rows fields) extra = Facts values (extend rows extra) fields
 record (Facts values rows fields) i entry = Facts (insertMap compare i entry values) rows fields
 bind facts i v = record facts i (Register i,v)
 initial args = foldl (\facts i -> bind facts i (Value (variable i) (Parameter i) (Input i))) empty args
@@ -43,11 +44,18 @@ one = constant 1
 isPositive facts x = impliesRow (constraints facts) (strictly x zeroSize)
 isZero facts x = impliesRow (constraints facts) (minus zeroSize x)
 proven facts x = impliesRow (constraints facts) x
-impossible facts = refuted (constraints facts)
+impossible facts = inconsistent (constraints facts)
 eq a b = [minus a b,minus b a]
 
 -- Strict comparison and its complement are exact over integers.
 -- Equality's negative edge needs two cases.
+-- A live frontier means at least k links. A closed spine has exactly
+-- k. Only the successful path may use the equations for the tails.
+branches True (SpineTest n k frontier rows) =
+  [append (if isJust frontier then [minus n (constant k)] else eq n (constant k)) rows]
+branches False (SpineTest n k frontier _) =
+  if isJust frontier then [[strictly (constant k) n]]
+  else [[strictly (constant k) n],[strictly n (constant k)]]
 branches True (Comparison row) = [[row]]
 branches False (Comparison row) = [[strictly zeroSize row]]
 branches True (Equality a b) = [eq a b]
@@ -67,6 +75,8 @@ evidence facts positive test = case value facts test of
 
 holds facts test = case value facts test of
   Value x _ m -> isPositive facts x || case m of
+    SpineTest n k Nothing _ -> equivalent (constraints facts) n (constant k)
+    SpineTest n k (Just _) _ -> proven facts (minus n (constant k))
     Comparison row -> proven facts row
     Equality a b -> equivalent (constraints facts) a b
     Difference a b -> proven facts (strictly a b)
@@ -75,6 +85,8 @@ holds facts test = case value facts test of
 
 fails facts test = case value facts test of
   Value x _ m -> isZero facts x || case m of
+    SpineTest n k frontier _ -> proven facts (strictly (constant k) n) ||
+      (isNothing frontier && proven facts (strictly n (constant k)))
     Comparison row -> proven facts (strictly zeroSize row)
     Equality a b -> proven facts (strictly a b) || proven facts (strictly b a)
     Difference a b -> proven facts (minus b a)
@@ -149,16 +161,18 @@ project facts i second x = case value facts x of
   Value n o m ->
     let source = Value n o m
         projected = child source
-        size = if isZero facts n then zeroSize else variable i
-    in case (x,facts) of
+    -- Copies must share their projections. Opening a verified call
+    -- can also expose a literal where specialization saw a formal.
+    in case (root facts x,facts) of
       (Register k,Facts values rows fields) ->
         let known = find (\(j,side,_) -> k == j && iff side second) fields
             next = Facts values rows ((k,second,Register i):fields)
         in case known of
           Just (_,_,atom) -> copy facts i atom
           Nothing -> if second then difference next i projected n one
-                     else bind next i (Value size projected (Input i))
-      _ -> bind facts i (Value zeroSize Unknown Plain)
+                     else let width = if isZero facts n then zeroSize else variable i
+                          in bind next i (Value width projected (Input i))
+      (Constant k,_) -> copy facts i (Constant (if second then k-1 else 0))
 
 boolean facts i m = bind (addRows facts [minus one (variable i)]) i (Value (variable i) Unknown m)
 plain facts i n = bind facts i (Value n Unknown Plain)
@@ -167,6 +181,7 @@ numeral facts x = case meaning (value facts x) of
   Numeric -> True
   Invert _ -> True
   Flag _ -> True
+  SpineTest _ _ _ _ -> True
   Comparison _ -> True
   Equality _ _ -> True
   Product _ _ -> True
@@ -176,6 +191,7 @@ numeral facts x = case meaning (value facts x) of
 flag facts x = case meaning (value facts x) of
   Invert _ -> True
   Flag _ -> True
+  SpineTest _ _ _ _ -> True
   Comparison _ -> True
   Equality _ _ -> True
   _ -> False
@@ -332,7 +348,43 @@ testNumeral facts i x =
   else image (addRows facts [minus one (variable i)]) i (variable i) (subject facts x)
          [(0,1),(1,1),(2,0),(3,0)]
 
-compute facts i op x y =
+-- Match compiles each cons into a nonempty test, followed by tests
+-- on its projections. Fuse only adjacent tests on lengths that differ
+-- by one saturated subtraction. No field identities follow from this.
+prefix facts (Flag x) =
+  let n = size (value facts x)
+  in Just (n,1,n,[])
+prefix _ (SpineTest n k (Just last) rows) = Just (n,k,last,rows)
+prefix _ _ = Nothing
+
+extendSpine facts x y =
+  let finish open t = case value facts t of
+        Value tailSize _ (Difference parent gap) ->
+          if not (equalLinear gap one) then Nothing else
+          case prefix facts (meaning (value facts x)) of
+            Just (n,k,last,rows) ->
+              if not (equalLinear parent last) then Nothing else
+              let more = append (eq tailSize (minus parent one)) rows
+              in if open then Just (SpineTest n (k+1) (Just tailSize) more)
+                 else Just (SpineTest n k Nothing more)
+            _ -> Nothing
+        _ -> Nothing
+  in case meaning (value facts y) of
+    Flag t -> finish True t
+    Invert t -> finish False t
+    _ -> Nothing
+
+-- Dispatch before reading refined lengths. Under strict evaluation,
+-- computing them first runs arithmetic elimination on every tail.
+guardTest _ LtNat (Constant 0) y = Just (Flag y)
+guardTest facts Mul x y = extendSpine facts x y
+guardTest _ _ _ _ = Nothing
+
+compute facts i op x y = case guardTest facts op x y of
+  Just test -> boolean facts i test
+  Nothing -> arithmetic facts i op x y
+
+arithmetic facts i op x y =
   let a = measure facts x
       b = measure facts y
   in case op of
@@ -345,7 +397,9 @@ compute facts i op x y =
             _ -> variable i
           known = isPositive facts a && isPositive facts b
       in bind (if known then addRows facts [minus m a,minus m b] else facts) i (Value m Unknown (Product x y))
-    LtNat -> boolean facts i (Comparison (strictly b a))
+    -- A nonempty test observes the operand itself. Preserve its defining
+    -- relation even when a later guard simplifies its length.
+    LtNat -> boolean facts i (if equalLinear a zeroSize then Flag y else Comparison (strictly b a))
     EqNat -> if sameLength facts x y then copy facts i truth else equality facts i x y
     DivMod -> bind facts i (Value (variable i) Unknown (Division x y))
     Same -> if identical 128 facts [(x,y)] then plain facts i one

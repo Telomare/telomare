@@ -1,0 +1,55 @@
+-- Sparse point edits. The state is a persistent tree of intervals.
+-- A missing subtree is zero. A leaf is a singleton containing the value.
+export (incremental, recompute)
+
+-- Extend the ordered fold of one interval by an arbitrary suffix.
+join :: Monoid a -> a -> a -> a -> a
+join m l r z = combine m l (combine m r z)
+law regroup m l r z = join m l r z === combine m (join m l r (empty m)) z
+
+summary m decode (PackFix []) = empty m
+summary _ decode (PackFix (value:_)) = decode value
+
+-- The two schedules use the same path copying algorithm. A cached
+-- branch stores (summary,(left,right)). A plain branch stores (left,right).
+branch m encode decode l r =
+  let read = summary m decode
+  in treeCons (encode (combine m (read l) (read r))) (treeCons l r)
+
+prune _ (PackFix []) (PackFix []) = emptyTree
+prune build l r = build l r
+
+edit children build width i value t decreasing width
+edit children build width i value t =
+  if width < 2 then value
+  else let half = width / 2
+           pair = children t
+           l = firstTree pair
+           r = restTree pair
+       in if i < half then prune build (edit children build half i value l) r
+          else prune build l (edit children build (width-half) (i-half) value r)
+
+reduce m decode width t decreasing width
+reduce m decode width t =
+  if width < 2 then summary m decode t
+  else case t of
+    PackFix [] -> empty m
+    _ -> let half = width / 2
+         in combine m (reduce m decode half (firstTree t))
+                      (reduce m decode (width-half) (restTree t))
+
+-- Nothing reads the root. Just (i,Nothing) deletes key i.
+apply width encode children build report t change =
+  let leaf x = PackFix [encode x]
+      next = case change of
+        Nothing -> t
+        Just (i,x) -> if i < width then edit children build width i (maybe emptyTree leaf x) t else t
+  in (next,report next)
+
+incremental :: Monoid a -> (a -> Fix List) -> (Fix List -> a) -> Nat -> Fix List -> Maybe (Nat,Maybe a) -> (Fix List,a)
+incremental m encode decode width =
+  apply width encode restTree (branch m encode decode) (summary m decode)
+
+recompute :: Monoid a -> (a -> Fix List) -> (Fix List -> a) -> Nat -> Fix List -> Maybe (Nat,Maybe a) -> (Fix List,a)
+recompute m encode decode width =
+  apply width encode id treeCons (reduce m decode width)

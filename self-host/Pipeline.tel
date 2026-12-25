@@ -43,6 +43,15 @@ checkBundle entry modules =
               Left e -> Left (entry,e)
               Right main -> Right (append earlier [main],main)
 
+-- Each candidate needs its own specialization and termination proof.
+-- Keeping one call site also keeps the verifier and emitter shared.
+certify [] = Left Limit
+certify (prepared:rest) =
+  let build = specializeEntry prepared
+  in case bindRight (build []) (\initial -> verified (work prepared) initial build) of
+    Left e -> if null rest then Left e else certify rest
+    Right result -> Right result
+
 compileBundle emit mode selected entry files = case loadModules entry files of
   Left issue -> reportIssue issue
   Right modules -> case checkBundle entry modules of
@@ -68,10 +77,6 @@ compileBundle emit mode selected entry files = case loadModules entry files of
           Left issue -> reportIssue issue
           Right _ -> if (metadata || mode == 15) && isNothing (target world "step") then inspect world
             else
-              let prepared = verificationWorld world
-                  build = specializeEntry prepared
-              in case build [] of
+              case certify (schedules entry (verificationWorld world)) of
                 Left e -> failure e
-                Right initial -> case verified (work prepared) initial build of
-                  Left e -> failure e
-                  Right program -> finish world program
+                Right program -> finish world program

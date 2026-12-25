@@ -1,0 +1,34 @@
+import StreamFold
+
+-- The two children have different weights. Even regrouping changes the answer.
+score l r = 1 + 2*l + r
+
+encode = natTree
+decode = readNat 0
+law initial = decode emptyTree === 0
+law roundtrip n = decode (encode n) === n
+
+-- The same parser runs on both representations of the old state.
+change :: (a -> a -> a) -> (Fix List -> a) -> a -> Fix List -> a
+change fork inject old (PackFix [k,t]) = case readNat 4 k of
+  0 -> inject t
+  1 -> fork (inject t) old
+  2 -> fork old (inject t)
+  3 -> fork old old
+  _ -> old
+change _ _ old _ = old
+
+advance leaf node old i = change node (reduceTree leaf node) old i
+
+-- The payload, command tag and malformed-input fallback are all in scope.
+law simulation leaf node s i =
+  snd (replay leaf node change s i) === advance leaf node (reduceTree leaf node s) i
+
+summary = maintain 0 score encode decode change
+
+-- Check the concrete output and the checkpoint passed to the next step.
+stored n = (encode n,n)
+law checkpoint n i =
+  summary (encode n) i === stored (advance 0 score n i)
+
+step (_, (s,i)) = summary s i
