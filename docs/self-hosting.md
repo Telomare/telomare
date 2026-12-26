@@ -827,8 +827,9 @@ survive from one collection to the next, so a cell that stays live is
 usually traced once. The [memory argument](../proofs/native-recursion.md#shared-arena)
 explains why both are safe. A heap is due for collection once it has as
 many unmarked cells as the arena has unclaimed. If a task still runs out
-of space, the caller drops its tasks and takes the serial edges already
-emitted for the corresponding calls.
+of space, it waits while the others collect, including those that wait for
+a join. If that frees too little, the caller drops its tasks and takes the
+serial edges already emitted for the corresponding calls.
 
 At most `P` threads run at once. A thread that waits for a running task
 gives up its place to a spare thread. A task that nobody has started runs

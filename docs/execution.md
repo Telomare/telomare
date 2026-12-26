@@ -151,15 +151,14 @@ task. Debits depend only on the program and its input, so the same tasks
 exist on every run with two or more workers. Threads only decide who runs
 each one and when. A record that costs less than 4,000 debits stays on one
 worker.
-Every task collects its own cells while the others keep running. Several
-tasks hold more live cells at once than one worker would. If one of them
-runs out of space, the caller drops its tasks and finishes from the
-current frame with one worker, so the record still succeeds whenever it
-would serially. More `--cells` usually avoid this. With eight or more
-workers it can still happen now and then, because tasks that wait for
-others keep garbage that nobody else can collect. The host retries the
-whole record once serially when recovery in place is unsafe, for example
-when a worker reaches the instruction limit.
+Every task collects its own cells while the others keep running. A task
+that runs out of space waits until all of them have collected. Several
+tasks hold more live cells at once than one worker would. If less than an
+eighth of the arena is free after that, the caller drops its tasks and
+finishes from the current frame with one worker, so the record still
+succeeds whenever it would serially. More `--cells` avoid this. The host
+retries the whole record once serially when recovery in place is unsafe,
+for example when a worker reaches the instruction limit.
 Only the host commits. **Allow up to two instruction budgets
 per record** when planning physical work with multiple workers. The logical meter excludes
 scheduling, worker entry overhead, collection and I/O. Use one worker

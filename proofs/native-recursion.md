@@ -1220,10 +1220,31 @@ marks would break the invariant, so a task clears them before it finishes.
 
 **When to collect.** A heap collects when it needs a block, or is about to
 join a task, and has at least as many unmarked cells as the arena has
-unclaimed. A task that finds no space fails. The record's own thread then
-drops its unjoined tasks, takes over their blocks and continues serially.
-It has the serial continuation and its live roots, plus the boundary until
-it switches. After discarding charged children, the next allocation forces
+unclaimed.
+
+**When space runs out.** A thread that finds no block starves. It gives up
+its place and waits until an eighth of the blocks are unclaimed. Other
+threads that need a block collect their heap and then starve too. Two kinds
+of heap have no thread using them, and they are collected as well. A thread
+waiting for a join collects its own heap, with the same roots as just
+before it began to wait. A finished task that has not been joined is
+collected by a starving thread. Its only root is the result, because the
+task has joined or dropped all its own tasks and its frames are gone. A
+join has to wait until such a collection is over.
+
+If too few blocks are free, the starving threads give up once no thread is
+running, resuming or collecting and every waiting heap has been collected.
+This always happens. A running thread finishes, waits or starves within its
+instruction budget, each waiting heap is collected at most once per wait,
+and each finished one at most once. No new task starts during a shortage.
+A thread that waits for a join is waiting for a descendant, so a chain of
+waits ends at a thread in one of the other states. After giving up, no
+thread waits for space again in that record, so every task finishes or
+fails and all joins return.
+
+The record's own thread then drops its unjoined tasks, takes over their
+blocks and continues serially. It has the serial continuation and its live
+roots, plus the boundary until it switches. After discarding charged children, the next allocation forces
 a collection before their replacements allocate.
 
 A detached group allocates exactly the cells it would on the serial path,

@@ -735,16 +735,14 @@ parallelChecks run = do
     unless (or recovered) (fail "no parallel allocation fallback")
     -- Tasks collect while others run. This step allocates ten arenas and
     -- its caller always has tasks outstanding after the first beat. Idle
-    -- heaps can rarely hold too much, so allow some runs to fall back.
-    forM_ ["2","4","8"] $ \jobs -> do
-      concurrent <- forM [1 .. 10 :: Int] $ \_ -> do
-        (done,value,stats) <- execute ["--state","7","--jobs",jobs,"--cells","50000",
-                                       "--instructions","10000000","--parallel-stats"] "24\n"
-        unless (done == ExitSuccess && value == answer 7 46368 75025 && "retries=0" `isInfixOf` stats)
-          (fail ("concurrent collection: " ++ show (jobs,done,value,stats)))
-        pure ("serial_finishes=0" `elem` words stats && counter "attempt_cells" stats == [525176] &&
-              all (> 0) (counter "collections" stats))
-      unless (or concurrent) (fail ("no concurrent collection: " ++ jobs))
+    -- heaps have to give up their garbage, or some runs would fall back.
+    forM_ (concat (replicate 10 ["2","4","8"])) $ \jobs -> do
+      (done,value,stats) <- execute ["--state","7","--jobs",jobs,"--cells","50000",
+                                     "--instructions","10000000","--parallel-stats"] "24\n"
+      unless (done == ExitSuccess && value == answer 7 46368 75025 &&
+              counter "attempt_cells" stats == [525176] && all (> 0) (counter "collections" stats) &&
+              all (`isInfixOf` stats) ["retries=0","serial_finishes=0"])
+        (fail ("concurrent collection: " ++ show (jobs,done,value,stats)))
     -- No worker needs a deeper stack than the serial run. Nineteen
     -- frames of two words are pending at the deepest call. A steal can
     -- split that path, so only the serial run must refuse a lower limit.

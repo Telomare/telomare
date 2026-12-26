@@ -425,37 +425,57 @@ with its live cells or kept part of the arena in reserve. Each needed a
 constant, and each value either collected thousands of times or let some
 task run out of space. The present rule collects 12 or 13 times.
 
-**Small arenas.** Four workers hold more live cells at once than one does.
-These are single runs, made while other suites were running. Below 200
-million cells a task runs out of space and the caller finishes alone.
+**Running out of space.** At first a task that found no block failed, and
+the caller finished alone. Idle heaps made that happen too often. A task
+that waits at a join, or has finished and not been joined, kept garbage
+that no other thread could collect. We ran a Fibonacci step whose sums each
+take a cell 500 times per size. It needs only a few dozen live cells and
+allocates 525,176. With eight workers 1% to 7% of the runs finished
+serially, at every size from 50,000 to 300,000 cells.
 
-| Cells | 1 worker | 4 workers | 8 workers |
-| ---: | ---: | ---: | ---: |
-| 200 million | 16.1 s | 13.4 s | 13.3 s |
-| 150 million | 16.1 s | 18.9 s | 18.7 s |
-| 120 million | 16.7 s | 20.5 s | 18.6 s |
-| 90 million | 20.4 s | 22.4 s | 22.2 s |
+Now such a task waits while all heaps are collected, the idle ones
+included. None of 7,500 runs with 16,000 to 300,000 cells finished serially,
+on two, four or eight workers. At 4,096 cells most runs with eight workers
+still do.
 
-**Idle heaps.** A task that waits at a join, or has finished and not been
-joined, can keep garbage that no other thread can collect. We ran a
-Fibonacci step whose sums each take a cell 500 times per size. It needs
-only a few dozen live cells and allocates 525,176. With eight workers 1%
-to 7% of the runs finished serially, at every size from 50,000 to 300,000
-cells. With four it was at most one run in 500. The answer was always
-right.
+This table shows the self-build dispatch before and after that change. All
+times are medians of three runs in alternating order, in seconds, and all
+60 replies were identical. They were taken when the machine was less busy
+than for the table above. One worker takes about 16 s.
 
-A stricter rule removes this. It collects an idle heap once its garbage
-times the number of workers reaches the space left. None of 3,000 runs
-fell back, but the self-build with four workers went from 12.7 to 16.2 s,
-so we dropped it. It might be better to let a task that runs out of space
-wait while idle heaps collect. That would cost nothing until space is
-short. We have not tried it.
+| Cells | 4 workers, failing | Waiting | 8 workers, failing | Waiting |
+| ---: | ---: | ---: | ---: | ---: |
+| 260 million | 12.4 | 11.9 | 11.6 | 11.7 |
+| 200 million | 12.7 | 12.8 | | |
+| 150 million | 17.7 | 17.1 | 20.6 | 16.6 |
+| 120 million | 18.3 | 17.2 | 17.6 | 16.8 |
+| 90 million | 21.5 | 21.4 | 20.1 | 20.8 |
+
+Several workers hold more live cells at once than one does, so at 150
+million cells and below the caller still finishes alone. That now costs
+little more than starting with one worker.
+
+**What we dropped.** An idle heap could also be collected in advance, once
+its garbage times the number of workers reaches the space left. None of
+3,000 runs fell back, but the self-build with four workers went from 12.7
+to 16.2 s. Our first version of waiting resumed as soon as one block was
+free. At 150 million cells it collected hundreds of times, fell back in the
+end and took 28 s. Waiting for a sixteenth of the arena once took 90 s. An
+eighth and a quarter gave about the same times. Waiting as soon as a
+collection leaves less than an eighth made 180 million cells too few.
 
 **Checks.** The 1,296 runs described above passed again, also with a
 runtime that collects almost constantly and overwrites every free cell. We
 compiled MapFib with that runtime at 20, 3 and 1.5 million cells on two,
 four and eight workers, with thread, address and undefined behavior
 sanitizers. The replies were identical, including runs that fell back.
+
+For waiting we repeated the 1,296 runs and compiled MapFib again, down to a
+million cells. We also ran the Fibonacci step 8,050 times at 100 to 20,000
+cells on up to 16 workers, with a clock of 300 debits and every free cell
+overwritten. In 1,050 of those runs a sanitizer was on. Every answer was
+right and nothing hung. Counters in a separate build showed thousands of
+waits that ended with space and thousands that gave up.
 
 ## Parallel records
 

@@ -8,7 +8,7 @@
 /* Where an allocation happens. A native call site is nonnegative. Hosts
    use a negative kind and never collect during an allocation. The extra
    roots stay in the helper's frame so that this fits in two registers. */
-enum { CTX_LOADING = -2, CTX_STAGING = -1 };
+enum { CTX_FINISHED = -3, CTX_LOADING = -2, CTX_STAGING = -1 };
 
 typedef struct {
   int32_t site;
@@ -693,22 +693,26 @@ static int32_t next_mark(const nl_session *s, int32_t a, int32_t last) {
   return a;
 }
 
+static void session_roots(nl_session *s, int32_t *top, int32_t site) {
+  gc_push(s, top, s->state);
+  gc_push(s, top, s->state_size);
+  if (site >= 0) {
+    trace_frame(s, top, s->active, s->vm.frame, site);
+    for (const nl_val *p = s->frames; p < s->frames_top; p++) gc_push(s, top, *p);
+  }
+  for (const nl_caller *c = s->caller; c; c = c->parent)
+    trace_frame(s, top, c->program, c->frame, c->site);
+  if (s->outstanding) task_roots(s, top);
+}
+
 /* Cells keep their marks from one collection to the next. A marked cell
    only refers to marked ones, so tracing can stop there. No write barrier
    is needed because no cell ever changes. A full trace starts by clearing
    the marks, which also finds the cells that died since. */
 static void trace_heap(nl_session *s, int32_t site, const nl_val *extra, int32_t extra_count) {
   int32_t top = 0;
-  gc_push(s, &top, s->state);
-  gc_push(s, &top, s->state_size);
   for (int32_t i = 0; i < extra_count; i++) gc_push(s, &top, extra[i]);
-  if (site >= 0) {
-    trace_frame(s, &top, s->active, s->vm.frame, site);
-    for (const nl_val *p = s->frames; p < s->frames_top; p++) gc_push(s, &top, *p);
-  }
-  for (const nl_caller *c = s->caller; c; c = c->parent)
-    trace_frame(s, &top, c->program, c->frame, c->site);
-  if (s->outstanding) task_roots(s, &top);
+  if (site != CTX_FINISHED) session_roots(s, &top, site);
 
   while (top > 0) {
     nl_val v = s->stack[top--];
@@ -751,7 +755,7 @@ static void sweep(nl_session *s) {
     pthread_mutex_lock(&b->lock);
     b->next[empty.last] = b->released;
     b->released = empty.first;
-    __atomic_store_n(&b->available, b->available + released, __ATOMIC_RELAXED);
+    __atomic_store_n(&b->available, b->available + released, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&b->lock);
   }
   h->made += s->vm.in_use - h->base;
@@ -759,6 +763,8 @@ static void sweep(nl_session *s) {
   h->held -= released;
   h->stale = false;
 }
+
+static void wake_starved(nl_session *s);
 
 /* Hosts and the node counter need a full trace, and hosts expect every
    mark to be clear afterwards. */
@@ -781,6 +787,7 @@ static void collect(nl_session *s, int32_t site, const nl_val *extra, int32_t ex
   if (full) h->settled = h->marked;
   if (site < 0) clear_marks(s);
   ++h->collections;
+  wake_starved(s);
 }
 
 /* --- Allocation & value operations --- */
@@ -822,21 +829,31 @@ static inline bool take_cell(nl_session *s, nl_val tag, nl_val x, nl_val y, nl_v
 static nl_val retry_boundary(const nl_session *s);
 static bool should_collect(const nl_session *s);
 static void finish_serially(nl_session *s, int64_t discarded);
+static bool starving(const nl_session *s);
+static bool await_space(nl_session *s);
 
-/* Find a block with free cells. Hosts never collect here. */
+/* Find a block with free cells. Hosts never collect here. Once some thread
+   starves, the others stop reusing their own scraps and collect with it. */
 static bool more_cells(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y) {
   nl_heap *h = &s->heap;
-  bool collected = ctx.site < 0;
-  if (!h->stale && (next_run(s) || open_block(s))) return true;
-  if (!collected && (h->stale || should_collect(s))) {
-    collect_at(s, ctx, tag, x, y, retry_boundary(s));
-    collected = true;
-    if (open_block(s)) return true;
+  bool collected = ctx.site < 0, shared = s->parallel && !collected;
+  if (!h->stale && next_run(s)) return true;
+  if (!shared || !starving(s)) {
+    if (!h->stale && open_block(s)) return true;
+    if (!collected && (h->stale || should_collect(s))) {
+      collect_at(s, ctx, tag, x, y, retry_boundary(s));
+      collected = true;
+      if (open_block(s)) return true;
+    }
+    if (claim_block(s)) return true;
   }
-  if (claim_block(s)) return true;
-  if (collected) return false;
-  collect_at(s, ctx, tag, x, y, retry_boundary(s));
-  return open_block(s) || claim_block(s);
+  if (!collected) {
+    collect_at(s, ctx, tag, x, y, retry_boundary(s));
+    if ((!shared || !starving(s)) && (open_block(s) || claim_block(s))) return true;
+  }
+  while (shared && await_space(s))
+    if (open_block(s) || claim_block(s)) return true;
+  return false;
 }
 
 static NL_COLD nl_status refill_cell(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y,
@@ -1438,7 +1455,8 @@ enum task_state { QUEUED, RUNNING, FINISHED };
 
 typedef struct nl_task {
   enum task_state state;
-  struct nl_task *before, *after;
+  struct nl_task *before, *after; /* in the queue or among the idle ones */
+  bool awaited, idle;
   uint32_t target, count, call_depth, task_depth;
   bool internal;
   nl_val args[NL_TASK_ARGS], result;
@@ -1453,17 +1471,30 @@ typedef struct {
   nl_session local;
 } nl_worker;
 
+typedef struct {
+  nl_task *first, *last;
+} nl_queue;
+
 /* At most limit threads run tasks at once. A thread waiting for a join
-   gives up its place, so spare threads keep the others busy. */
+   gives up its place, so spare threads keep the others busy.
+
+   A thread that finds no space gives up its place too, and waits while
+   idle heaps are collected. It collects those of finished tasks itself.
+   A thread waiting for a join collects its own. If that doesn't free an
+   eighth of the arena, the live cells barely fit and the attempt fails. */
 typedef struct nl_pool {
   pthread_mutex_t lock;
   pthread_cond_t work, done;
   bool stop;
   unsigned count, limit, running, resuming;
+  unsigned starved;     /* threads waiting for space */
+  unsigned collecting;  /* threads collecting an idle heap */
+  unsigned uncollected; /* threads that wait for a join and can collect */
+  bool failed;
   nl_session *owner;
   nl_val boundary;
   nl_parallel_stats *stats;
-  nl_task *first, *last;
+  nl_queue queued, idle; /* idle: finished tasks nobody collected or joined */
   int64_t debits; /* charged by all tasks up to their last beats */
   nl_worker workers[];
 } nl_pool;
@@ -1502,17 +1533,16 @@ nl_status nl_x86_join(nl_session *s, uint64_t site, nl_val *ready) {
   return NL_OK;
 }
 
-static void enqueue(nl_pool *p, nl_task *t) {
-  t->state = QUEUED;
-  t->before = p->last;
+static void enqueue(nl_queue *q, nl_task *t) {
+  t->before = q->last;
   t->after = NULL;
-  if (p->last) p->last->after = t; else p->first = t;
-  p->last = t;
+  if (q->last) q->last->after = t; else q->first = t;
+  q->last = t;
 }
 
-static void dequeue(nl_pool *p, nl_task *t) {
-  if (t->before) t->before->after = t->after; else p->first = t->after;
-  if (t->after) t->after->before = t->before; else p->last = t->before;
+static void dequeue(nl_queue *q, nl_task *t) {
+  if (t->before) t->before->after = t->after; else q->first = t->after;
+  if (t->after) t->after->before = t->before; else q->last = t->before;
 }
 
 /* Credits left for the record. Generated code only sees those before the
@@ -1582,12 +1612,14 @@ static bool promote(nl_session *s, nl_fork *f) {
   t->task_depth = s->task_depth + 1;
   t->budget = remaining(s);
   t->spent = 0;
+  t->state = QUEUED;
+  t->awaited = t->idle = false;
   memcpy(t->args, f->args, t->count * sizeof(nl_val));
   f->task = t;
   ++s->outstanding;
   pthread_mutex_lock(&p->lock);
   ++p->stats->tasks;
-  enqueue(p, t);
+  enqueue(&p->queued, t);
   if (p->running < p->limit) pthread_cond_signal(&p->work);
   pthread_mutex_unlock(&p->lock);
   return true;
@@ -1620,17 +1652,125 @@ static nl_beat ring(nl_session *s, nl_val value) {
   return (nl_beat){value, NL_OK};
 }
 
-/* Wait for a running task, letting another thread use this one's place. */
-static void await_task(nl_pool *p, nl_task *t) {
-  if (t->state == FINISHED) return;
+/* Give up this thread's place, or take one again. */
+static void leave(nl_pool *p) {
   --p->running;
-  if (p->resuming) pthread_cond_broadcast(&p->done);
-  else if (p->first) pthread_cond_signal(&p->work);
-  while (t->state != FINISHED) pthread_cond_wait(&p->done, &p->lock);
-  ++p->resuming;
+  if (p->resuming || p->starved) pthread_cond_broadcast(&p->done);
+  if (!p->resuming && p->queued.first) pthread_cond_signal(&p->work);
+}
+
+/* The caller has already been counted as resuming. */
+static void reenter(nl_pool *p) {
   while (p->running >= p->limit) pthread_cond_wait(&p->done, &p->lock);
   --p->resuming;
   ++p->running;
+}
+
+static void finish_task(nl_pool *p, nl_task *t) {
+  t->state = FINISHED;
+  if (t->awaited) ++p->resuming;
+  pthread_cond_broadcast(&p->done);
+}
+
+/* Wait for a running task, letting another thread use this one's place.
+   At a call site this heap can be collected while it is idle. */
+static void await_task(nl_session *s, nl_task *t, int32_t site, nl_val boundary) {
+  nl_pool *p = s->pool;
+  if (t->idle) {
+    dequeue(&p->idle, t);
+    t->idle = false;
+  }
+  if (t->state == FINISHED) return;
+  t->awaited = true;
+  bool garbage = site >= 0 && s->parallel && s->vm.in_use > s->heap.marked;
+  if (garbage) ++p->uncollected;
+  leave(p);
+  while (t->state != FINISHED) {
+    if (garbage && p->starved && !p->failed) {
+      garbage = false;
+      --p->uncollected;
+      ++p->collecting;
+      pthread_mutex_unlock(&p->lock);
+      collect(s, site, &boundary, 1);
+      pthread_mutex_lock(&p->lock);
+      --p->collecting;
+      pthread_cond_broadcast(&p->done);
+    } else pthread_cond_wait(&p->done, &p->lock);
+  }
+  if (garbage) --p->uncollected;
+  reenter(p);
+}
+
+/* Collect the heap a finished task left. Only its result is live. */
+static void collect_finished(nl_session *s, nl_task *t) {
+  nl_heap heap = s->heap;
+  nl_vm_state vm = s->vm;
+  bool counts = s->native_counts;
+  s->heap = t->heap;
+  s->vm.in_use = t->in_use;
+  fill_run(s, 1, 0, 0);
+  nl_val result = t->status == NL_OK ? t->result : 0;
+  collect(s, CTX_FINISHED, &result, 1);
+  t->heap = s->heap;
+  t->in_use = s->vm.in_use;
+  s->heap = heap;
+  s->vm.next_free = vm.next_free;
+  s->vm.upper = vm.upper;
+  s->vm.in_use = vm.in_use;
+  s->native_counts = counts;
+}
+
+/* A thread that starves counts itself before it looks for space, and one
+   that collects frees space before it looks for starved threads. */
+static void wake_starved(nl_session *s) {
+  nl_pool *p = s->pool;
+  if (!s->parallel || !__atomic_load_n(&p->starved, __ATOMIC_SEQ_CST)) return;
+  pthread_mutex_lock(&p->lock);
+  pthread_cond_broadcast(&p->done);
+  pthread_mutex_unlock(&p->lock);
+}
+
+static bool starving(const nl_session *s) {
+  return __atomic_load_n(&s->pool->starved, __ATOMIC_RELAXED);
+}
+
+/* With less than this, threads would collect again after a few blocks. */
+static bool scarce(const nl_blocks *b) {
+  return __atomic_load_n(&b->available, __ATOMIC_SEQ_CST) < (b->count + 7) / 8;
+}
+
+/* Wait until there is space again. Other threads can still take it first. */
+static bool await_space(nl_session *s) {
+  nl_pool *p = s->pool;
+  pthread_mutex_lock(&p->lock);
+  __atomic_add_fetch(&p->starved, 1, __ATOMIC_SEQ_CST);
+  leave(p);
+  pthread_cond_broadcast(&p->done);
+  while (!p->failed && scarce(s->blocks)) {
+    nl_task *t = p->idle.first;
+    if (t) {
+      dequeue(&p->idle, t);
+      t->idle = false;
+      t->state = RUNNING;
+      ++p->collecting;
+      pthread_mutex_unlock(&p->lock);
+      collect_finished(s, t);
+      pthread_mutex_lock(&p->lock);
+      --p->collecting;
+      finish_task(p, t);
+    } else if (!p->running && !p->resuming && !p->collecting && !p->uncollected) {
+      p->failed = true;
+      pthread_cond_broadcast(&p->done);
+    } else pthread_cond_wait(&p->done, &p->lock);
+  }
+  bool space = !p->failed;
+  ++p->resuming;
+  __atomic_sub_fetch(&p->starved, 1, __ATOMIC_SEQ_CST);
+  reenter(p);
+  /* No queued task starts during a shortage. */
+  if (!p->starved && p->queued.first) pthread_cond_broadcast(&p->work);
+  pthread_mutex_unlock(&p->lock);
+  return space;
 }
 
 /* Drop every task this session has not joined. Tasks are pure, so the
@@ -1643,8 +1783,8 @@ static int64_t drain(nl_session *s) {
     for (size_t i = 0; i < fork_count(s); ++i) {
       nl_task *t = s->forks[i].task;
       if (!t) continue;
-      if (t->state == QUEUED) dequeue(p, t);
-      else await_task(p, t);
+      if (t->state == QUEUED) dequeue(&p->queued, t);
+      else await_task(s, t, -1, 0);
       if (t->state == FINISHED) absorb(s, &t->heap, t->in_use);
       spent += t->spent;
       s->forks[i].task = NULL;
@@ -1724,10 +1864,10 @@ nl_status nl_x86_claim(nl_session *s, uint64_t site, nl_val *ready) {
   pthread_mutex_lock(&p->lock);
   bool here = t->state == QUEUED;
   if (!here) {
-    await_task(p, t);
+    await_task(s, t, x86_ctx(site).site, boundary);
     st = t->status == NL_OK && t->spent > remaining(s) ? NL_ERR_INSTRUCTION_LIMIT : t->status;
   } else if (s->frame_end - s->vm.frame < 2*(ptrdiff_t)s->slots) st = NL_ERR_EXHAUSTED;
-  else dequeue(p, t);
+  else dequeue(&p->queued, t);
   pthread_mutex_unlock(&p->lock);
   if (st != NL_OK) {
     if (s != p->owner) return st;
@@ -1758,12 +1898,12 @@ static void *worker_main(void *arg) {
   nl_pool *p = s->pool;
   pthread_mutex_lock(&p->lock);
   while (!p->stop) {
-    nl_task *t = p->first;
-    if (!t || p->running + p->resuming >= p->limit) {
+    nl_task *t = p->queued.first;
+    if (!t || p->starved || p->running + p->resuming >= p->limit) {
       pthread_cond_wait(&p->work, &p->lock);
       continue;
     }
-    dequeue(p, t);
+    dequeue(&p->queued, t);
     t->state = RUNNING;
     ++p->stats->stolen;
     if (++p->running > (unsigned)p->stats->peak_workers) p->stats->peak_workers = (int32_t)p->running;
@@ -1795,9 +1935,12 @@ static void *worker_main(void *arg) {
 
     pthread_mutex_lock(&p->lock);
     --p->running;
-    t->state = FINISHED;
-    pthread_cond_broadcast(&p->done);
-    if (p->first && p->running < p->limit) pthread_cond_signal(&p->work);
+    if (!t->awaited) {
+      enqueue(&p->idle, t);
+      t->idle = true;
+    }
+    finish_task(p, t);
+    if (p->queued.first && p->running < p->limit) pthread_cond_signal(&p->work);
   }
   pthread_mutex_unlock(&p->lock);
   return NULL;
@@ -1909,6 +2052,7 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
   if (p && s->vm.instructions >= 256) {
     s->outstanding = s->task_depth = 0;
     p->debits = 0;
+    p->failed = false;
     s->fork_top = s->forks;
     s->parallel = 1;
     if (!begin_turn(s, s->vm.instructions)) go_serial(s);
