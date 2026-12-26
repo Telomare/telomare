@@ -169,15 +169,15 @@ of serializing inferred modules can outweigh reuse for cheap checks.
 The unit of reuse is a call to [verifyPasses](../self-host/Verify.tel).
 Its first-order program already includes assumptions, obligations and
 the bodies of reachable specialized instances. The key also contains the
-initial facts, verification modes and actual work budget. The result can
+initial facts, verification mode and actual work budget. The result can
 include a rank assignment. The compiler retains responsibility for
-rebuilding a specialization and retrying after an unsuccessful pass.
+rebuilding a specialization after an unsuccessful check.
 Any rebuilt program must match its own verifier key.
 
 [Runtime.Image](../runtime/hs/Runtime/Image.hs) walks the call graph
 backwards from the selected instances. Only their callers need to
 participate in nested lookups. The verifier itself runs in the ordinary
-interpreter, including its list-coverage retry. A hit for an enclosing
+interpreter, including its retries of failed groups. A hit for an enclosing
 group skips its entire computation. Misses are available locally before
 publication, so repeated proof inputs within a request share work.
 
@@ -803,14 +803,17 @@ element computation or a changing accumulator rules this out. Simple
 expressions without a non-builtin call keep the ordinary lowering.
 
 The native plan gives the element computation its own framed routine.
-The map reverses the input spine and works through four heads at a time.
-It forks three calls, evaluates one locally, then joins in reverse
-order and prepends all four results. Leftovers run individually. The
-group width bounds temporary storage independently of list length. Both
-cost forecasts see this same loop, including the reverse pass, argument
-tuples, local calls and output spine.
+The map stays an ordinary recursive function. It forks that routine for the
+head, calls itself on the tail, then joins and prepends the result. Any
+element can thus become a task, and a long one doesn't delay the others.
+Each element keeps a frame on the continuation stack until the walk reaches
+the end of the list. All forecasts treat the map like any other recursion.
 
-The compiler uses this optimization for its own function emission.
+The compiler relies on this wherever items don't depend on each other. It
+first computes what the items share, such as size summaries or function
+numbers, then maps over them, and only then looks for the first error or
+adds up offsets. Promises, proofs of recursive groups, native plans and
+function emission all have this form.
 During the reachability walk X86 counts expression leaves per body.
 It fixes function numbers in dependency order, groups bodies by that
 size estimate, and maps one assembler over them with a shared immutable
@@ -822,11 +825,14 @@ Each task collects its own cells while the others keep running. This
 needs no write barrier because no cell ever changes, so a cell only refers
 to older ones. Threads claim memory in blocks, and joining a task takes
 over its blocks. A task marks from its own frames and the arguments of its
-unjoined tasks, and stops at cells that belong to an ancestor. Marks also
+unjoined tasks, and stops at cells that belong to an ancestor. A task that
+finishes with more than one block marks from its result alone, because it
+may wait a long time for its join. Marks also
 survive from one collection to the next, so a cell that stays live is
 usually traced once. The [memory argument](../proofs/native-recursion.md#shared-arena)
 explains why both are safe. A heap is due for collection once it has as
-many unmarked cells as the arena has unclaimed. If a task still runs out
+many unmarked cells as the arena has unclaimed, and at least a block of
+them. If a task still runs out
 of space, it waits while the others collect, including those that wait for
 a join. If that frees too little, the caller drops its tasks and takes the
 serial edges already emitted for the corresponding calls.

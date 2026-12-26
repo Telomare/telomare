@@ -586,41 +586,41 @@ nativeTimeTests compile = do
      "(300099, 46, 5, 2)","(2292591376055268336403, 198, 209, 1146295688027634168202)"]
   checkCost "0" "1" ["0","24"] ["[3, 0, 1]","(300099, 46, 2, 1)"]
   checkCost "42" "4" ["24"] ["(300099, 46, 5, 2)"]
-  -- The map driver and its extracted callback both use the ordinary
+  -- The map loop and its outlined element routine both use the ordinary
   -- recurrence. Each Fibonacci call releases its stack between lanes.
   fibStep "MapFib" "(s,map f [n,n+1,n+2,n+3])" "128"
   compile ["compile","MapFib.tel","--emit","native-cost"]
-  forecast "MapFib" "600" "42" "1" ["0","18","24"]
-    ["(33, 4, 22, 19)","(158417, 40, 25, 22)","(2842593, 52, 25, 22)"]
-  forecast "MapFib" "600" "42" "4" ["24"] ["(2842593, 52, 25, 22)"]
+  forecast "MapFib" "900" "42" "1" ["0","18","24"]
+    ["(35, 9, 19, 16)","(158419, 46, 21, 18)","(2842595, 58, 21, 18)"]
+  forecast "MapFib" "900" "42" "4" ["24"] ["(2842595, 58, 21, 18)"]
   -- Each lane contributes its own span and depth inside the map forks.
   -- Even the largest forecast must fit without expanding those call trees.
   compile ["compile","MapFib.tel","--emit","native-span"]
   parallel <- readProcessWithExitCode "./MapFib.native-span"
-    ["--state","42","--jobs","4","--instructions","2000"] "0\n18\n24\n"
+    ["--state","42","--jobs","4","--instructions","2100"] "0\n18\n24\n"
   let reports = unlines
-        [ "(33, 16, 6, 5, 19, 4, 22, 19)"
-        , "(158417, 52, 39602, 23, 327662, 40, 25, 22)"
-        , "(2842593, 64, 710646, 29, 5823823, 52, 25, 22)" ]
+        [ "(35, 16, 7, 6, 16, 9, 19, 16)"
+        , "(158419, 52, 39603, 24, 327658, 46, 21, 18)"
+        , "(2842595, 64, 710647, 30, 5823819, 58, 21, 18)" ]
   unless (parallel == (ExitSuccess,reports,"")) (fail (show parallel))
   mapped <- readProcessWithExitCode "./MapFib"
-    ["--state","42","--jobs","1","--instructions","2842593","--cells","25","--stack","52"] "24\n"
+    ["--state","42","--jobs","1","--instructions","2842595","--cells","21","--stack","58"] "24\n"
   unless (mapped == (ExitSuccess,"[46368, 75025, 121393, 196418]\n","")) (fail (show mapped))
-  -- Two complete batches. A larger countdown changes each lane's
+  -- Eight lanes run side by side. A larger countdown changes each lane's
   -- serial work, leaving the fork schedule and immediate allocation fixed.
   compareTime "MapCalls" (spinLoop ++
     ["step (_, (s,i)) = (s,map (spin (readNat 0 i)) [1,2,3,4,5,6,7,8])"]) "2"
   compile ["compile","MapCalls.tel","--emit","native-cost"]
   compile ["compile","MapCalls.tel","--emit","native-span"]
   let counts = ["0","1000","1000000000000"]
-  forecast "MapCalls" "3000" "42" "4" counts
-    ["(38, 0, 54, 51)","(8038, 0, 62, 59)","(8000000000038, 0, 62, 59)"]
+  forecast "MapCalls" "4000" "42" "4" counts
+    ["(43, 24, 46, 43)","(8043, 24, 54, 51)","(8000000000043, 24, 54, 51)"]
   lanes <- readProcessWithExitCode "./MapCalls.native-span"
-    ["--state","42","--jobs","4","--instructions","3000"] (unlines counts)
+    ["--state","42","--jobs","4","--instructions","4000"] (unlines counts)
   let laneReports = unlines
-        [ "(38, 20, 6, 3, 51, 0, 54, 51)"
-        , "(8038, 2020, 6, 3, 24632, 0, 62, 59)"
-        , "(8000000000038, 2000000000020, 6, 3, 57396, 0, 62, 59)" ]
+        [ "(43, 20, 8, 8, 43, 24, 46, 43)"
+        , "(8043, 1020, 8, 8, 24624, 24, 54, 51)"
+        , "(8000000000043, 1000000000020, 8, 8, 73770, 24, 54, 51)" ]
   unless (lanes == (ExitSuccess,laneReports,"")) (fail (show lanes))
   -- The next countdown observes the exact result, even for native-time.
   writeFile "Advance.tel" (unlines
@@ -697,10 +697,10 @@ nativeTimeTests compile = do
     , "step ((s,n),_) = (s,go n s)" ]) "50000"
   compareTime "UniformMap" (spinLoop ++
     ["step ((s,n),_) = (s,map (spin n) [1,2,3,4,5,6,7,8])"]) "2"
-  cheap "UniformMap" "2" "1000000000000" "8000000000038"
+  cheap "UniformMap" "2" "1000000000000" "8000000000043"
   compareTime "Widths"
     ["step (_, (s,i)) = (s,map (\\x -> length (forest x)) (forest i))"] "24"
-  cheap "Widths" "13" "[5,2,1,2,3,4,3,2,9]" "105"
+  cheap "Widths" "13" "[5,2,1,2,3,4,3,2,9]" "110"
   -- The first call supplies a real value, the second only its cost.
   -- Both kinds of call target the same recursive component.
   fibStep "Branch" "(s,if f (n%5) == 1 then f n else 1 + f (n+1))" "2000"

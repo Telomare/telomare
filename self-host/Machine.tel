@@ -177,19 +177,21 @@ select frame ((i,body):rest) = case frame of
         test = Seq (Fan (ReadSlot width) (literal (tag count i))) (Use 4)
     in if null rest then run else Branch test run (select frame rest)
 
--- Time equations see direct calls before they become jumps. A batched
--- traversal also needs the key of its separate element callback.
-nativeGroup summarize key numbered members labels = case members of
+-- Time equations see direct calls before they become jumps. A map also
+-- needs the key of its outlined kernel, which takes an unused number.
+nativeGroup summarize total key numbered members labels = case members of
   [Member d body] ->
     let i = instanceId d
         params = parameters d
-        facts batch = maybe [] (\eq -> [(entryKey i,eq)]) (summarize batch i params body)
+        facts kernel = maybe [] (\eq -> [(entryKey i,eq)]) (summarize kernel i params body)
     in case recognize i params body of
-      Just (Each index item slots kernel) ->
-        let captures = item:map snd slots
+      Just (Each item slots kernel) ->
+        let captures = item:slots
             callback = Framed (Arguments (length captures) []) (Finish (straight captures kernel))
-            caller = batched key (length params) index (map fst slots)
-        in Right ([(key,callback),(entryKey i,caller)],facts (Just key))
+            target = total+i
+            loop = pieces [(i,0)] (Labels 1 []) (Member d (outline i target item slots body))
+        in mapRight (\defs -> ((entryKey target,callback):defs,facts (Just (entryKey target))))
+                    (regular key numbered loop)
       Nothing -> mapRight (\defs -> (defs,facts Nothing)) (regular key numbered labels)
   _ -> mapRight (\defs -> (defs,[])) (regular key numbered labels)
 
@@ -229,7 +231,8 @@ nativePlan summarize fuel certified = case inspectCertified certified of
     let builtin d = instanceId d < 2
         kernels = filter builtin instances
         others = filter (compose not builtin) instances
-        build = traverseEither (component (nativeGroup summarize) fuel)
+        total = length instances
+        build groups = sequenceEither (map (component (nativeGroup summarize total) fuel) groups)
     in case proofGroups fuel others of
       Left e -> Left e
       Right groups -> case build (append (map singleton kernels) groups) of

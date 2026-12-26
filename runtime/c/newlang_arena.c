@@ -1514,10 +1514,12 @@ static void task_roots(nl_session *s, int32_t *top) {
 }
 
 /* A collection can only free unmarked cells. It is due once a heap has as
-   many as the arena has left, so big heaps collect before small ones. */
+   many as the arena has left, so big heaps collect before small ones. They
+   must fill a block, or every join would collect once nothing is left. */
 static bool should_collect(const nl_session *s) {
   int32_t left = __atomic_load_n(&s->blocks->available, __ATOMIC_RELAXED);
-  return s->parallel && (s->vm.in_use - s->heap.marked) >> s->blocks->shift >= left;
+  int32_t fresh = (s->vm.in_use - s->heap.marked) >> s->blocks->shift;
+  return s->parallel && fresh > 0 && fresh >= left;
 }
 
 nl_status nl_x86_offer(nl_session *s, uint64_t site, uint32_t target,
@@ -1927,6 +1929,10 @@ static void *worker_main(void *arg) {
       count_debits(s, elapsed(s));
     } else t->status = NL_ERR_OOM;
     t->spent = t->budget - remaining(s);
+    /* Only the result is live now. Give whole blocks back at once, because
+       many finished tasks can be waiting for their joins. */
+    bool tidy = t->status == NL_OK && s->heap.held > 1;
+    if (tidy) collect(s, CTX_FINISHED, &t->result, 1);
     close_block(s);
     /* Its cells can refer to the parent's, which may be unmarked. */
     if (s->heap.marked) clear_marks(s);
@@ -1935,7 +1941,7 @@ static void *worker_main(void *arg) {
 
     pthread_mutex_lock(&p->lock);
     --p->running;
-    if (!t->awaited) {
+    if (!t->awaited && !tidy) {
       enqueue(&p->idle, t);
       t->idle = true;
     }
@@ -2085,12 +2091,14 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
 
 /* --- Session lifecycle --- */
 
-/* Use at least 128 blocks if that leaves 64 cells in each. */
+/* Use at least 4,096 blocks if that leaves 64 cells in each. A finished task
+   keeps a block or more until its join, and NL_FORKS of them can be waiting.
+   With fewer blocks they could hold most of the arena while nearly empty. */
 static nl_blocks *open_blocks(int32_t cells) {
   nl_blocks *b = calloc(1, sizeof(*b));
   if (!b) return NULL;
   b->shift = 6;
-  while (b->shift < NL_BLOCK_SHIFT && cells >> b->shift >= 256) ++b->shift;
+  while (b->shift < NL_BLOCK_SHIFT && cells >> b->shift >= 8*NL_FORKS) ++b->shift;
   b->count = b->available = (int32_t)(((int64_t)cells + (1 << b->shift) - 1) >> b->shift);
   b->released = -1;
   size_t n = (size_t)b->count + 1;

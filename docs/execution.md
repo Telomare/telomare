@@ -124,8 +124,9 @@ steps. The separate `telomare stream --jobs` option distributes whole
 records and has its own independence requirements.
 
 The compiler also recognizes ordered list maps whose element function
-calls another routine. A full group of four elements can use up to
-three additional workers. For example, compile
+calls another routine. Any number of elements can then run at once. A task
+starts after every 4,000 debits of work, so elements much shorter than that
+gain little. For example, compile
 [`MapCalls.tel`](../bench/native/MapCalls.tel) and run it on
 `100000` with `--jobs 4 --parallel-stats`. The eight results stay in
 source order regardless of which worker finishes first. The compiler
@@ -348,34 +349,39 @@ cells. Computing `fib n + fib (n+1)` needs 36 words and 6 cells.
 
 The same shortcut works [inside another function](../proofs/native-recursion.md#summaries-inside-the-recurrence).
 For example, [MapFib](../bench/native/MapFib.tel) maps Fibonacci over
-four consecutive numbers. The predictor follows the map driver and
+four consecutive numbers. The predictor follows the map's loop and
 uses a separate Fibonacci calculation for each element.
 
 ```sh
 telomare compile bench/native/MapFib.tel -o "$work/map"
 telomare compile bench/native/MapFib.tel --emit native-cost -o "$work/map-cost"
-echo 24 | "$work/map-cost" --state 42 --jobs 1 --instructions 600
-echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842593 --cells 25 --stack 52
+echo 24 | "$work/map-cost" --state 42 --jobs 1 --instructions 900
+echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842595 --cells 21 --stack 58
 ```
 
-The forecast prints `(2842593, 52, 25, 22)`. The step prints
-`[46368, 75025, 121393, 196418]`. The deepest of the four calls sets the
-stack height, with one worker or several.
+The forecast prints `(2842595, 58, 21, 18)`. The step prints
+`[46368, 75025, 121393, 196418]`. The loop keeps a few stack words per
+element until it reaches the end of the list, and then runs the last
+element first. The peak is at the deepest call plus the frames still
+waiting, with one worker or several. A map over a long list therefore
+needs stack in proportion to its length, like any other recursive function.
+A map with one captured value takes about three words per element. The
+default stack suffices unless the list fills two thirds of the arena.
 
 In [MapCalls](../bench/native/MapCalls.tel), each of eight lanes adds
 one to its own seed on every iteration. Try a trillion iterations
-per lane with a budget of 3,000 debits for each predictor.
+per lane with a budget of 4,000 debits for each predictor.
 
 ```sh
 for mode in native-cost native-span; do
   telomare compile bench/native/MapCalls.tel --emit "$mode" -o "$work/$mode"
-  echo 1000000000000 | "$work/$mode" --state 42 --jobs 4 --instructions 3000
+  echo 1000000000000 | "$work/$mode" --state 42 --jobs 4 --instructions 4000
 done
 ```
 
-The cost forecast prints `(8000000000038, 0, 62, 59)`. The span forecast
-prints `(8000000000038, 2000000000020, 6, 3, 57396, 0, 62, 59)`. The map
-still runs two batches of four. For [constant increments](../proofs/native-recursion.md#constant-increments)
+The cost forecast prints `(8000000000043, 24, 54, 51)`. The span forecast
+prints `(8000000000043, 1000000000020, 8, 8, 73770, 24, 54, 51)`. All eight
+lanes can run at once, so the span is that of a single lane. For [constant increments](../proofs/native-recursion.md#constant-increments)
 the predictor counts how many arithmetic results need each extra
 64-bit limb. Here every result fits in an immediate numeral.
 

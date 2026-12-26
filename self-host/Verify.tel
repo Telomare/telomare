@@ -263,47 +263,67 @@ ordersFor nested fuel (listsChecked,guards) group summary =
       Left _ -> full ()
     Nothing -> full ()
 
-groupsOf _ _ _ [] state = Right state
-groupsOf nested fuel checks (group:groups) ((known,sizes),orders) =
-  case ordersFor nested fuel checks group (known,sizes) of
-    Left e -> Left e
-    Right ranks ->
-      let more = mapMaybe (inferSize fuel) group
-          summary = (append group known,append more sizes)
-      in groupsOf nested fuel checks groups (summary,append ranks orders)
+-- A size summary needs only the function it describes. Compute them all
+-- first, so that no group has to wait for the proof of an earlier one.
+-- The last task has no group and stands for the entry point.
+proofTasks fuel groups =
+  let summaries [] before = [([],before)]
+      summaries ((group,more):rest) (known,sizes) =
+        (group,(known,sizes)):summaries rest (append group known,append more sizes)
+  in summaries (map (\group -> (group,mapMaybe (inferSize fuel) group)) groups) ([],[])
 
-attempt nested fuel (listsChecked,guards) facts (Program instances main) =
+proveTask nested fuel checks facts root (group,summary) = case group of
+  [] -> case fast fuel (snd checks) [] root of
+    Just _ -> Right []
+    Nothing -> mapRight (const []) (checkBlock (Edges []) fuel ((False,checks),[],summary) root facts (bodyOf root))
+  _ -> ordersFor nested fuel checks group summary
+
+-- Guards only change the proof of a function that has or calls one.
+guarded fuel guards root group =
+  let touched inst = isJust (lookup (instanceId inst) guards) || not (independent fuel guards inst)
+  in nonempty guards && any touched (if null group then [root] else group)
+
+-- Every group has its own proof, so a later pass keeps the ones that
+-- cannot change. A failed local list proof may need the caller's input
+-- lengths. Coverage discharges just these obligations over reachable
+-- calls, then replays the failed groups for descent, contracts and every
+-- other claim. A failed precondition may need an entry invariant.
+data Pass = Start | Coverage | Entry
+collected results = mapRight (foldl (\rest ranks -> append ranks rest) []) (sequenceEither (map snd results))
+
+-- The cache looks this function up by name. It has to stay recursive, or
+-- the compiler would specialize it into its callers.
+verifyPasses _ _ _ _ (_,results) [] = collected results
+verifyPasses nested fuel facts (Program instances main) (guards,results) (pass:rest) =
   let root = Instance (length instances) "step" atStart [] main Nothing
-  in case proofGroups fuel instances of
-    Left e -> Left e
-    Right groups -> case groupsOf nested fuel (listsChecked,guards) groups (([],[]),[]) of
+      next state = verifyPasses nested fuel facts (Program instances main) state rest
+      attempt checks change old =
+        let prove task = (task,proveTask nested fuel checks facts root task)
+            again (task,Right ranks) = if change && guarded fuel (snd checks) root (fst task)
+                                       then prove task else (task,Right ranks)
+            again (task,Left _) = prove task
+        in map again old
+  in case pass of
+    Start -> case proofGroups fuel instances of
       Left e -> Left e
-      Right (summary,orders) -> case fast fuel guards [] root of
-        Just _ -> Right orders
-        Nothing -> mapRight (\_ -> orders) (checkBlock (Edges []) fuel ((False,(listsChecked,guards)),[],summary) root facts main)
+      Right groups ->
+        next ([],attempt (False,[]) False (map (\task -> (task,Left Limit)) (proofTasks fuel groups)))
+    Coverage -> case collected results of
+      Left (Invalid _ k _) ->
+        if (k == 92 || k == 94) && covered (Program instances main)
+        then next (guards,attempt (True,guards) False results)
+        else next (guards,results)
+      _ -> next (guards,results)
+    Entry -> case collected results of
+      Left (Invalid p 97 n) -> case mapMaybe (suggest fuel) instances of
+        [] -> Left (Invalid p 97 n)
+        found -> case next (found,attempt (False,found) True results) of
+          Right ranks -> Right ranks
+          Left _ -> Left (Invalid p 97 n)
+      other -> other
 
--- A failed local list proof may need the caller's input lengths.
--- Discharge just these obligations over reachable calls, then replay
--- the ordinary verifier for descent, contracts and every other claim.
-verifyPasses _ _ _ _ _ [] = Left Limit
-verifyPasses nested fuel guards facts program (listsChecked:rest) =
-  case attempt nested fuel (listsChecked,guards) facts program of
-    Left (Invalid p k n) ->
-      if nonempty rest && (k == 92 || k == 94) && covered program
-      then verifyPasses nested fuel guards facts program rest
-      else Left (Invalid p k n)
-    other -> other
-
-verifyMode nested fuel facts (Program instances main) =
-  let run guards = verifyPasses nested fuel guards facts (Program instances main) [False,True]
-  in case run [] of
-    Left (Invalid p 97 n) -> case mapMaybe (suggest fuel) instances of
-      [] -> Left (Invalid p 97 n)
-      guards -> case run guards of
-        Right ranks -> Right ranks
-        Left _ -> Left (Invalid p 97 n)
-    other -> other
-
+verifyMode nested fuel facts program =
+  verifyPasses nested fuel facts program ([],[]) [Start,Coverage,Entry,Coverage]
 verifyWith = verifyMode True
 verify fuel program = verifyWith fuel (initial [0,1,2,3]) program
 

@@ -549,9 +549,9 @@ parallelChecks run = do
   profile (unlines (sharingProgram "+1" "n")) "1\n5\n11\n"
     (unlines (replicate 3 "(2, 2, 0, 0, 3, 0, 6, 3)"))
   profile (mapping "k") "0\n3\n4\n8\n9\n" (unlines
-    ["(6, 6, 0, 0, 2, 0, 5, 2)", "(30, 30, 0, 0, 23, 6, 26, 23)",
-     "(38, 26, 3, 3, 30, 8, 33, 30)", "(89, 50, 6, 3, 58, 16, 61, 58)",
-     "(105, 66, 6, 3, 65, 18, 68, 65)"])
+    ["(5, 5, 0, 0, 2, 0, 5, 2)", "(29, 18, 3, 3, 20, 9, 23, 20)",
+     "(40, 22, 4, 4, 26, 12, 29, 26)", "(94, 38, 8, 8, 50, 24, 53, 50)",
+     "(110, 42, 9, 9, 56, 27, 59, 56)"])
   ordered :| kernels <- compile nativeBundle (mapping "k")
   linked ordered kernels $ \execute -> do
     let inputs = "0\n3\n4\n8\n9\n"
@@ -559,9 +559,9 @@ parallelChecks run = do
           "[18, 17, 16, 15, 14, 13, 12, 1]","[20, 19, 18, 17, 16, 15, 14, 13, 1]"]
     forM_ ["1","2","4"] $ \jobs -> do
       let attempt limit = execute ["--state","7","--jobs",jobs,"--instructions",limit]
-      result <- attempt "105" inputs
+      result <- attempt "110" inputs
       unless (result == (ExitSuccess,answers,"")) (fail ("ordered map: " ++ show result))
-      (status,out,err) <- attempt "104" "9\n3\n"
+      (status,out,err) <- attempt "109" "9\n3\n"
       unless (status /= ExitSuccess && out == "[10, 9, 1]\n" && "InstructionLimit" `isInfixOf` err)
         (fail ("map rollback: " ++ show (status,out,err)))
     -- The debit clock makes the same tasks for every worker count.
@@ -1072,13 +1072,13 @@ forecastChecks run = do
     "9223372036854775807" "64"
     [("1","9223372036854775807","(188, 14, 11, 7)"),("2","9223372036854775854","(373, 14, 13, 11)"),
      ("0","9223372036854775948","(3, 0, 8, 3)")]
-  -- A full batch and a scalar remainder go through the same callback.
-  -- The zero head also checks compression of the argument spine.
+  -- Every element goes through the outlined kernel. Its frames stay on the
+  -- stack until the loop reaches the end of the list.
   composed "summaries inside a map"
     ["work [] = []","work (x:xs) = g x : work xs",
-     "step ((s,n),_) = (s,work [0,1,n,n+1,n+2])"] "42" "600"
-    [("0","[1, 1, 1, 1, 2]","(30, 2, 25, 22)"),
-     ("12","[1, 1, 233, 377, 610]","(4894, 26, 27, 24)")]
+     "step ((s,n),_) = (s,work [0,1,n,n+1,n+2])"] "42" "1000"
+    [("0","[1, 1, 1, 1, 2]","(32, 8, 21, 18)"),
+     ("12","[1, 1, 233, 377, 610]","(4896, 33, 23, 20)")]
   -- The count of each child changes on every back edge. Only the
   -- outer loop needs the ordinary recurrence.
   composed "changing nested call"

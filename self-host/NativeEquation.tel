@@ -4,7 +4,6 @@ export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindo
         Schedule, BinarySum, Additive, BothChildren, SpineFold, Arithmetic, guarded,
         Fold, Uniform, SumHeads, HeadMode, CarriedSum, FixedSeed, SeedArgument,
         Traversal, Countdown, RightSpine, Accumulation, Carry, OnReturn)
-import Bulk
 import Descent
 import IR
 import MachineCode
@@ -86,7 +85,7 @@ children self rank index cutoff facts (Bind (SiteOf i _ _) op more) resumes step
       _ -> next facts more resumes steps stable calls
 children _ _ _ _ _ _ _ _ _ _ = Nothing
 
-equation batch self params (Bind (SiteOf i _ _) op
+equation kernel self params (Bind (SiteOf i _ _) op
     (Decide (SiteOf j _ _) (Register v) base body rest)) =
   if i /= v || not (final j rest) || not (leaf base) then Nothing else
   case guardRank op of
@@ -99,7 +98,7 @@ equation batch self params (Bind (SiteOf i _ _) op
           Nothing -> Nothing
           Just (eq,facts,stable,calls) ->
             let describe (key,args) = (key,map (source rank facts stable) args)
-            in Just (Plan index eq batch (map describe calls))
+            in Just (Plan index eq kernel (map describe calls))
 equation _ _ _ _ = Nothing
 
 -- A uniform fold adds a fixed amount for each link. Carry records the rank
@@ -198,9 +197,9 @@ spineFold _ _ _ = Nothing
 
 -- A discarded call needs only the visit equation. Keep the exact
 -- fold too for calls supplying state or a later operand.
-summarize enabled batch self params body =
+summarize enabled kernel self params body =
   let describe plan = (plan,fmapMaybe SpineFold (spineFold params body plan))
-  in if enabled then fmapMaybe describe (equation batch self params body) else Nothing
+  in if enabled then fmapMaybe describe (equation kernel self params body) else Nothing
 
 leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
 leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
@@ -419,11 +418,12 @@ summation slots varying =
   in Framed (Arguments arity [0]) (Branch (ReadSlot 0) step (Finish acc))
 
 -- Bind the visit count once. For zero visits even a very expensive
--- invariant call must be skipped. Independent of the batch schedule,
+-- invariant call must be skipped. Whether or not a kernel is outlined,
 -- every logical element contributes its kernel cost exactly once.
-composed batch fixed trips sumKey slots terms =
+composed outlined fixed trips sumKey slots terms =
   let count = ReadSlot 0
-      overhead = if batch then batchOverhead count else plus (literal 2) (times (literal fixed) count)
+      -- The kernel of a map is a routine with an entry of its own.
+      overhead = plus (literal 2) (times (literal (if outlined then fixed+1 else fixed)) count)
       stable = filter (compose invariant snd) terms
       varying = filter varyingTerm terms
       rate = foldl plus nil (map (charge slots 1) stable)
@@ -437,7 +437,7 @@ composed batch fixed trips sumKey slots terms =
   in (Framed (Arguments arity []) (Finish body),helpers)
 
 -- Sharing may have inserted calls absent from the register equation.
--- For a batch inspect the callback as well as its driver.
+-- For a map inspect the outlined kernel as well as its loop.
 allowed keys routine =
   let uses = snd (routineUses routine (0,emptyMap))
   in all (\key -> elem key keys) (mapKeys uses)
@@ -459,22 +459,22 @@ prepare defs equations routines =
       merge (a,x) (b,_) = (a+b,x)
       add (known,helpers) (key,routine) = case lookupMap compare key facts of
         Nothing -> (known,helpers)
-        Just (Plan index (Equation metric k fixed d ds) batch calls,_) ->
+        Just (Plan index (Equation metric k fixed d ds) kernel calls,_) ->
           let save slots formula = insertMap compare key (Summary index metric slots formula) known
               name = base+3*key
               cursor = case metric of
                 Spine -> k == 1 && d == 1 && null ds
                 Nodes -> False
-          in if not (checked defs routine batch (map fst calls)) then (known,helpers)
+          in if not (checked defs routine kernel (map fst calls)) then (known,helpers)
              else case (schedule name k d ds,traverseMaybe (resolve known) calls) of
                (Just (trips,table),Just rows) ->
                  let prior = append table helpers
                      terms = mapValues (mapFromListWith (compareList compare) merge rows)
                      uses = concatMap (compose captures snd) terms
                      slots = mapKeys (mapFromList compare (map (\i -> (i,())) uses))
-                 in if null terms && isNothing batch then (save [] (Basic trips fixed),prior)
+                 in if null terms && isNothing kernel then (save [] (Basic trips fixed),prior)
                     else if not cursor && any varyingTerm terms then (known,helpers)
-                    else case composed (isJust batch) fixed trips (name+1) slots terms of
+                    else case composed (isJust kernel) fixed trips (name+1) slots terms of
                       (body,extra) -> (save slots (Helper (name+2)),(name+2,body):append extra prior)
                _ -> (known,helpers)
   in case foldl add (emptyMap,[]) defs of

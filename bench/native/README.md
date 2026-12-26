@@ -477,6 +477,106 @@ overwritten. In 1,050 of those runs a sanitizer was on. Every answer was
 right and nothing hung. Counters in a separate build showed thousands of
 waits that ended with space and thousands that gave up.
 
+## Parallel compiler passes
+
+With unlimited workers and no overhead, the clock's tasks could make the
+self-build at most 1.65 times as fast. We measured that by running a modified
+runtime that tracks the longest chain of dependent work through the actual
+tasks. Of the 423 million debits on that chain, emission took 106 million,
+modules and promises 96, verification 86, specialization 70, planning and
+sharing 51, and parsing 11.
+
+Most of these passes repeat independent work over a list. They were serial
+only because each item received the previous one's error or summary. The
+table gives work and the longest chain in millions of debits after each
+change.
+
+| Change | Work | Longest chain | Ratio |
+| --- | ---: | ---: | ---: |
+| Baseline, `5f52426` | 698 | 423 | 1.65 |
+| Prove recursive groups independently | 669 | 387 | 1.73 |
+| Fork every element of a map | 669 | 314 | 2.13 |
+| Map over promises, plans and size summaries | 669 | 280 | 2.39 |
+| Allocate frame slots with fewer passes | 663 | 277 | 2.40 |
+
+**Verification.** Size summaries need no proofs, so they are now computed
+first. The verifier then maps over the groups. This also saves work, since a
+retry keeps the proof of every group it can't affect. In exchange, a program
+with a failed proof is checked to the end before the first error is reported.
+
+**Maps.** A map used to reverse its list and run four elements at a time, so
+the longest of the four delayed the next group. It is now an ordinary
+recursive function that forks each element beside the rest of the list. This
+needs no special cost formula or scheduling event. It costs stack in
+proportion to the list, less than one more debit per element and up to twice
+the work for a forecast.
+
+This is the dispatch that compiles BuildMain, in seconds, for two runs in
+alternating order. Each side compiled the same source with its own compiler
+and runtime. Another program was active, so the times are higher than in the
+section above.
+
+| Cells | Workers | Baseline | Parallel passes |
+| ---: | ---: | ---: | ---: |
+| 260 million | 1 | 18.6, 20.6 | 18.0, 19.4 |
+| 260 million | 4 | 14.8, 15.2 | 12.8, 11.7 |
+| 260 million | 8 | 14.1, 13.7 | 11.5, 10.8 |
+| 200 million | 4 | 16.3, 16.0 | 19.4, 18.2 |
+| 150 million | 4 | 22.3, 19.9 | 19.6, 18.5 |
+| 150 million | 8 | 19.8, 19.8 | 18.0, 18.3 |
+| 120 million | 4 | 25.2, 20.8 | 20.0, 19.1 |
+| 90 million | 4 | 26.6, 24.9 | 24.4, 20.8 |
+
+At 200 million cells four workers are slower. More tasks at once hold more
+live cells, and the caller now finishes alone there.
+
+**Many finished tasks.** Up to 1,024 elements of a map can finish before the
+caller joins them, and each kept its garbage. With the new maps alone, four
+workers took 13.0 to 13.9 s instead of 12.0 s on a quiet machine. A task now
+collects before it finishes if it holds more than one block, which brought
+that to 10.6 s. Collecting only from 8 or 32 blocks was no better.
+
+A map of a million short elements showed another problem. In an arena of 8
+million cells the waiting tasks held nearly all 976 blocks, and the caller
+collected and scanned its long stack hundreds of times. It took 860 ms
+instead of 96. Arenas now have at least 4,096 blocks if the cells allow it,
+and it takes about as long as before.
+
+**Small records.** The five records timed above take as long as before. MapFib
+first seemed 10% slower and MapCalls 24% faster, but both have the same inner
+loops at other addresses. We linked each program at 16 offsets within 64
+bytes. MapFib took 40 to 47 ms and MapCalls 10 to 15 ms, before and after.
+Differences of that size between compilers therefore mean little unless they
+hold at several offsets.
+
+A map gains nothing when its elements are much shorter than the clock's 4,000
+debits, because each beat hands over only one of them. We mapped a counter
+loop over lists with 10 million steps in total. Each time is the best of three
+runs, in milliseconds, before and after the change.
+
+| Steps per element | Elements | 1 worker | 4 workers | 8 workers |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 1,000,000 | 100, 93 | 88, 92 | 90, 93 |
+| 100 | 100,000 | 23.7, 25.4 | 26.3, 28.7 | 27.1, 30.1 |
+| 1,000 | 10,000 | 16.8, 20.1 | 17.1, 20.2 | 18.5, 20.2 |
+| 10,000 | 1,000 | 16.5, 19.0 | 13.2, 9.4 | 16.3, 9.2 |
+| 100,000 | 100 | 15.5, 18.0 | 7.3, 7.2 | 8.8, 5.2 |
+
+The difference with one worker is again within the range due to placement,
+13 to 20 ms for both.
+
+**Checks.** The three stages of a rebuild were identical, and the 1,296 runs
+described above passed again. We also ran the Fibonacci step that fills the
+arena 3,472 times on up to 16 workers at 100 to 70,000 cells, with a clock of
+300 debits and every free cell overwritten. A sanitizer was on in 672 of those
+runs. Every answer was right and nothing hung. Runs finished alone only at
+4,096 cells and below.
+
+**What we dropped.** Giving up the outlined routine as well made the longest
+chain 492 million debits, because the ordinary rule only forks the first call
+of an element. Assigning frame homes in a separate parallel pass before
+joining the code added 5% work and lengthened the chain to 290 million.
+
 ## Parallel records
 
 Run `python3 bench/native/parallel.py` from the repository root. Set
@@ -980,7 +1080,7 @@ also covers loops where the inner cost changes on each iteration.
 
 ### Predicting space inside a map
 
-[MapFib](MapFib.tel) runs a full batch with four different Fibonacci
+[MapFib](MapFib.tel) maps over four different Fibonacci
 arguments. With state 42 and one worker, the following counts compare
 `native-cost` at `620bc1c` with [nested summaries](../../proofs/native-recursion.md#summaries-inside-the-recurrence).
 The step debits and cumulative fresh bounds agree across versions.
@@ -998,6 +1098,9 @@ for mode in exe native-cost; do
     --instructions 250000000 --cells 2000000
 done
 ```
+
+Since maps [fork every element](#parallel-compiler-passes), the step takes
+two more debits and the forecasts take 853 and 877.
 
 For a smaller example, replace the list with `[n]`. At input 18 the
 predictor went from 1,166,396 to 165 debits and the reserve fell from
@@ -1027,13 +1130,15 @@ measure the predictor's own instruction debits.
 work=$(mktemp -d)
 for step in Fib MapFib; do
   telomare compile "bench/native/$step.tel" --emit native-span -o "$work/$step"
-  printf '18\n24\n' | "$work/$step" --state 42 --jobs 4 --parallel-stats --instructions 2000
+  printf '18\n24\n' | "$work/$step" --state 42 --jobs 4 --parallel-stats --instructions 2100
 done
 ```
 
 To reproduce the full trace, use the older compiler and replace
-`--instructions 2000` with `--instructions 450000000 --cells 24000000`.
-At input 24 the map exposes 710,646 forks. Four rolling windows handle
+`--instructions 2100` with `--instructions 450000000 --cells 24000000`.
+Maps now [fork every element](#parallel-compiler-passes). This adds two
+debits of work, and the forecasts take 1,982 and 2,006 debits.
+At input 24 the map exposes 710,647 forks. Four rolling windows handle
 the recursive calls, leaving the map's own scheduling events in the
 trace. Increasing the input by six adds six window advances per lane.
 Wide sums can also require extra work to count their limbs.
@@ -1120,32 +1225,33 @@ from compressing on that descent.
 
 ### Predicting counter loops
 
-[MapCalls](MapCalls.tel) applies `spin n` to eight seeds in two
-batches. Each lane returns its seed plus `n` in `n+2` debits.
-With state 42 and four workers, the forecasts give `8*n+38` work,
-`2*n+20` span, six forks and depth three. The table measures the
-predictors' own instruction debits.
+[MapCalls](MapCalls.tel) applies `spin n` to eight seeds. Each lane
+returns its seed plus `n` in `n+2` debits. With state 42 and four
+workers, the forecasts give `8*n+43` work, `n+20` span, eight forks and
+depth eight. The table measures the predictors' own instruction debits.
+The last column of each pair includes the
+[change to maps](#parallel-compiler-passes), which doubled it.
 
 | Trips per lane | Cost at `148f368` | Cost now | Span at `148f368` | Span now |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 1,323 | 1,057 | 2,344 | 2,208 |
-| 1 | 1,603 | 1,049 | 2,624 | 2,200 |
-| 1,000 | 289,315 | 1,049 | 290,336 | 2,200 |
-| 1 trillion | unmeasured | 1,049 | unmeasured | 2,200 |
+| 0 | 1,323 | 2,119 | 2,344 | 3,881 |
+| 1 | 1,603 | 2,111 | 2,624 | 3,873 |
+| 1,000 | 289,315 | 2,111 | 290,336 | 3,877 |
+| 1 trillion | unmeasured | 2,111 | unmeasured | 3,885 |
 
 ```sh
 work=$(mktemp -d)
 for mode in native-cost native-span; do
   telomare compile bench/native/MapCalls.tel --emit "$mode" -o "$work/$mode"
   printf '0\n1\n1000\n1000000000000\n' |
-    "$work/$mode" --state 42 --jobs 4 --parallel-stats --instructions 3000
+    "$work/$mode" --state 42 --jobs 4 --parallel-stats --instructions 4000
 done
 ```
 
 The [counter summary](../../proofs/native-recursion.md#constant-increments)
 replaces the loop inside each callback. Both predictors still visit
 all eight lanes. At zero the argument tuples compress further and
-the fresh charge falls from 59 to 51 cells. All the additions in
+the fresh charge falls from 51 to 43 cells. All the additions in
 these runs stay immediate. With wider results the summary visits
 one threshold per limb.
 

@@ -472,13 +472,11 @@ countdowns as well as folds over data. Varying costs on a branching
 traversal, an unknown required operand or an unsummarized callee cause
 the enclosing call to use the ordinary recurrence.
 
-[Batched maps](../self-host/Bulk.tel) have a different fixed cost.
-For `n` elements and batch width `w`, the driver pays one entry,
-`n + 1` gathering visits, `floor(n/w) + n % w + 1` dispatch visits
-and `n` callback entries. Each leftover element runs individually.
-Add the element costs as above. Reversal preserves their sum, and the
-kernel has access only to the element and invariant captures. Check
-both the driver and callback for unaccounted helpers after sharing.
+[Maps](../self-host/Bulk.tel) outline the element computation. This adds
+one debit per element for the entry to that routine. The loop is otherwise
+a regular component with one tail call, and the element costs add up as
+above. Check both the loop and the routine for unaccounted helpers after
+sharing.
 
 ### Composing instruction counts
 
@@ -1021,19 +1019,15 @@ leaves an element function independent of both the rest of the spine
 and every other invocation. An ordinary call inside that function cannot
 lead back to this component by the component order.
 
-Induct on the original list. The value is the list of element results
-in input order. The gather loop consumes one head per visit, prepending
-it to its accumulator. At the phase change the remaining work is the
-reversed input. After processing any prefix of this reversed list, the
-output accumulator contains the mapped suffix of the original input in
-source order. A full group saves four heads and their remaining tail.
-Three nested forks surround one local call. Joins are in reverse
-order, so the four results enter the frame in traversal order. Prepending
-them successively preserves the invariant. With fewer than four heads
-the loop consumes one per visit. Both phases terminate and the final
-accumulator is the required value. This also covers zero heads and
-compressed spines because the traversal uses the ordinary projections
-and pair constructor.
+The new body replaces this computation by a call to a routine that contains
+it. The call is an ordinary scheduled pair with the recursive one, so
+[the argument above](#independent-calls) applies. The recursive call comes
+first in the serial order and its result is live across the other call. The
+element's register is free after that call has taken its arguments, so it
+receives the routine's result. The final cons is unchanged. Induction on
+the list gives the same value as the original body. The added routine calls
+only functions that the original body called, so the call graph stays
+acyclic between components.
 
 ### Work and span
 
@@ -1079,10 +1073,10 @@ unlimited workers and zero scheduling cost. It assigns each resume to
 its own stretch. In practice the owner can execute both resumes. The
 pending trace is finite and each node is expanded or consumed once.
 Only the selected branch contributes.
-For four lanes the three nested switches compute the maximum of the
-four child spans. The gather pass, loop headers, scalar remainder and
-result assembly stay on the serial path. The forecast prices the actual
-lowered loop, including its additional spine and argument construction.
+In a map each element's fork encloses the walk over the rest of the list.
+Its span is therefore the longest path that visits some number of links,
+runs one element and resumes the links above it. The forecast prices the
+actual lowered loop, including the arguments of the outlined routine.
 
 #### Summarizing a complete fork tree
 
@@ -1218,9 +1212,18 @@ whenever its live cells fit.
 A joined heap can refer to its parent's cells, which may be unmarked. Its
 marks would break the invariant, so a task clears them before it finishes.
 
+**Finished tasks.** A task that finishes has no frames and no unjoined
+tasks, so only its result is live. If it holds more than one block it
+collects before it reports the result, and no starving thread needs to
+collect that heap again. A finished task can still hold one nearly empty
+block until its join, and a turn can have 1,024 such tasks. Large arenas
+have at least 4,096 blocks so that these hold at most a quarter of them.
+
 **When to collect.** A heap collects when it needs a block, or is about to
 join a task, and has at least as many unmarked cells as the arena has
-unclaimed.
+unclaimed. They must fill at least one block. Otherwise every join would
+collect while no block is unclaimed. A thread that can't get a block
+collects in any case before it starves.
 
 **When space runs out.** A thread that finds no block starves. It gives up
 its place and waits until an eighth of the blocks are unclaimed. Other

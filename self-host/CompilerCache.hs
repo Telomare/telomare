@@ -45,7 +45,9 @@ unpackTree bytes = case runGetOrFail tree (L.fromStrict bytes) of
 data Work = Group | Specialization | Proof | Lowering | Routine deriving (Eq,Ord)
 
 tasks :: IM.IntMap Work
-tasks = IM.fromList [(i,kind) | (i,name) <- compilerFunctions, Just kind <- [lookup name selected]]
+tasks = case [name | (name,_) <- selected, name `notElem` map snd compilerFunctions] of
+  [] -> IM.fromList [(i,kind) | (i,name) <- compilerFunctions, Just kind <- [lookup name selected]]
+  missing -> error ("the compiler no longer defines " ++ unwords missing)
   where
     selected = [ ("@CheckModules.inferWith",Group)
                , ("@ClosedPromise.assemble",Specialization)

@@ -238,7 +238,6 @@ offer env locals target kind args =
     _ -> bytes []
 notice env locals (Offer target internal args _) =
   Just (offer env locals target (if internal then 1 else 0) args)
-notice env locals (Batch target args _) = Just (offer env locals target 0 args)
 notice _ _ Joined = Nothing
 
 -- Compare the two sources in their own environments. The second
@@ -434,11 +433,13 @@ vacant lo k xs =
 -- any spilled operands. A packed frame can append the new local directly.
 extend layout n d live =
   let saved = mapWithKey (\i _ -> home layout i) live
-      occupied = foldMapEntries (\i x xs -> if i < n then xs else x:xs) [] saved
-      highest = foldl max n occupied
-      count = length occupied
-      index = if highest < n+count then n+count else vacant n count occupied
-  in Layout n (d+1) (1+max index highest) (insertMap compare d index saved)
+      occupied _ = foldMapEntries (\i x xs -> if i < n then xs else x:xs) [] saved
+      place i x (top,count) = if i < n then (top,count) else (max x top,count+1)
+  in case foldMapEntries place (n,0) saved of
+    (highest,count) ->
+      -- Homes are usually packed. List them only when there is a gap.
+      let index = if highest < n+count then n+count else vacant n count (occupied ())
+      in Layout n (d+1) (1+max index highest) (insertMap compare d index saved)
 
 -- Intern physical root sets per function. A call protects the operands
 -- in its ABI, so the bitmap describes only the caller's continuation.
