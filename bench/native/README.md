@@ -364,16 +364,15 @@ the median of three runs.
 
 A simulation over the recorded forks predicted 1.47x with four workers
 and 1.63x with any number. The last row changes how many cells a worker
-reserves at once. It is not the default because the parallel forecasts
-[charge up to 127 unused cells](../../docs/execution.md#reading-the-parallel-forecast)
-for every region. Clocks between 2,000 and 10,000 debits gave about the
-same time.
+reserves at once, from 128. We kept 128 at first because the parallel
+forecasts charge for the unused cells. Clocks between 2,000 and 10,000
+debits gave about the same time.
 
 **No gain at the usual size.** With 260 million cells the same compile
-takes 19.6 to 20.7 s with four workers and 18.4 to 18.9 s with one, much
-like the baseline. The caller can only collect once it has joined all its
-tasks. Space runs out while some are outstanding, so it finishes with one
-worker. Fixing this needs tasks that can collect their own cells.
+took 19.6 to 20.7 s with four workers and 18.4 to 18.9 s with one, much
+like the baseline. The caller could only collect once it had joined all
+its tasks. Space ran out while some were outstanding, so it finished with
+one worker. [Memory per task](#memory-per-task) fixes this.
 
 **Checks.** We ran five programs 1,296 times on two, four and eight
 workers with a clock of 300 debits, varying the arena and the instruction
@@ -381,6 +380,82 @@ limit. Two thirds of the runs used thread, address or undefined behavior
 sanitizers. Every result and refusal matched one worker. Where neither
 limit was tight, we also compared the task counts, and they were the same
 on every run.
+
+## Memory per task
+
+Each task now owns the blocks of cells it fills and collects them while the
+others keep running. Joining a task takes over its blocks. The
+[memory argument](../../proofs/native-recursion.md#shared-arena) explains
+why this needs neither a pause nor a write barrier. The baseline is
+`5c26aa5`, on the same machine as above. The runs with eight workers could
+use all 16 logical CPUs.
+
+This is the dispatch that compiles BuildMain with the usual 260 million
+cells, the median of three runs in alternating order. Both sides use the
+same object, and all 18 replies were identical. Another program kept about
+two CPUs busy throughout.
+
+| Workers | Baseline | Memory per task | Peak memory before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 17.49 s | 16.36 s | 5,106 MiB | 5,065 MiB |
+| 4 | 19.10 s | 12.57 s | 5,145 MiB | 4,672 MiB |
+| 8 | 18.95 s | 12.29 s | 5,144 MiB | 4,648 MiB |
+
+Small records barely collect, so they mostly show the cost of allocating.
+Each is the better of two medians, in milliseconds.
+
+| Record | Baseline, 1 worker | 4 workers | Per task, 1 worker | 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| Fib, 28 | 5.17 | 1.81 | 4.60 | 1.67 |
+| MapFib, 28 | 47.3 | 17.6 | 45.2 | 17.2 |
+| MapCalls, 1,000,000 | 13.8 | 3.66 | 10.4 | 2.75 |
+| Tree, numeral 1,000,000 | 9.85 | 10.7 | 10.6 | 11.0 |
+| FibBatches, 400 | 30.0 | 23.7 | 31.9 | 24.8 |
+
+**What helped.** Separate heaps alone brought four workers to 15.6 s.
+Keeping free cells as runs instead of a linked list made it 14.2 s, because
+allocation is a bump of a counter and a sweep only reads marks. Keeping
+marks between collections made it 13.2 s, since live cells are usually
+traced once. The rule below accounts for the rest. Blocks of 1,024 cells
+were about 0.4 s slower than blocks of 8,192.
+
+**When to collect.** A heap collects once it has as many unmarked cells as
+the arena has unclaimed. Our earlier rules compared the size of the heap
+with its live cells or kept part of the arena in reserve. Each needed a
+constant, and each value either collected thousands of times or let some
+task run out of space. The present rule collects 12 or 13 times.
+
+**Small arenas.** Four workers hold more live cells at once than one does.
+These are single runs, made while other suites were running. Below 200
+million cells a task runs out of space and the caller finishes alone.
+
+| Cells | 1 worker | 4 workers | 8 workers |
+| ---: | ---: | ---: | ---: |
+| 200 million | 16.1 s | 13.4 s | 13.3 s |
+| 150 million | 16.1 s | 18.9 s | 18.7 s |
+| 120 million | 16.7 s | 20.5 s | 18.6 s |
+| 90 million | 20.4 s | 22.4 s | 22.2 s |
+
+**Idle heaps.** A task that waits at a join, or has finished and not been
+joined, can keep garbage that no other thread can collect. We ran a
+Fibonacci step whose sums each take a cell 500 times per size. It needs
+only a few dozen live cells and allocates 525,176. With eight workers 1%
+to 7% of the runs finished serially, at every size from 50,000 to 300,000
+cells. With four it was at most one run in 500. The answer was always
+right.
+
+A stricter rule removes this. It collects an idle heap once its garbage
+times the number of workers reaches the space left. None of 3,000 runs
+fell back, but the self-build with four workers went from 12.7 to 16.2 s,
+so we dropped it. It might be better to let a task that runs out of space
+wait while idle heaps collect. That would cost nothing until space is
+short. We have not tried it.
+
+**Checks.** The 1,296 runs described above passed again, also with a
+runtime that collects almost constantly and overwrites every free cell. We
+compiled MapFib with that runtime at 20, 3 and 1.5 million cells on two,
+four and eight workers, with thread, address and undefined behavior
+sanitizers. The replies were identical, including runs that fell back.
 
 ## Parallel records
 

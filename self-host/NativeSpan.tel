@@ -136,13 +136,15 @@ spanDefinitions limbs translate facts defs =
           _ -> skip
   in reverse (snd (foldl build (emptyMap,[]) defs))
 
--- Each participating worker can leave one partial 128-cell region.
--- This bounds the fresh address range above the staged high-water
--- mark, separately from inherited live cells and native frame storage.
-tailSpace forks memory =
-  let workers = Test (less forks Workers) (inc forks) Workers
-      padding = Test (less unit workers) (times workers (literal 127)) nil
-  in plus (sn (sn memory)) padding
+-- A task needs a fork and 4,000 debits of its parent's own work. Each
+-- one, and the root, can leave part of an 8,192-cell block unused. This
+-- bounds the fresh address range above the staged high-water mark,
+-- separately from inherited live cells and native frame storage.
+tailSpace work forks memory =
+  let beats = DivPart False work (literal 4000)
+      tasks = Test (less forks beats) forks beats
+      unused = Test tasks (times (inc tasks) (literal 8191)) nil
+  in plus (sn (sn memory)) (Test (less unit Workers) unused nil)
 
 -- State is (pending, work, span, saved, forks, depth, peak, memory).
 -- Save the prefix on entering a fork and the left span on switching.
@@ -180,7 +182,7 @@ reduceTrace =
             (Branch (less tag (literal 4)) leave
               (Branch (less tag (literal 5)) expand complete))))
       initial = fields [Fan First nil,nil,nil,nil,nil,nil,nil,Second]
-      answer = Fan work (Fan path (Fan forks (Fan peak (Fan (tailSpace forks memory) memory))))
+      answer = Fan work (Fan path (Fan forks (Fan peak (Fan (tailSpace work forks memory) memory))))
   in Recursive initial (Branch todo visit (Finish answer))
 
 traceHelpers True = [(27,Straight concatTime),(28,Straight (Fan Pass nil)),(29,reduceTrace)]

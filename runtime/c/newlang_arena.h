@@ -65,8 +65,8 @@ typedef struct {
   nl_val *frame;        /* offset 16 */
   uint64_t reserved;        /* offset 24 */
   int64_t instructions; /* offset 32 */
-  int32_t next_free;    /* offset 40 */
-  int32_t upper;        /* offset 44 */
+  int32_t next_free;    /* offset 40, start of the free run being filled */
+  int32_t upper;        /* offset 44, its last cell */
   int32_t in_use;       /* offset 48 */
   int32_t cap;          /* offset 52 */
 } nl_vm_state;

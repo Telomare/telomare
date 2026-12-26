@@ -1174,45 +1174,72 @@ recurrence preserves both cases without reconstructing the additions.
 
 ### Shared arena
 
-The ordinary allocator runs until the first task or collection.
-Either transition starts shared allocation with the original retry
-boundary still live. Between collections each worker owns a disjoint
-range of free cells. A claim removes up to 128 consecutive addresses
-from the free list, stopping at the first gap. Above the high-water mark
-all remaining cells are consecutive. Published values are immutable.
-The pool mutex orders allocation claims, publication and completion.
-Each task has one owner, which joins or drops it. Private frames, scratch banks
-and task descriptors are outside the value arena.
+The arena is divided into blocks of up to 8,192 cells. A thread claims
+whole blocks while it runs a task and is the only one to allocate in them.
+We call the blocks it holds the task's heap. Joining a task moves its
+blocks to the heap that joins it. A task that runs in place shares the
+heap of the thread it runs on. Private frames, scratch banks and task
+descriptors are outside the arena.
 
-Every worker drains its descendants before publishing completion. When
-the root caller has no outstanding tasks, no thread can therefore access
-the arena until the caller makes another. At an
-allocation in this state, the caller can restore the shared high-water
-mark, combine allocation counts and collect with its ordinary frame
-maps and helper operands. It pins the original boundary for a possible
-retry. A joined result has already entered the ordinary value flow.
-Dead worker frames are never traced. The sweep rebuilds the free list
-and invalidates every private allocation range before the next task.
+A cell never changes after it is allocated, so it only refers to older
+cells. This is what lets a heap collect while other threads keep running.
+A lock orders every claim and the start of every stolen task, and each
+claim stamps its block with the current time.
+
+**Which cells belong to a heap.** Let a stolen task start at time `t`. It
+can reach its arguments and what it or the tasks it joined allocated. The
+arguments were allocated before `t` in blocks claimed before `t`. All the
+other cells are in blocks claimed after `t`. Its parent may claim blocks
+after `t` too, but their cells are newer than the arguments and so out of
+reach. Among the cells a task can reach, the ones in its own heap are
+therefore exactly those whose block has a stamp later than `t`. The
+record's own thread starts at time zero and owns every cell it can reach.
+
+**Which cells are live.** Suppose a heap collects and frees a cell `c`.
+Its own frames, [stack](#the-continuation-stack) and helper operands don't
+reach `c`, and neither do the arguments of its unjoined tasks. An ancestor
+only holds older cells, so it can't refer to `c`. An unjoined descendant
+starts from arguments that don't reach `c`, and everything else it holds
+is newer than those. So no thread can reach `c`. Tracing can also stop at
+the first cell outside the heap. Such a cell belongs to an ancestor, whose
+cells never refer to newer ones. The record's own thread also traces the
+original boundary for a retry.
+
+**Keeping marks.** Marks stay in place between collections, and tracing
+stops at a marked cell. Every cell that a marked one refers to in the same
+heap was marked with it or before it, and later allocations can't change
+that. Unmarked free cells are the only ones reused. A partial collection
+is therefore sound, but it keeps marked cells that have since died. A full
+one clears the marks first. The collector chooses it when the marked cells
+have doubled since the last full trace, or when the arena is empty and at
+most an eighth of the heap came back. Serial execution thus still succeeds
+whenever its live cells fit.
+
+A joined heap can refer to its parent's cells, which may be unmarked. Its
+marks would break the invariant, so a task clears them before it finishes.
+
+**When to collect.** A heap collects when it needs a block, or is about to
+join a task, and has at least as many unmarked cells as the arena has
+unclaimed. A task that finds no space fails. The record's own thread then
+drops its unjoined tasks, takes over their blocks and continues serially.
+It has the serial continuation and its live roots, plus the boundary until
+it switches. After discarding charged children, the next allocation forces
+a collection before their replacements allocate.
 
 A detached group allocates exactly the cells it would on the serial path,
-since its continuations live on the worker's own
-[stack](#the-continuation-stack). At a collection the caller has the
-serial continuation and its live roots, plus the boundary. Thus each
-interval starts with at least the live storage needed by the
-corresponding serial execution.
+since its continuations live on the worker's own stack. The forecast
+counts logical fresh allocations. Each heap fills its blocks in turn and
+leaves at most one partly filled when it is joined, so there are at most
+8,191 unused cells for each task and as many for the root. A task needs a
+fork and follows 4,000 debits of its parent's own work. With work `W` and
+`F` forks there are at most `N = min(F, floor(W / 4000))` tasks, and the
+padding is `8191 * (N + 1)` cells, or none if `N = 0` or there is a single
+job. This bounds addresses in a run without collections. Collecting only
+returns blocks for reuse. A whole-record retry collects first. Physical
+cumulative allocations can exceed the logical forecast when work is
+discarded.
 
-The forecast counts logical fresh allocations. Within an interval each
-participating worker reuses its current region across tasks, leaving at
-most 127 unused cells. There are at most `min(P, forks + 1)` participants.
-With a single job or no forks there is no padding. Sweeping returns
-unused tails and holes to the free list before extending the arena.
-After discarding charged children, the next allocation forces collection
-before their replacements allocate. A whole-record retry also collects
-first. Thus the address bound above the staged high-water mark needs
-only one padding allowance. Physical cumulative allocations can exceed
-the logical forecast when work is discarded.
-
-All tasks quiesce before collection or state publication. An unsuccessful
+All tasks quiesce before state publication. An unsuccessful
 parallel attempt releases its cells by collecting with the original
 boundary and committed state as roots. A single serial retry then has
 the ordinary collector and the full meter. The host alone checks the

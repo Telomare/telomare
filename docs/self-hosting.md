@@ -818,16 +818,16 @@ numbering table. Each invocation produces its own code, relocations and
 root maps. Restoring number order before serialization makes emitted bytes
 independent of grouping and scheduling.
 
-The caller's outstanding tasks also identify when collection is safe.
-Each worker joins its descendants before publishing a result. When the
-caller has no outstanding tasks, its existing frame maps and the original
-boundary suffice to trace the record. The sweep returns holes and unused
-region tails to the free list. Workers can then claim new ranges of up
-to 128 adjacent cells. A collection before the first task also pins
-the original boundary so a long serial prefix can precede parallel work.
-With tasks outstanding, the runtime keeps a sixteenth of the free space
-at the start of the interval in reserve so the owner can finish serially.
-On pressure the owner drops its tasks and takes the serial edges already
+Each task collects its own cells while the others keep running. This
+needs no write barrier because no cell ever changes, so a cell only refers
+to older ones. Threads claim memory in blocks, and joining a task takes
+over its blocks. A task marks from its own frames and the arguments of its
+unjoined tasks, and stops at cells that belong to an ancestor. Marks also
+survive from one collection to the next, so a cell that stays live is
+usually traced once. The [memory argument](../proofs/native-recursion.md#shared-arena)
+explains why both are safe. A heap is due for collection once it has as
+many unmarked cells as the arena has unclaimed. If a task still runs out
+of space, the caller drops its tasks and takes the serial edges already
 emitted for the corresponding calls.
 
 At most `P` threads run at once. A thread that waits for a running task

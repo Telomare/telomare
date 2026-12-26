@@ -140,7 +140,7 @@ printf '25\n' | "$work/span" --jobs 4 --instructions 500
 ```
 
 The step prints `75025`. The forecast for the same input prints
-`(485571, 51, 121392, 24, 509, 48, 2, 1)`.
+`(485571, 51, 121392, 24, 999303, 48, 2, 1)`.
 All participants share the configured cell arena. Each has its own
 thread stack, native frames and arithmetic banks outside that limit, and
 its own continuation stack of up to `--stack` words. Memory for that
@@ -151,11 +151,15 @@ task. Debits depend only on the program and its input, so the same tasks
 exist on every run with two or more workers. Threads only decide who runs
 each one and when. A record that costs less than 4,000 debits stays on one
 worker.
-The caller can collect whenever it has joined every task. If space runs
-short while tasks are outstanding, it drops them and finishes from the
-current frame with one worker. The host retries the whole record once
-serially when recovery in place is unsafe, for example when a worker
-reaches the instruction limit.
+Every task collects its own cells while the others keep running. Several
+tasks hold more live cells at once than one worker would. If one of them
+runs out of space, the caller drops its tasks and finishes from the
+current frame with one worker, so the record still succeeds whenever it
+would serially. More `--cells` usually avoid this. With eight or more
+workers it can still happen now and then, because tasks that wait for
+others keep garbage that nobody else can collect. The host retries the
+whole record once serially when recovery in place is unsafe, for example
+when a worker reaches the instruction limit.
 Only the host commits. **Allow up to two instruction budgets
 per record** when planning physical work with multiple workers. The logical meter excludes
 scheduling, worker entry overhead, collection and I/O. Use one worker
@@ -166,11 +170,11 @@ that has started and not finished.
 `--parallel-stats` prints tasks, steals, peak participants including
 the caller and the final meter debits on stderr. A steal is a task that
 ran on another worker. `collections` counts
-collections that reopen parallel allocation. `serial_finishes` records
+collections by every task that was joined. `serial_finishes` records
 a switch to one worker within a record. `retries` counts whole-record
 restarts. `attempt_debits` counts discarded work in either recovery path.
-`attempt_cells` counts cumulative allocations through the end of parallel
-allocation, including the prefix before the first task. It can exceed
+`attempt_cells` counts cumulative allocations in the parallel attempt,
+including the prefix before the first task. It can exceed
 `--cells` when storage is reused. The number of tasks is the same on every
 run unless space runs short. Steals vary.
 See the [measurements](../bench/native/README.md#parallel-records).
@@ -371,7 +375,7 @@ done
 ```
 
 The cost forecast prints `(8000000000038, 0, 62, 59)`. The span forecast
-prints `(8000000000038, 2000000000020, 6, 3, 567, 0, 62, 59)`. The map
+prints `(8000000000038, 2000000000020, 6, 3, 57396, 0, 62, 59)`. The map
 still runs two batches of four. For [constant increments](../proofs/native-recursion.md#constant-increments)
 the predictor counts how many arithmetic results need each extra
 64-bit limb. Here every result fits in an immediate numeral.
@@ -447,12 +451,15 @@ inherited values can still take time, even with a small instruction debit.
   pairs the runtime may leave serial. **Depth** is the maximum number
   of nested pairs.
 * **Tail** bounds fresh address space above the staged arena high-water
-  mark. With `k = min(P, forks + 1)`, it adds `127 * k` cells to **fresh**
-  when `k > 1`, for partially used allocation regions. Supply `--jobs P`
-  to the forecast executable to select this allowance. The last three
-  fields give the stack words and the live and cumulative cell bounds.
-  The cells can differ from `native-cost` when it uses a shortcut. Tail and
-  reserve describe different quantities and overlap in fresh cells.
+  mark if nothing is collected. Each task can leave part of a block of
+  8,192 cells unused. There are at most `n = min(forks, work / 4000)`
+  tasks, so it adds `8191 * (n + 1)` cells to **fresh** when `n > 0` and
+  the forecast executable runs with `--jobs` above 1. This is a loose
+  bound for long steps. Tasks collect while they run, so a step needs far
+  fewer cells than this. The last three fields give the stack words and
+  the live and cumulative cell bounds. The cells can differ from
+  `native-cost` when it uses a shortcut. Tail and reserve describe
+  different quantities and overlap in fresh cells.
 
 For [binary sums](../proofs/native-recursion.md#summarizing-a-complete-fork-tree)
 like the one in [Fib.tel](../bench/native/Fib.tel), the forecast can

@@ -459,10 +459,10 @@ nativeTimeTests compile = do
           ["--state","42","--jobs","4","--instructions",limit] (unlines inputs)
         unless (result == (ExitSuccess,unlines expected,"")) (fail (show (name,result)))
   checkSpan "Tree" "3000" [balanced,"1023"]
-    ["(4095, 23, 1023, 10, 510, 19, 516, 2)","(4095, 2049, 1023, 1023, 510, 3, 5, 2)"]
+    ["(4095, 23, 1023, 10, 16384, 19, 516, 2)","(4095, 2049, 1023, 1023, 16384, 3, 5, 2)"]
   checkSpan "Tree" "500" ["1000000000000","(1,1000000000000)"]
-    [ "(4000000000003, 2000000000003, 1000000000000, 1000000000000, 510, 3, 5, 2)"
-    , "(4000000000011, 2000000000005, 1000000000002, 1000000000001, 510, 5, 6, 2)" ]
+    [ "(4000000000003, 2000000000003, 1000000000000, 1000000000000, 8191000008193, 3, 5, 2)"
+    , "(4000000000011, 2000000000005, 1000000000002, 1000000000001, 8191000008193, 5, 6, 2)" ]
   -- Both calls descend, but neither visits the right child.
   compareTime "Overlap"
     [ "f (PackFix []) = 0", "f (PackFix (x:_)) = 1 + f x + f x"
@@ -599,9 +599,9 @@ nativeTimeTests compile = do
   parallel <- readProcessWithExitCode "./MapFib.native-span"
     ["--state","42","--jobs","4","--instructions","2000"] "0\n18\n24\n"
   let reports = unlines
-        [ "(33, 16, 6, 5, 527, 4, 22, 19)"
-        , "(158417, 52, 39602, 23, 530, 40, 25, 22)"
-        , "(2842593, 64, 710646, 29, 530, 52, 25, 22)" ]
+        [ "(33, 16, 6, 5, 19, 4, 22, 19)"
+        , "(158417, 52, 39602, 23, 327662, 40, 25, 22)"
+        , "(2842593, 64, 710646, 29, 5823823, 52, 25, 22)" ]
   unless (parallel == (ExitSuccess,reports,"")) (fail (show parallel))
   mapped <- readProcessWithExitCode "./MapFib"
     ["--state","42","--jobs","1","--instructions","2842593","--cells","25","--stack","52"] "24\n"
@@ -618,9 +618,9 @@ nativeTimeTests compile = do
   lanes <- readProcessWithExitCode "./MapCalls.native-span"
     ["--state","42","--jobs","4","--instructions","3000"] (unlines counts)
   let laneReports = unlines
-        [ "(38, 20, 6, 3, 559, 0, 54, 51)"
-        , "(8038, 2020, 6, 3, 567, 0, 62, 59)"
-        , "(8000000000038, 2000000000020, 6, 3, 567, 0, 62, 59)" ]
+        [ "(38, 20, 6, 3, 51, 0, 54, 51)"
+        , "(8038, 2020, 6, 3, 24632, 0, 62, 59)"
+        , "(8000000000038, 2000000000020, 6, 3, 57396, 0, 62, 59)" ]
   unless (lanes == (ExitSuccess,laneReports,"")) (fail (show lanes))
   -- The next countdown observes the exact result, even for native-time.
   writeFile "Advance.tel" (unlines
@@ -673,9 +673,9 @@ nativeTimeTests compile = do
     ["--state","42","--jobs","4","--instructions","1000"] "0\n1\n48\n1000000000000\n"
   let batches = unlines
         [ "(3, 3, 0, 0, 1, 0, 4, 1)"
-        , "(33448, 40, 8361, 18, 512, 34, 7, 4)"
-        , "(1605363, 1779, 401328, 18, 606, 34, 101, 98)"
-        , "(33445000000000003, 37000000000003, 8361000000000000, 18, 2000000000510, 34, 2000000000005, 2000000000002)" ]
+        , "(33448, 40, 8361, 18, 73723, 34, 7, 4)"
+        , "(1605363, 1779, 401328, 18, 3292880, 34, 101, 98)"
+        , "(33445000000000003, 37000000000003, 8361000000000000, 18, 68488998750008193, 34, 2000000000005, 2000000000002)" ]
   unless (repeated == (ExitSuccess,batches,"")) (fail (show repeated))
   batch <- readProcessWithExitCode "./Batches"
     ["--state","42","--jobs","1","--cells","7","--stack","34","--instructions","1605363"] "48\n"

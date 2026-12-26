@@ -536,7 +536,7 @@ parallelChecks run = do
       independent = unlines ["f 0 x = x","f n x = f (n-1) (x+1)",
         "step ((s,n),_) = (s+1,(f n s + 3,f (n+1) (s*2)))"]
       batches = unlines ["f 0 x = x","f n x = f (n-1) (x+1)",
-        "g 0 x = x","g k x = g (k-1) (f 1000 x + f 1001 x)",
+        "g 0 x = x","g k x = g (k-1) (f 3000 x + f 3001 x)",
         "step ((s,n),_) = (s+1,g n (18446744073709551616+s))"]
       dependent = unlines ["f 0 = 1","f n = f (n-1)",
         "step ((s,n),_) = (s+1,f (f n + 1))"]
@@ -550,8 +550,8 @@ parallelChecks run = do
     (unlines (replicate 3 "(2, 2, 0, 0, 3, 0, 6, 3)"))
   profile (mapping "k") "0\n3\n4\n8\n9\n" (unlines
     ["(6, 6, 0, 0, 2, 0, 5, 2)", "(30, 30, 0, 0, 23, 6, 26, 23)",
-     "(38, 26, 3, 3, 538, 8, 33, 30)", "(89, 50, 6, 3, 566, 16, 61, 58)",
-     "(105, 66, 6, 3, 573, 18, 68, 65)"])
+     "(38, 26, 3, 3, 30, 8, 33, 30)", "(89, 50, 6, 3, 58, 16, 61, 58)",
+     "(105, 66, 6, 3, 65, 18, 68, 65)"])
   ordered :| kernels <- compile nativeBundle (mapping "k")
   linked ordered kernels $ \execute -> do
     let inputs = "0\n3\n4\n8\n9\n"
@@ -595,7 +595,7 @@ parallelChecks run = do
             all (>= 3) (counter "tasks" err) && "collections=0" `notElem` words err)
       (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
   profile dependent "8\n" "(15, 15, 0, 0, 3, 0, 6, 3)\n"
-  profile independent "0\n8\n" "(6, 4, 1, 1, 260, 0, 9, 6)\n(22, 12, 1, 1, 260, 0, 9, 6)\n"
+  profile independent "0\n8\n" "(6, 4, 1, 1, 6, 0, 9, 6)\n(22, 12, 1, 1, 6, 0, 9, 6)\n"
   -- The resumed sum becomes the next record's countdown. Taking the
   -- left child instead reaches zero in one visit on a numeric input.
   let savedCount child = unlines
@@ -604,11 +604,11 @@ parallelChecks run = do
         , "step ((s,_),(_,i)) = (go i,spin s 0)" ]
       spines = "1000000000000\n[7]\n0\n"
   profileWithin "350" (savedCount "(PackFix xs)") spines
-    (unlines ["(2000000000012, 2000000000003, 1, 1, 257, 1, 6, 3)",
-              "(5000000000014, 5000000000010, 1, 1, 257, 1, 7, 3)",
-              "(17, 15, 1, 1, 256, 0, 5, 2)"])
+    (unlines ["(2000000000012, 2000000000003, 1, 1, 16385, 1, 6, 3)",
+              "(5000000000014, 5000000000010, 1, 1, 16385, 1, 7, 3)",
+              "(17, 15, 1, 1, 2, 0, 5, 2)"])
   profile (savedCount "x") spines
-    (unlines ["(14, 10, 1, 1, 257, 1, 6, 3)", "(21, 15, 1, 1, 257, 1, 7, 3)", "(22, 20, 1, 1, 256, 0, 5, 2)"])
+    (unlines ["(14, 10, 1, 1, 3, 1, 6, 3)", "(21, 15, 1, 1, 3, 1, 7, 3)", "(22, 20, 1, 1, 2, 0, 5, 2)"])
   -- Either parameter can count down. The first sum fits below
   -- 2^128 and the second crosses it. A wide countdown also allocates
   -- for every decrement whose result is at least 2^63.
@@ -626,25 +626,25 @@ parallelChecks run = do
                     "step ((s,n),_) = let r = go s n in (r,r)"]) "2\n0\n"
     "(10, 10, 0, 0, 3, 0, 6, 3)\n(5, 5, 0, 0, 2, 0, 5, 2)\n"
   profile fib "0\n1\n8\n"
-    "(3, 3, 0, 0, 2, 0, 5, 2)\n(3, 3, 0, 0, 3, 0, 6, 3)\n(135, 17, 33, 7, 511, 14, 6, 3)\n"
+    "(3, 3, 0, 0, 2, 0, 5, 2)\n(3, 3, 0, 0, 3, 0, 6, 3)\n(135, 17, 33, 7, 3, 14, 6, 3)\n"
   -- Reversing the two calls changes which root frame compresses.
   -- The first result becomes the next record's state and hence its rank.
   profileWithin "500" (binary "n" "f (n-2) + f (n-1)" "(f n,f s)") "2\n3\n5\n0\n"
-    (unlines ["(89, 15, 22, 7, 511, 12, 6, 3)", "(13, 7, 3, 3, 511, 4, 6, 3)",
-              "(37, 11, 9, 5, 511, 8, 6, 3)", "(33, 11, 8, 5, 509, 8, 4, 1)"])
+    (unlines ["(89, 15, 22, 7, 3, 12, 6, 3)", "(13, 7, 3, 3, 3, 4, 6, 3)",
+              "(37, 11, 9, 5, 3, 8, 6, 3)", "(33, 11, 8, 5, 1, 8, 4, 1)"])
   -- Both children skip two ranks. At rank two three links compress.
   profileWithin "500" (binary "0" "f (n-2) + f (n-2)" "(s,f n)") "2\n3\n8\n"
-    (unlines ["(7, 5, 1, 1, 256, 2, 5, 2)", "(7, 5, 1, 1, 256, 2, 5, 2)",
-              "(63, 11, 15, 4, 510, 8, 5, 2)"])
+    (unlines ["(7, 5, 1, 1, 2, 2, 5, 2)", "(7, 5, 1, 1, 2, 2, 5, 2)",
+              "(63, 11, 15, 4, 2, 8, 5, 2)"])
   -- Rank 64 produces a one-limb sum. Rank 65 pays twice for that
   -- subtree and once for a two-limb sum.
   profileWithin "500" (binary "n" "f (n-1) + f (n-1)" "(s,f n)") "64\n65\n"
     (unlines
-      [ "(36893488147419103231, 129, 9223372036854775807, 63, 511, 126, 6, 3)"
-      , "(73786976294838206463, 131, 18446744073709551615, 64, 514, 128, 9, 6)" ])
+      [ "(36893488147419103231, 129, 9223372036854775807, 63, 75548640353877470219, 126, 6, 3)"
+      , "(73786976294838206463, 131, 18446744073709551615, 64, 151097280707754940438, 128, 9, 6)" ])
   -- Identical visit counts, different saved results. Use the full trace.
   profile (binary "n" "f (n-2) * f (n-1)" "(s,f n)") "8\n"
-    "(135, 17, 33, 7, 510, 14, 5, 2)\n"
+    "(135, 17, 33, 7, 2, 14, 5, 2)\n"
   -- The two associations have the same increment and schedule. Only
   -- the first has two additions whose widths depend on the accumulator.
   let loopWith update result = unlines
@@ -660,23 +660,24 @@ parallelChecks run = do
         let limbs = sum [trips - (2^bits - 7 - offset + 4) `div` 5
                         | bits <- [63,64 :: Int], offset <- offsets]
             cells = 3 + 2*trips + limbs
+            work = 3 + 29*trips
         in "(" ++ intercalate ", " (map show
-             [3+29*trips,3+9*trips,7*trips,4,cells+508,6,cells+3,cells]) ++ ")\n"
+             [work,3+9*trips,7*trips,4,cells + 8191*(work `div` 4000 + 1),6,cells+3,cells]) ++ ")\n"
   forM_ [(chain,[2,5]),("x + (f 3 + f 4)",[5])] $ \(update,offsets) ->
     profileWithin "1500" (loopWith update stable) (show trips ++ "\n") (expectedLoop offsets)
   -- The second iteration crosses the immediate boundary between its
   -- two additions. A constant charge per trip misses that split.
   profileAt "9223372036854775800" "1000" (loopWith chain stable) "2\n3\n"
-    "(61, 21, 14, 4, 516, 6, 11, 8)\n(90, 30, 21, 4, 520, 6, 15, 12)\n"
+    "(61, 21, 14, 4, 8, 6, 11, 8)\n(90, 30, 21, 4, 12, 6, 15, 12)\n"
   profileAt "18446744073709551608" "1000" (loopWith "x + f 0 + f 0" stable) "10\n"
-    "(53, 33, 10, 1, 531, 0, 28, 23)\n"
+    "(53, 33, 10, 1, 23, 0, 28, 23)\n"
   -- A surrounding fork uses the loop result as the next record's
   -- state. Duplicating x invalidates the additive shortcut.
   let stream = "(go n s,f (s % 7))"
   profileWithin "1000" (loopWith chain stream) "2\n0\n"
-    "(63, 21, 15, 5, 515, 6, 10, 7)\n(13, 7, 3, 3, 512, 4, 7, 4)\n"
+    "(63, 21, 15, 5, 7, 6, 10, 7)\n(13, 7, 3, 3, 4, 4, 7, 4)\n"
   profile (loopWith "x + x + f 4" stream) "2\n0\n"
-    "(43, 21, 9, 4, 513, 6, 8, 5)\n(9, 5, 2, 2, 385, 2, 7, 4)\n"
+    "(43, 21, 9, 4, 5, 6, 8, 5)\n(9, 5, 2, 2, 4, 2, 7, 4)\n"
   -- Same node count and height can hide different compression. Check
   -- both visit orders, including the single-node case and a numeric
   -- subtree entered with an ordinary continuation already pending.
@@ -685,13 +686,13 @@ parallelChecks run = do
         , "step (_, (s,i)) = (s,walk i)" ]
       trees = "0\n1\n3\n(0,(1,0))\n(1,1)\n[7]\n"
   profileWithin "200" (countTree "1 + walk x + walk (PackFix xs)") trees
-    (unlines ["(3, 3, 0, 0, 1, 0, 4, 1)", "(7, 5, 1, 1, 256, 1, 5, 2)",
-              "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
-              "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
+    (unlines ["(3, 3, 0, 0, 1, 0, 4, 1)", "(7, 5, 1, 1, 2, 1, 5, 2)",
+              "(15, 9, 3, 3, 2, 3, 5, 2)", "(15, 9, 3, 3, 2, 3, 7, 2)",
+              "(15, 7, 3, 2, 2, 3, 6, 2)", "(35, 19, 8, 8, 2, 4, 6, 2)"])
   profileWithin "200" (countTree "walk (PackFix xs) + walk x + 1") trees
-    (unlines ["(3, 3, 0, 0, 1, 0, 4, 1)", "(7, 5, 1, 1, 256, 1, 5, 2)",
-              "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
-              "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
+    (unlines ["(3, 3, 0, 0, 1, 0, 4, 1)", "(7, 5, 1, 1, 2, 1, 5, 2)",
+              "(15, 9, 3, 3, 2, 3, 5, 2)", "(15, 9, 3, 3, 2, 3, 7, 2)",
+              "(15, 7, 3, 2, 2, 3, 6, 2)", "(35, 19, 8, 8, 2, 4, 6, 2)"])
   noFork :| noDefs <- compile nativeBundle dependent
   when ("nl_x86_claim" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
     (fail "fork across a transitive data dependency")
@@ -724,10 +725,26 @@ parallelChecks run = do
       (status,out,err) <- attempt jobs "50000" "43782"
       unless (status /= ExitSuccess && out == answer 7 5 8 && "InstructionLimit" `isInfixOf` err)
         (fail ("parallel rollback: " ++ show (status,out,err)))
-    (status,out,err) <- execute ["--state","7","--jobs","4","--cells","1024","--parallel-stats"] "20\n"
-    unless (status == ExitSuccess && out == first &&
-            "retries=0 debits=43783 " `isInfixOf` err && "serial_finishes=1" `elem` words err)
-      (fail ("parallel allocation fallback: " ++ show (status,out,err)))
+    -- Whether tasks run out of space depends on how they overlap. Every
+    -- run must succeed, and in so small an arena nearly all fall back.
+    recovered <- forM [1 .. 20 :: Int] $ \_ -> do
+      (status,out,err) <- execute ["--state","7","--jobs","4","--cells","400","--parallel-stats"] "20\n"
+      unless (status == ExitSuccess && out == first && "retries=0 debits=43783 " `isInfixOf` err)
+        (fail ("parallel allocation fallback: " ++ show (status,out,err)))
+      pure ("serial_finishes=1" `elem` words err)
+    unless (or recovered) (fail "no parallel allocation fallback")
+    -- Tasks collect while others run. This step allocates ten arenas and
+    -- its caller always has tasks outstanding after the first beat. Idle
+    -- heaps can rarely hold too much, so allow some runs to fall back.
+    forM_ ["2","4","8"] $ \jobs -> do
+      concurrent <- forM [1 .. 10 :: Int] $ \_ -> do
+        (done,value,stats) <- execute ["--state","7","--jobs",jobs,"--cells","50000",
+                                       "--instructions","10000000","--parallel-stats"] "24\n"
+        unless (done == ExitSuccess && value == answer 7 46368 75025 && "retries=0" `isInfixOf` stats)
+          (fail ("concurrent collection: " ++ show (jobs,done,value,stats)))
+        pure ("serial_finishes=0" `elem` words stats && counter "attempt_cells" stats == [525176] &&
+              all (> 0) (counter "collections" stats))
+      unless (or concurrent) (fail ("no concurrent collection: " ++ jobs))
     -- No worker needs a deeper stack than the serial run. Nineteen
     -- frames of two words are pending at the deepest call. A steal can
     -- split that path, so only the serial run must refuse a lower limit.
@@ -746,17 +763,18 @@ parallelChecks run = do
   -- arenas per record, retaining a wide accumulator across collections.
   batch :| calls <- compile nativeBundle batches
   linked batch calls $ \execute -> do
-    let attempt limit = execute ["--jobs","4","--cells","13000",
+    let attempt limit = execute ["--jobs","4","--cells","39000",
                                  "--instructions",limit,"--parallel-stats"]
-        answers = unlines ["79228162514264346187773507631","79228162514264346192068474927"]
-        reclaimed line = "retries=0 debits=64195 " `isInfixOf` line &&
-          "serial_finishes=0" `elem` words line && "collections=0" `notElem` words line
-    (status,out,err) <- attempt "64195" "32\n32\n"
+        answers = unlines ["79228162514264363367642687631","79228162514264363371937654927"]
+        reclaimed line = "retries=0 debits=192195 " `isInfixOf` line &&
+          "serial_finishes=0" `elem` words line && "collections=0" `notElem` words line &&
+          "tasks=21" `elem` words line
+    (status,out,err) <- attempt "192195" "32\n32\n"
     unless (status == ExitSuccess && out == answers && map reclaimed (lines err) == [True,True])
       (fail ("parallel collection: " ++ show (status,out,err)))
     -- A late refusal needs the original boundary even after collection.
-    (failure,next,report) <- attempt "64194" "32\n2\n"
-    unless (failure /= ExitSuccess && next == "73786976294838212467\n" &&
+    (failure,next,report) <- attempt "192194" "32\n2\n"
+    unless (failure /= ExitSuccess && next == "73786976294838224467\n" &&
             "InstructionLimit" `isInfixOf` report && "retries=1" `elem` words report)
       (fail ("rollback after collection: " ++ show (failure,next,report)))
 

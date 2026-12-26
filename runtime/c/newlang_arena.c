@@ -38,6 +38,9 @@ typedef struct nl_chunk {
   unsigned char data[1];
 } nl_chunk;
 
+#ifndef NL_BLOCK_SHIFT
+#define NL_BLOCK_SHIFT 13
+#endif
 enum { NL_TASK_ARGS = 16 };
 
 typedef struct nl_caller {
@@ -72,6 +75,41 @@ typedef struct {
   uint64_t status;
 } nl_beat;
 
+/* The arena is divided into equal blocks. Each is unclaimed or belongs to
+   one heap. A stamp orders its last claim among those claims and the
+   starts of tasks. Free holds the first free run while no heap is
+   filling the block. Next links the blocks of one list. */
+typedef struct {
+  pthread_mutex_t lock;
+  int shift;
+  int32_t count, high, released, available; /* high blocks have been claimed */
+  int32_t *next, *free;
+  uint64_t *stamp, clock;
+} nl_blocks;
+
+typedef struct {
+  int32_t first, last;
+} nl_list;
+
+/* The blocks a thread fills while it runs a task, along with those of the
+   tasks it has joined. Values are immutable, so a cell only refers to older
+   ones. Everything a task can reach is therefore in a block claimed before
+   it started or in one of its own. It can mark and sweep its own blocks
+   while its ancestors and descendants run, as long as it keeps the
+   arguments of its unjoined tasks. */
+typedef struct {
+  uint64_t start;
+  int32_t current;    /* its first run lies between vm.next_free and vm.upper */
+  int32_t run;        /* the next one, or zero */
+  nl_list open, full; /* with and without free cells */
+  int32_t held;       /* blocks */
+  bool stale;         /* collect before claiming another block */
+  int32_t base;       /* cells in use at the last collection */
+  int32_t marked, settled; /* cells still marked; as of the last full trace */
+  int64_t made;       /* cells allocated before then */
+  int32_t collections;
+} nl_heap;
+
 struct nl_session {
   /* Fixed ABI prefix accessed directly by compiled x86-64 machine code. */
   nl_vm_state vm;
@@ -98,7 +136,8 @@ struct nl_session {
   size_t fork_cap;
   unsigned outstanding, task_depth; /* unjoined tasks; ancestors of this one */
   nl_val *frame_end;
-  int32_t region_end;
+  nl_blocks *blocks;
+  nl_heap heap;
   nl_parallel_stats stats;
 
   int32_t slots;
@@ -466,15 +505,25 @@ static void bank_divide(nl_session *s) {
 
 /* --- Garbage collection --- */
 
-/* A free cell stores the distance from its successor to the next free
-   cell, so zeroed memory is already a list of consecutive cells. An
-   arena touches only the pages below its high-water mark. */
-static inline int32_t free_link(const nl_session *s, int32_t i) {
-  return (int32_t)((int64_t)s->vm.second[i] + i + 1);
+/* The first cell of a free run stores its last cell and the start of the
+   next run in its block. The others are untouched, so an arena only
+   touches the pages it has filled. */
+static inline void set_run(nl_session *s, int32_t first, int32_t last, int32_t next) {
+  s->vm.first[first] = (nl_val)last;
+  s->vm.second[first] = (nl_val)next;
 }
 
-static inline void set_free_link(nl_session *s, int32_t i, int32_t next) {
-  s->vm.second[i] = (nl_val)((int64_t)next - i - 1);
+static inline void fill_run(nl_session *s, int32_t first, int32_t last, int32_t next) {
+  s->vm.next_free = first;
+  s->vm.upper = last;
+  s->heap.run = next;
+}
+
+static inline bool next_run(nl_session *s) {
+  int32_t i = s->heap.run;
+  if (!i) return false;
+  fill_run(s, i, (int32_t)s->vm.first[i], (int32_t)s->vm.second[i]);
+  return true;
 }
 
 static const unsigned no_workers;
@@ -485,14 +534,130 @@ static void go_serial(nl_session *s) {
   s->credits = 0;
 }
 
+/* --- Blocks ---
+   Block b holds cells (b << shift) + 1 up to the start of the next. */
+
+static int32_t block_of(const nl_blocks *b, int32_t cell) {
+  return (cell - 1) >> b->shift;
+}
+
+static int32_t block_first(const nl_blocks *b, int32_t i) {
+  return (i << b->shift) + 1;
+}
+
+static int32_t block_last(const nl_session *s, int32_t i) {
+  int64_t last = ((int64_t)i + 1) << s->blocks->shift;
+  return last < s->vm.cap ? (int32_t)last : s->vm.cap;
+}
+
+static void list_push(nl_blocks *b, nl_list *l, int32_t i) {
+  b->next[i] = l->first;
+  if (l->first < 0) l->last = i;
+  l->first = i;
+}
+
+static int32_t list_pop(nl_blocks *b, nl_list *l) {
+  int32_t i = l->first;
+  if (i >= 0) l->first = b->next[i];
+  return i;
+}
+
+/* Move every block of the second list to the first. */
+static void list_append(nl_blocks *b, nl_list *l, nl_list *from) {
+  if (from->first < 0) return;
+  b->next[from->last] = l->first;
+  if (l->first < 0) l->last = from->last;
+  l->first = from->first;
+  from->first = -1;
+}
+
+static uint64_t tick(nl_blocks *b) {
+  pthread_mutex_lock(&b->lock);
+  uint64_t now = ++b->clock;
+  pthread_mutex_unlock(&b->lock);
+  return now;
+}
+
+static void open_heap(nl_heap *h, uint64_t start) {
+  *h = (nl_heap){.start = start, .current = -1, .open = {-1, -1}, .full = {-1, -1}};
+}
+
+/* Stop filling the current block. */
+static void close_block(nl_session *s) {
+  nl_heap *h = &s->heap;
+  if (h->current < 0) return;
+  int32_t rest = h->run;
+  if (s->vm.next_free <= s->vm.upper) {
+    rest = s->vm.next_free;
+    set_run(s, rest, s->vm.upper, h->run);
+  }
+  s->blocks->free[h->current] = rest;
+  list_push(s->blocks, rest ? &h->open : &h->full, h->current);
+  h->current = -1;
+  fill_run(s, 1, 0, 0);
+}
+
+static bool open_block(nl_session *s) {
+  nl_heap *h = &s->heap;
+  close_block(s);
+  if ((h->current = list_pop(s->blocks, &h->open)) < 0) return false;
+  h->run = s->blocks->free[h->current];
+  return next_run(s);
+}
+
+/* Reuse a released block before touching a new one. */
+static bool claim_block(nl_session *s) {
+  nl_heap *h = &s->heap;
+  nl_blocks *b = s->blocks;
+  close_block(s);
+  pthread_mutex_lock(&b->lock);
+  int32_t i = b->released;
+  if (i >= 0) b->released = b->next[i];
+  else if (b->high < b->count) i = b->high++;
+  if (i >= 0) {
+    b->stamp[i] = ++b->clock;
+    __atomic_store_n(&b->available, b->available - 1, __ATOMIC_RELAXED);
+  }
+  pthread_mutex_unlock(&b->lock);
+  if (i < 0) return false;
+  h->current = i;
+  ++h->held;
+  fill_run(s, block_first(b, i), block_last(s, i), 0);
+  return true;
+}
+
+static void clear_block(nl_session *s, int32_t i) {
+  int32_t first = block_first(s->blocks, i);
+  memset(s->marks + first, 0, (size_t)(block_last(s, i) - first + 1));
+}
+
 static void clear_marks(nl_session *s) {
-  for (int32_t i = 1; i <= s->vm.upper; i++) s->marks[i] = 0;
+  const nl_heap *h = &s->heap;
+  if (h->current >= 0) clear_block(s, h->current);
+  for (int k = 0; k < 2; ++k) {
+    const nl_list *l = k ? &h->open : &h->full;
+    for (int32_t i = l->first; i >= 0; i = i == l->last ? -1 : s->blocks->next[i]) clear_block(s, i);
+  }
+  s->heap.marked = 0;
   s->native_counts = false;
+}
+
+/* Take over the blocks of a finished task. */
+static void absorb(nl_session *s, nl_heap *t, int32_t in_use) {
+  nl_heap *h = &s->heap;
+  list_append(s->blocks, &h->open, &t->open);
+  list_append(s->blocks, &h->full, &t->full);
+  h->held += t->held;
+  h->base += t->base;
+  h->made += t->made;
+  h->collections += t->collections;
+  s->vm.in_use += in_use;
 }
 
 static void gc_push(nl_session *s, int32_t *top, nl_val v) {
   if (v < NL_PAIR_TAG) return;
   int32_t a = addr_of(v);
+  if (s->blocks->stamp[block_of(s->blocks, a)] < s->heap.start) return;
   if (s->marks[a] == 0) {
     s->marks[a] = 1;
     (*top)++;
@@ -515,9 +680,24 @@ static void trace_frame(nl_session *s, int32_t *top, const nl_native_program *p,
   }
 }
 
-static void collect(nl_session *s, int32_t site,
-                    const nl_val *extra, int32_t extra_count) {
-  if (site < 0 || s->native_counts) clear_marks(s);
+static void task_roots(nl_session *s, int32_t *top);
+
+/* The first marked cell from a on, or last + 1. */
+static int32_t next_mark(const nl_session *s, int32_t a, int32_t last) {
+  uint64_t word;
+  for (; last - a >= 8; a += 8) {
+    memcpy(&word, s->marks + a, sizeof(word));
+    if (word) break;
+  }
+  while (a <= last && !s->marks[a]) ++a;
+  return a;
+}
+
+/* Cells keep their marks from one collection to the next. A marked cell
+   only refers to marked ones, so tracing can stop there. No write barrier
+   is needed because no cell ever changes. A full trace starts by clearing
+   the marks, which also finds the cells that died since. */
+static void trace_heap(nl_session *s, int32_t site, const nl_val *extra, int32_t extra_count) {
   int32_t top = 0;
   gc_push(s, &top, s->state);
   gc_push(s, &top, s->state_size);
@@ -528,30 +708,79 @@ static void collect(nl_session *s, int32_t site,
   }
   for (const nl_caller *c = s->caller; c; c = c->parent)
     trace_frame(s, &top, c->program, c->frame, c->site);
+  if (s->outstanding) task_roots(s, &top);
 
-  int32_t live = 0;
   while (top > 0) {
     nl_val v = s->stack[top--];
     int32_t a = addr_of(v);
     if (is_ordinary(v)) gc_push(s, &top, s->vm.first[a]);
     gc_push(s, &top, s->vm.second[a]);
-    live++;
+    s->heap.marked++;
   }
+}
 
-  int32_t upper = s->vm.upper;
-  s->vm.next_free = (upper == s->vm.cap) ? 0 : (upper + 1);
-  int32_t hi = 0;
-  for (int32_t i = upper; i >= 1; i--) {
-    if (s->marks[i] == 1) {
-      s->marks[i] = 0;
-      if (i > hi) hi = i;
-    } else {
-      set_free_link(s, i, s->vm.next_free);
-      s->vm.next_free = i;
+static void sweep(nl_session *s) {
+  /* Find the free runs of every block and release the empty ones. */
+  nl_heap *h = &s->heap;
+  nl_blocks *b = s->blocks;
+  close_block(s);
+  nl_list all = h->full, empty = {-1, -1};
+  h->full.first = -1;
+  list_append(b, &all, &h->open);
+  int32_t released = 0;
+  for (int32_t i; (i = list_pop(b, &all)) >= 0;) {
+    int32_t first = block_first(b, i), last = block_last(s, i), end = 0;
+    int32_t a = next_mark(s, first, last);
+    if (a > last) {
+      list_push(b, &empty, i);
+      ++released;
+      continue;
     }
+    b->free[i] = a > first ? first : 0;
+    if (a > first) set_run(s, end = first, a - 1, 0);
+    while (a <= last) {
+      if (++a > last || s->marks[a]) continue;
+      int32_t start = a;
+      a = next_mark(s, a, last);
+      if (end) s->vm.second[end] = (nl_val)start; else b->free[i] = start;
+      set_run(s, end = start, a - 1, 0);
+    }
+    list_push(b, end ? &h->open : &h->full, i);
   }
-  s->vm.upper = hi;
-  s->vm.in_use = live;
+  if (released) {
+    pthread_mutex_lock(&b->lock);
+    b->next[empty.last] = b->released;
+    b->released = empty.first;
+    __atomic_store_n(&b->available, b->available + released, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&b->lock);
+  }
+  h->made += s->vm.in_use - h->base;
+  h->base = s->vm.in_use = h->marked;
+  h->held -= released;
+  h->stale = false;
+}
+
+/* Hosts and the node counter need a full trace, and hosts expect every
+   mark to be clear afterwards. */
+static void collect(nl_session *s, int32_t site, const nl_val *extra, int32_t extra_count) {
+  nl_heap *h = &s->heap;
+  bool full = site < 0 || s->native_counts || !h->marked || h->marked / 2 > h->settled;
+  if (full) clear_marks(s);
+  trace_heap(s, site, extra, extra_count);
+  sweep(s);
+  /* Too little came back from the young cells alone. */
+  int64_t cells = (int64_t)h->held << s->blocks->shift;
+  if (cells > s->vm.cap) cells = s->vm.cap;
+  if (!full && cells - h->marked <= cells / 8 &&
+      !__atomic_load_n(&s->blocks->available, __ATOMIC_RELAXED)) {
+    full = true;
+    clear_marks(s);
+    trace_heap(s, site, extra, extra_count);
+    sweep(s);
+  }
+  if (full) h->settled = h->marked;
+  if (site < 0) clear_marks(s);
+  ++h->collections;
 }
 
 /* --- Allocation & value operations --- */
@@ -578,20 +807,11 @@ static void collect_at(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y
   collect(s, ctx.site, roots, n);
 }
 
-static bool claim_cells(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y);
-
-/* Bump the private region of a parallel record, or pop the free list. */
+/* Take the next cell of the current run. */
 static inline bool take_cell(nl_session *s, nl_val tag, nl_val x, nl_val y, nl_val *out) {
-  int32_t i;
-  if (s->parallel && s->region_end >= 0) {
-    if (s->vm.upper >= s->region_end) return false;
-    i = ++s->vm.upper;
-  } else {
-    i = s->vm.next_free;
-    if (i == 0) return false;
-    s->vm.next_free = free_link(s, i);
-    if (i > s->vm.upper) s->vm.upper = i;
-  }
+  int32_t i = s->vm.next_free;
+  if (i > s->vm.upper) return false;
+  s->vm.next_free = i + 1;
   s->vm.first[i] = x;
   s->vm.second[i] = y;
   s->vm.in_use++;
@@ -599,16 +819,36 @@ static inline bool take_cell(nl_session *s, nl_val tag, nl_val x, nl_val y, nl_v
   return true;
 }
 
+static nl_val retry_boundary(const nl_session *s);
+static bool should_collect(const nl_session *s);
+static void finish_serially(nl_session *s, int64_t discarded);
+
+/* Find a block with free cells. Hosts never collect here. */
+static bool more_cells(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y) {
+  nl_heap *h = &s->heap;
+  bool collected = ctx.site < 0;
+  if (!h->stale && (next_run(s) || open_block(s))) return true;
+  if (!collected && (h->stale || should_collect(s))) {
+    collect_at(s, ctx, tag, x, y, retry_boundary(s));
+    collected = true;
+    if (open_block(s)) return true;
+  }
+  if (claim_block(s)) return true;
+  if (collected) return false;
+  collect_at(s, ctx, tag, x, y, retry_boundary(s));
+  return open_block(s) || claim_block(s);
+}
+
 static NL_COLD nl_status refill_cell(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y,
                                      nl_val *out) {
-  if (s->parallel && !claim_cells(s, ctx, tag, x, y) && s->parallel)
-    return NL_ERR_EXHAUSTED;
-  /* If the owner retired its outstanding tasks, resume this allocation
-     in the same frame with the ordinary collector. */
-  if (!s->parallel && s->vm.next_free == 0) {
-    if (ctx.site == CTX_LOADING) return NL_ERR_INPUT_TOO_LARGE;
-    if (ctx.site >= 0) collect_at(s, ctx, tag, x, y, 0);
+  bool more = more_cells(s, ctx, tag, x, y);
+  /* The record's own thread can drop its tasks, take over their cells and
+     resume this allocation in the same frame. */
+  if (!more && s->parallel && ctx.site >= 0 && retry_boundary(s)) {
+    finish_serially(s, 0);
+    more = more_cells(s, ctx, tag, x, y);
   }
+  if (!more) return ctx.site == CTX_LOADING ? NL_ERR_INPUT_TOO_LARGE : NL_ERR_EXHAUSTED;
   return take_cell(s, tag, x, y, out) ? NL_OK : NL_ERR_EXHAUSTED;
 }
 
@@ -991,8 +1231,10 @@ nl_status nl_x86_tail(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
    Counting uses the GC stack itself, so a wide result that runs out of
    cells must restart after collection with the operand protected. */
 nl_status nl_x86_nodes(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
-  /* The node counter uses the collector's stack and mark table. */
-  if (s->parallel && s->region_end >= 0) return NL_ERR_EXHAUSTED;
+  /* The node counter uses the mark table for every cell it can reach. */
+  if (s->parallel && !retry_boundary(s)) return NL_ERR_EXHAUSTED;
+  if (s->outstanding) finish_serially(s, 0);
+  if (!s->native_counts && s->heap.marked) clear_marks(s);
   go_serial(s);
   bool used_marks;
   nl_status st = count_nodes(s, v, out, &used_marks);
@@ -1191,7 +1433,7 @@ nl_status nl_x86_prim2(nl_session *s, uint64_t site, uint32_t prim2,
 #ifndef NL_BEAT
 #define NL_BEAT 4000
 #endif
-enum { NL_SPARES = 2, NL_MAX_JOBS = 64, NL_REGION = 128, NL_TASK_DEPTH = 1024, NL_FRAME_ROOM = 1 << 20, NL_FORKS = 1024 };
+enum { NL_SPARES = 2, NL_MAX_JOBS = 64, NL_TASK_DEPTH = 1024, NL_FRAME_ROOM = 1 << 20, NL_FORKS = 1024 };
 enum task_state { QUEUED, RUNNING, FINISHED };
 
 typedef struct nl_task {
@@ -1202,6 +1444,8 @@ typedef struct nl_task {
   nl_val args[NL_TASK_ARGS], result;
   int64_t budget, spent;
   nl_status status;
+  nl_heap heap; /* what it leaves for the task that joins it */
+  int32_t in_use;
 } nl_task;
 
 typedef struct {
@@ -1218,89 +1462,31 @@ typedef struct nl_pool {
   unsigned count, limit, running, resuming;
   nl_session *owner;
   nl_val boundary;
-  int32_t high, next, remaining, threshold, base;
   nl_parallel_stats *stats;
   nl_task *first, *last;
   int64_t debits; /* charged by all tasks up to their last beats */
   nl_worker workers[];
 } nl_pool;
 
-/* Between collections, upper is a private allocation cursor. The pool
-   owns the unclaimed free list and the high-water mark for the arena. */
-static void begin_regions(nl_session *s) {
-  nl_pool *p = s->pool;
-  s->region_end = p->high = s->vm.upper;
-  p->next = s->vm.next_free;
-  p->remaining = s->vm.cap - s->vm.in_use;
-  p->threshold = p->remaining / 8;
-  for (unsigned i = 0; i < p->count; ++i) {
-    nl_session *w = &p->workers[i].local;
-    w->region_end = w->vm.upper = w->vm.in_use = 0;
-  }
+/* Only the record's own thread can fall back to serial execution. It keeps
+   the original boundary for a retry. */
+static nl_val retry_boundary(const nl_session *s) {
+  return s->parallel && s == s->pool->owner ? s->pool->boundary : 0;
 }
 
-/* Called only by the owner after all published work has joined. */
-static void end_regions(nl_session *s) {
-  nl_pool *p = s->pool;
-  s->vm.upper = p->high;
-  s->vm.next_free = p->next;
-  for (unsigned i = 0; i < p->count; ++i) {
-    nl_session *w = &p->workers[i].local;
-    s->vm.in_use += w->vm.in_use;
-    w->vm.in_use = 0;
-  }
-  s->stats.fresh += s->vm.in_use - p->base;
-  p->base = s->vm.in_use;
+/* The arguments of unjoined tasks. A finished one also has a result, but
+   the cells of this heap that it can reach are all reachable from there. */
+static void task_roots(nl_session *s, int32_t *top) {
+  for (const nl_fork *f = s->forks; f < s->fork_top; ++f)
+    if (f->task)
+      for (uint32_t i = 0; i < f->task->count; ++i) gc_push(s, top, f->task->args[i]);
 }
 
-/* The first gap in the free list ends the claim. Above high the suffix
-   is contiguous, so the common case needs no per-cell traversal. */
-static bool take_region(nl_session *s, int32_t reserve) {
-  nl_pool *p = s->pool;
-  int32_t room = p->remaining - reserve;
-  if (room <= 0) return false;
-  int32_t count = room < NL_REGION ? room : NL_REGION;
-  int32_t first = p->next;
-  int32_t last = first;
-  if (first > p->high) {
-    last += count - 1;
-    p->high = last;
-  } else {
-    while (last - first < count - 1 && last < p->high &&
-           free_link(s, last) == last + 1) ++last;
-  }
-  p->next = free_link(s, last);
-  p->remaining -= last - first + 1;
-  s->vm.upper = first - 1;
-  s->region_end = last;
-  return true;
-}
-
-static bool finish_serially(nl_session *s, int64_t discarded);
-
-static bool claim_cells(nl_session *s, nl_ctx ctx, nl_val tag, nl_val x, nl_val y) {
-  nl_pool *p = s->pool;
-  /* Every task descends from one of the owner's. Once it has joined them
-     all, no worker can touch the arena until the owner makes another. */
-  if (s == p->owner && !s->outstanding) {
-    /* A long serial prefix can reach collection before the first fork.
-       Pin the retry boundary here too so later tasks remain possible. */
-    if (s->region_end < 0) begin_regions(s);
-    if (p->remaining <= p->threshold) {
-      end_regions(s);
-      collect_at(s, ctx, tag, x, y, p->boundary);
-      ++s->stats.collections;
-      p->base = s->vm.in_use;
-      begin_regions(s);
-    }
-    return take_region(s, 0);
-  }
-  pthread_mutex_lock(&p->lock);
-  /* Keep room for the owner to finish serially. */
-  bool ok = take_region(s, p->threshold / 2);
-  pthread_mutex_unlock(&p->lock);
-  if (!ok && s == p->owner) finish_serially(s, 0);
-  return ok;
+/* A collection can only free unmarked cells. It is due once a heap has as
+   many as the arena has left, so big heaps collect before small ones. */
+static bool should_collect(const nl_session *s) {
+  int32_t left = __atomic_load_n(&s->blocks->available, __ATOMIC_RELAXED);
+  return s->parallel && (s->vm.in_use - s->heap.marked) >> s->blocks->shift >= left;
 }
 
 nl_status nl_x86_offer(nl_session *s, uint64_t site, uint32_t target,
@@ -1400,7 +1586,6 @@ static bool promote(nl_session *s, nl_fork *f) {
   f->task = t;
   ++s->outstanding;
   pthread_mutex_lock(&p->lock);
-  if (s->region_end < 0) begin_regions(s);
   ++p->stats->tasks;
   enqueue(p, t);
   if (p->running < p->limit) pthread_cond_signal(&p->work);
@@ -1460,6 +1645,7 @@ static int64_t drain(nl_session *s) {
       if (!t) continue;
       if (t->state == QUEUED) dequeue(p, t);
       else await_task(p, t);
+      if (t->state == FINISHED) absorb(s, &t->heap, t->in_use);
       spent += t->spent;
       s->forks[i].task = NULL;
       free(t);
@@ -1472,18 +1658,18 @@ static int64_t drain(nl_session *s) {
 
 /* The owner still has the serial continuation and all the arguments of
    its forks, so it can finish the record alone. */
-static bool finish_serially(nl_session *s, int64_t discarded) {
+static void finish_serially(nl_session *s, int64_t discarded) {
   discarded += drain(s);
-  end_regions(s);
   s->stats.serial_finishes++;
   s->stats.attempt_debits = discarded;
   /* Before the next allocation, collect at its normal root map. The
      discarded children must not occupy addresses alongside their
      replacements beyond the forecast's fresh-space bound. */
-  if (discarded) s->vm.next_free = 0;
+  if (discarded) {
+    close_block(s);
+    s->heap.stale = true;
+  }
   go_serial(s);
-  s->region_end = -1;
-  return true;
 }
 
 /* Run a task on this thread. It keeps its own turn, so its tasks are the
@@ -1530,6 +1716,10 @@ nl_status nl_x86_claim(nl_session *s, uint64_t site, nl_val *ready) {
   nl_pool *p = s->pool;
   nl_task *t = s->fork_top[-1].task;
   if (!s->parallel || !t) return NL_ERR_INVALID_ARG;
+  /* Leave no garbage behind that other threads could use while this one
+     waits or runs the task. */
+  nl_val boundary = retry_boundary(s);
+  if (should_collect(s)) collect(s, x86_ctx(site).site, &boundary, 1);
   nl_status st = NL_OK;
   pthread_mutex_lock(&p->lock);
   bool here = t->state == QUEUED;
@@ -1554,6 +1744,7 @@ nl_status nl_x86_claim(nl_session *s, uint64_t site, nl_val *ready) {
     st = run_here(s, site, &task, &task.result);
     if (st != NL_OK) return st;
   } else {
+    absorb(s, &task.heap, task.in_use);
     s->turn.joined += task.spent;
     refill(s, remaining(s) - task.spent);
   }
@@ -1584,6 +1775,9 @@ static void *worker_main(void *arg) {
     s->task_depth = t->task_depth;
     memcpy(s->vm.frame, t->args, t->count * sizeof(nl_val));
     s->fork_top = s->forks;
+    open_heap(&s->heap, tick(s->blocks));
+    fill_run(s, 1, 0, 0);
+    s->vm.in_use = 0;
     /* An internal transfer already pays the group header, but it
        doesn't pay the function entry that starts a detached worker. */
     if (begin_turn(s, t->budget)) {
@@ -1593,6 +1787,11 @@ static void *worker_main(void *arg) {
       count_debits(s, elapsed(s));
     } else t->status = NL_ERR_OOM;
     t->spent = t->budget - remaining(s);
+    close_block(s);
+    /* Its cells can refer to the parent's, which may be unmarked. */
+    if (s->heap.marked) clear_marks(s);
+    t->heap = s->heap;
+    t->in_use = s->vm.in_use;
 
     pthread_mutex_lock(&p->lock);
     --p->running;
@@ -1627,6 +1826,7 @@ static void close_pool(nl_pool *p) {
     free(w->local.vm.frame);
     free(w->local.forks);
     free(w->local.frames);
+    free(w->local.stack);
     free(w->local.banks);
   }
   pthread_cond_destroy(&p->work);
@@ -1666,15 +1866,19 @@ nl_status nl_session_set_jobs(nl_session *s, unsigned jobs) {
     child->vm.first = s->vm.first;
     child->vm.second = s->vm.second;
     child->vm.cap = s->vm.cap;
+    child->marks = s->marks;
+    child->blocks = s->blocks;
+    child->stack = calloc((size_t)s->vm.cap + 1, sizeof(nl_val));
     child->bank_cap = s->bank_cap;
     child->banks = calloc(4*(size_t)s->bank_cap, sizeof(uint32_t));
     child->vm.frame = calloc((size_t)s->slots + NL_FRAME_ROOM, sizeof(nl_val));
     child->frame_end = child->vm.frame ? child->vm.frame + s->slots + NL_FRAME_ROOM : NULL;
-    if (!child->vm.frame || !child->banks || !open_frames(child) ||
+    if (!child->vm.frame || !child->banks || !child->stack || !open_frames(child) ||
         pthread_create(&w->thread, NULL, worker_main, child)) {
       free(child->vm.frame);
       free(child->frames);
       free(child->banks);
+      free(child->stack);
       pthread_mutex_unlock(&p->lock);
       close_pool(p);
       return NL_ERR_OOM;
@@ -1702,33 +1906,29 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
   s->level = s->offered = 0;
   s->vm.instructions = s->limits.instructions;
   s->credits = 0;
-  if (p && s->vm.cap - s->vm.in_use >= 2*NL_REGION && s->vm.instructions >= 256) {
+  if (p && s->vm.instructions >= 256) {
     s->outstanding = s->task_depth = 0;
     p->debits = 0;
     s->fork_top = s->forks;
     s->parallel = 1;
     if (!begin_turn(s, s->vm.instructions)) go_serial(s);
     else refill(s, s->vm.instructions);
-    p->base = s->vm.in_use;
     p->boundary = boundary;
-    /* Use the normal allocator until the first admitted fork or GC. */
-    s->region_end = -1;
+    s->heap.made = s->heap.collections = 0;
+    s->heap.base = s->vm.in_use;
     nl_status st = s->module->dispatch(s, boundary, result);
+    int64_t left = remaining(s);
+    bool retry = st != NL_OK && s->parallel && s->stats.tasks;
     drain(s);
     go_serial(s);
-    if (s->region_end < 0) {
-      s->stats.debits = s->limits.instructions -
-                        (s->vm.instructions > 0 ? s->vm.instructions : 0);
+    s->stats.fresh = s->heap.made + s->vm.in_use - s->heap.base;
+    s->stats.collections = s->heap.collections;
+    if (!retry) {
+      s->stats.debits = s->limits.instructions - (left > 0 ? left : 0);
       return st;
     }
-    end_regions(s);
-    if (st == NL_OK) {
-      s->stats.debits = s->limits.instructions - s->vm.instructions;
-      return NL_OK;
-    }
     s->stats.retries = 1;
-    s->stats.attempt_debits = s->limits.instructions -
-                             (s->vm.instructions > 0 ? s->vm.instructions : 0);
+    s->stats.attempt_debits = s->limits.instructions - (left > 0 ? left : 0);
     s->frames_top = s->frames;
     collect(s, -1, &boundary, 1);
     s->vm.instructions = s->limits.instructions;
@@ -1740,6 +1940,34 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
 }
 
 /* --- Session lifecycle --- */
+
+/* Use at least 128 blocks if that leaves 64 cells in each. */
+static nl_blocks *open_blocks(int32_t cells) {
+  nl_blocks *b = calloc(1, sizeof(*b));
+  if (!b) return NULL;
+  b->shift = 6;
+  while (b->shift < NL_BLOCK_SHIFT && cells >> b->shift >= 256) ++b->shift;
+  b->count = b->available = (int32_t)(((int64_t)cells + (1 << b->shift) - 1) >> b->shift);
+  b->released = -1;
+  size_t n = (size_t)b->count + 1;
+  b->next = calloc(n, sizeof(*b->next));
+  b->free = calloc(n, sizeof(*b->free));
+  b->stamp = calloc(n, sizeof(*b->stamp));
+  if (b->next && b->free && b->stamp && !pthread_mutex_init(&b->lock, NULL)) return b;
+  free(b->next);
+  free(b->free);
+  free(b->stamp);
+  free(b);
+  return NULL;
+}
+
+static void close_blocks(nl_blocks *b) {
+  pthread_mutex_destroy(&b->lock);
+  free(b->next);
+  free(b->free);
+  free(b->stamp);
+  free(b);
+}
 
 nl_status nl_session_open_native(const nl_native_program *module, const nl_limits *limits, nl_session **out) {
   if (!module || module->body_count < 0) return NL_ERR_INVALID_ARG;
@@ -1773,6 +2001,10 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
   s->bank_cap = 2 * lim.bank_words;
 
   size_t ncells = (size_t)lim.cells + 1U;
+  if (!(s->blocks = open_blocks(lim.cells))) {
+    free(s);
+    return NL_ERR_OOM;
+  }
   s->vm.first = (nl_val *)calloc(ncells, sizeof(nl_val));
   s->vm.second = (nl_val *)calloc(ncells, sizeof(nl_val));
   s->marks = (uint8_t *)calloc(ncells, sizeof(uint8_t));
@@ -1788,8 +2020,8 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
     return NL_ERR_OOM;
   }
 
-  if (lim.cells > 0) set_free_link(s, lim.cells, 0);
-  s->vm.next_free = (lim.cells > 0) ? 1 : 0;
+  open_heap(&s->heap, 0);
+  fill_run(s, 1, 0, 0);
 
   *out = s;
   return NL_OK;
@@ -1798,6 +2030,7 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
 void nl_session_close(nl_session *s) {
   if (!s) return;
   close_pool(s->pool);
+  close_blocks(s->blocks);
   decode_reset(s);
   free(s->vm.first);
   free(s->vm.second);
@@ -2117,8 +2350,8 @@ static nl_status input_cons(nl_session *s, nl_val x, nl_val y, nl_val *out) {
     while (cur != 0) {
       int32_t a = addr_of(cur);
       nl_val next = s->vm.second[a];
-      set_free_link(s, a, s->vm.next_free);
-      s->vm.next_free = a;
+      set_run(s, a, a, s->heap.run);
+      s->heap.run = a;
       s->vm.in_use--;
       cur = next;
     }
