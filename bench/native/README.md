@@ -759,9 +759,10 @@ for n in 6 12 18 24 28; do
 done
 ```
 
-The cell counts in the sections below date from before the separate
-stack. They include two cells for every frame of these examples. The
-debits have not changed.
+The following historical measurements include two cells per frame
+before the separate stack. Predictor timings and debits also predate
+the runtime helper for inherited storage unless indicated otherwise.
+The step's instruction charge is independent of that helper.
 
 ### Composing cell bounds
 
@@ -1132,7 +1133,7 @@ for mode in native-cost native-span; do
 done
 ```
 
-On the list of ones, counting inherited cells costs two extra visits
+In these runs, counting inherited cells cost two extra visits
 per ordinary link. The sum itself adds one visit per link. For a
 wide accumulator the predictor also measures each new sum's width.
 Adding zero still incurs the ordinary forecast's limb charge, even
@@ -1176,7 +1177,7 @@ for src in "$work/Direct.tel" "$work/FoldSum.tel"; do
 done
 ```
 
-Each ordinary link costs one visit to save the head and one to
+Each ordinary link cost one visit to save the head and one to
 consume it, plus the two visits for inherited storage. On the last
 input, `foldr` takes 24 cost predictor debits and 138 span predictor
 debits. When frames were cells, saving seven first made all trillion
@@ -1376,6 +1377,114 @@ duplication cost seven debits and a query cost three. Passing constructors
 directly brought both to one. Supplying the leaf explicitly also removed
 72 bytes of code for decoding zero. The resulting native step object
 matched a hand-written update byte for byte with the same entry name.
+
+### Keeping the raw checkpoint alongside the score
+
+The same driver also builds `Cached` by replacing `summary s i` in
+the step with `cached s i`. [StreamFold.retain](StreamFold.tel) runs
+the polymorphic edit once on pairs of trees and scores. Injecting a
+new tree folds it once. Joining two values builds one tree node and
+combines the scores in child order. Duplicating the old value shares
+the old tree and uses its score twice.
+
+The `retained` law in [OrderedTree](OrderedTree.tel) checks both fields
+against replay for an arbitrary leaf and node operation. The codec
+laws check how the concrete step loads and stores those fields.
+Starting with the fold of the original tree, each update therefore
+preserves the invariant that the stored score is the fold of the
+stored tree. Swapping just the raw children in `retain` fails this law.
+
+Start at zero or pass `--state '[RAW]'`, substituting the original
+checkpoint for `RAW`. The singleton tells the program to compute the
+initial score. During execution it stores `[RAW,SCORE]`. Only use
+this warm representation with a trusted score. The `snapshot`
+projection returns the original raw checkpoint. The driver checks
+all 116 snapshots against a separate tree model and restarts with
+the third snapshot wrapped in a singleton. This protocol is opt-in.
+The native host and its checkpoint format are unchanged.
+
+| Implementation | Debits on 116 records | Can recover the raw tree |
+| --- | ---: | --- |
+| Replay | 16,432 | Yes |
+| Cached | 1,304 | Yes |
+| Summary | 1,302 | No |
+
+The two extra debits initialize the empty tree's score. With a warm
+cache, 90 successive duplications each use one debit. The step,
+`native-time` and `native-cost` agree throughout. The earlier
+predictor visited every logical occurrence to count inherited cells
+and exhausted its default instruction budget on record 22. The
+[runtime walk](../../runtime/c/newlang_arena.c) reuses the count for
+each shared subtree. In a local run the last record took 482 predictor
+debits for cost and 546 for span, excluding time inside helpers.
+The default reserve still counts every occurrence. A raw snapshot can also
+grow exponentially when printed.
+
+With `--stream-reserve` the driver checks all 90 scores in an arena
+of **115 cells**. The live-cell forecast matched the measurement host
+on every record in this run.
+
+| Charge carried into the next record | Maximum dispatch reserve |
+| --- | ---: |
+| Entire preceding dispatch | 1,296 |
+| Possible sources of the successor plus work | 856 |
+| Also count reachable ordinary pairs once | 115 |
+
+A duplication keeps the new tree node and replaces the cache wrapper
+and score. Charging previous wrappers and arithmetic temporaries
+again accounts for much of the gap. The tighter limit also exposed
+a separate host cost. Before the [size retry](../../proofs/native-recursion.md#retrying-the-successor-size)
+released intermediate sums, the step exhausted 115 cells on record 77
+while preparing the next state. At 512 records even keeping the last
+child sum until after allocating the parent was too expensive. The
+driver also checks all 1,024 scores in 1,164 cells, reusing the child
+storage once the arithmetic banks hold the sum. A dispatch bound
+alone still cannot guarantee that host processing will fit.
+
+The compiler independently [simplifies folds over shared children](../../proofs/native-recursion.md#ordered-folds-over-shared-children)
+within a step. It cannot infer the cache invariant across records.
+For a stream that only needs the score, the smaller summary avoids
+both retaining and forecasting the raw tree.
+
+### Measuring the inherited reserve on a shared tree
+
+This probe isolates the cost of counting inherited cells. Starting at
+`[1]`, each record adds one pair whose children refer to the same tree.
+
+```sh
+work=$(mktemp -d)
+echo 'step ((n,_),(s,i)) = (treeCons s s,n)' > "$work/Diamonds.tel"
+telomare compile "$work/Diamonds.tel" --emit native-cost -o "$work/cost"
+awk 'BEGIN { for (i=0; i<91; i++) print 0 }' |
+  "$work/cost" --state '[1]' --instructions 200 --cells 192
+```
+
+After k duplications, the state has k+1 distinct ordinary cells,
+`2^(k+1)-1` ordinary cell occurrences and `3*2^k-1` logical nodes.
+The [native regression](../../self-host/BuildCheck.hs) checks both
+forecasts against these formulas and restarts from an expanded copy.
+The reserve adds three boundary cells, the limbs of the logical size
+and two fresh cells to the occurrence count.
+
+Run the same probe with `--stream-reserve` on the cost executable.
+The [stream rule](../../proofs/native-recursion.md#carrying-a-reserve-across-records)
+carries the old payload plus one new cell per duplication. The three
+boundary wrappers, the size used only for output and the outer result
+pair all disappear at commit. Record 91 reports 98 cells, matching
+the measurement host. Carrying the whole preceding dispatch reserve
+gave 509 cells. The default is `2^91 + 6`.
+
+After four duplications the uninterrupted stream reports 10 cells
+for the next step. Starting both executables from the expanded
+checkpoint instead gives 36 cells, including all 31 ordinary state
+cells. The default report also gives 36. The tighter report assumes
+the step retains its actual state across records.
+
+For the first 19 records the old and new cost forecasts printed
+identical reports. The median time including process startup fell
+from 29.81 to 1.01 ms on a local x86-64 machine, with one warmup and
+nine alternating trials. Counting only predictor debits would miss
+the work that now runs inside the helper.
 
 ## Incremental ordered folds across stream steps
 

@@ -9,7 +9,8 @@ import Map
 -- Detached transfers need entry compensation. Batch peers are heads.
 data OfferKind = BinaryFork | LoopFork | Detached | Batch
 data Event = Offer Nat OfferKind (List Code) (List Code) | Joined
-data Code = Pass | First | Second | Use Nat | Skip Nat | CountNodes | IsNumeral | IsWide
+data Counter = CountNodes | CountCells | StateCells | RecordReserve
+data Code = Pass | First | Second | Use Nat | Skip Nat | Account Counter | IsNumeral | IsWide
           | Before Event Code | Ready | Taken | Workers
           | LetSlot Code Code | ReadSlot Nat | NatCode Nat
           | DivPart Bool Code Code
@@ -48,7 +49,7 @@ literal = NatCode
 
 plus x y = Seq (Fan x y) (Use 0)
 times x y = Seq (Fan x y) (Use 2)
-sizeOf x = Seq x CountNodes
+sizeOf x = Seq x (Account CountNodes)
 fields xs = foldr Fan nil xs
 -- Keep the environment offset compact until assembly. Rebuilding
 -- every prefix here makes a block with many live registers quadratic.

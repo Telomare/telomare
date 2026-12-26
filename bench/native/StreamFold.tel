@@ -1,6 +1,6 @@
 -- A constructor-only edit can run on the tree or on its folded value.
 -- Give the edit a polymorphic signature as in OrderedTree.tel.
-export (reduceTree, replay, maintain)
+export (reduceTree, replay, maintain, retain)
 
 reduceTree :: a -> (a -> a -> a) -> Fix List -> a
 reduceTree leaf node (PackFix []) = leaf
@@ -18,3 +18,10 @@ maintain leaf node encode decode update state input =
   let inject = reduceTree leaf node
       next = update node inject (decode state) input
   in (encode next,next)
+
+-- Run a constructor-only update once on the product of the original
+-- tree and its fold. The old summary must describe the old tree.
+retain leaf node update state input =
+  let fork (l,x) (r,y) = (treeCons l r,node x y)
+      inject t = (t,reduceTree leaf node t)
+  in update fork inject state input

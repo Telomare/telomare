@@ -57,7 +57,7 @@ assign scales base ctx sizes i op rest =
     PairOf a b ->
       let next = if null scales then sizes else pairSize sizes i a b
       in Children (Save i (PairOf a b)) (remember (PairOf a b),next,rest) []
-    x -> case weighted scales sizes base i x of
+    x -> case weighted scales ctx sizes base i x of
       Nothing -> save x
       Just (a,steps) ->
         let next = (remember (Copy a),sizes,rest)

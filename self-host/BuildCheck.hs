@@ -387,6 +387,85 @@ nativeChecks run = do
     unless (status /= ExitSuccess && "OutputLimit" `isInfixOf` err &&
             out == "0\n640\n1281\n640\n0\n640\n")
       (fail ("native shared rollback: " ++ show (status,out,err)))
+  -- [1] has two logical nodes but only one ordinary cell. Each
+  -- duplication doubles both counts and adds one. Inherited storage
+  -- includes three boundary cells and the limbs of the logical size.
+  let diamonds = "step ((n,_),(s,i)) = (treeCons s s,n)"
+      inherited :: Int -> Integer
+      inherited k = 2^(k+1) - 1
+      other k = 5 + limbs (3 * 2^k - 1)
+      reserve k = inherited k + other k
+      shared k = k + 1 + other k
+      limbs :: Integer -> Integer
+      limbs n | n < 2^(63::Int) = 0
+              | n < 2^(64::Int) = 1
+              | otherwise = 2
+      sharedReport make prefix = do
+        reply <- run (make "Root" [("Root",diamonds)] libraryFiles)
+        code :| defs <- either fail pure (decode reply)
+        linked code defs $ \predict -> do
+          let inputs = unlines (replicate 91 "0")
+              line n = prefix ++ show n ++ ", 2)"
+              want = unlines [line (reserve k) | k <- [0..90::Int]]
+              stream = map (line . shared) [0..90]
+              args = ["--state","[1]","--cells","192","--instructions","200"]
+          result <- predict args inputs
+          unless (result == (ExitSuccess,want,"")) (fail ("shared reserve " ++ show result))
+          tight <- predict ("--stream-reserve":args) inputs
+          unless (tight == (ExitSuccess,unlines stream,"")) (fail ("stream reserve " ++ show tight))
+          -- The printed tree loses sharing. Its first forecast must
+          -- budget for all 31 cells even with the stream flag.
+          let expanded = iterate (\x -> "(" ++ x ++ "," ++ x ++ ")") "[1]" !! 4
+          resumed <- predict ["--state",expanded,"--stream-reserve"] "0\n"
+          unless (resumed == (ExitSuccess,line (reserve (4::Int)) ++ "\n",""))
+            (fail ("resumed reserve " ++ show resumed))
+          -- The two edges to the wide seed charge four limbs. The
+          -- committed bound knows they can retain only two. Reject
+          -- a report and check that its larger bound never takes effect.
+          let large = "[" ++ intercalate "," (replicate 100 "1") ++ "]"
+              wide = map line [9..13::Integer]
+          (status,out,err) <- predict ["--state","18446744073709551616","--stream-reserve",
+                                       "--output-bytes",show (length (last wide))]
+            (unlines (replicate 4 "0" ++ [large,"0"]))
+          unless (status /= ExitSuccess && "line 5 (OutputLimit)" `isInfixOf` err &&
+                  out == unlines wide) (fail ("stream rollback " ++ show (out,err)))
+  sharedReport forecastBundle "(1, 0, "
+  sharedReport spanBundle "(1, 1, 0, 0, 2, 0, "
+  -- Measure the actual step independently of both predictors.
+  actual <- run (nativeBundle "Root" [("Root",diamonds)] libraryFiles) >>= either fail pure . decode
+  let bounds = map shared [0..90]
+  checkDispatch actual "[1]" (replicate 91 "0")
+    (unlines ["(1, 0, " ++ show n ++ ", 2)" | n <- bounds])
+  -- Replace the outer wrapper on each record. Only the duplicated
+  -- child survives. The host must also fit the wide logical sizes
+  -- of intermediate subtrees while preparing the next boundary.
+  let wrapped = "step ((n,_),(s,_)) = let t = firstTree s in (treeCons (treeCons t t) emptyTree,n)"
+      records = unlines (replicate 91 "0")
+      sizes = take 91 (iterate (*2) (3 :: Integer))
+      expected = unlines ["(1, 0, " ++ show (8+k+limbs n) ++ ", 3)"
+                         | (k,n) <- zip [0..] sizes]
+  pair <- run (buildBundle "Root" [("Root",wrapped)] libraryFiles)
+  (wrapper :| bodies, budget :| costs) <- either fail pure (decodeBuild pair)
+  linked budget costs $ \predict -> do
+    result <- predict ["--stream-reserve","--state","[[1]]"] records
+    unless (result == (ExitSuccess,expected,"")) (fail ("retained child " ++ show result))
+  linked wrapper bodies $ \execute -> do
+    result <- execute ["--cells","100","--state","[[1]]"] records
+    unless (result == (ExitSuccess,unlines (map show sizes),"")) (fail ("wide staging " ++ show result))
+  -- Both alternatives escape through the same local. A wide size
+  -- annotation can become part of the payload alongside either tree.
+  let keep = unlines
+        [ "step ((n,m),(s,i)) ="
+        , "  let x = if m == 0 then treeCons (natTree n) s else treeCons (natTree m) i"
+        , "  in (treeCons x x,0)" ]
+      wideTree = "[1,18446744073709551616]"
+  kept <- run (buildBundle "Root" [("Root",keep)] libraryFiles)
+  (step, cost :| helpers) <- either fail pure (decodeBuild kept)
+  linked cost helpers $ \predict ->
+    forM_ [(wideTree,["0","0","0"]),("[1]",[wideTree,"0","0"])] $ \(seed,inputs) -> do
+      (status,out,err) <- predict ["--state",seed,"--stream-reserve"] (unlines inputs)
+      unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
+      checkDispatch step seed inputs out
   numeral <- run (request "step (_, (_,i)) = (0,withNat 0 (\\_ -> 1) i)")
   tag :| moreTags <- either fail pure (decode numeral)
   unless (null moreTags) (fail "withNat emitted a traversal")
@@ -575,7 +654,7 @@ nativeChecks run = do
   counted :| defs <- emit "native node count"
     [ "  let double _ acc = Seq (Fan Pass Pass) acc"
     , "      grow = Seq (Skip 2) (foldr double Pass (indices 70))"
-    , "      root = Fan nil (Seq grow (Fan CountNodes CountNodes))"
+    , "      root = Fan nil (Seq grow (Fan (Account CountNodes) (Account CountNodes)))"
     , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
   linked counted defs $ \execute -> do
     let answer k = let n = N ((k+1)*2^(70::Int)-1) in showVal (pairV n n)
@@ -1102,6 +1181,24 @@ forecastChecks run = do
     unless (length bodies == countBodies) (fail ("unexpected sharing for " ++ show (term,arm)))
   suspended "shared decision" (sharingProgram "+1" "n") "3"
     [("1","1"),("5","29"),("11","135")] (Just (replicate 3 "(2, 0, 6, 3)"))
+  -- Two shared levels give 4 + 9*walk i. The retained checkpoint
+  -- still contains both pairs. Check projection order independently.
+  let edited expr node =
+        [ "pair x (PackFix xs) = PackFix (x:xs)"
+        , "walk (PackFix []) = 0"
+        , "walk (PackFix (x:xs)) = " ++ expr
+        , "step (_, (s,i)) = let next = " ++ node ++ " in (next,walk next)" ]
+      reverseOrder = edited "walk (PackFix xs) + 2 * walk x + 1"
+  suspended "shared ordered fold"
+    (edited "1 + 2 * walk x + walk (PackFix xs)" "let t = pair i i in pair t t") "24"
+    [("8","76"),("[7]","139"),("[1,2,2]","121")]
+    (Just ["(35, 3, 7, 4)","(35, 4, 11, 4)","(35, 7, 17, 4)"])
+  suspended "left coefficient" (reverseOrder "pair i (PackFix [])") "16"
+    [("[7]","31")] (Just ["(35, 4, 7, 3)"])
+  suspended "right coefficient" (reverseOrder "pair (PackFix []) i") "16"
+    [("[7]","16")] (Just ["(35, 4, 7, 3)"])
+  suspended "nonlinear fold" (edited "walk x * walk (PackFix xs) + 1" "pair i i") "24"
+    [("8","2"),("[7]","2"),("[1,2,2]","10")] Nothing
   -- Check serial limits with collection and the cumulative reserve
   -- against the no-GC host. Feeding a computed state to another call
   -- makes an incorrect result visible in the next instruction count.

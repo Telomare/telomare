@@ -4,6 +4,7 @@
 export (Size, pairSize, weighted)
 import IR
 import Map
+import MachineCode
 
 data Size = Size Nat Nat Nat
 
@@ -34,7 +35,37 @@ linear start k (Size c x y) =
       (total,both) -> case add (start+3) total (Constant (k*c)) of
         (result,last) -> (result,append l (append r (append both last)))
 
-weighted scales facts base i (Invoke _ j [a]) = case lookup j scales of
+-- The residual call is on the first subtree whose shape is unknown.
+finish start p j offset factor x =
+  if factor == 0 then Just (Constant offset,[])
+  else if factor == 1 && offset == 0 then Nothing
+  else case term (start+1) (Register start) factor of
+    (scaled,mul) -> case add (start+2) scaled (Constant offset) of
+      (result,last) -> Just (result,(start,Invoke p j [x]):append mul last)
+
+-- Each known pair reduces offset + factor * F(current) to the same
+-- form on one child. Each descent follows an earlier binding in ctx.
+shared _ _ _ _ _ _ _ _ 0 = Nothing
+shared ctx start p j rule offset factor x fuel =
+  let stop a = finish start p j offset factor a
+  in case (rule,x) of
+    (_,Constant 0) -> Just (Constant offset,[])
+    ((c,l,r),Register v) -> case lookupMap compare v ctx of
+      Just (PairOf a b) ->
+        let next k child =
+              let d = offset+factor*c
+                  m = factor*k
+              in if max d m >= wide then Nothing
+                 else shared ctx start p j rule d m child (fuel-1)
+        in if sameAtom a b then next (l+r) a
+           else if sameAtom a zero then next r b
+           else if sameAtom b zero then next l a
+           else stop x
+      _ -> stop x
+    _ -> stop x
+
+weighted scales ctx facts base i (Invoke p j [a]) = case lookup j scales of
   Nothing -> Nothing
-  Just k -> fmapMaybe (linear (base+4*i) k) (size facts a)
-weighted _ _ _ _ _ = Nothing
+  Just (k,1,1) -> fmapMaybe (linear (base+4*i) k) (size facts a)
+  Just rule -> shared ctx (base+4*i) p j rule 0 1 a (mapSize ctx+1)
+weighted _ _ _ _ _ _ = Nothing

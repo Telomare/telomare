@@ -351,6 +351,13 @@ fields describe a successful dispatch of the **step**.
   When the last field is zero the value printer can show the others
   as a list, for example `[1, 0, 1]` for `(1, 0, 1, 0)`.
 
+By default, the inherited reserve charges a shared subtree once per occurrence.
+The runtime computes the count once per distinct cell during a walk
+and reuses it on each incoming edge. This keeps the bound valid if
+the step resumes from a printed checkpoint with sharing expanded.
+The reported reserve can exceed the physical arena by a large factor.
+The predictor's instruction meter excludes time in this runtime walk.
+
 This experimental [calculation](../proofs/native-recursion.md) runs a
 separate program with its own resource limits. It can cost more than the
 step. It excludes input staging, result splitting, output, arithmetic
@@ -360,6 +367,27 @@ that a whole record will fit `--cells`.
 Use identical initial states, inputs and `--jobs` settings. Each successful forecast advances
 its own state as if the step succeeded. If execution refuses a record,
 resume forecasting from the actual committed state before continuing.
+
+For an uninterrupted stream, pass `--stream-reserve` to a standalone
+`.cost`, `.native-cost` or `.native-span` executable. Build the step and
+forecast together or use the same compiler, source and library bundle.
+The first record uses the ordinary reserve. From then on the runtime
+counts each ordinary pair still reachable from the committed state
+once. It charges wide numerals at each incoming edge, since a numeric
+shortcut can change how the limbs are shared.
+
+The compiler also bounds what the preceding step could have kept,
+following the successor through bindings and both arms of decisions.
+The smaller bound applies to the old payload. Input, size annotations
+and new work receive their full charges. Only the reserve field changes.
+
+**Restart both programs together when reloading a checkpoint.**
+Printing and parsing a tree can expand shared cells. Continuing an old
+forecast against that newly expanded state could underestimate space.
+Start a fresh predictor with the same `--state` as the restarted step,
+or leave the option off if checkpoints can be reloaded independently.
+If a record fails, both streams must skip it or both must retry it.
+See the [duplication example](../bench/native/README.md#measuring-the-inherited-reserve-on-a-shared-tree).
 
 For [Fibonacci](../bench/native/Fib.tel), the forecast counts pending
 calls along the deepest path. Try running the step within those limits.

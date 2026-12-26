@@ -69,6 +69,11 @@ left = project (bytes [72,139,11]) (bytes [49,192])
 invoke d symbol args =
   block [args,bytes [72,137,223,190],Fragment 9 (External symbol d),
          bytes [133,192,116,size leave],leave,load d]
+counterSymbol CountNodes = 5
+counterSymbol CountCells = 8
+counterSymbol StateCells = 9
+counterSymbol RecordReserve = 10
+
 unary d symbol = invoke d symbol (output [72,137,194,73,141,140,36] d)
 -- A nonnegative word is a numeral. SUB borrows only at zero and ADC
 -- restores it. Otherwise bit 62 separates limbs from ordinary pairs.
@@ -342,7 +347,7 @@ compile env locals d code = case code of
   Pass -> state d locals
   First -> environment d locals
   Second -> right d
-  CountNodes -> join (state d locals) (unary d 5)
+  Account kind -> join (state d locals) (unary d (counterSymbol kind))
   IsNumeral -> join (state d locals) (tagTest 2 149)
   IsWide -> join (state d locals) (tagTest 3 148)
   Skip 0 -> state d locals

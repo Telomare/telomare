@@ -99,6 +99,9 @@ calls levels text sites prev (N pos:N sym:rest)
         5 -> Right "nl_x86_nodes"
         6 | Just _ <- sites -> Right (if levels then "nl_x86_fork" else "nl_x86_offer")
         7 | Just _ <- sites -> Right (if levels then "nl_x86_claim" else "nl_x86_join")
+        8 | levels -> Right "nl_x86_cells"
+        9 | levels -> Right "nl_x86_state_cells"
+        10 | levels -> Right "nl_x86_record_reserve"
         _ -> Left "invalid native helper"
       (Reloc (fromIntegral pos) name (-4) :) <$> calls levels text sites (offset+4) rest
 calls _ _ _ _ _ = Left "invalid native call relocation"

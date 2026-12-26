@@ -123,7 +123,16 @@ the function to the four-byte displacement following a call opcode.
 Helpers 0 through 5 denote `nl_x86_tail`, `nl_x86_cons`,
 `nl_x86_prim1`, `nl_x86_call`, `nl_x86_prim2` and `nl_x86_nodes`.
 The host still accepts helper 5 from older compilers. Helpers 6 and 7
-require version 3 and name `nl_x86_fork` and `nl_x86_claim`. Link new
+require version 3 and name `nl_x86_fork` and `nl_x86_claim`. Version 3
+helpers 8, 9 and 10 name `nl_x86_cells`, `nl_x86_state_cells` and
+`nl_x86_record_reserve`. They measure input and state separately and
+stage a successor payload bound for [stream forecasts](../docs/execution.md#forecasting-a-native-step).
+An embedding can opt in with `nl_session_set_stream_reserve(s, true)`
+before starting a matching stream. Committing a directly marshalled
+input with `nl_session_step_val` disables counting distinct pairs until
+the next successful `nl_session_seed_str`. The carried bound still applies.
+Older hosts reject these new
+relocations. Rebuild the CLI before using a compiler that emits them. Link new
 objects with the matching runtime and `-pthread`. The direct
 backend erases structural ranks. Function zero is the step. Each
 shared function has a higher number than every caller.

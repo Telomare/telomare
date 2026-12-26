@@ -111,6 +111,8 @@ typedef struct {
   uint64_t batch_offers, batch_stolen, batch_debits;
   int32_t peak_workers;
 } nl_parallel_stats;
+/* Enable only when step and forecast advance together from the same seed. */
+void nl_session_set_stream_reserve(nl_session *s, bool enabled);
 nl_status nl_session_set_jobs(nl_session *s, unsigned jobs);
 nl_parallel_stats nl_session_parallel_stats(const nl_session *s);
 /* Generated code counts nested forks itself. It calls fork while a worker
@@ -129,6 +131,9 @@ nl_status nl_x86_call(nl_session *s, uint64_t site, uint32_t target, nl_val stat
 nl_status nl_x86_cons(nl_session *s, uint64_t site, nl_val x, nl_val y, nl_val *out);
 nl_status nl_x86_tail(nl_session *s, uint64_t site, nl_val v, nl_val *out);
 nl_status nl_x86_nodes(nl_session *s, uint64_t site, nl_val v, nl_val *out);
+nl_status nl_x86_state_cells(nl_session *s, uint64_t site, nl_val v, nl_val *out);
+nl_status nl_x86_record_reserve(nl_session *s, uint64_t site, nl_val v, nl_val *out);
+nl_status nl_x86_cells(nl_session *s, uint64_t site, nl_val v, nl_val *out);
 nl_status nl_x86_prim1(nl_session *s, uint64_t site, uint32_t prim, nl_val x, nl_val *out);
 nl_status nl_x86_prim2(nl_session *s, uint64_t site, uint32_t prim2, nl_val a, nl_val b, nl_val *out);
 

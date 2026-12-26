@@ -225,27 +225,28 @@ entry known d packed tree =
       Nothing -> localPrice d packed code
 
 -- Split and inherited charges operate on the original boundary.
-finish =
+finish inherited =
   let header = Fan (ReadSlot 0) (ReadSlot 1)
       payload = Fan (ReadSlot 2) (ReadSlot 3)
       boundary = Fan header payload
       split = plus (Seq header limbs) (Seq payload limbs)
       live = plus (held First) (temp First)
       parallel = Seq (Fan unit Workers) (Use 3)
-      cells = plus (fs Second) (plus (sn Second) (Test parallel (fresh First) live))
+      cells = liveCells (fs Second) (plus (sn Second) (Test parallel (fresh First) live))
       allocated = plus (sn Second) (fresh First)
-      answer = Fan (fs (fs First)) (Fan (inc (time First)) (Fan (words First) (Fan cells allocated)))
-  in \result -> Seq (Fan result (Fan (Seq boundary reserve) split)) answer
+      memory = Fan cells allocated
+      answer = Fan (fs (fs First)) (Fan (inc (time First)) (Fan (words First) memory))
+  in \result -> Seq (Fan result (Fan (Seq boundary inherited) split)) answer
 
 predictPeak [] plan = forecast plan
-predictPeak facts plan = case plan of
-  NativePlan defs (Framed Boundary (Finish x)) -> case prepare defs facts of
+predictPeak facts (NativePlan defs original) = case original of
+  Framed Boundary (Finish x) -> case prepare defs facts of
     (known,helpers) ->
       let d = length boundaryFields
           tree = fst (slice d StepResult x emptyMap)
           result = described (entry known d emptyMap tree)
           merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
-      in if mapSize known == 0 then forecast plan else
+      in if mapSize known == 0 then forecast (NativePlan defs original) else
         NativePlan (append peakHelpers (append merge (reverse helpers)))
-          (Framed Boundary (Finish (finish result)))
-  _ -> forecast plan
+          (Framed Boundary (Finish (finish (reserve original) result)))
+  _ -> forecast (NativePlan defs original)

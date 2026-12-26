@@ -31,4 +31,26 @@ stored n = (encode n,n)
 law checkpoint n i =
   summary (encode n) i === stored (advance 0 score n i)
 
+-- Keep the raw tree available for checkpoints. A cold restart wraps
+-- it in a singleton list. Only the running program writes warm pairs.
+paired leaf node = retain leaf node change
+law retained leaf node s i =
+  paired leaf node (s,reduceTree leaf node s) i === replay leaf node change s i
+
+cache t n = PackFix [t,encode n]
+resume t = (t,reduceTree 0 score t)
+load (PackFix [t,n]) = (t,decode n)
+load state = resume (firstTree state)
+snapshot = firstTree
+report (t,n) = (cache t n,n)
+cached state input = report (paired 0 score (load state) input)
+
+law raw t n = snapshot (cache t n) === t
+law cold t = load (PackFix [t]) === resume t
+law warm t n = load (cache t n) === (t,n)
+law committed t n i =
+  cached (cache t n) i === report (paired 0 score (t,n) i)
+law restarted t i =
+  cached (PackFix [t]) i === report (paired 0 score (resume t) i)
+
 step (_, (s,i)) = summary s i

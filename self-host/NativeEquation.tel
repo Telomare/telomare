@@ -252,18 +252,41 @@ weight terms (Bind (SiteOf i _ _) (Primitive Add a b) more) =
       Just (y,right) -> fmapMaybe (\z -> x+y+z) (weight (i:right) more)
 weight _ _ = Nothing
 
--- The visit equation establishes one self-call per child of the
--- tested argument. Only a zero base and a numeric sum of both
--- results and literals give the value equation f(t) = k * nodes(t).
-treeWeight self params body = case body of
-  Bind _ _ (Decide _ _ (Yield (Constant 0))
-    (Bind _ (Project _ _) (Bind _ (Project _ _)
-      (Bind (SiteOf a _ _) (Invoke _ _ [_])
-        (Bind (SiteOf b _ _) (Invoke _ _ [_]) rest)))) _) ->
-    case equation Nothing self params body of
-      Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> weight [a,b] rest
+-- The node result is c + l*F(left) + r*F(right). Follow projections
+-- through the block so child order and intervening arithmetic do not
+-- affect which coefficient receives each recursive result.
+coefficient _ (Constant n) = Just (n,0,0)
+coefficient env (Register i) = lookup i env
+
+affine _ _ env (Yield a) = coefficient env a
+affine root fields env (Bind (SiteOf i _ _) op more) =
+  let next = affine root fields
+      save (c,l,r) = if max c (max l r) >= wide then Nothing
+                     else next ((i,(c,l,r)):env) more
+      scale k (c,l,r) = save (k*c,k*l,k*r)
+  in case op of
+    Project side (Register x) ->
+      if root == x then affine root ((i,side):fields) env more else Nothing
+    Invoke _ _ [Register x] -> case lookup x fields of
+      Just side -> save (if side then (0,0,1) else (0,1,0))
+      Nothing -> Nothing
+    Primitive Add a b -> case (coefficient env a,coefficient env b) of
+      (Just (c,l,r),Just (d,x,y)) -> save (c+d,l+x,r+y)
+      _ -> Nothing
+    Primitive Mul (Constant k) a -> bindMaybe (coefficient env a) (scale k)
+    Primitive Mul a (Constant k) -> bindMaybe (coefficient env a) (scale k)
+    _ -> Nothing
+affine _ _ _ _ = Nothing
+
+-- The visit equation proves that the only calls are recursive calls
+-- on opposite children. The zero leaf starts the numeral induction.
+treeWeight self [root] body = case body of
+  Bind _ _ (Decide _ _ (Yield (Constant 0)) branch _) ->
+    case equation Nothing self [root] body of
+      Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> affine root [] [] branch
       _ -> Nothing
   _ -> Nothing
+treeWeight _ _ _ = Nothing
 
 -- The node equation establishes a call on each immediate child.
 -- Record which child runs first, and check the saved sibling and

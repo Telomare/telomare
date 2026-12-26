@@ -335,17 +335,146 @@ For the general live-cell bound add fresh allocation to an upper bound on the
 initial roots. Count the boundary pair, its size and payload pairs, the
 two size numerals and both trees. Include the operands even if a pair
 compressed. Count sharing once per occurrence. This covers any subset
-remaining live after collection. Counting every logical node of a wide
-numeral would give an unusable reserve. Instead, divide a positive
-numeral repeatedly by `2^64` to count limbs. For the tree traversal,
-give each pending tree weight `2 * nodes + 1`. Splitting an ordinary pair
-decreases the sum by one and consuming a numeral removes its full weight.
+remaining live after collection. The step and predictor can represent
+the same value with different sharing, particularly after a restart.
+Counting distinct addresses in the predictor would lose this guarantee.
+
+For each payload tree the [runtime](../runtime/c/newlang_arena.c)
+computes the following measure on its acyclic representation.
+
+| Representation | Inherited cells |
+| --- | --- |
+| Immediate numeral | 0 |
+| Wide numeral limb | 1 + cells of the remaining limbs |
+| Ordinary pair | 1 + cells of the left child + cells of the right child |
+
+A limb contributes one cell per 64-bit word, as in repeated division
+by `2^64` until zero. Its data word is never an edge. By induction on
+the height of the representation, each completed entry gives the count
+for one occurrence. Looking up a completed child on both edges adds its
+count twice. The postorder walk completes each distinct cell at most once
+per traversal, even when the count itself requires several limbs.
+The explicit traversal stack holds at most one path. Arithmetic work
+and temporary storage also depend on the widths of the partial sums.
+
+Logical node counts use the same walk with different leaves. Traversal
+marks distinguish the measures, and a tag prevents a temporary cell
+count from becoming a persistent node count when marks are cleared.
+If a wide sum exhausts the arena, the helper protects the operand,
+collects and restarts with the old marks cleared.
 
 The [executable forecast](../docs/execution.md#forecasting-a-native-step)
 can itself exhaust its limits. It follows the actual computation and
 can traverse a shared subtree many times. The bounds apply to successful
 native dispatch, excluding host processing and scratch storage. They do
 not bound elapsed time, physical memory or the predictor's own work.
+
+#### Carrying a reserve across records
+
+With `--stream-reserve` the step and forecast must start together,
+use the same native plan and commit the same inputs in order. Let
+`C(s)` count state cell occurrences and `P` bound the physical payload
+of the last committed successor. The first cap is `min(C(s), P)`,
+or `C(s)` alone at startup and after reseeding. Every other charge
+for this dispatch stays intact.
+
+Carrying the entire dispatch bound as `P` works, but it accumulates
+wrappers, size annotations and output cells on every duplication.
+Instead, [NativeCost](../self-host/NativeCost.tel) partitions the
+inherited charges by which boundary fields can reach the successor.
+
+* A framed entry reads four slots. It cannot keep the three enclosing
+  pairs. A split that constructs a wide predecessor is still charged
+  as work.
+* Walk the entry backwards from the state side of the result pair.
+  A demanded local adds the sources of its definition. Both children
+  of an inner pair can survive. Take the union across alternatives.
+  A predicate only selects an arm. A call may return any argument,
+  including a subtree. The serial call supplies the same arguments
+  as the corresponding worker request.
+* For a result with no visible outer pair, follow the whole value.
+  An unrecognized operation keeps all four fields. An unframed
+  entry keeps the entire inherited bound.
+
+Let `K` sum the selected fields once each, `D` the remaining inherited
+charges and `W` the usual bound for work, including boundary splitting.
+Report `K + W + D`. Stage `max(0, K + W - 1)` as the next payload bound.
+For an ordinary result, its root and all cells reachable from its first
+child were live together at return. Each was either inherited from a
+selected field or covered by work. The acyclic first child cannot
+reach the root, so one cell can be removed. A compressed result has
+empty state. The next logical size annotation is computed separately
+and charged in full on the following dispatch.
+
+This argument needs no agreement on sharing between the two executions.
+It still includes work that went only into the output and fields used
+on untaken branches. The runtime publishes the bound at commit. A
+refused output leaves the previous bound intact. Zero or a subtotal
+too wide for an immediate numeral disables the cap for the next record,
+avoiding an additional arena root. Reloading a printed checkpoint only
+in the step breaks the induction because a parser can allocate a
+distinct copy for each occurrence.
+
+#### Counting reachable pairs
+
+For text streams we can improve on `C(s)`. Visit each ordinary pair
+reachable from the committed payload once. Charge one cell for the
+pair and the full limb width of each numeric child. A numeric root
+pays just its width. Call this bound `G(s)`. Unfolding the pairs
+would only repeat charges, so `G(s) <= C(s)`. The forecast uses the
+smaller of `G(s)` and the carried bound when both are available.
+
+The required invariant is that two paths to the same ordinary pair
+in the forecast also reach the same pair in the step. This is a
+property of the **shared native plan**. Equal printed values alone
+would be insufficient.
+
+* The parser builds a fresh ordinary pair for each occurrence in a
+  seed or input. A committed state supplies the induction hypothesis.
+* The execution and its cost interpretation construct each ordinary
+  pair at the corresponding operation. A new ordinary pair has a
+  fresh identity. Reads, projections, calls, saved frames and loop
+  transfers copy references. Packing values into predictor reports
+  and extracting them again preserves ordinary references. Pair
+  compression can only fold a zero head and a numeric tail.
+* A worker computes the same call from the same operands as its
+  serial counterpart. The scheduling decision changes the order of
+  allocations. It does not combine separate calls. The summaries
+  that bypass calls supply numeric answers, or a representation
+  used only on the output side. Any future shortcut returning a
+  tree to the successor must preserve the invariant or disable this
+  bound.
+* A numeric result can be reused by a shortcut even when the step
+  builds a new numeral. Charging each incoming edge covers separate
+  copies. The runtime caches each width for this walk only.
+
+The traversal uses the collector stack and marks. Even two edges per
+pair each paying the maximum arena width fit in an immediate numeral
+since the capacity is signed 32-bit. This walk never materializes the
+potentially exponential occurrence count. Direct arena inputs can
+introduce sharing absent from the step. Once one commits, the runtime
+uses `C(s)` and the carried bound until a successful reseed. Rollback
+leaves the committed choice intact.
+
+#### Retrying the successor size
+
+Computing the logical size after dispatch can itself exhaust the
+arena. On retry, collection first protects the committed state, its
+size, the candidate and the output. A preliminary walk counts the
+incoming edges of each sum still to compute. It stops at the same
+known counts as the postorder evaluation. Each unknown parent runs
+once and consumes both children, including two uses when they coincide.
+
+The low three mark bits track traversal progress. The upper five
+count remaining uses, saturating at 31. Saturated sums stay live.
+Each wide sum owns a fresh limb chain. Once the arithmetic banks
+hold the parent sum, the last use of a child can return its chain
+to the free list before the parent needs storage.
+Numeral leaves and the committed size are borrowed and never released.
+An extra use keeps the final answer live. The preceding collection
+invalidated the incremental commit index, so recycling cannot disturb
+an active free-list snapshot. This retry needs no additional table
+and changes neither logical sizes nor the dispatch bound.
 
 ### Countdown equations
 
@@ -442,15 +571,18 @@ to the counter as well as the resulting predictions.
 
 A visit count does not by itself determine a result. For a unary fold
 on both children, [NativeEquation](../self-host/NativeEquation.tel)
-checks the zero base and interprets the addition suffix. Initially
-the two call results are available. Each addition consumes its
-register operands and makes one new sum available. Literal operands
-contribute to a running total `k`. A successful return consumes the
-only remaining sum. Thus no partial sum can contribute twice or go
-missing. All values in these additions are numerals by induction.
-This matters because addition on arbitrary trees need not commute.
+checks the zero base and interprets the recursive arm as an affine
+function of the two child results. A literal contributes `(k,0,0)`.
+Calls on the first and second projections contribute `(0,1,0)` and
+`(0,0,1)` respectively, in either evaluation order. Addition sums
+triples and multiplication by a literal scales the triple. Other
+arithmetic, unclassified operands or an intermediate coefficient
+reaching 2^63 stop the analysis. All accepted arithmetic operates on
+numerals by induction from the zero leaf. Addition on arbitrary trees
+need not commute.
 
-For `F(0) = 0` and a pair with children `l` and `r`, the induction step is
+Only a result `(k,1,1)` uses the size rule. For `F(0) = 0` and a pair
+with children `l` and `r`, the induction step is
 
 ```text
 F((l,r)) = F(l) + F(r) + k
@@ -462,7 +594,7 @@ The visit equation separately checks that both calls target the
 same function and cover opposite children of the tested parameter.
 Two calls on the left pass a termination check but violate this
 partition. Even with a valid partition, `F(l) + F(l) + F(r) + 1`
-would reuse a consumed register. Equal-sized inputs of different
+gives `(1,2,1)`. Equal-sized inputs of different
 shapes can give different answers in either case.
 
 The native entry also knows sizes of trees assembled during the step.
@@ -487,6 +619,36 @@ of its parent. Such calls and calls on unknown choice results remain
 recursive. Replacement happens after verification and before liveness
 and scheduling, so the forecasts price the same operations as the step.
 No cached value is needed in the checkpoint.
+
+#### Ordered folds over shared children
+
+For any other accepted triple `(c,l,r)`, keep the expression
+`d + m*F(t)`, initially with `d = 0` and `m = 1`. A known pair can
+leave a single child to visit in three cases.
+
+| Current tree | Remaining tree | New offset | New factor |
+| --- | --- | --- | --- |
+| `(x,x)` | x | d + m*c | m*(l+r) |
+| `(x,0)` | x | d + m*c | m*l |
+| `(0,x)` | x | d + m*c | m*r |
+
+These identities follow by substitution and the zero leaf. Equality
+here means the same operand after forwarding. Two distinct operands
+of equal size can have different scores. Each step follows an earlier
+binding, and the number of bindings bounds the walk. If either new
+coefficient reaches 2^63, keep the original call. Otherwise a zero
+factor or empty residual tree gives the offset alone. For other trees
+emit at most one residual call, one product and one addition.
+
+For `1 + 2*F(left) + F(right)`, duplicating a child twice yields
+`4 + 9*F(x)`. The [native tests](../self-host/BuildCheck.hs) check
+35 debits on three eight-node inputs while retaining both constructed
+pairs as state. On `8`, `[7]` and `[1,2,2]` the previous compiler
+used 143 debits and 7, 8 and 11 stack words respectively. The new
+code needs 3, 4 and 7 words and returns the same 76, 139 and 121.
+Fresh cell counts are unchanged. The rule applies within one entry
+block. Reusing a score on the next record requires a separate invariant
+about the committed state.
 
 ### Nested calls
 

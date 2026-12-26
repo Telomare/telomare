@@ -29,6 +29,7 @@ static void usage(const char *prog) {
           "usage: %s [options]\n"
           "  --state VALUE      initial state (default 0)\n"
           "  --jobs N           native workers including the caller (1..64, default 1)\n"
+          "  --stream-reserve   tighten forecasts for a matching uninterrupted step stream\n"
           "  --parallel-stats   print scheduling counters per record to stderr\n"
           "  --cells N          value arena capacity (65536)\n"
           "  --stack N          continuation words per worker (default: twice --cells)\n"
@@ -47,13 +48,17 @@ int main(int argc, char **argv) {
   int32_t output_bytes = 1048576;
   const char *seed = NULL;
   unsigned jobs = 1;
-  bool stats = false;
+  bool stats = false, stream_reserve = false;
 
   for (int i = 1; i < argc; i++) {
     const char *arg = argv[i];
     if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
       usage(argv[0]);
       return 0;
+    }
+    if (strcmp(arg, "--stream-reserve") == 0) {
+      stream_reserve = true;
+      continue;
     }
     if (strcmp(arg, "--parallel-stats") == 0) {
       stats = true;
@@ -128,6 +133,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  nl_session_set_stream_reserve(s, stream_reserve);
   st = nl_session_set_jobs(s, jobs);
   if (st != NL_OK) {
     fprintf(stderr, "worker initialization failed (%s)\n", nl_status_name(st));

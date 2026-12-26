@@ -1,7 +1,7 @@
 -- An executable interpretation of the native plan. Only the first
 -- field of a report is visible to the program. Keep the remaining
 -- fields together through control transfers and across routine calls.
-export (forecast, profile, meter, meterDefinitions, reserve, limbs, root,
+export (forecast, profile, meter, meterDefinitions, reserve, liveCells, limbs, root,
         peakHelpers, peakRoutine, peakPrice, peakPrimitive, tailReport,
         report, time, words, fresh, held, temp, combine)
 import MachineCode
@@ -55,7 +55,6 @@ addReport = Use 21
 pairReport = Use 22
 divisionReport = Use 23
 tailReport = Use 24
-inherited = Use 25
 
 -- The wide tag implies a positive numeral. Dividing by 2^64 strictly
 -- decreases it. Do not count an immediate suffix as a separate cell.
@@ -64,21 +63,7 @@ digitCount =
       next = Restart (Fan quotient (inc Second))
   in Recursive (Fan Pass nil) (Branch First next (Finish Second))
 
--- Inline this test in the inherited tree walk. Every ordinary pair
--- adds another numeric leaf, usually an immediate with no limb cost.
 numberCells = Test IsWide (Use 26) nil
-
--- Unfold sharing once per occurrence. Pending trees have weight
--- 2*nodes+1 each. Replacing a pair by its children removes one unit,
--- and a numeral (including zero) drops the entire remaining weight.
-treeCells =
-  let todo = First
-      x = fs todo
-      rest = sn todo
-      pop = Restart (Fan rest (plus Second (Seq x numberCells)))
-      push = Restart (Fan (Fan (fs x) (Fan (sn x) rest)) (inc Second))
-      visit = Branch (Seq x IsNumeral) pop push
-  in Recursive (Fan (Fan Pass nil) nil) (Branch todo visit (Finish Second))
 
 -- Addition can prepend an ordinary cell for every right-hand spine
 -- element. Division can allocate both numbers and their compressed pair.
@@ -94,7 +79,7 @@ helpers peak =
       tail = answer Second (Test (Seq Second IsNumeral) (Seq First limbs) nil)
   in [base 18 merged,(26,digitCount),base 20 numberCells,
       base 19 (Test IsNumeral limbs unit),base 21 add,
-      base 22 (pay peak Pass root),base 23 divide,base 24 tail,(25,treeCells)]
+      base 22 (pay peak Pass root),base 23 divide,base 24 tail]
 
 -- The x86 emitter constructs a large literal by doubling and optionally
 -- incrementing prefixes. Each such operation creates at most ceil(bits/64)
@@ -253,11 +238,49 @@ peakRoutine = routine True
 peakPrice = price True
 peakPrimitive = primitive True
 
--- Preserve the successor state for streams. Include both operands of
--- compressed header and payload pairs, even when hidden by compression.
-reserve = foldl plus unit [Seq First root,Seq Second root,
-  Seq (fs First) limbs,Seq (sn First) limbs,
-  Seq (fs Second) inherited,Seq (sn Second) inherited]
+-- Which boundary fields can supply cells to the successor? Walk the
+-- straight entry backwards. A predicate selects an arm but contributes
+-- no cells. Calls can retain any argument. Only the outer result pair
+-- separates the state from the output.
+sources d result code live =
+  let go = sources d result
+      value = sources d False
+  in case code of
+    ReadSlot i -> insertMap compare (d-i) () live
+    Before _ x -> go x live
+    Test _ a b -> go a (go b live)
+    LetSlot x y ->
+      let level = d+1
+          used = sources level result y live
+      in if memberMap compare level used then value x (deleteMap compare level used) else used
+    Fan x y -> value x (if result then live else value y live)
+    DivPart _ x y -> value x (value y live)
+    -- A straight entry passes the operands explicitly, including
+    -- the arguments of the serial call behind a worker result.
+    Seq x _ -> value x live
+    NatCode _ -> live
+    Use 17 -> live
+    _ -> foldl (\m i -> insertMap compare i () m) live [1,2,3,4]
+
+-- Partition the inherited charges once. Boundary wrappers cannot be
+-- read from a framed entry. Keep every charge for an opaque entry.
+reserve entry =
+  let wrappers = plus unit (plus (Seq First root) (Seq Second root))
+      charges = [Seq (fs First) limbs,Seq (sn First) limbs,
+                 Seq (fs Second) (Account StateCells),Seq (sn Second) (Account CountCells)]
+  in case entry of
+    Framed Boundary (Finish x) ->
+      let used = sources (length boundaryFields) True x emptyMap
+          add (keep,drop) (level,cost) =
+            if memberMap compare level used then (plus keep cost,drop) else (keep,plus drop cost)
+      in case foldl add (nil,wrappers) (zip [4,3,2,1] charges) of
+        (keep,drop) -> Fan keep drop
+    _ -> Fan (foldl plus wrappers charges) nil
+
+-- Stage the part that could survive, then restore all other charges
+-- for this dispatch. Splitting a compressed boundary is part of work.
+liveCells inherited work =
+  plus (Seq (plus (fs inherited) work) (Account RecordReserve)) (sn inherited)
 
 data Report = Debits | Cells | Span
 forecast = describe Cells []
@@ -279,11 +302,11 @@ describe mode facts (NativePlan defs entry) =
       fresh = sn (sn cost)
       -- The reserve is never zero, so a zero before it cannot vanish
       -- into a numeral when the report prints.
-      memory = Fan (fs (sn cost)) (Fan (plus Second fresh) fresh)
+      memory = Fan (fs (sn cost)) (Fan (liveCells Second fresh) fresh)
       report = spanReport tracing (fs cost) memory
       finish = Fan (fs (fs First)) report
       output = case mode of
         Debits -> Seq described (Fan (fs First) (fs Second))
-        _ -> Seq (Fan described reserve) finish
+        _ -> Seq (Fan described (reserve entry)) finish
   in NativePlan (definitions tracing facts defs)
        (Straight output)

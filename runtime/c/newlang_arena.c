@@ -98,6 +98,14 @@ struct nl_session {
   nl_val pending_state;
   nl_val pending_size;
 
+  bool stream_reserve;
+  /* A directly supplied input may share pairs differently in the two
+     sessions. Its descendants can survive until the next reseed. */
+  bool direct_state, pending_direct;
+  /* An immediate payload bound travels with the committed state.
+     Zero means no usable bound. Neither field is an arena root. */
+  uint64_t state_bound, pending_bound;
+
   /* Decode bump arena for C outputs. */
   nl_chunk *decode_chunks;
 };
@@ -861,7 +869,79 @@ static nl_status exec_primitive(nl_session *s, int32_t site, nl_prim op, nl_val 
 
 /* --- Node counting & staging helpers --- */
 
-static nl_status add_sizes(nl_session *s, nl_val l, nl_val r, nl_val *out) {
+/* Both measures charge every occurrence but evaluate a shared subtree
+   once. A numeral contributes its value to logical size. In the reserve
+   it contributes one cell per limb, with no charge for an immediate.
+   Tag reserve entries so clearing the marks can never make them look
+   like persistent logical sizes. The mark distinguishes a tagged
+   immediate (including bit 62) from an actual limb reference. */
+enum { NODE_COUNT = 3, CELL_COUNT = 4, WIDE_CELL_COUNT = 5,
+       ONE_USE = 8, COUNT_TAG = ONE_USE - 1, MANY_USES = UINT8_MAX & ~COUNT_TAG };
+
+static bool known_count(nl_session *s, nl_val v, bool cells, nl_val *out) {
+  if (cells) {
+    if (v < NL_PAIR_TAG) { *out = 0; return true; }
+    int32_t a = addr_of(v);
+    if (s->marks[a] == CELL_COUNT) {
+      *out = s->memo[a] & ~NL_PAIR_TAG;
+      return true;
+    }
+    if (s->marks[a] != WIDE_CELL_COUNT) return false;
+    *out = s->memo[a];
+    return true;
+  }
+  if (v == s->state) { *out = s->state_size; return true; }
+  if (!is_ordinary(v)) { *out = v; return true; }
+  int32_t a = addr_of(v);
+  if ((s->marks[a] & COUNT_TAG) != NODE_COUNT && (!s->memo[a] || s->memo[a] >= NL_PAIR_TAG))
+    return false;
+  *out = s->memo[a];
+  return true;
+}
+
+/* Only on a host retry after collection, count the incoming edges of
+   the sums we have to compute. The low three bits still describe the
+   postorder walk. Saturation pins a sum for the rest of that walk. */
+static void count_use(nl_session *s, int32_t *top, nl_val v) {
+  nl_val known;
+  if (known_count(s, v, false, &known)) return;
+  uint8_t *mark = &s->marks[addr_of(v)];
+  if (!*mark) s->stack[++*top] = v;
+  if (*mark < MANY_USES) *mark += ONE_USE;
+}
+
+static void count_uses(nl_session *s, nl_val root) {
+  int32_t top = 0;
+  count_use(s, &top, root);
+  while (top) {
+    int32_t a = addr_of(s->stack[top--]);
+    count_use(s, &top, s->vm.first[a]);
+    count_use(s, &top, s->vm.second[a]);
+  }
+}
+
+/* Only a newly computed sum owns its limbs. Numeral leaves and the
+   committed size are borrowed. Collection invalidated the free-list
+   snapshot before the retry, so we can return these limbs directly. */
+static void consume_count(nl_session *s, nl_val v) {
+  if (!is_ordinary(v)) return;
+  int32_t a = addr_of(v);
+  if (s->marks[a] < ONE_USE || s->marks[a] >= MANY_USES) return;
+  s->marks[a] -= ONE_USE;
+  nl_val sum = s->memo[a];
+  if (s->marks[a] != NODE_COUNT || sum < NL_LIMB_TAG) return;
+  s->memo[a] = 0;
+  s->marks[a] = 0;
+  while (sum) {
+    int32_t i = addr_of(sum);
+    sum = s->vm.second[i];
+    set_free_link(s, i, s->vm.next_free);
+    s->vm.next_free = i;
+    --s->vm.in_use;
+  }
+}
+
+static nl_status add_sizes(nl_session *s, int32_t a, nl_val l, nl_val r, nl_val *out) {
   if (l < NL_PAIR_TAG && r < NL_PAIR_TAG && l + r + 1ULL < NL_PAIR_TAG) {
     *out = l + r + 1ULL;
     return NL_OK;
@@ -874,53 +954,52 @@ static nl_status add_sizes(nl_session *s, nl_val l, nl_val r, nl_val *out) {
   if (st != NL_OK) return st;
   st = bank_increment(s, BANK_A, 1ULL);
   if (st != NL_OK) return st;
+  /* Both arguments are now in scratch storage. The result can reuse
+     the last child's cells even when no other cell is free. */
+  if (s->marks[a] >= ONE_USE) {
+    consume_count(s, s->vm.first[a]);
+    consume_count(s, s->vm.second[a]);
+  }
   return save_bank(s, make_ctx(CTX_STAGING), BANK_A, out);
 }
 
-static nl_status count_nodes(nl_session *s, nl_val root, nl_val *out, bool *used_marks) {
+static nl_status count_tree(nl_session *s, nl_val root, bool cells, nl_val *out, bool *used_marks) {
   *used_marks = false;
-  if (root == s->state) { *out = s->state_size; return NL_OK; }
-  if (!is_ordinary(root)) { *out = root; return NL_OK; }
-
   int32_t d = 0;
-  nl_val cur = root;
+  nl_val cur = root, total;
   for (;;) {
-    while (cur != s->state && is_ordinary(cur)) {
-      int32_t a = addr_of(cur);
-      /* Immutable pairs have positive logical size. Immediate sizes
-         survive collection. A wide count points into the arena and is
-         valid only while this traversal's completed mark survives. */
-      if (s->marks[a] == 3 || (s->memo[a] && s->memo[a] < NL_PAIR_TAG)) break;
+    while (!known_count(s, cur, cells, &total)) {
       *used_marks = true;
       s->stack[++d] = cur;
-      s->marks[a] = 1;
-      cur = s->vm.first[a];
+      int32_t a = addr_of(cur);
+      s->marks[a] = (s->marks[a] & ~COUNT_TAG) | 1;
+      /* The first word of a limb is payload, never an arena edge. */
+      cur = is_ordinary(cur) ? s->vm.first[a] : 0;
     }
     while (d > 0) {
       nl_val v = s->stack[d];
       int32_t a = addr_of(v);
-      nl_val b = s->vm.second[a];
-      if (s->marks[a] == 1) {
-        s->marks[a] = 2;
-        cur = b;
+      if ((s->marks[a] & COUNT_TAG) == 1) {
+        ++s->marks[a];
+        cur = s->vm.second[a];
         break;
-      } else {
-        nl_val lv = s->vm.first[a];
-        nl_val ls = (lv == s->state) ? s->state_size : (is_ordinary(lv) ? s->memo[addr_of(lv)] : lv);
-        nl_val rs = (b == s->state) ? s->state_size : (is_ordinary(b) ? s->memo[addr_of(b)] : b);
-        nl_val total = 0;
-        nl_status st = add_sizes(s, ls, rs, &total);
-        if (st != NL_OK) return st;
-        s->memo[a] = total;
-        s->marks[a] = 3;
-        d--;
       }
+      nl_val left = 0;
+      if (is_ordinary(v) && !known_count(s, s->vm.first[a], cells, &left))
+        return NL_ERR_INVALID_ARG;
+      nl_status st = add_sizes(s, a, left, total, &total);
+      if (st != NL_OK) return st;
+      s->memo[a] = cells ? NL_PAIR_TAG | total : total;
+      s->marks[a] = cells ? (total < NL_PAIR_TAG ? CELL_COUNT : WIDE_CELL_COUNT)
+                          : (s->marks[a] & ~COUNT_TAG) | NODE_COUNT;
+      d--;
     }
-    if (d == 0) {
-      *out = s->memo[addr_of(root)];
-      return NL_OK;
-    }
+    if (d == 0) { *out = total; return NL_OK; }
   }
+}
+
+static nl_status count_nodes(nl_session *s, nl_val root, nl_val *out, bool *used_marks) {
+  return count_tree(s, root, false, out, used_marks);
 }
 
 /* --- x86-64 native slow-path runtime helpers --- */
@@ -966,20 +1045,90 @@ nl_status nl_x86_tail(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
    at every occurrence. Reuse completed counts until the next collection.
    Counting uses the GC stack itself, so a wide result that runs out of
    cells must restart after collection with the operand protected. */
-nl_status nl_x86_nodes(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
+static nl_status native_count(nl_session *s, uint64_t site, nl_val v, bool cells, nl_val *out) {
   /* The node counter uses the collector's stack and mark table. */
   if (s->parallel && s->region_end >= 0) return NL_ERR_EXHAUSTED;
   go_serial(s);
   bool used_marks;
-  nl_status st = count_nodes(s, v, out, &used_marks);
+  nl_status st = count_tree(s, v, cells, out, &used_marks);
   s->native_counts |= used_marks;
   if (st == NL_ERR_EXHAUSTED) {
     nl_ctx ctx = x86_ctx(site);
     collect(s, ctx.site, &v, 1);
-    st = count_nodes(s, v, out, &used_marks);
+    st = count_tree(s, v, cells, out, &used_marks);
     s->native_counts |= used_marks;
   }
   return st;
+}
+
+nl_status nl_x86_nodes(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
+  return native_count(s, site, v, false, out);
+}
+
+nl_status nl_x86_cells(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
+  return native_count(s, site, v, true, out);
+}
+
+/* A matching text stream preserves ordinary pair sharing through the
+   native plan. Count each pair once, but charge every incoming edge to
+   a wide numeral. A numeric shortcut may reuse limbs the step copied.
+   Cache the width so repeated references still cost one chain walk. */
+static uint64_t payload_edge(nl_session *s, int32_t *top, nl_val v) {
+  if (v < NL_PAIR_TAG) return 0;
+  if (is_ordinary(v)) {
+    gc_push(s, top, v);
+    return 0;
+  }
+  int32_t a = addr_of(v);
+  if (s->marks[a] != CELL_COUNT) {
+    uint64_t width = 0;
+    for (; v; v = s->vm.second[addr_of(v)]) ++width;
+    s->memo[a] = NL_PAIR_TAG | width;
+    s->marks[a] = CELL_COUNT;
+  }
+  return s->memo[a] & ~NL_PAIR_TAG;
+}
+
+static uint64_t payload_cells(nl_session *s, nl_val v) {
+  if (s->native_counts) clear_marks(s);
+  s->native_counts = true;
+  int32_t top = 0;
+  /* At most two edges per pair, each with at most INT32_MAX limbs.
+     Even charging all edges this way fits an immediate numeral. */
+  uint64_t cells = payload_edge(s, &top, v);
+  while (top) {
+    int32_t a = addr_of(s->stack[top--]);
+    ++cells;
+    cells += payload_edge(s, &top, s->vm.first[a]);
+    cells += payload_edge(s, &top, s->vm.second[a]);
+  }
+  return cells;
+}
+
+/* A successful dispatch held every cell of its successor at return.
+   A compressed result has an empty successor. The host computes the
+   next size annotation separately, so only cap the state payload. */
+nl_status nl_x86_state_cells(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
+  if (s->stream_reserve && !s->direct_state && v == s->state) {
+    if (s->parallel && s->region_end >= 0) return NL_ERR_EXHAUSTED;
+    go_serial(s);
+    *out = payload_cells(s, v);
+  } else {
+    nl_status st = nl_x86_cells(s, site, v, out);
+    if (st != NL_OK) return st;
+  }
+  if (s->state_bound && *out > s->state_bound)
+    *out = s->state_bound;
+  return NL_OK;
+}
+
+nl_status nl_x86_record_reserve(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
+  (void)site;
+  /* An ordinary result always pays for its root, which cannot be
+     reachable from its own first child. A numeral has empty state. */
+  s->pending_bound = s->stream_reserve && v && v < NL_PAIR_TAG ? v - 1 : 0;
+  *out = v;
+  return NL_OK;
 }
 
 nl_status nl_x86_prim1(nl_session *s, uint64_t site, uint32_t prim, nl_val x, nl_val *out) {
@@ -1591,6 +1740,12 @@ static void close_pool(nl_pool *p) {
   pthread_mutex_destroy(&p->lock);
   free(p);
 }
+void nl_session_set_stream_reserve(nl_session *s, bool enabled) {
+  if (!s) return;
+  s->stream_reserve = enabled;
+  s->state_bound = s->pending_bound = 0;
+}
+
 nl_status nl_session_set_jobs(nl_session *s, unsigned jobs) {
   if (!s || !s->module || s->pool || !jobs || jobs > NL_MAX_JOBS)
     return NL_ERR_INVALID_ARG;
@@ -1849,6 +2004,8 @@ void nl_session_commit(nl_session *s) {
   bool small = s->indexed_live && fresh <= s->indexed_live &&
                s->vm.upper <= s->ref_limit && !s->pool;
   if (small) commit_changes(s, fresh);
+  s->state_bound = s->pending_bound;
+  s->direct_state = s->pending_direct;
   s->state = s->pending_state;
   s->state_size = s->pending_size;
   if (!small) {
@@ -1903,6 +2060,7 @@ static nl_status step_value(nl_session *s, nl_val input, nl_val *output_out, boo
   if (st != NL_OK) { nl_session_rollback(s); return st; }
 
   nl_val result = 0;
+  s->pending_bound = 0;
   st = native_dispatch(s, boundary, &result);
   if (st != NL_OK) { nl_session_rollback(s); return st; }
 
@@ -1921,11 +2079,13 @@ static nl_status step_value(nl_session *s, nl_val input, nl_val *output_out, boo
   if (st == NL_ERR_EXHAUSTED) {
     nl_val roots[2] = { candidate, output };
     collect(s, -1, roots, 2);
+    count_uses(s, candidate);
     st = count_nodes(s, candidate, &next_size, &used_marks);
   }
   if (st != NL_OK) { nl_session_rollback(s); return st; }
   if (used_marks || s->native_counts) clear_marks(s);
 
+  s->pending_direct = s->direct_state || !parsed;
   s->pending_state = candidate;
   s->pending_size = next_size;
   *output_out = output;
@@ -2604,6 +2764,8 @@ nl_status nl_session_seed_str(nl_session *s, const char *utf8, size_t len, int32
   bool used_marks = false;
   st = count_nodes(s, v, &sz, &used_marks);
   if (st != NL_OK) { nl_session_rollback(s); return st; }
+  s->state_bound = 0;
+  s->direct_state = false;
   s->state = v;
   s->state_size = sz;
   collect(s, -1, NULL, 0);
