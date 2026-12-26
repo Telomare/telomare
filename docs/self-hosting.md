@@ -826,16 +826,18 @@ needs no write barrier because no cell ever changes, so a cell only refers
 to older ones. Threads claim memory in blocks, and joining a task takes
 over its blocks. A task marks from its own frames and the arguments of its
 unjoined tasks, and stops at cells that belong to an ancestor. A task that
-finishes with more than one block marks from its result alone, because it
-may wait a long time for its join. Marks also
+finishes with more than one block marks from its result alone and moves the
+live cells together, because it may wait a long time for its join. Nobody
+else refers to those cells. No other cell ever moves. Marks also
 survive from one collection to the next, so a cell that stays live is
 usually traced once. The [memory argument](../proofs/native-recursion.md#shared-arena)
 explains why both are safe. A heap is due for collection once it has as
 many unmarked cells as the arena has unclaimed, and at least a block of
 them. If a task still runs out
 of space, it waits while the others collect, including those that wait for
-a join. If that frees too little, the caller drops its tasks and takes the
-serial edges already emitted for the corresponding calls.
+a join. If that frees too little, the caller keeps the results of finished
+tasks, drops the other tasks and takes the serial edges already emitted for
+their calls. It drops the results too if it runs out again.
 
 At most `P` threads run at once. A thread that waits for a running task
 gives up its place to a spare thread. A task that nobody has started runs

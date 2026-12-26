@@ -659,7 +659,7 @@ static void gc_push(nl_session *s, int32_t *top, nl_val v) {
   int32_t a = addr_of(v);
   if (s->blocks->stamp[block_of(s->blocks, a)] < s->heap.start) return;
   if (s->marks[a] == 0) {
-    s->marks[a] = 1;
+    s->marks[a] = is_ordinary(v) ? 1 : 2;
     (*top)++;
     s->stack[*top] = v;
   }
@@ -766,6 +766,65 @@ static void sweep(nl_session *s) {
 
 static void wake_starved(nl_session *s);
 
+/* Where compact left a cell. One without a mark holds its new address. */
+static nl_val moved(const nl_session *s, nl_val v) {
+  if (v < NL_PAIR_TAG) return v;
+  int32_t a = addr_of(v);
+  if (s->marks[a] || s->blocks->stamp[block_of(s->blocks, a)] < s->heap.start) return v;
+  return (v & ~(nl_val)NL_ADDR_MASK) | s->vm.first[a];
+}
+
+/* Only the result refers to the cells of a finished task, so they can move.
+   Keep as few blocks as hold the marked cells, and fill their gaps with
+   those of the other blocks. All cells have the same size. */
+static void compact(nl_session *s, nl_val *result) {
+  nl_heap *h = &s->heap;
+  nl_blocks *b = s->blocks;
+  close_block(s);
+  nl_list rest = h->full;
+  h->full.first = -1;
+  list_append(b, &rest, &h->open);
+  for (int32_t room = 0; room < h->marked;) {
+    int32_t i = list_pop(b, &rest);
+    room += block_last(s, i) - block_first(b, i) + 1;
+    list_push(b, &h->full, i);
+  }
+  int32_t to = h->full.first, gap = to < 0 ? 0 : block_first(b, to);
+  for (int32_t i = rest.first; i >= 0; i = b->next[i]) {
+    int32_t last = block_last(s, i);
+    for (int32_t a = block_first(b, i); (a = next_mark(s, a, last)) <= last; ++a) {
+      while (s->marks[gap])
+        if (gap++ == block_last(s, to)) gap = block_first(b, to = b->next[to]);
+      s->vm.first[gap] = s->vm.first[a];
+      s->vm.second[gap] = s->vm.second[a];
+      s->marks[gap] = s->marks[a];
+      s->marks[a] = 0;
+      s->vm.first[a] = (nl_val)gap;
+    }
+  }
+  if (rest.first < 0) return;
+  for (int32_t i = h->full.first; i >= 0; i = b->next[i]) {
+    int32_t last = block_last(s, i);
+    for (int32_t a = block_first(b, i); (a = next_mark(s, a, last)) <= last; ++a) {
+      if (s->marks[a] == 1) s->vm.first[a] = moved(s, s->vm.first[a]);
+      s->vm.second[a] = moved(s, s->vm.second[a]);
+    }
+  }
+  *result = moved(s, *result);
+  list_append(b, &h->full, &rest);
+}
+
+/* Only the result of a finished task is live. Nobody else uses its heap. */
+static void collect_result(nl_session *s, nl_val *result) {
+  clear_marks(s);
+  trace_heap(s, CTX_FINISHED, result, 1);
+  compact(s, result);
+  sweep(s);
+  clear_marks(s);
+  ++s->heap.collections;
+  wake_starved(s);
+}
+
 /* Hosts and the node counter need a full trace, and hosts expect every
    mark to be clear afterwards. */
 static void collect(nl_session *s, int32_t site, const nl_val *extra, int32_t extra_count) {
@@ -828,7 +887,7 @@ static inline bool take_cell(nl_session *s, nl_val tag, nl_val x, nl_val y, nl_v
 
 static nl_val retry_boundary(const nl_session *s);
 static bool should_collect(const nl_session *s);
-static void finish_serially(nl_session *s, int64_t discarded);
+static void finish_serially(nl_session *s);
 static bool starving(const nl_session *s);
 static bool await_space(nl_session *s);
 
@@ -860,9 +919,10 @@ static NL_COLD nl_status refill_cell(nl_session *s, nl_ctx ctx, nl_val tag, nl_v
                                      nl_val *out) {
   bool more = more_cells(s, ctx, tag, x, y);
   /* The record's own thread can drop its tasks, take over their cells and
-     resume this allocation in the same frame. */
-  if (!more && s->parallel && ctx.site >= 0 && retry_boundary(s)) {
-    finish_serially(s, 0);
+     resume this allocation in the same frame. It drops the finished ones
+     only if it runs out again. */
+  while (!more && ctx.site >= 0 && (s->parallel ? retry_boundary(s) != 0 : s->outstanding != 0)) {
+    finish_serially(s);
     more = more_cells(s, ctx, tag, x, y);
   }
   if (!more) return ctx.site == CTX_LOADING ? NL_ERR_INPUT_TOO_LARGE : NL_ERR_EXHAUSTED;
@@ -1250,7 +1310,7 @@ nl_status nl_x86_tail(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
 nl_status nl_x86_nodes(nl_session *s, uint64_t site, nl_val v, nl_val *out) {
   /* The node counter uses the mark table for every cell it can reach. */
   if (s->parallel && !retry_boundary(s)) return NL_ERR_EXHAUSTED;
-  if (s->outstanding) finish_serially(s, 0);
+  if (s->parallel && s->outstanding) finish_serially(s);
   if (!s->native_counts && s->heap.marked) clear_marks(s);
   go_serial(s);
   bool used_marks;
@@ -1711,8 +1771,8 @@ static void collect_finished(nl_session *s, nl_task *t) {
   s->heap = t->heap;
   s->vm.in_use = t->in_use;
   fill_run(s, 1, 0, 0);
-  nl_val result = t->status == NL_OK ? t->result : 0;
-  collect(s, CTX_FINISHED, &result, 1);
+  if (t->status != NL_OK) t->result = 0;
+  collect_result(s, &t->result);
   t->heap = s->heap;
   t->in_use = s->vm.in_use;
   s->heap = heap;
@@ -1775,11 +1835,13 @@ static bool await_space(nl_session *s) {
   return space;
 }
 
-/* Drop every task this session has not joined. Tasks are pure, so the
-   only trace of a dropped one is the time and memory it used. */
-static int64_t drain(nl_session *s) {
+/* Drop the tasks this session has not joined, or only those without a
+   result. Tasks are pure, so the only trace of a dropped one is the time
+   and memory it used. */
+static int64_t drain(nl_session *s, bool keep) {
   nl_pool *p = s->pool;
   int64_t spent = 0;
+  unsigned kept = 0;
   if (s->outstanding) {
     pthread_mutex_lock(&p->lock);
     for (size_t i = 0; i < fork_count(s); ++i) {
@@ -1787,23 +1849,28 @@ static int64_t drain(nl_session *s) {
       if (!t) continue;
       if (t->state == QUEUED) dequeue(&p->queued, t);
       else await_task(s, t, -1, 0);
+      if (keep && t->state == FINISHED && t->status == NL_OK) {
+        ++kept;
+        continue;
+      }
       if (t->state == FINISHED) absorb(s, &t->heap, t->in_use);
       spent += t->spent;
       s->forks[i].task = NULL;
       free(t);
     }
     pthread_mutex_unlock(&p->lock);
-    s->outstanding = 0;
+    s->outstanding = kept;
   }
   return spent;
 }
 
 /* The owner still has the serial continuation and all the arguments of
-   its forks, so it can finish the record alone. */
-static void finish_serially(nl_session *s, int64_t discarded) {
-  discarded += drain(s);
-  s->stats.serial_finishes++;
-  s->stats.attempt_debits = discarded;
+   its forks, so it can finish the record alone. The first time, it keeps
+   the results it already has. */
+static void finish_serially(nl_session *s) {
+  int64_t discarded = drain(s, s->parallel);
+  s->stats.serial_finishes = 1;
+  s->stats.attempt_debits += discarded;
   /* Before the next allocation, collect at its normal root map. The
      discarded children must not occupy addresses alongside their
      replacements beyond the forecast's fresh-space bound. */
@@ -1833,7 +1900,7 @@ static nl_status run_here(nl_session *s, uint64_t site, const nl_task *t, nl_val
   memcpy(s->vm.frame, t->args, t->count*sizeof(nl_val));
   nl_status st = s->active->dispatch(s, UINT64_MAX, out);
   /* A refusal here ends every enclosing turn too. */
-  if (st != NL_OK) drain(s);
+  if (st != NL_OK) drain(s, false);
   count_debits(s, elapsed(s));
   s->task_depth = t->task_depth - 1;
   int64_t after = remaining(s);
@@ -1857,7 +1924,7 @@ nl_status nl_x86_claim(nl_session *s, uint64_t site, nl_val *ready) {
   *ready = 0;
   nl_pool *p = s->pool;
   nl_task *t = s->fork_top[-1].task;
-  if (!s->parallel || !t) return NL_ERR_INVALID_ARG;
+  if (!t) return NL_ERR_INVALID_ARG;
   /* Leave no garbage behind that other threads could use while this one
      waits or runs the task. */
   nl_val boundary = retry_boundary(s);
@@ -1873,13 +1940,13 @@ nl_status nl_x86_claim(nl_session *s, uint64_t site, nl_val *ready) {
   pthread_mutex_unlock(&p->lock);
   if (st != NL_OK) {
     if (s != p->owner) return st;
-    finish_serially(s, 0);
+    t->status = st;
+    finish_serially(s);
   } else --s->outstanding;
-  bool joined = s->parallel;
   --s->fork_top;
   s->offered = s->fork_top[-1].level;
   s->turn.next = fork_count(s);
-  if (!joined) return NL_OK;
+  if (st != NL_OK) return NL_OK;
   nl_task task = *t;
   free(t);
   if (here) {
@@ -1925,14 +1992,14 @@ static void *worker_main(void *arg) {
     if (begin_turn(s, t->budget)) {
       refill(s, t->budget + t->internal);
       t->status = s->active->dispatch(s, UINT64_MAX, &t->result);
-      drain(s);
+      drain(s, false);
       count_debits(s, elapsed(s));
     } else t->status = NL_ERR_OOM;
     t->spent = t->budget - remaining(s);
     /* Only the result is live now. Give whole blocks back at once, because
        many finished tasks can be waiting for their joins. */
     bool tidy = t->status == NL_OK && s->heap.held > 1;
-    if (tidy) collect(s, CTX_FINISHED, &t->result, 1);
+    if (tidy) collect_result(s, &t->result);
     close_block(s);
     /* Its cells can refer to the parent's, which may be unmarked. */
     if (s->heap.marked) clear_marks(s);
@@ -2068,8 +2135,9 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
     s->heap.base = s->vm.in_use;
     nl_status st = s->module->dispatch(s, boundary, result);
     int64_t left = remaining(s);
+    drain(s, false);
+    /* Tasks still count new ones until they are drained. */
     bool retry = st != NL_OK && s->parallel && s->stats.tasks;
-    drain(s);
     go_serial(s);
     s->stats.fresh = s->heap.made + s->vm.in_use - s->heap.base;
     s->stats.collections = s->heap.collections;

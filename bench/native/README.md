@@ -527,8 +527,8 @@ section above.
 | 120 million | 4 | 25.2, 20.8 | 20.0, 19.1 |
 | 90 million | 4 | 26.6, 24.9 | 24.4, 20.8 |
 
-At 200 million cells four workers are slower. More tasks at once hold more
-live cells, and the caller now finishes alone there.
+At 200 million cells four workers are slower, because the caller now finishes
+alone there. The [next section](#packing-finished-tasks) fixes this.
 
 **Many finished tasks.** Up to 1,024 elements of a map can finish before the
 caller joins them, and each kept its garbage. With the new maps alone, four
@@ -576,6 +576,63 @@ runs. Every answer was right and nothing hung. Runs finished alone only at
 chain 492 million debits, because the ordinary rule only forks the first call
 of an element. Assigning frame homes in a separate parallel pass before
 joining the code added 5% work and lengthened the chain to 290 million.
+
+## Packing finished tasks
+
+With the new maps, four workers ran out of space at 200 million cells. We
+printed the owner of every block at the moment the runtime gave up. The
+caller was in a long map, and 1,012 finished elements waited for their joins.
+Those held 10,287 of the 24,415 blocks, but only 6.3 million
+live cells, 7.5% of that space. Each block had a few live cells left, so the
+collector couldn't release it. The caller then dropped all of these results,
+which had taken 234 of the 663 million debits.
+
+Two changes to the runtime fix this. Compiled code stays the same.
+
+- A finishing task moves its live cells together and releases the other
+  blocks. Only its result refers to them, so nothing else needs updating.
+- A caller that finishes alone keeps the results of finished tasks. It drops
+  them only if it runs out of space again.
+
+This is the self-build dispatch in seconds, for two runs in alternating
+order. The first column is `5f52426`, the second `664afa5`.
+
+| Cells | Workers | Before the parallel passes | Parallel passes | Packed |
+| ---: | ---: | ---: | ---: | ---: |
+| 260 million | 1 | 15.4, 18.1 | 14.9, 17.6 | 15.3, 17.6 |
+| 260 million | 4 | 12.1, 14.5 | 10.2, 12.1 | 9.2, 11.2 |
+| 260 million | 8 | 11.9, 13.9 | 9.4, 10.9 | 8.8, 10.4 |
+| 200 million | 4 | 13.8, 16.5 | 15.9, 18.0 | 9.7, 11.6 |
+| 200 million | 8 | 13.7, 15.2 | 15.1, 17.6 | 9.2, 10.9 |
+| 150 million | 4 | 18.2, 20.8 | 17.8, 18.7 | 11.8, 12.5 |
+| 150 million | 8 | 18.5, 20.3 | 16.2, 20.8 | 11.5, 13.4 |
+| 120 million | 4 | 19.6, 21.0 | 18.3, 19.4 | 13.3, 13.4 |
+| 90 million | 1 | 22.0, 22.0 | 22.3, 22.3 | 22.3, 22.3 |
+| 90 million | 4 | 25.0, 26.4 | 21.7, 22.9 | 18.4, 19.6 |
+| 90 million | 8 | 24.1, 24.0 | 22.1, 22.7 | 18.9, 19.0 |
+
+The caller no longer finishes alone at 120 million cells. At 90 million it
+still does, but it drops 31 to 49 million debits of work. With packing alone
+it dropped 214 to 233 million there and took 23 to 28 s with four workers.
+At 70 million cells several workers take as long as one, and at 60 million
+32 s instead of 31. The caller's own live cells, about 55 million, are then
+most of the arena. Small programs take as long as before.
+
+**What we dropped.** Smaller blocks are the simplest way to waste less space.
+Blocks of 1,024 or 256 cells were enough at 200 million, but took 13.7 and
+14.6 s there with four workers, and at 150 million the caller still finished
+alone.
+
+**Checks.** We ran two programs with wide numbers and with lists as results
+9,600 times on 2 to 16 workers, with a clock of 300 debits and every free
+cell overwritten. For each input we first searched for the fewest cells with
+which one worker succeeds. The runs used from one cell less up to 20 times
+that. Each gave the same answer or refusal as one worker. The caller finished
+alone in 7,277 runs and dropped finished results in 3,426. A sanitizer was on
+in 1,600 of them. The 1,296 runs described above also passed. They
+exposed an older race. After a record had reached its instruction limit, the
+caller read the number of tasks before the other workers had stopped. It
+didn't affect any answer. The caller now reads it afterwards.
 
 ## Parallel records
 

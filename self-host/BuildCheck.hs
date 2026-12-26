@@ -538,6 +538,14 @@ parallelChecks run = do
       batches = unlines ["f 0 x = x","f n x = f (n-1) (x+1)",
         "g 0 x = x","g k x = g (k-1) (f 3000 x + f 3001 x)",
         "step ((s,n),_) = (s+1,g n (18446744073709551616+s))"]
+      -- Finished elements wait for their joins with a few live cells
+      -- scattered among the ones they no longer need.
+      rows = unlines ["junk 0 = []","junk n = n : junk (n-1)",
+        "total [] = 0","total (x:xs) = x + total xs",
+        "row 0 a = []","row n a = total (junk 30) + a : row (n-1) a",
+        "range 0 = []","range n = n : range (n-1)",
+        "map f [] = []","map f (x:xs) = f x : map f xs",
+        "step ((s,n),_) = (s,map total (map (row n) (range 100)))"]
       dependent = unlines ["f 0 = 1","f n = f (n-1)",
         "step ((s,n),_) = (s+1,f (f n + 1))"]
       mapping next = unlines
@@ -775,6 +783,18 @@ parallelChecks run = do
     unless (failure /= ExitSuccess && next == "73786976294838224467\n" &&
             "InstructionLimit" `isInfixOf` report && "retries=1" `elem` words report)
       (fail ("rollback after collection: " ++ show (failure,next,report)))
+  -- Packing the results leaves enough space at 60,000 cells. One worker
+  -- needs 10,129, and there the others have to give up their results.
+  sums :| elements <- compile nativeBundle rows
+  linked sums elements $ \execute -> do
+    let answer = show [100*(465+a) | a <- [100,99 .. 1 :: Int]]
+        spaced = concatMap (\c -> if c == ',' then ", " else [c]) answer
+    forM_ [(cells,jobs) | cells <- ["10200","60000"], jobs <- ["1","2","4","8"], _ <- [1 .. 5 :: Int]] $
+      \(cells,jobs) -> do
+        (status,out,err) <- execute ["--jobs",jobs,"--cells",cells,"--parallel-stats"] "100\n"
+        unless (status == ExitSuccess && out == spaced ++ "\n" && "retries=0" `elem` words err &&
+                (cells == "10200" || "serial_finishes=0" `elem` words err))
+          (fail ("finished tasks: " ++ show (cells,jobs,status,out,err)))
 
 counter :: String -> String -> [Integer]
 counter name err = [read value | Just value <- map (stripPrefix (name ++ "=")) (words err)]

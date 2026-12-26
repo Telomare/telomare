@@ -155,9 +155,11 @@ worker.
 Every task collects its own cells while the others keep running. A task
 that runs out of space waits until all of them have collected. Several
 tasks hold more live cells at once than one worker would. If less than an
-eighth of the arena is free after that, the caller drops its tasks and
-finishes from the current frame with one worker, so the record still
-succeeds whenever it would serially. More `--cells` avoid this. The host
+eighth of the arena is free after that, the caller finishes from the
+current frame with one worker. It keeps the results of finished tasks and
+drops the others. If space runs out again it drops the results too, so the
+record still succeeds whenever it would serially. More `--cells` avoid
+this. The host
 retries the whole record once serially when recovery in place is unsafe,
 for example when a worker reaches the instruction limit.
 Only the host commits. **Allow up to two instruction budgets

@@ -1215,7 +1215,20 @@ marks would break the invariant, so a task clears them before it finishes.
 **Finished tasks.** A task that finishes has no frames and no unjoined
 tasks, so only its result is live. If it holds more than one block it
 collects before it reports the result, and no starving thread needs to
-collect that heap again. A finished task can still hold one nearly empty
+collect that heap again.
+
+That collection also packs the live cells into as few blocks as hold them.
+Its cells can move because nothing else refers to them. An ancestor only
+holds older cells, every descendant has been joined, and the parent sees the
+result only after the task is reported as finished. All cells have the same
+size, so the pass needs no extra space. It keeps enough blocks for all the
+marked cells and moves those in the other blocks into the gaps. A moved cell
+loses its mark and stores its new address. A reference from the kept blocks
+to an unmarked cell of this heap therefore refers to a moved one, and it is
+replaced by the new address. References to an ancestor's cells stay as they
+are. Marks tell pairs from the limbs of numerals, whose first word is data.
+
+A finished task can still hold one nearly empty
 block until its join, and a turn can have 1,024 such tasks. Large arenas
 have at least 4,096 blocks so that these hold at most a quarter of them.
 
@@ -1245,9 +1258,13 @@ waits ends at a thread in one of the other states. After giving up, no
 thread waits for space again in that record, so every task finishes or
 fails and all joins return.
 
-The record's own thread then drops its unjoined tasks, takes over their
-blocks and continues serially. It has the serial continuation and its live
-roots, plus the boundary until it switches. After discarding charged children, the next allocation forces
+The record's own thread then drops the unjoined tasks without a result,
+takes over their blocks and continues serially. It joins the finished ones
+when it gets to them. If a collection leaves it without a free cell, it
+drops those as well and collects again. From then on it holds only what one
+worker would, so the record still succeeds whenever it would serially. It
+has the serial continuation and its live roots, plus the boundary until it
+switches. After discarding charged children, the next allocation forces
 a collection before their replacements allocate.
 
 A detached group allocates exactly the cells it would on the serial path,
