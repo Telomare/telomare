@@ -483,7 +483,9 @@ traversal, an unknown required operand or an unsummarized callee cause
 the enclosing call to use the ordinary recurrence.
 
 [Maps](../self-host/Bulk.tel) outline the element computation. This adds
-one debit per element for the entry to that routine. The loop is otherwise
+one debit per element for the entry to that routine. Operands that were
+computed before the call on the tail move into it. They are pure and have no
+cost of their own, so neither the result nor the debits change otherwise. The loop is otherwise
 a regular component with one tail call, and the element costs add up as
 above. Check both the loop and the routine for unaccounted helpers after
 sharing.
@@ -1239,8 +1241,9 @@ replaced by the new address. References to an ancestor's cells stay as they
 are. Marks tell pairs from the limbs of numerals, whose first word is data.
 
 A finished task can still hold one nearly empty
-block until its join, and a turn can have 1,024 such tasks. Large arenas
-have at least 4,096 blocks so that these hold at most a quarter of them.
+block until its join, and a turn can have 16,384 such tasks. An arena of a
+million cells or more has at least as many blocks. If the blocks run out
+anyway, the rules below apply.
 
 **When to collect.** A heap collects when it needs a block, or is about to
 join a task, and has at least as many unmarked cells as the arena has

@@ -690,6 +690,12 @@ of 8.8 and 9.4, and 7.2 and 7.9 s on eight instead of 8.5 and 10.0. The second
 round was noisier. In it, the run with 200 million cells took 10.5 s instead
 of 10.2. In the first round it took 8.0 s instead of 9.3.
 
+**Correction.** These runs compile the source of `90a2347`, which has 1,011
+functions. The next version has 1,024. That was just enough to push `step` past
+the runtime's limit on recorded forks, so it was assembled in series again. With
+that source, waves and pieces took no less time than waves alone. The
+[next section](#checking-modules-in-waves) removes the cause.
+
 **Checks.** The old and new compilers return the same bytes for the self-build
 at every size above, and identical objects for the 56 example and benchmark
 programs that have a `step`. A new test has two arms of about 300 KB and runs
@@ -699,6 +705,77 @@ unchanged, it failed.
 **What we dropped.** An earlier version of the assembly change computed the
 frame slots in parallel, but still walked every node in series afterwards. It
 made the chain longer.
+
+## Checking modules in waves
+
+Next we looked at the checks of the modules. They took 2.9 of about 10 s on
+four workers and hardly less on eight. The type checker took about 2.2 s of
+that. It ran through the modules, and the definitions in each, one by one.
+This table shows the self-build of `b2acbb6` in millions of debits, measured
+with the new limit on forks.
+
+| Change | Work | Longest chain | Ratio |
+| --- | ---: | ---: | ---: |
+| Baseline, `b2acbb6` | 679 | 211 | 3.22 |
+| A type store for each top-level group | 674 | 198 | 3.41 |
+| Waves of modules and groups, with the fix to maps | 675 | 156 | 4.33 |
+
+The checks of the modules themselves went from a chain of 77 million debits to
+23. They now take 1.0 s on four workers instead of 2.9, and 0.8 on eight
+instead of 2.7.
+
+**Smaller stores.** All definitions of a module used to share one type store.
+Since a finished group publishes closed schemes, each group can have its own.
+That alone saves 0.7% of the work.
+
+**Maps that didn't fork.** The waves first gained nothing, although both are
+ordinary maps. When an element begins with a call, its operands were computed
+before the call on the tail. The compiler then no longer recognized the map,
+and only paired the first call with the tail. It now does recognize it, and 39
+more maps in the compiler fork. For a map over 40 elements that each make two
+calls in a row, the chain went from 12,445 debits to 668. The cost is one debit
+for each element.
+
+**Long maps.** The runtime recorded at most 1,024 forks of a task. Any further
+elements ran in series, with everything inside them. The compiler emits its
+functions with such a map, the largest last. It now records up to 16,384 and
+divides the arena into at least as many blocks if it has a million cells.
+These are the times in seconds of a map over 20,000 elements of about 4,000
+debits:
+
+| Cells | One worker | Four, old limit | Four, new limit |
+| ---: | ---: | ---: | ---: |
+| 20 million | 0.54 | 0.45 | 0.26 |
+| 200 million | 0.70 | 0.67 | 0.38 |
+
+These are the dispatch times of the self-build in seconds, for two runs in
+alternating order. Another program used about one core throughout.
+
+| Cells | Workers | Baseline | New limit | All changes |
+| ---: | ---: | ---: | ---: | ---: |
+| 260 million | 1 | 17.8, 17.0 | 18.1, 17.1 | 17.8, 16.9 |
+| 260 million | 4 | 10.1, 10.1 | 10.1, 9.3 | 9.2, 8.0 |
+| 260 million | 8 | 9.8, 9.1 | 9.3, 8.5 | 7.4, 6.8 |
+| 200 million | 4 | 10.5, 10.3 | 10.6, 9.6 | 9.1, 8.8 |
+| 150 million | 4 | 10.7, 10.3 | 10.2, 10.2 | 8.9, 9.1 |
+| 120 million | 4 | 11.7, 11.8 | 10.5, 10.7 | 9.2, 9.6 |
+| 90 million | 4 | 17.0, 16.1 | 16.6, 16.7 | 14.5, 15.6 |
+| 90 million | 8 | 18.0, 18.5 | 16.8, 15.9 | 15.4, 14.3 |
+
+At 90 million cells the caller still finishes alone.
+
+**Checks.** With only the changes to the type checker, the self-build and all
+56 example and benchmark programs that have a `step` compile to the same bytes.
+We put one to eight errors into copies of the compiler's modules. In 370 such
+runs both versions reported the same first error. Of 169 source files, four get
+6 more warnings about a variable that hides a definition. Those used to depend
+on the order of the checks. The new map code is checked by its own tests and by
+the compiler, which reproduces itself.
+
+**What we dropped.** More blocks for the same limit, or a limit of 65,536
+forks, weren't clearly better. A map longer than the limit still runs its last
+elements in series. A finished task also keeps a whole block until it is
+joined, so a very long map can use up a small arena.
 
 ## Parallel records
 

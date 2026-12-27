@@ -347,7 +347,7 @@ takes the same verified program through [native lowering](#native-loop-sharing).
 | --- | --- |
 | [Bundle](../self-host/Bundle.tel) | Located declarations in dependency order. The implicit Prelude is a source module. Siblings, library files and the entry have distinct roles. |
 | [Bindings](../self-host/Bindings.tel) and [Index](../self-host/Index.tel) | Grouped clauses, lexical dependencies and a separate identity for each expression occurrence. A refinement attaches to an occurrence even when other uses have the same source position. |
-| [CheckModules](../self-host/CheckModules.tel) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. Bindings retain declaration order and the dependency groups used for inference. |
+| [CheckModules](../self-host/CheckModules.tel) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. Bindings retain declaration order and the dependency groups used for inference. Modules, and the groups inside each, are checked in [waves](#checking-in-waves). |
 | [Link](../self-host/Link.tel) and [ProofRoots](../self-host/ProofRoots.tel) | Resolved targets and an ordered list of independent proof requests per module. Each request identifies a binding, its inferred type and the reason for the check. |
 | [Specialize](../self-host/Specialize.tel) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. All instances known so far are expanded at once, and the new ones they call form the next wave. |
 | [IR](../self-host/IR.tel) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
@@ -795,7 +795,7 @@ level of the top record. Bytes 112 and 120 delimit the free records.
 left until the next beat. The check that every loop already makes then
 calls the runtime through the pointer at 128, which refills the counter.
 A beat turns the oldest record of the current task into a new task. Only
-the oldest 1,024 forks of a task are recorded. Each task counts its own
+the oldest 16,384 forks of a task are recorded. Each task counts its own
 debits, whether it runs on a stolen thread or in place at its join, so the
 set of tasks does not depend on timing.
 
@@ -812,6 +812,9 @@ The native plan gives the element computation its own framed routine.
 The map stays an ordinary recursive function. It forks that routine for the
 head, calls itself on the tail, then joins and prepends the result. Any
 element can thus become a task, and a long one doesn't delay the others.
+RuntimeBlock may already have paired the call on the tail with the first call
+of the element. It then moved the operands of that call in front of both.
+Bulk returns them to the start of the element's routine.
 Each element keeps a frame on the continuation stack until the walk reaches
 the end of the list. All forecasts treat the map like any other recursion.
 
@@ -830,6 +833,27 @@ size estimate, and maps one assembler over them with a shared immutable
 numbering table. Each invocation produces its own code, relocations and
 root maps. Restoring number order before serialization makes emitted bytes
 independent of grouping and scheduling.
+
+### Checking in waves
+
+A module only needs the ones it imports, and a dependency group only needs
+the groups whose names it uses. [Waves](../self-host/Waves.tel) sorts such
+rows by the length of their longest chain of dependencies. Rows of the same
+length can't need each other, so one map checks them all. Both
+[CheckModules](../self-host/CheckModules.tel) and
+[Inference](../self-host/Inference.tel) use it.
+
+Each top-level group has a type store of its own. This is enough because a
+finished group publishes closed schemes, and its obligations only mention its
+own types and the shapes of declared data. Groups inside a `let` still share
+the store of the definition around them, since they can use the types of its
+parameters.
+
+Errors are the ones a serial walk would report. If a row fails, only rows
+before it can still fail with an earlier error, and everything they need
+comes before them too. So the remaining waves keep just those rows. All names
+of a module are in scope from the start. A warning that a pattern variable
+hides a definition therefore no longer depends on which was checked first.
 
 Each task collects its own cells while the others keep running. This
 needs no write barrier because no cell ever changes, so a cell only refers

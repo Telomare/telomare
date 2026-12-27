@@ -41,21 +41,28 @@ work (Bind _ (Invoke _ j _) more) = j > 1 || work more
 work (Bind _ _ more) = work more
 work (Decide _ _ a b more) = work a || work b || work more
 
-loop self params xs item rest (Bind (SiteOf output live _) (Invoke _ j args) more) =
+-- To pair the call on the tail with the first call of the element, the
+-- scheduler moves the operands of the latter in front of both. They still
+-- belong to the element, so return them to the start of the kernel.
+loop self params xs item rest early (Bind (SiteOf output live _) (Invoke _ j args) more) =
   let next i = Register (if i == xs then rest else i)
       valid i = i == item || (i /= xs && elem i params)
-      captures = mapKeys live
-      slots = filter (\p -> memberMap compare p live) params
+      finish element = case foldl (\later x -> place Serial x later) (element,live) early of
+        (body,needed) ->
+          let slots = filter (\p -> memberMap compare p needed) params
+          in if all valid (mapKeys needed) && length slots < 16
+             then Just (Each item slots body) else Nothing
   in if self == j && elem xs params && length args == length params &&
-        all id (zipWith sameAtom args (map next params)) && all valid captures &&
-        length slots < 16 && work more
-     then fmapMaybe (Each item slots) (kernel self output more)
+        all id (zipWith sameAtom args (map next params)) && work more
+     then bindMaybe (kernel self output more) finish
      else Nothing
-loop _ _ _ _ _ _ = Nothing
+loop self params xs item rest early (Bind (SiteOf i _ _) op more) =
+  loop self params xs item rest ((i,op):early) more
+loop _ _ _ _ _ _ _ = Nothing
 
 fieldsOf self params xs (Bind (SiteOf x _ _) (Project False (Register i))
                          (Bind (SiteOf t _ _) (Project True (Register j)) more)) =
-  if i == xs && j == xs then loop self params xs x t more else Nothing
+  if i == xs && j == xs then loop self params xs x t [] more else Nothing
 fieldsOf _ _ _ _ = Nothing
 
 choice self params xs test (Decide (SiteOf i _ _) (Register j) (Yield (Constant 0)) more (Yield (Register v))) =
@@ -70,18 +77,18 @@ recognize _ _ _ = Nothing
 -- the tail. The loop is then an ordinary recursive function. Every element
 -- waits on the fork stack while the loop walks to the end of the list, so
 -- any of them can become a task and a long one holds up nothing else.
-outline self target item slots (Bind (SiteOf output live phase) op more) =
-  let next = Bind (SiteOf output live phase) op (outline self target item slots more)
-  in case op of
-    Invoke p j args ->
-      if j /= self then next else
-      let inputs = Register item:map Register slots
-          result = PairOf (Register item) (Register output)
-          -- The head is dead after the call, so its register is free.
-          rebuilt = Bind (SiteOf item emptyMap Serial) result (Yield (Register item))
-          joined = Bind (SiteOf item (insertMap compare output () emptyMap) Sync) (Invoke p target inputs) rebuilt
-      in Bind (SiteOf output (insertMap compare item () live) (Spawn target inputs args)) op joined
-    _ -> next
-outline self target item slots (Decide site x yes no rest) =
-  Decide site x yes (outline self target item slots no) rest
-outline _ _ _ _ (Yield x) = Yield x
+-- Operands that belong to the kernel are no longer computed here.
+fork target item slots (Bind (SiteOf output _ _) (Invoke p j args) _) =
+  let captures = map Register slots
+      inputs = Register item:captures
+      result = PairOf (Register item) (Register output)
+      needed = mapFromList compare (map (\i -> (i,())) (item:slots))
+      -- The head is dead after the call, so its register is free.
+      rebuilt = Bind (SiteOf item emptyMap Serial) result (Yield (Register item))
+      joined = Bind (SiteOf item (insertMap compare output () emptyMap) Sync) (Invoke p target inputs) rebuilt
+  in Bind (SiteOf output needed (Spawn target inputs args)) (Invoke p j args) joined
+fork target item slots (Bind _ _ more) = fork target item slots more
+fork _ _ _ other = other
+outline target item slots (Bind test op (Decide site x yes (Bind first a (Bind second b more)) rest)) =
+  Bind test op (Decide site x yes (Bind first a (Bind second b (fork target item slots more))) rest)
+outline _ _ _ body = body

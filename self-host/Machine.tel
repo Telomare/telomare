@@ -189,7 +189,7 @@ nativeGroup summarize total key numbered members labels = case members of
         let captures = item:slots
             callback = Framed (Arguments (length captures) []) (Finish (straight captures kernel))
             target = total+i
-            loop = pieces [(i,0)] (Labels 1 []) (Member d (outline i target item slots body))
+            loop = pieces [(i,0)] (Labels 1 []) (Member d (outline target item slots body))
         in mapRight (\defs -> ((entryKey target,callback):defs,facts (Just (entryKey target))))
                     (regular key numbered loop)
       Nothing -> mapRight (\defs -> (defs,facts Nothing)) (regular key numbered labels)

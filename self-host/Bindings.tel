@@ -1,13 +1,14 @@
 -- Form declaration groups before inference. A definition can be used
 -- before its first clause. Only an actual cycle forces monomorphism.
 export (Binding, constructor Binding, ContractInfo, Header, bindingName, bindingPos,
-        groupDeclarations, bindingComponents, checkProviders, contractNames, bindingUses, captures, unpackParameters, nameOrder)
+        groupDeclarations, bindingComponents, bindingWaves, checkProviders, contractNames, bindingUses, captures, unpackParameters, nameOrder)
 import Bundle
 import Graph
 import Map
 import Order
 import Syntax
 import Tokens
+import Waves
 
 data ContractInfo r = Header Pos (Fix Pattern) (List (Condition,r))
 data Binding r = Binding Pos (List Nat) Nat (List (Fix Pattern,r))
@@ -114,6 +115,17 @@ edges fuel d = mapRight (\ns -> (d,bindingName d,ns)) (uses False fuel (bindingJ
 
 bindingComponents fuel ds =
   mapRight (stronglyConnected nameOrder) (traverseEither (edges fuel) ds)
+
+-- The same components in dependency order, then as waves.
+bindingWaves fuel ds =
+  let row (d,n,ns) = ((d,n,ns),n,ns)
+      node (_,n,_) = n
+      strip (Acyclic (d,_,_)) = Acyclic d
+      strip (Cyclic ds) = Cyclic (map (\(d,_,_) -> d) ds)
+      place c = (strip c,map node (flattenComponent c),concatMap (\(_,_,ns) -> ns) (flattenComponent c))
+      arrange rows = let cs = stronglyConnected nameOrder (map row rows)
+                     in (map strip cs,waves nameOrder (map place cs))
+  in mapRight arrange (traverseEither (edges fuel) ds)
 
 -- Header parameters bind names in both predicates. A constructor in
 -- a pattern is visible to clients too. Measures are local evidence.

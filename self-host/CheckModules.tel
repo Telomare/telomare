@@ -18,6 +18,7 @@ import Structures
 import Syntax
 import Theories
 import Tokens
+import Waves
 import Work
 
 -- A law's interpretation is fixed where its source is still available.
@@ -167,11 +168,25 @@ inferModule entryName earlier (ParsedModule shipped owner tokens items) =
     Right scope -> checkDeclarations fuel owner (sameText entryName owner) shipped (overlay scope base) items
       (concatMap described earlier) (concatMap declared earlier)
 
-inferWith finish entryName earlier [] = finish (reverse earlier)
-inferWith finish entryName earlier (m:rest) = case inferModule entryName earlier m of
-  Left e -> Left (moduleName m,e)
-  Right checked -> inferWith finish entryName (checked:earlier) rest
+-- A module needs only those it imports, directly or not. The loader puts
+-- them before it, so modules can be checked in waves too. The new modules
+-- keep their order for the continuation.
+moduleWaves modules =
+  let uses (ParsedModule _ n _ items) =
+        if sameText n "Prelude" then [] else "Prelude":map snd (importsOf items)
+  in waves nameOrder (map (\m -> (m,[moduleName m],uses m)) modules)
 
-inferAll entryName earlier modules = inferWith Right entryName earlier modules
+inferWith finish entryName earlier done failure [] = case failure of
+  Just (_,e) -> Left e
+  Nothing -> finish (mapValues (mapFromList compare done))
+inferWith finish entryName earlier done failure (wave:rest) =
+  let check m = either (\e -> Left (moduleName m,e)) Right (inferModule entryName earlier m)
+      results = map (\(i,m) -> (i,check m)) (before failure wave)
+      finished = mapMaybe (\(i,r) -> either (const Nothing) (\x -> Just (i,x)) r) results
+  in inferWith finish entryName (append (map snd finished) earlier) (append finished done)
+               (settle results failure) rest
+
+inferAll entryName earlier modules =
+  inferWith (compose Right (append (reverse earlier))) entryName earlier [] Nothing (moduleWaves modules)
 
 inferBundle entryName files = bindRight (loadModules entryName files) (inferAll entryName [])

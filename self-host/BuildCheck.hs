@@ -211,6 +211,15 @@ queryChecks run = do
     expect k "testGood = assert (\\_ -> False) True" 96
   warnings <- rows 13 "f x = (\\x -> x) x"
   unless ([decodeText n | (119,n) <- warnings] == ["x"]) (fail "missing shadow warning")
+  -- A pattern hides a definition whichever of the two is checked first.
+  forM_ ["alpha","zeta"] $ \n -> do
+    hidden <- rows 13 (unlines ["middle " ++ n ++ " = " ++ n ++ " + 1",n ++ " = 3"])
+    unless ([decodeText x | (119,x) <- hidden] == [n]) (fail ("shadow warning depends on order: " ++ n))
+  -- The first error by position counts, even if a definition that depends
+  -- on fewer others fails too.
+  let failing = unlines ["helper = 1","zz = helper + True","user = missing",
+        "step ((s,n),_) = (s,user + zz)"]
+  forM_ [10,17] $ \k -> expect k failing 60
   lib <- rows 15 library
   native <- rows 15 program
   unless (map fst lib == [115,116] && take 4 (map fst native) == [115,116,121,10])
@@ -576,6 +585,23 @@ parallelChecks run = do
     ["(5, 5, 0, 0, 2, 0, 5, 2)", "(29, 18, 3, 3, 20, 9, 23, 20)",
      "(40, 22, 4, 4, 26, 12, 29, 26)", "(94, 38, 8, 8, 50, 24, 53, 50)",
      "(110, 42, 9, 9, 56, 27, 59, 56)"])
+  -- The operands of an element's first call are ready before the call on the
+  -- tail. The whole element still runs beside the rest of the list.
+  let nested first = unlines
+        [ "f 0 a = a", "f n a = f (n-1) (a+1)"
+        , "work [] = []", "work (x:xs) = f " ++ first ++ " (x+1)) : work xs"
+        , "build 0 = []", "build n = n:build (n-1)"
+        , "step ((s,n),_) = (s+1,work (build n))" ]
+  profile (nested "300 (f 200") "5\n40\n"
+    "(2550, 528, 5, 5, 38, 10, 41, 38)\n(20365, 668, 40, 40, 49429, 80, 286, 283)\n"
+  -- Elements beyond the first thousand must not run in series.
+  long :| others <- compile nativeBundle (nested "3000 (f 2000")
+  linked long others $ \execute -> do
+    (status,out,err) <- execute ["--state","7","--jobs","4","--cells","2000000",
+                                "--instructions","100000000","--parallel-stats"] "4000\n"
+    unless (status == ExitSuccess && out == showVal (listV (map N [9001,9000..5002])) ++ "\n" &&
+            all (> 1500) (counter "tasks" err) && counter "serial_finishes" err == [0])
+      (fail ("long map: " ++ show (status,take 200 out,err)))
   ordered :| kernels <- compile nativeBundle (mapping "k")
   linked ordered kernels $ \execute -> do
     let inputs = "0\n3\n4\n8\n9\n"

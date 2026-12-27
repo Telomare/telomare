@@ -1510,7 +1510,7 @@ nl_status nl_x86_prim2(nl_session *s, uint64_t site, uint32_t prim2,
 #ifndef NL_BEAT
 #define NL_BEAT 4000
 #endif
-enum { NL_SPARES = 2, NL_MAX_JOBS = 64, NL_TASK_DEPTH = 1024, NL_FRAME_ROOM = 1 << 20, NL_FORKS = 1024 };
+enum { NL_SPARES = 2, NL_MAX_JOBS = 64, NL_TASK_DEPTH = 1024, NL_FRAME_ROOM = 1 << 20, NL_FORKS = 1 << 14 };
 enum task_state { QUEUED, RUNNING, FINISHED };
 
 typedef struct nl_task {
@@ -2159,14 +2159,14 @@ static nl_status native_dispatch(nl_session *s, nl_val boundary, nl_val *result)
 
 /* --- Session lifecycle --- */
 
-/* Use at least 4,096 blocks if that leaves 64 cells in each. A finished task
-   keeps a block or more until its join, and NL_FORKS of them can be waiting.
+/* Use at least NL_FORKS blocks if that leaves 64 cells in each. A finished
+   task keeps a block or more until its join, and that many can be waiting.
    With fewer blocks they could hold most of the arena while nearly empty. */
 static nl_blocks *open_blocks(int32_t cells) {
   nl_blocks *b = calloc(1, sizeof(*b));
   if (!b) return NULL;
   b->shift = 6;
-  while (b->shift < NL_BLOCK_SHIFT && cells >> b->shift >= 8*NL_FORKS) ++b->shift;
+  while (b->shift < NL_BLOCK_SHIFT && cells >> b->shift >= 2*NL_FORKS) ++b->shift;
   b->count = b->available = (int32_t)(((int64_t)cells + (1 << b->shift) - 1) >> b->shift);
   b->released = -1;
   size_t n = (size_t)b->count + 1;
