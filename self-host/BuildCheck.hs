@@ -298,6 +298,22 @@ nativeChecks run = do
       "18446744073709551616\n10\n0\n"
     unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && out == "7\n2\n")
       (fail ("native early return and rollback: " ++ show (status,out,err)))
+  -- Each arm takes over 256 KB, so the compiler assembles the two apart.
+  -- Wrong numbers for the root sets of the first would lose live cells.
+  let bindings = 120 :: Int
+      wide = 2^(64 :: Int) :: Integer
+      arm name = unlines ((name ++ " s n w =") : "  let x0 = s+w" : "      x1 = n+w" : "      x2 = w*w" :
+        ["      x" ++ show i ++ " = x" ++ show (i-1) ++ "*3+x" ++ show (i-3) ++ "+w" | i <- [3 .. bindings-1]] ++
+        ["  in (x" ++ show (bindings-3) ++ ",(x" ++ show (bindings-2) ++ ",x" ++ show (bindings-1) ++ "))"])
+      answer (s,n) = show (iterate (\(x,y,z) -> (y,z,z*3+x+wide)) (s+wide,n+wide,wide*wide) !! (bindings-3))
+      spaced = concatMap (\c -> if c == ',' then ", " else [c])
+  large <- run (request (arm "left" ++ arm "right" ++
+    "step ((s,n),_) = (s+1,let w = " ++ show wide ++ " in if n == 0 then left s n w else right s n w)\n"))
+  arms :| none <- either fail pure (decode large)
+  linked arms none $ \execute -> forM_ ["40","64"] $ \cells -> do
+    result <- execute ["--cells",cells] "0\n1\n2\n"
+    unless (result == (ExitSuccess,unlines (map (spaced . answer) [(0,0),(1,1),(2,2)]),""))
+      (fail ("large arms: " ++ show (cells,result)))
   let nested = unlines
         [ "grid 0 0 m x = x"
         , "grid n 0 m x = grid (n-1) m m (x+1)"

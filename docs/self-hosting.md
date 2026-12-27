@@ -349,7 +349,7 @@ takes the same verified program through [native lowering](#native-loop-sharing).
 | [Bindings](../self-host/Bindings.tel) and [Index](../self-host/Index.tel) | Grouped clauses, lexical dependencies and a separate identity for each expression occurrence. A refinement attaches to an occurrence even when other uses have the same source position. |
 | [CheckModules](../self-host/CheckModules.tel) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. Bindings retain declaration order and the dependency groups used for inference. |
 | [Link](../self-host/Link.tel) and [ProofRoots](../self-host/ProofRoots.tel) | Resolved targets and an ordered list of independent proof requests per module. Each request identifies a binding, its inferred type and the reason for the check. |
-| [Specialize](../self-host/Specialize.tel) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. A work list visits each new instance. |
+| [Specialize](../self-host/Specialize.tel) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. All instances known so far are expanded at once, and the new ones they call form the next wave. |
 | [IR](../self-host/IR.tel) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
 | [Promises](../self-host/Promises.tel) and [Verify](../self-host/Verify.tel) | Independent declaration checks and a consistent order for each recursive group. The opaque `Certified` value binds the accepted specialization to its orders, including calls inside proof-only expressions. |
 | [Output](../self-host/Output.tel) | A prefix stream with distinct registers and literals, a return for each block and the chosen rank information for each instance. |
@@ -467,6 +467,12 @@ values. The same layout determines frame offsets and bits in the
 collector's root maps. Calls with identical maps in one function share
 a site number. All offsets and site numbers have fixed widths, so this
 pass preserves the branch distances computed earlier.
+
+Two arms that each take at least 256 KB are assembled at the same time. The
+sizes already fix where each one ends. The left arm numbers its root maps
+from zero, and a [final pass](../proofs/native-recursion.md#roots-in-an-active-frame)
+from right to left replaces these numbers and joins the text. The result is
+the same as from a single walk.
 
 The layout records the header width so parameter accesses can use
 their original offsets directly. For each new local the emitter gathers
@@ -813,7 +819,11 @@ The compiler relies on this wherever items don't depend on each other. It
 first computes what the items share, such as size summaries or function
 numbers, then maps over them, and only then looks for the first error or
 adds up offsets. Promises, proofs of recursive groups, native plans and
-function emission all have this form.
+function emission all have this form. The specializer can't know the
+instances in advance, so it maps over one wave at a time. Each body numbers
+its registers and callees on its own. The specializer then gives new callees
+their final numbers in the order in which they were found, and a last map
+renames the bodies.
 During the reachability walk X86 counts expression leaves per body.
 It fixes function numbers in dependency order, groups bodies by that
 size estimate, and maps one assembler over them with a shared immutable

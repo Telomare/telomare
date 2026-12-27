@@ -9,6 +9,7 @@ import Graph
 import IR
 import InferTypes
 import Link
+import Map
 import Kernel
 import Match
 import Recursion
@@ -16,6 +17,7 @@ import Syntax
 import Structures
 import Tasks
 import Tokens
+import Work
 
 -- Argument refinements are attached to occurrences, not spellings.
 check p PositiveValue = [CheckValue p Positive]
@@ -173,26 +175,96 @@ instantiate ref args w = case ref of
     Nothing -> Left (Invalid q 14 n)
   _ -> Left Limit
 
-instanceBody world p (PackFix (Closure (Code owner ref _) env args)) w plan =
-  let home = homeOf owner ref env
-  in case instantiate ref args w of
-    Left e -> Left e
-    Right (key,d,startWriter) -> case invokeBody world True home d args [] [] [] startWriter plan Nothing of
-      Left e -> Left e
-      Right start -> case execute world (work world) start of
-        Left e -> Left e
-        Right (v,next,discovered,rank) -> case runtime p v of
-          Left e -> Left e
-          Right a -> Right (key,Block (statements next) a,counter next,discovered,rank)
-instanceBody _ _ _ _ _ = Left Limit
+-- One expanded instance. Its parameters are the first registers and its
+-- first callee is number two, after the kernel. The plan holds the callees
+-- it found, newest first, and what is left of the retry budget.
+data Expanded = Expanded (List Nat) Pos Nat Block (Maybe Block) Nat Plan
 
-drain _ _ _ (Plan index [] _ _) done = Right (reverse done,index)
-drain _ [] _ _ _ = Left Limit
-drain world (_:fuel) n (Plan index (Pending i p params v path:todo) _ budget) done =
-  case instanceBody world p v (Writer n []) (Plan index todo path budget) of
+instanceBody world budget (Pending _ p count (PackFix (Closure (Code owner ref _) env args)) path) =
+  let home = homeOf owner ref env
+  in case instantiate ref args (Writer count []) of
     Left e -> Left e
-    Right (key,body,next,plan,rank) ->
-      drain world fuel next plan (Instance i key p params body rank:done)
+    Right (name,d,startWriter) ->
+      case invokeBody world True home d args [] [] [] startWriter (Plan emptyMap [] path budget) Nothing of
+        Left e -> Left e
+        Right start -> case execute world (work world) start of
+          Left e -> Left e
+          Right (v,next,found,rank) -> case runtime p v of
+            Left e -> Left e
+            Right a -> Right (Expanded name p count (Block (statements next) a) rank (counter next) found)
+instanceBody _ _ _ = Left Limit
+
+-- Give callees their final numbers in the order in which they were found.
+-- New ones form the next wave.
+link [] index wave names = (reverse names,index,wave)
+link (Pending key p count v path:found) index wave names = case lookupMap nameOrder key index of
+  Just i -> link found index wave (i:names)
+  Nothing ->
+    let i = 2 + mapSize index
+    in link found (insertMap nameOrder key i index) (Pending key p count v path:wave) (i:names)
+
+-- Move a finished body to its own range of registers and final callees.
+moveAtom base (Register i) = Register (base+i)
+moveAtom _ x = x
+moveOperation base names op =
+  let atom = moveAtom base
+  in case op of
+    Copy a -> Copy (atom a)
+    PairOf a b -> PairOf (atom a) (atom b)
+    Project second a -> Project second (atom a)
+    Primitive k a b -> Primitive k (atom a) (atom b)
+    Abstract n args -> Abstract n (map atom args)
+    Invoke p i args -> Invoke p (fromMaybe i (lookupMap compare i names)) (map atom args)
+moveStatement base names (PackFix x) =
+  let atom = moveAtom base
+      body = map (moveStatement base names)
+  in embed (case x of
+    Assign i op -> Assign (base+i) (moveOperation base names op)
+    Choose i test yes a no b -> Choose (base+i) (atom test) (body yes) (atom a) (body no) (atom b)
+    Require p claim xs a -> Require p claim (body xs) (atom a)
+    Assume xs a -> Assume (body xs) (atom a)
+    SetRank own xs a -> SetRank own (body xs) (atom a)
+    Impossible p -> Impossible p)
+moveBlock base names (Block xs a) = Block (map (moveStatement base names) xs) (moveAtom base a)
+place (i,(base,names,Expanded name p count body rank _ _)) =
+  Instance i name p (range base (base+count)) (moveBlock base names body)
+           (fmapMaybe (moveBlock base names) rank)
+
+-- Account for one wave in order. Each body started with the whole budget,
+-- so the sum of what they used decides whether it was enough.
+spend (Trial _ a s _) (Trial _ b t _) (Trial keys left slots _) =
+  let expansions = a-b
+      registers = s-t
+  in if expansions > left || registers > slots then Nothing
+     else Just (Trial keys (left-expansions) (slots-registers) False)
+spend _ _ budget = Just budget
+
+settle _ [] base index wave budget done = Right (base,index,reverse wave,budget,done)
+settle start (Expanded name p count body rank size (Plan local found path used):rest) base index wave budget done =
+  case (link (reverse found) index wave [],spend start used budget) of
+    (_,Nothing) -> Left Limit
+    ((callees,more,next),Just left) ->
+      let names = mapFromList compare (zip (range 2 (2+length callees)) callees)
+          row = (base,names,Expanded name p count body rank size (Plan local found path used))
+      in settle start rest (base+size) more next left (row:done)
+
+-- Expand every known instance before numbering the ones they call. No body
+-- depends on another, so a whole wave can run at once. The work budget
+-- bounds the number of instances as well as the steps in each of them.
+drain _ _ _ index [] _ done =
+  Right (map place (zip (range 2 (2+mapSize index)) (reverse done)),index)
+drain _ [] _ _ _ _ _ = Left Limit
+drain world (_:fuel) base index (task:wave) budget done =
+  case sequenceEither (map (instanceBody world budget) (task:wave)) of
+    Left e -> Left e
+    Right bodies -> case settle budget bodies base index [] budget done of
+      Left e -> Left e
+      Right (next,more,following,left,rows) ->
+        if mapSize more > workLimit (work world) then Left Limit
+        else drain world fuel next more following left rows
+
+instances world base targets plan = case retry targets plan of
+  Plan index todo _ budget -> drain world (work world) base index (reverse todo) budget []
 
 runWith world p fn args writer targets =
   let root = Do (Use p fn args)
@@ -201,8 +273,8 @@ runWith world p fn args writer targets =
     Left e -> Left e
     Right (v,w,plan,_) -> case runtime p v of
       Left e -> Left e
-      Right result -> mapRight (\(instances,index) -> (Program (append kernel instances) (Block (statements w) result),index))
-                               (drain world (work world) (counter w) (retry targets plan) [])
+      Right result -> mapRight (\(found,index) -> (Program (append kernel found) (Block (statements w) result),index))
+                               (instances world (counter w) targets plan)
 
 runCall world p fn args start = mapRight fst (runWith world p fn args (Writer start []) [])
 
@@ -220,8 +292,8 @@ promise world owner (Binding p n ar rows sig hdr) args theorem w targets =
                   else Right next
       in case check of
         Left e -> Left e
-        Right final -> mapRight (\(instances,index) -> (Program instances (Block (statements final) zero),index))
-                                (drain world (work world) (counter final) (retry targets plan) [])
+        Right final -> mapRight (\(found,index) -> (Program found (Block (statements final) zero),index))
+                                (instances world (counter final) targets plan)
 
 specialize world targets = case global world atStart "step" of
   Left e -> Left e

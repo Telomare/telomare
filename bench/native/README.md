@@ -634,6 +634,72 @@ exposed an older race. After a record had reached its instruction limit, the
 caller read the number of tasks before the other workers had stopped. It
 didn't affect any answer. The caller now reads it afterwards.
 
+## Parallel specialization and assembly
+
+After the changes above, the longest chain of the self-build was 277 million
+debits. Specialization took 69 of them and emission 59. We changed both. Debits
+are in millions.
+
+| Change | Work | Longest chain | Ratio |
+| --- | ---: | ---: | ---: |
+| Baseline, `90a2347` | 661 | 277 | 2.39 |
+| Expand instances in waves | 664 | 248 | 2.68 |
+| Assemble large arms independently | 676 | 210 | 3.22 |
+
+**Specialization.** The specializer used to expand one instance at a time,
+because each took the next free registers and instance numbers. It now
+expands every instance it knows at once, then numbers the new ones they call.
+The self-build has 948 instances in 9 waves. We first simulated this from the
+measured cost of each instance, which predicted 37 million debits instead of
+69. The compiler renames each body at the end, which adds 0.5% work.
+
+**Assembly.** The whole pipeline is inlined into `step`, so that function has
+2.5 of the 7.8 million words of code. One serial walk assembled it. Now large
+arms are assembled as separate pieces. Only joining their text is serial. A
+limit of 64 KB per piece shortened the chain by less than one million more
+debits and added 8 million of work. With 1 MB the chain was 10 million longer.
+
+**Debits and time.** From debits alone it seemed that four workers would gain
+nothing from the second change, since emission has 367 million debits of work
+and a chain of only 59. But a debit in emission takes longer than one in
+specialization, and `step` took 3.2 of the 3.4 s of that phase. The chain
+only shows what could limit a run. Timing each phase showed what did.
+
+These are the dispatch times in seconds for two runs in alternating order. All
+use the same runtime and compile the same source.
+
+| Cells | Workers | Baseline | Waves | Waves and pieces |
+| ---: | ---: | ---: | ---: | ---: |
+| 260 million | 1 | 15.4, 15.3 | 15.4, 15.4 | 15.5, 15.5 |
+| 260 million | 4 | 9.2, 9.1 | 8.5, 8.5 | 8.2, 8.2 |
+| 260 million | 8 | 8.8, 8.8 | 7.9, 7.9 | 7.6, 7.4 |
+| 200 million | 4 | 9.6, 9.7 | 9.3, 9.3 | 8.5, 8.2 |
+| 150 million | 4 | 10.3, 10.2 | 9.5, 9.5 | 8.8, 8.7 |
+| 120 million | 4 | 11.0, 13.0 | 10.3, 11.9 | 9.5, 9.3 |
+| 90 million | 1 | 19.5, 21.5 | 19.5, 21.4 | 19.4, 20.8 |
+| 90 million | 4 | 16.0, 19.7 | 15.0, 17.8 | 15.4, 15.7 |
+| 90 million | 8 | 17.7, 19.5 | 15.7, 17.9 | 15.6, 17.8 |
+
+Another program was active during the last rows, so they vary more. At 90
+million cells the caller still finishes alone.
+
+The table was measured before a last fix, which restored the limit on the
+number of instances. We then timed the final version against the baseline
+twice more. At 260 million cells it took 7.9 and 8.2 s on four workers instead
+of 8.8 and 9.4, and 7.2 and 7.9 s on eight instead of 8.5 and 10.0. The second
+round was noisier. In it, the run with 200 million cells took 10.5 s instead
+of 10.2. In the first round it took 8.0 s instead of 9.3.
+
+**Checks.** The old and new compilers return the same bytes for the self-build
+at every size above, and identical objects for the 56 example and benchmark
+programs that have a `step`. A new test has two arms of about 300 KB and runs
+at 40 cells. When we left the numbers of the root maps in the first arm
+unchanged, it failed.
+
+**What we dropped.** An earlier version of the assembly change computed the
+frame slots in parallel, but still walked every node in series afterwards. It
+made the chain longer.
+
 ## Parallel records
 
 Run `python3 bench/native/parallel.py` from the repository root. Set

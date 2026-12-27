@@ -31,11 +31,12 @@ data Job = Do Action | Continue Pos (List (Fix Value))
          | LocalGroups Pos LexicalScope (List (Bool,List (Binding (Fix Indexed)))) (Fix Indexed) (List (Fix Value))
          | SaveLocal (List Nat) Pos LexicalScope (List (Bool,List (Binding (Fix Indexed)))) (Fix Indexed) (List (Fix Value))
 
--- The instance index is global, but each queued body inherits only
--- its own ancestors' peak callback depths and growth counts.
+-- A body numbers its callees and registers on its own. A callee is queued
+-- under its key with the number of its parameters. It inherits only its
+-- own ancestors' peak callback depths and growth counts.
 data Growth = Growth (Map (List Nat) (Nat,Nat))
-data Pending = Pending Nat Pos (List Nat) (Fix Value) Growth
--- Retry only while draining instances. All expansions share one budget.
+data Pending = Pending (List Nat) Pos Nat (Fix Value) Growth
+-- Retry only while expanding instances. All expansions share one budget.
 -- The outermost call accounts for registers allocated by nested calls.
 data Expansion = Ordinary | Trial (List (List Nat)) Nat Nat Bool
 data Plan = Plan (Map (List Nat) Nat) (List Pending) Growth Expansion

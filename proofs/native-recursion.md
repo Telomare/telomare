@@ -209,6 +209,16 @@ needed afterwards has kept its slot throughout. Applying this layout
 to both displacements and root sets makes each marked bit refer to the
 same value the code will read.
 
+The emitter can assemble the two arms of a branch independently. Both start
+from the layout at the branch, and neither changes it for the other. The end
+of the left arm is the end of the right one minus the right arm's size. Only
+the numbers of the root sets depend on the order, since a single walk from
+right to left numbers each set when it first meets it. A separate piece lists
+its own sets in that order. Joining the pieces from the right looks up each
+listed set in the table built so far and appends the new ones, so every set
+gets the number that the single walk would give it. Until then the numbers in
+a piece carry a tag that is larger than any word of text.
+
 To find that first unused slot, let `lo` be the header width and `k`
 the number of surviving non-header values. Their physical indices are
 distinct and at least `lo`. If all are below `lo+k`, they fill the
