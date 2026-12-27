@@ -2,17 +2,14 @@
 -- a discarded call as cheap to remove as a discarded projection.
 export (Body, Yield, Bind, Decide, Site, SiteOf, Phase, Serial, Spawn, Sync,
         final, reads, place, nativeBlock)
-import Bundle
 import IR
 import Map
-import TreeFold
 
 -- The suffix needs its result and these other registers. Operands
 -- used only to produce the result are absent from this set.
 data Phase = Serial | Spawn Nat (List Atom) (List Atom) | Sync
 data Site = SiteOf Nat (Map Nat ()) Phase
 data Body = Yield Atom | Bind Site Operation Body | Decide Site Atom Body Body Body
-data Frame = Save Nat Operation | Merge Nat Atom
 
 -- A call whose result is returned directly needs no resume label.
 final i (Yield (Register j)) = i == j
@@ -48,25 +45,6 @@ rewrite ctx op =
     Invoke p j args -> Invoke p j (map get args)
     Abstract _ _ -> op
 
-assign ctx i op rest =
-  let remember opValue = (insertMap compare i opValue ctx,rest)
-      x = rewrite ctx op
-  in case x of
-    Copy _ -> Continue (remember x)
-    PairOf _ _ -> Children (Save i x) (remember x) []
-    _ -> Children (Save i x) (ctx,rest) []
-
-visit (ctx,Block [] a) =
-  let x = source ctx a in Right (Leaf (Yield x,use x emptyMap))
-visit (ctx,Block (PackFix s:xs) r) =
-  let rest = Block xs r
-      next = (ctx,rest)
-  in case s of
-    Assign i op -> Right (assign ctx i op rest)
-    Choose i test a x b y ->
-      Right (Children (Merge i (source ctx test)) next [(ctx,Block a x),(ctx,Block b y)])
-    _ -> Right (Continue next)
-
 -- Pair calls within one straight-line region. Walk backwards through
 -- the intervening assignments to find just the second call's producers.
 -- If this slice reaches the first result there is a true dependence.
@@ -97,18 +75,30 @@ schedule i (Invoke pos j xs) rest = case candidate rest [] of
         in Just (foldr (place Serial) left early)
 schedule _ _ _ = Nothing
 
-join (Save i op) [(rest,live)] =
-  if memberMap compare i live then
-    case schedule i op rest of
-      Just result -> Right result
-      Nothing -> Right (place Serial (i,op) (rest,live))
-  else Right (rest,live)
-join (Merge i test) [(rest,live),(yes,a),(no,b)] =
+keep i op (rest,live) =
+  if memberMap compare i live then fromMaybe (place Serial (i,op) (rest,live)) (schedule i op rest)
+  else (rest,live)
+
+merge i test (yes,a) (no,b) (rest,live) =
   if memberMap compare i live then
     let saved = deleteMap compare i live
         before = unionMap compare (unionMap compare a b) saved
-    in Right (Decide (SiteOf i saved Serial) test yes no rest,use test before)
-  else Right (rest,live)
-join _ _ = Left Limit
+    in (Decide (SiteOf i saved Serial) test yes no rest,use test before)
+  else (rest,live)
 
-nativeBlock fuel b = mapRight fst (foldTree visit join Limit fuel (emptyMap,b))
+-- The arms of a choice and the code after it depend only on the facts
+-- known before it, so all three can be lowered at once.
+lower ctx [] a = let x = source ctx a in (Yield x,use x emptyMap)
+lower ctx (PackFix s:xs) a = case s of
+  Assign i op ->
+    let x = rewrite ctx op
+        remember = insertMap compare i x ctx
+    in case x of
+      Copy _ -> lower remember xs a
+      PairOf _ _ -> keep i x (lower remember xs a)
+      _ -> keep i x (lower ctx xs a)
+  Choose i test yes p no q -> case (lower ctx xs a,(lower ctx yes p,lower ctx no q)) of
+    (rest,(left,right)) -> merge i (source ctx test) left right rest
+  _ -> lower ctx xs a
+
+nativeBlock (Block xs a) = fst (lower emptyMap xs a)

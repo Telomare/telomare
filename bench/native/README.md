@@ -777,6 +777,73 @@ forks, weren't clearly better. A map longer than the limit still runs its last
 elements in series. A finished task also keeps a whole block until it is
 joined, so a very long map can use up a small arena.
 
+## Lowering and sharing in parallel
+
+We then measured the passes between the proofs and the emission. They lower
+the verified program, extract repeated expressions and find the reachable
+functions. They took 2.0 s on four workers, and no less on eight. These are
+the times in seconds on four workers, as medians of five alternating runs with
+other programs running:
+
+| Pass | Before | After |
+| --- | ---: | ---: |
+| Lowering the functions | 0.32 | 0.51 |
+| Lowering the entry | 0.50 | in the row above |
+| Finding and extracting repeated expressions | 0.39 | 0.37 |
+| Checking the depth of calls | 0.30 | in the row above |
+| Finding the reachable functions | 0.42 | below 0.01 |
+| All, up to the emission | 1.97 | 0.92 |
+
+On eight workers the total goes from 2.00 to 0.84.
+
+The longest chain of the self-build goes from 156.7 to 130.8 million debits.
+The work goes from 676.5 to 671.1, and the ratio from 4.32 to 5.13.
+
+**Memory, not debits.** The first version made these passes maps and cut
+their chain in half, but it only saved 0.4 s. They read large plans that
+are no longer in the cache, and cost 130 to 290 ns per debit instead of the
+usual 27. Three walks over each function collected its calls. Now a single
+one does, right after the function is rewritten. The search for repeated
+expressions starts with the outermost ones and doesn't compare what is
+inside a match.
+
+**Short elements.** Some of the new maps still ran mostly in series. A task
+hands out one waiting fork for every 4,000 debits it pays. This table shows a
+map that does 20 million debits of work in elements of different sizes. The
+last column is the ratio of work to the longest chain.
+
+| Debits per element | One worker | Four | Eight | Ratio |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 84 ms | 87 ms | 87 ms | 1.25 |
+| 4,000 | 102 ms | 63 ms | 69 ms | 2.00 |
+| 16,000 | 96 ms | 33 ms | 34 ms | 4.98 |
+| 64,000 | 81 ms | 31 ms | 21 ms | 16.15 |
+
+Scanning a function costs 1,700 debits on average. The compiler now maps over
+groups of 32 functions in these passes. Without groups the chain is 137.4
+million debits. Groups of 8 or 128 come out within 0.3 million of 32. This only
+helps the compiler. Other programs still have the limit.
+
+These are the dispatch times of the self-build in seconds, for repeated runs
+in alternating order, with other programs running:
+
+| Cells | Workers | Before | After |
+| ---: | ---: | ---: | ---: |
+| 260 million | 1 | 18.4, 17.6 | 17.3, 16.6 |
+| 260 million | 4 | 9.6, 8.6, 9.3 | 8.4, 7.6, 7.7 |
+| 260 million | 8 | 7.3, 7.5, 7.4 | 6.3, 6.1, 6.0 |
+| 150 million | 4 | 9.1, 9.4, 9.8 | 8.1, 7.8, 8.7 |
+| 120 million | 4 | 9.6, 9.5, 9.4 | 8.0, 8.4, 8.3 |
+| 90 million | 4 | 19.7, 18.9, 17.6 | 13.5, 13.0, 13.8 |
+
+At 90 million cells the caller still finishes alone. On a quiet machine the
+gain was 5% on one worker, 12 to 16% on four and 16% on eight.
+
+**Checks.** The old and new compilers return the same bytes for the self-build
+at every size above. They also produce identical objects, executables and all
+three kinds of forecast for the example and benchmark programs, 279 files in
+all, and the same 66 errors for programs or modes that aren't supported.
+
 ## Parallel records
 
 Run `python3 bench/native/parallel.py` from the repository root. Set

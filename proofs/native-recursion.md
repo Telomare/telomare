@@ -54,6 +54,8 @@ expressions after verification. It visits bindings and decisions in
 preorder. Each candidate spans a contiguous interval. Removing nested
 intervals leaves disjoint replacements, so scanning and rewriting
 agree on the next position even when a whole subtree becomes a call.
+The positions of a function follow from the number of bindings and decisions
+in the ones before it, so each function can be scanned and rewritten alone.
 Arm sizes only guide the search. A match checks the operators, branch
 order, literals, callees and slot references. It excludes scheduler
 operations and reads of the implicit machine input.

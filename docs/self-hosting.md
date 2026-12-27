@@ -409,7 +409,10 @@ functions intact and charges the generated calls in both forecasts.
 The pass compares decisions with at least 20 bindings and tests. It
 uses arm sizes to shortlist matches, then checks the entire expression
 and collects up to two free input slots. It can skip a match to limit
-search work. See the [measurements](../bench/native/README.md#integrated-native-sharing)
+search work. Only these comparisons go through the functions in order.
+Collecting the decisions of a function doesn't depend on the others. Neither
+does rewriting it, because the comparisons fix the numbers of all extracted
+functions first. Both are maps. See the [measurements](../bench/native/README.md#integrated-native-sharing)
 and the [slot argument](../proofs/native-recursion.md#shared-conditional-expressions).
 
 The native path follows projections through known pairs before the
@@ -772,6 +775,8 @@ call's arguments through any intervening assignments. A slice that needs
 the first result rules out the pair. Otherwise its producers move before
 the first call and the pass rebuilds liveness for the new order. It stops
 at branches and existing pairs. The portable path keeps its old order.
+The facts known before a choice are all that its arms and the code after it
+need, so the pass lowers all three at once.
 
 [Machine](../self-host/Machine.tel) emits a fork before the first
 call, a choice between a joined result and the ordinary second call,
@@ -827,7 +832,16 @@ instances in advance, so it maps over one wave at a time. Each body numbers
 its registers and callees on its own. The specializer then gives new callees
 their final numbers in the order in which they were found, and a last map
 renames the bodies.
-During the reachability walk X86 counts expression leaves per body.
+
+A task hands out one waiting fork per beat. So a map can run at most about
+`1 + d/4000` elements at once if each costs `d` debits, however many threads
+there are. Scanning or rewriting a function costs less than a beat on
+average. The passes from lowering to emission therefore map over groups of 32
+functions, with `mapGroups` in [Work](../self-host/Work.tel).
+
+Lowering treats the entry as one more function, the last one. One walk of
+each finished function collects its callees and offers and counts its
+expression leaves. X86 finds the reachable functions from these summaries.
 It fixes function numbers in dependency order, groups bodies by that
 size estimate, and maps one assembler over them with a shared immutable
 numbering table. Each invocation produces its own code, relocations and

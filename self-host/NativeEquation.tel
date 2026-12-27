@@ -439,8 +439,7 @@ composed outlined fixed trips sumKey slots terms =
 -- Sharing may have inserted calls absent from the register equation.
 -- For a map inspect the outlined kernel as well as its loop.
 allowed keys routine =
-  let uses = snd (routineUses routine (0,emptyMap))
-  in all (\key -> elem key keys) (mapKeys uses)
+  all (\key -> elem key keys) (mapKeys (callees (routineUses routine)))
 checked _ routine Nothing keys = allowed keys routine
 checked defs routine (Just callback) keys = case lookup callback defs of
   Just kernel -> allowed [callback] routine && allowed keys kernel

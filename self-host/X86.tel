@@ -1,6 +1,6 @@
 -- System V x86-64. A function maps RAX to RAX. The next scratch
 -- slot and the set of roots at a call are independent.
-export (emitPlan)
+export (emitMeasured, emitPlan)
 import MachineCode
 import Map
 
@@ -661,30 +661,31 @@ assembleRoutine code env [] = case block [enter,charge,routine env code] of
 
 -- Definitions only refer to earlier definitions. Visit them backwards
 -- starting at the entry, skipping components outside its dependency set.
--- Count expression leaves on the same walk to estimate emission work.
+-- The leaves of a routine estimate the work of emitting it.
+data Job = Job Nat (List Nat) Routine
+jobOf uses c = Job (leaves uses) (symbols uses) c
 reachable [] _ = []
-reachable ((i,c):xs) m =
-  if memberMap compare i m then case routineUses c (0,m) of
-    (weight,next) -> (i,(weight,c)):reachable xs next
-  else reachable xs m
-
+reachable ((i,uses,c):xs) live =
+  if memberMap compare i live then (i,jobOf uses c):reachable xs (unionMap compare (callees uses) live)
+  else reachable xs live
 
 -- Number bodies before scheduling. Group similar amounts of work so
 -- that a single long job rarely holds up a batch of short ones. Put
 -- the rows back in number order before serializing the object.
-assembleOne env (i,c) =
+assembleOne env (i,Job _ reads c) =
   let resolve k = fmapMaybe (\j -> (k,j)) (lookupMap compare k env)
-      symbols = mapMaybe resolve (routineSymbols c)
-  in fmapMaybe (\rows -> (i,rows)) (assembleRoutine c emptyMap symbols)
-emitPlan (NativePlan defs root) =
-  let first = routineUses root (0,emptyMap)
-      called = reachable (reverse defs) (snd first)
-      numbers = map (\i -> i+1) (indices (length called))
-      env = mapFromList compare (zip (map fst called) numbers)
-      tasks = (fst first,root):map snd called
-      bucket i (k,c) = (k,[(i,c)])
-      bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
-      ordered = concat (mapValues bySize)
-  in case sequenceMaybe (map (assembleOne env) ordered) of
-    Nothing -> (4,[])
-    Just rows -> (0,(0,0,10,[4,length tasks]):concat (mapValues (mapFromList compare rows)))
+  in fmapMaybe (\rows -> (i,rows)) (assembleRoutine c emptyMap (mapMaybe resolve reads))
+emitMeasured rows = case reverse rows of
+  [] -> (4,[])
+  (_,uses,root):defs ->
+    let called = reachable defs (callees uses)
+        numbers = map (\i -> i+1) (indices (length called))
+        env = mapFromList compare (zip (map fst called) numbers)
+        tasks = jobOf uses root:map snd called
+        bucket i (Job k reads c) = (k,[(i,Job k reads c)])
+        bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
+        ordered = concat (mapValues bySize)
+    in case sequenceMaybe (map (assembleOne env) ordered) of
+      Nothing -> (4,[])
+      Just results -> (0,(0,0,10,[4,length tasks]):concat (mapValues (mapFromList compare results)))
+emitPlan plan = emitMeasured (measure plan)

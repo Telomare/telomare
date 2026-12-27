@@ -221,9 +221,8 @@ above d x =
   let own = words First
       raised = Fan (fs First) (Fan (time First) (Fan (plus own Second) (sn (sn (sn First)))))
   in Seq (Fan x (heldBy (d-1))) (Test own raised First)
-calls x = mapSize (snd (codeUses x (0,emptyMap))) > 0
 flow peak stack d body =
-  let eval x = if stack && calls x then above d (price peak d x) else price peak d x
+  let eval x = if stack && hasCalls x then above d (price peak d x) else price peak d x
       go = flow peak stack d
   in case body of
     Finish x -> Finish (advance (eval x))

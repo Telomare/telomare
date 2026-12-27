@@ -3,6 +3,7 @@
 export (share)
 import MachineCode
 import Map
+import Work
 
 -- Compare the entire expression while collecting at most two free
 -- slots. A scheduler operation or implicit machine input stops a match.
@@ -49,40 +50,46 @@ closeOver first d code =
 -- Number bindings and decisions in preorder. A subtree occupies
 -- [start,end). Compare only decisions, skipping the chain
 -- of progressively shorter suffixes within a straight-line block.
-data Site = Site Nat Nat Code
+-- Each routine is scanned alone. Scan from the back and count from the
+-- end, which lists the sites from the front, the outer ones first.
+data Site = Site Nat Nat Nat Code
 data Cut = Cut Nat Nat (List Nat)
-data Search = Search Nat Nat (Map Nat Site) (Map Nat Cut)
+data Search = Search Nat Nat (Map Nat (Nat,Nat,Code)) (Map Nat Cut)
+
+scan x state = case x of
+  LetSlot a b -> case scan a (scan b state) of
+    (n,sites) -> (n+1,sites)
+  Test _ a b -> case scan b state of
+    (middle,later) -> case scan a (middle,later) of
+      (n,sites) -> let size = n+1-fst state
+                   in (n+1,if size < 20 then sites else Site (n+1) middle (fst state) x:sites)
+  Before _ y -> scan y state
+  _ -> state
 
 -- Keep one example per pair of arm sizes. A collision can miss an
 -- opportunity but never substitutes for comparing the complete terms.
 -- Charge overlapping comparisons against the number of bindings and
 -- decisions visited so far. Repetitions can otherwise cause quadratic work.
-record start mid x state = case state of
-  Search end spent seen cuts ->
-    let key = (end-start)*65536 + (mid-start)
-        cost = spent+(end-start)
-    in if end-start < 20 || cost > 16*end then state else
+-- A match covers everything inside it.
+record limit state (Site first middle last x) = case state of
+  Search covered spent seen cuts ->
+    let start = limit-first
+        end = limit-last
+        size = first-last
+        key = size*65536 + (first-middle)
+        cost = spent+size
+    in if start < covered || cost > 16*end then state else
        case lookupMap compare key seen of
-         Nothing -> Search end spent (insertMap compare key (Site start end x) seen) cuts
-         Just (Site i j y) ->
+         Nothing -> Search covered spent (insertMap compare key (start,end,x) seen) cuts
+         Just (i,j,y) ->
            let both args =
                  let earlier = insertMap compare i (Cut j i args) cuts
                  in Search end cost seen (insertMap compare start (Cut end i args) earlier)
            in case matchCode 0 x y None of
-             Reject -> Search end cost seen cuts
+             Reject -> Search covered cost seen cuts
              None -> both []
              One a -> both [a]
              Two a b -> both [a,b]
-
-position (Search i _ _ _) = i
-advance (Search i spent seen cuts) = Search (i+1) spent seen cuts
-scan x state = case x of
-  LetSlot a b -> scan b (scan a (advance state))
-  Test _ a b ->
-    let mid = scan a (advance state)
-    in record (position state) (position mid) x (scan b mid)
-  Before _ y -> scan y state
-  _ -> state
 
 -- Keep outermost occurrences. If removing nested occurrences leaves
 -- a single use, keep that last copy inline.
@@ -95,86 +102,111 @@ disjoint cuts =
       let repeated (_,Cut _ group _) = fromMaybe 0 (lookupMap compare group counts) > 1
       in reverse (filter repeated chosen)
 
--- Number helpers by first surviving occurrence, in dependency order.
-data Edits = Edits Nat (List (Nat,Cut)) (Map Nat Nat) (List (Nat,Routine))
+-- Number helpers by first surviving occurrence, in dependency order. That
+-- occurrence also defines the helper. With all numbers known in advance,
+-- each routine can be rewritten alone.
+data Edit = Edit Nat Nat Nat (List Nat) Bool
+number base cuts =
+  let assign (ids,edits) (i,Cut end group args) = case lookupMap compare group ids of
+        Just key -> (ids,Edit i end key args False:edits)
+        Nothing ->
+          let key = base + mapSize ids
+          in (insertMap compare group key ids,Edit i end key args True:edits)
+  in reverse (snd (foldl assign (emptyMap,[]) cuts))
 
-replace base x ids defs (Cut end group args) rest =
-  let call k = Seq (fields (map ReadSlot args)) (Use k)
-  in case lookupMap compare group ids of
-    Just k -> (call k,Edits end rest ids defs)
-    Nothing ->
-      let key = base + mapSize ids
-          body = closeOver (fromMaybe 0 (atMay 0 args)) 0 x
-          routine = Framed (Arguments (length args) []) (Finish body)
-      in (call key,Edits end rest (insertMap compare group key ids) ((key,routine):defs))
+data Edits = Edits Nat (List Edit) (List (Nat,Routine))
+replace x (Edit _ end key args new) rest defs =
+  let body = closeOver (fromMaybe 0 (atMay 0 args)) 0 x
+      routine = Framed (Arguments (length args) []) (Finish body)
+  in (Seq (fields (map ReadSlot args)) (Use key),Edits end rest (if new then (key,routine):defs else defs))
 
-rewrite base x state = case state of
-  Edits i pending ids defs -> case pending of
-    [] -> (x,state)
-    (at,cut):rest ->
-      let pair make a b =
-            if at == i then replace base x ids defs cut rest else
-            case rewrite base a (Edits (i+1) pending ids defs) of
-              (left,m) -> case rewrite base b m of
-                (right,n) -> (make left right,n)
-      in case x of
-        LetSlot a b -> pair LetSlot a b
-        Test p a b -> pair (Test p) a b
-        Before e y -> case rewrite base y state of
-          (z,m) -> (Before e z,m)
-        _ -> (x,state)
+rewrite x state = case state of
+  Edits _ [] _ -> (x,state)
+  Edits i (Edit at end key args new:rest) defs ->
+    let pair make a b =
+          if at == i then replace x (Edit at end key args new) rest defs else
+          case rewrite a (Edits (i+1) (Edit at end key args new:rest) defs) of
+            (left,m) -> case rewrite b m of
+              (right,n) -> (make left right,n)
+    in case x of
+      LetSlot a b -> pair LetSlot a b
+      Test p a b -> pair (Test p) a b
+      Before e y -> case rewrite y state of
+        (z,m) -> (Before e z,m)
+      _ -> (x,state)
 
 -- In Machine.direct the conditionals that return a value occur in
 -- Finish and Local. Flow branches and recursive transfers stay local.
-visit f (Finish x) s = case f x s of
+visit (Finish x) s = case rewrite x s of
   (y,t) -> (Finish y,t)
-visit f (Local x body) s = case f x s of
-  (y,t) -> case visit f body t of
+visit (Local x body) s = case rewrite x s of
+  (y,t) -> case visit body t of
     (b,u) -> (Local y b,u)
-visit f (Branch p a b) s = case visit f a s of
-  (x,t) -> case visit f b t of
+visit (Branch p a b) s = case visit a s of
+  (x,t) -> case visit b t of
     (y,u) -> (Branch p x y,u)
-visit f (Push i k xs body) s = case visit f body s of
+visit (Push i k xs body) s = case visit body s of
   (b,t) -> (Push i k xs b,t)
-visit f (Pop i n body) s = case visit f body s of
+visit (Pop i n body) s = case visit body s of
   (b,t) -> (Pop i n b,t)
-visit f (Pending i a b) s = case visit f a s of
-  (x,t) -> case visit f b t of
+visit (Pending i a b) s = case visit a s of
+  (x,t) -> case visit b t of
     (y,u) -> (Pending i x y,u)
-visit f (Store i x body) s = case visit f body s of
+visit (Store i x body) s = case visit body s of
   (b,t) -> (Store i x b,t)
-visit f (Notify e body) s = case visit f body s of
+visit (Notify e body) s = case visit body s of
   (b,t) -> (Notify e b,t)
-visit _ other s = (other,s)
+visit other s = (other,s)
 
-walk f (Framed input body) s = case visit f body s of
+revise (Framed input body) s = case visit body s of
   (b,t) -> (Framed input b,t)
-walk _ other s = (other,s)
+revise other s = (other,s)
 
-search s routine = snd (walk (\x t -> (x,scan x t)) routine s)
-apply base s (i,routine) = case walk (rewrite base) routine s of
-  (r,Edits n rest ids defs) -> Edits n rest ids ((i,r):defs)
+scanFlow (Finish x) s = scan x s
+scanFlow (Local x y) s = scan x (scanFlow y s)
+scanFlow (Branch _ a b) s = scanFlow a (scanFlow b s)
+scanFlow (Pending _ a b) s = scanFlow a (scanFlow b s)
+scanFlow (Push _ _ _ y) s = scanFlow y s
+scanFlow (Pop _ _ y) s = scanFlow y s
+scanFlow (Store _ _ y) s = scanFlow y s
+scanFlow (Notify _ y) s = scanFlow y s
+scanFlow _ s = s
 
-share (NativePlan defs root) =
-  let init = Search 0 0 emptyMap emptyMap
-      found = foldl (\s entry -> search s (snd entry)) init defs
-  in case search found root of
+search (key,routine) = case routine of
+  Framed _ body -> case scanFlow body (0,[]) of
+    (size,sites) -> (key,routine,size,sites)
+  _ -> (key,routine,0,[])
+
+place _ [] = []
+place base ((key,routine,size,sites):rest) = (base,key,routine,size,sites):place (base+size) rest
+
+-- Give each routine its own edits. Both lists are in order.
+divide [] _ = []
+divide ((base,key,routine,size,_):rest) edits =
+  case span (\(Edit i _ _ _ _) -> i < base+size) edits of
+    (own,later) -> (key,routine,base,own):divide rest later
+
+-- Count the uses of a routine on the same visit.
+apply (key,routine,base,edits) = if null edits then [measured (key,routine)] else
+  case revise routine (Edits base edits []) of
+    (r,Edits _ _ defs) -> map measured (reverse ((key,r):defs))
+
+-- Comparing the candidates is the only step that depends on their order.
+share routines =
+  let found = place 0 (mapGroups search routines)
+      compared state (base,_,_,size,sites) = foldl (record (base+size)) state sites
+  in case foldl compared (Search 0 0 emptyMap emptyMap) found of
     Search _ _ _ cuts ->
-      if mapSize cuts == 0 then NativePlan defs root else
-      let base = 1+foldl (\k entry -> max k (fst entry)) 31 defs
-          begin = Edits 0 (disjoint cuts) emptyMap []
-          state = foldl (apply base) begin defs
-      in case walk (rewrite base) root state of
-        (r,Edits _ _ _ out) ->
-          let result = reverse out
-          in if fits result then NativePlan result r else NativePlan defs root
+      let base = 1+foldl (\k entry -> max k (fst entry)) 31 routines
+          edits = number base (disjoint cuts)
+          shared = concat (mapGroups apply (divide found edits))
+      in if null edits || fits (take (length shared - 1) shared) then shared else mapGroups measured routines
 
 -- A native call increments the runtime's depth counter. Keep room for
 -- every reserved cost/span helper (keys below 32). In dependency order
 -- every callee already has a bound when its caller is processed.
 fits defs =
-  let add depths (i,routine) =
-        let calls = snd (routineUses routine (0,emptyMap))
-            longest j _ n = max n (fromMaybe 0 (lookupMap compare j depths))
-        in insertMap compare i (1+foldMapEntries longest 0 calls) depths
+  let add depths (i,uses,_) =
+        let longest j _ n = max n (fromMaybe 0 (lookupMap compare j depths))
+        in insertMap compare i (1+foldMapEntries longest 0 (callees uses)) depths
   in length defs <= 480 || all (\d -> d <= 480) (mapValues (foldl add emptyMap defs))

@@ -1,7 +1,6 @@
 -- A recursive component gets one loop. A tick executes a whole basic
 -- block, then jumps to another member, resumes a caller or finishes.
 export (nativePlan)
-import Bundle
 import Bulk
 import IR
 import MachineCode
@@ -9,6 +8,7 @@ import Map
 import Ranks
 import RuntimeBlock
 import Verify
+import Work
 
 -- This intermediate form still distinguishes a tail call from a return.
 data Tail = Return Code | Call Nat (List Code) | BindTail Code Tail
@@ -128,7 +128,7 @@ translate group env (Decide (SiteOf i live _) test yes no rest) labels =
             (suffix,n) -> save tailCall captured suffix (ChooseTail p (tick a) (tick b)) n
 
 straight params body = asValue (fst (translate [] params body (Labels 0 [])))
-readBody fuel inst = mapRight (Member inst) (nativeBlock fuel (bodyOf inst))
+readBody inst = Member inst (nativeBlock (bodyOf inst))
 
 -- A member needs the first free resume label, but never reads blocks
 -- emitted by earlier members. Keep them outside its translation.
@@ -190,10 +190,9 @@ nativeGroup summarize total key numbered members labels = case members of
             callback = Framed (Arguments (length captures) []) (Finish (straight captures kernel))
             target = total+i
             loop = pieces [(i,0)] (Labels 1 []) (Member d (outline target item slots body))
-        in mapRight (\defs -> ((entryKey target,callback):defs,facts (Just (entryKey target))))
-                    (regular key numbered loop)
-      Nothing -> mapRight (\defs -> (defs,facts Nothing)) (regular key numbered labels)
-  _ -> mapRight (\defs -> (defs,[])) (regular key numbered labels)
+        in ((entryKey target,callback):regular key numbered loop,facts (Just (entryKey target)))
+      Nothing -> (regular key numbered labels,facts Nothing)
+  _ -> (regular key numbered labels,[])
 
 regular key numbered (Labels count blocks) =
   let arity d = length (parameters d)
@@ -210,36 +209,30 @@ regular key numbered (Labels count blocks) =
   in case numbered of
     [(_,d)] ->
       let label = if stacked then append (replicate (width-arity d) 0) [count-1] else []
-      in Right [(entryKey (instanceId d),Framed (input (arity d) label) run)]
-    _ -> Right ((key,Framed (input (width+1) []) run):map wrap numbered)
+      in [(entryKey (instanceId d),Framed (input (arity d) label) run)]
+    _ -> (key,Framed (input (width+1) []) run):map wrap numbered
 
-component _ _ [] = Left Limit
-component emit fuel (inst:more) =
-  let group = inst:more
-      n = length group
+-- The entry is a component as well. It gets the unused key 0.
+component _ (Left main) =
+  ([(0,Framed Boundary (Finish (straight [0,1,2,3] (nativeBlock main))))],[])
+component emit (Right group) =
+  let n = length group
       numbered = zip (indices n) group
       labels = map (\(i,m) -> (instanceId m,i)) numbered
-  in case traverseEither (readBody fuel) group of
-    Left e -> Left e
-    Right members -> emit (loopKey (instanceId inst)) numbered members
-                       (foldl (pieces labels) (Labels n []) members)
+      members = map readBody group
+      first = foldr const 0 (map instanceId group)
+  in emit (loopKey first) numbered members (foldl (pieces labels) (Labels n []) members)
 
 -- The opaque certificate fixes both specialization and order assignment.
 -- Grouping precedes erasure, including edges in proofs and rank expressions.
+-- The routines keep this order, with the entry last. It is often the longest.
 nativePlan summarize fuel certified = case inspectCertified certified of
   (Program instances main,_) ->
     let builtin d = instanceId d < 2
         kernels = filter builtin instances
         others = filter (compose not builtin) instances
-        total = length instances
-        build groups = sequenceEither (map (component (nativeGroup summarize total) fuel) groups)
-    in case proofGroups fuel others of
-      Left e -> Left e
-      Right groups -> case build (append (map singleton kernels) groups) of
-        Left e -> Left e
-        Right defs -> case nativeBlock fuel main of
-          Left e -> Left e
-          Right body ->
-            let root = straight [0,1,2,3] body
-                plan = NativePlan (concatMap fst defs) (Framed Boundary (Finish root))
-            in Right (plan,concatMap snd defs)
+        lower = component (nativeGroup summarize (length instances))
+        build groups =
+          let lowered = mapGroups lower (append (map Right (append (map singleton kernels) groups)) [Left main])
+          in (concatMap fst lowered,concatMap snd lowered)
+    in mapRight build (proofGroups fuel others)

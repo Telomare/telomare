@@ -1,4 +1,5 @@
 import Machine
+import MachineCode
 import Output
 import NativeCost
 import NativeEquation
@@ -16,7 +17,7 @@ paired _ _ = (4,[])
 
 resources emit fuel program = case nativePlan closedSchedule fuel program of
   Left _ -> (4,[])
-  Right (original,schedules) -> emit schedules (share original)
+  Right (original,schedules) -> emit schedules (withoutUses (share original))
 
 generate 14 fuel program = encode fuel program
 generate 9 fuel program = encode fuel program
@@ -27,6 +28,6 @@ generate target fuel program = case nativePlan (summarize (target == 7)) fuel pr
   Left _ -> (4,[])
   Right (original,equations) ->
     let plan = share original
-    in emitPlan (if target == 7 then predictTime equations plan else plan)
+    in if target == 7 then emitPlan (predictTime equations (withoutUses plan)) else emitMeasured plan
 
 step (_,(state,input)) = (0,requestBuild (\target -> compileBundle (generate target) target state) input)

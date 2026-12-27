@@ -126,7 +126,8 @@ records and has its own independence requirements.
 The compiler also recognizes ordered list maps whose element function
 calls another routine. Any number of elements can then run at once. A task
 starts after every 4,000 debits of work, so elements much shorter than that
-gain little. For example, compile
+gain little. With elements of `d` debits each, about `1 + d/4000` run at once.
+If yours are shorter, map over groups of them. For example, compile
 [`MapCalls.tel`](../bench/native/MapCalls.tel) and run it on
 `100000` with `--jobs 4 --parallel-stats`. The eight results stay in
 source order regardless of which worker finishes first. The compiler
