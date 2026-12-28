@@ -1,14 +1,15 @@
 -- An ordered map over one changing list parameter. The kernel receives
 -- just the current element and invariant captures. It cannot observe the
 -- spine, the recursive result, or a previous iteration's locals.
-export (Bulk, Each, recognize, batched, batchOverhead)
+export (Bulk, Each, recognize, kernel, safe, batched, batchOverhead)
 import IR
 import MachineCode
 import Map
+import Executable
 import RuntimeBlock
 
 -- Capture slots name the invariant parameters in the original frame.
-data Bulk = Each Nat Nat (List (Nat,Nat)) Body
+data Bulk = Each Nat Nat (List (Nat,Nat)) (Body Site)
 
 -- Reject a second recursive edge. Once the enclosing call to the tail
 -- is removed, a kernel must be a straight (possibly branching) routine.
@@ -24,17 +25,20 @@ safe self output (Decide _ x a b more) =
 
 -- Strip the single cons that reassembles the result. A Sync on the
 -- outer spine can belong to the removed recursive call.
-kernel _ output (Bind (SiteOf i _ _) (PairOf x (Register y)) (Yield (Register z))) =
-  if i == z && output == y && independent output x then Just (Yield x) else Nothing
-kernel self output (Bind (SiteOf i live _) op more) =
+kernel name clean _ output (Bind site (PairOf x (Register y)) (Yield (Register z))) =
+  if name site == z && output == y && independent output x then Just (Yield x) else Nothing
+kernel name clean self output (Bind site op more) =
   if safeOp self output op
-  then fmapMaybe (Bind (SiteOf i live Serial) op) (kernel self output more)
+  then fmapMaybe (Bind (clean site) op) (kernel name clean self output more)
   else Nothing
-kernel self output (Decide site x a b more) =
+kernel name clean self output (Decide site x a b more) =
   if independent output x && safe self output a && safe self output b
-  then fmapMaybe (Decide site x a b) (kernel self output more)
+  then fmapMaybe (Decide site x a b) (kernel name clean self output more)
   else Nothing
-kernel _ _ _ = Nothing
+kernel _ _ _ _ _ = Nothing
+
+binder (SiteOf i _ _) = i
+serial (SiteOf i live _) = SiteOf i live Serial
 
 -- Leave cheap element expressions inline.
 work (Yield _) = False
@@ -51,7 +55,7 @@ loop self params xs item rest (Bind (SiteOf output live _) (Invoke _ j args) mor
   in if self == j && elem xs params && length args == length params &&
         all id (zipWith sameAtom args (map next params)) && all valid captures &&
         length slots < 16 && work more
-     then fmapMaybe (Each index item slots) (kernel self output more)
+     then fmapMaybe (Each index item slots) (kernel binder serial self output more)
      else Nothing
 loop _ _ _ _ _ _ = Nothing
 

@@ -1,0 +1,138 @@
+-- Consume verified groups in dependency order. Every member sees the
+-- same previously proved facts. Scheduling never decides which facts
+-- will be available to callers.
+export (Function, Optimized, optimize)
+import Bundle
+import Demand
+import Executable
+import IR
+import Fusion
+import Map
+import Ranks
+import Recurrence
+import ValueFacts
+
+data Function site = Optimized FunctionOrigin (Body site) (Maybe Recurrence) (List (Nat,Nat))
+
+prepare rules fuel inst =
+  mapRight (\body -> (inst,body)) (simplify (parameters inst) rules fuel (bodyOf inst))
+
+publish rules facts [(inst,body)] =
+  let params = parameters inst
+      self = instanceId inst
+      recurrence = analyze self params body
+      summary = rule self params body recurrence
+      updated = case summary of
+        Just fact -> insertMap compare self fact rules
+        Nothing -> rules
+      patterns = case describe inst body summary of
+        Just pattern -> insertMap compare self pattern facts
+        Nothing -> facts
+      member = case accumulate params body summary of
+        Nothing -> (Original inst,body,[])
+        Just ((acc,seed),loop) ->
+          (Original inst,loop,[(acc,seed)])
+  in (updated,patterns,[member])
+publish rules facts members = (rules,facts,map (\(inst,body) -> (Original inst,body,[])) members)
+
+rewriteBody table facts params body supply = case projectResults table params body supply of
+  (trimmed,s) -> fuse facts params trimmed s
+
+rewriteMembers _ _ [] supply = ([],supply)
+rewriteMembers table facts ((inst,body):rest) supply = case rewriteBody table facts (parameters inst) body supply of
+  (loop,s) -> case rewriteMembers table facts rest s of
+    (more,u) -> ((inst,loop):more,u)
+
+emitGenerated done supply = case drain supply of
+  (routines,s) ->
+    (foldl (\groups routine -> [routine]:groups) done routines,s)
+
+groups fuel [] rules facts table supply done main =
+  let finish body = case rewriteBody table facts [0,1,2,3] body supply of
+        (entry,s) -> case emitGenerated done s of
+          (allDefs,u) -> case settle (nextId u) (reverse allDefs) entry of
+            (defs,root,changes) -> (defs,rules,root,(retained u,changes))
+  in mapRight finish (entryBody rules fuel main)
+groups fuel (group:rest) rules facts table supply done main =
+  case traverseEither (prepare rules fuel) group of
+    Left e -> Left e
+    Right members -> case rewriteMembers table facts members supply of
+      (bodies,s) -> case publish rules facts bodies of
+        (updated,patterns,optimized) -> case emitGenerated done s of
+          (defs,u) ->
+            let next = case bodies of
+                  [(inst,body)] -> publishResult (instanceId inst) (parameters inst) body table
+                  _ -> table
+            in groups fuel rest updated patterns next u (optimized:defs) main
+
+optimize fuel components =
+  let fresh = 1 + foldl max 1 (concatMap (map instanceId) components)
+  in groups fuel components emptyMap emptyMap emptyMap (initial fresh) []
+
+-- Each task is paired with the first routine ID whose argument
+-- changes it still needs. Generated bodies already use older layouts.
+data Task = Members (List (FunctionOrigin,Body Nat,List (Nat,Nat))) | Entry (Body Nat)
+
+adaptGroup _ _ _ [] supply = ([],supply)
+adaptGroup first inputs results ((inst,body,seeds):rest) supply =
+  let params = append (formals inst) (map fst seeds)
+  in case adaptCalls first inputs results params body supply of
+    (updated,s) -> case adaptGroup first inputs results rest s of
+      (more,u) -> ((inst,updated,seeds):more,u)
+
+visit first inputs results (Entry body) supply =
+  case adaptCalls first inputs results [0,1,2,3] body supply of
+    (root,s) -> (Entry root,inputs,s)
+visit first inputs results (Members group) supply =
+  case adaptGroup first inputs results group supply of
+    ([(inst,body,[])],s) ->
+      case inputRoutine inputs results (routineId inst) (formals inst) body s of
+        (updated,next,u) -> (Members [(inst,updated,[])],next,u)
+    (members,s) -> (Members members,inputs,s)
+
+finalize [(inst,body,seeds)] =
+  let params = append (formals inst) (map fst seeds)
+  in [Optimized inst body (analyze (routineId inst) params body) seeds]
+finalize members = map (\(inst,body,seeds) -> Optimized inst body Nothing seeds) members
+
+commit base (Entry body) (inputs,results,supply,done,_) = (inputs,results,supply,done,body)
+commit base (Members [(inst,body,[])]) (inputs,results,supply,done,entry) =
+  let known = publishResult (routineId inst) (formals inst) body results
+      s = reuseProjection (reusePlan base inputs) inst supply
+  in (inputs,known,s,finalize [(inst,body,[])]:done,entry)
+commit base (Members members) (inputs,results,supply,done,entry) =
+  (inputs,results,supply,finalize members:done,entry)
+
+-- At the limit keep completed work. Apply outstanding argument
+-- changes in order, with neither result templates nor cached targets
+-- available to introduce further dependencies.
+complete base (inputs,results,supply,done,entry) (first,task) =
+  case prioritize 0 (initial (nextId supply)) (visit first inputs emptyMap task) of
+    (updated,next,_,_) -> commit base updated (next,results,supply,done,entry)
+
+-- Only this caller and the new batch can reference a fresh ID.
+-- Finish dependencies in emission order before retrying their caller.
+work _ _ [] state = state
+work 0 base tasks state = foldl (complete base) state tasks
+work fuel base ((first,task):rest) (inputs,results,supply,done,entry) =
+  let start = nextId supply
+      child routine = (start,Members [routine])
+  in case prioritize (fuel-1) supply (visit first inputs results task) of
+    (updated,next,spent,s) -> case pending supply s of
+      ([],[],u) -> work (fuel-1) base rest (commit base updated (next,results,u,done,entry))
+      (defs,links,u) ->
+        let todo = append (map child defs) ((start,updated):rest)
+        in work (fuel-1-spent) base todo (addLinks base next links,results,u,done,entry)
+
+-- One unit per visit covers retries even when all calls reuse code.
+-- Scale the allowance with the caller, but bound repeated scans of
+-- very large bodies. Each original component pays for its own variants.
+taskSize (Entry body) = bindings body
+taskSize (Members group) = foldl (\n (_,body,_) -> n + bindings body) 0 group
+process base state task = work (128 + min 128 (taskSize task)) base [(0,task)] state
+
+settle base groups entry =
+  let start = (emptyMap,emptyMap,initial base,[],entry)
+      step state group = process base state (Members group)
+  in case process base (foldl step start groups) (Entry entry) of
+    (inputs,_,_,done,root) -> (reverse done,root,inputChanges inputs)

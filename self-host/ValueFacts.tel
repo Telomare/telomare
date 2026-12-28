@@ -1,0 +1,137 @@
+-- Forward facts only mention dominating registers. Branch-local bindings
+-- disappear at a join. A simple selection can carry both outer alternatives.
+export (Facts, Rule, TreeCount, SpineCount, PreservesSpine, Concatenates, Result, EmitOp, Replace,
+        Conditional, emptyFacts, source, choose, evaluate)
+import IR
+import Map
+import TreeSize
+
+data Rule = TreeCount (Nat,Nat,Nat) | SpineCount Nat Nat | PreservesSpine Nat | Concatenates Nat Nat
+data Result = EmitOp Operation | Replace Atom (List (Nat,Operation))
+            | Conditional Atom (Atom,List (Nat,Operation)) (Atom,List (Nat,Operation))
+data Spines = Spines (Map Nat Atom) (Map Nat Atom) (Map Nat (Atom,Atom))
+data Facts = Facts (Map Nat Operation) (Map Nat Size) (Map Nat (Atom,Atom,Atom))
+                   Spines (List (Operation,Atom))
+emptyFacts sizes = Facts emptyMap sizes emptyMap (Spines emptyMap emptyMap emptyMap) []
+
+known facts (Register i) = lookupMap compare i facts
+known _ _ = Nothing
+source (Facts ctx _ _ _ _) a = case known ctx a of
+  Just (Copy b) -> b
+  _ -> a
+-- Zero tests and spine comparisons observe only the right spine.
+-- Structural equality, projection and arithmetic may inspect payloads.
+original (Spines origins _ _) x = fromMaybe x (known origins x)
+rewrite ctx spines get op = case op of
+    Copy a -> Copy (get a)
+    PairOf a b -> PairOf (get a) (get b)
+    Project side a -> case known ctx (get a) of
+      Just (PairOf x y) -> Copy (if side then y else x)
+      _ -> Project side (get a)
+    Primitive EqNat a b -> Primitive EqNat (original spines (get a)) (original spines (get b))
+    Primitive LtNat a b -> Primitive LtNat (original spines (get a)) (original spines (get b))
+    Primitive p a b -> Primitive p (get a) (get b)
+    Invoke p j args -> Invoke p j (map get args)
+    Abstract _ _ -> op
+
+-- Number cheap local expressions within a small window. Do not extend
+-- lifetimes across calls, and keep division projections adjacent.
+tag Add = 0
+tag Sub = 1
+tag Mul = 2
+tag LtNat = 3
+tag EqNat = 4
+tag _ = 5
+same (Project a x) (Project b y) = (if a then b else not b) && sameAtom x y
+same (Primitive p a b) (Primitive q x y) =
+  tag p == tag q && sameAtom a x && sameAtom b y
+same _ _ = False
+numbered (Project _ _) = True
+numbered (Primitive p _ _) = tag p < 5
+numbered _ = False
+
+choose (Facts ctx sizes choices spines _) i test a b =
+  Facts ctx sizes (insertMap compare i (test,a,b) choices) spines []
+
+-- Keep the actual producer if it escapes. Only a spine consumer may
+-- replace its argument by the original cursor. A unit count supplies a
+-- shared basis for subsequent affine counts, even across different maps.
+-- Split only one level. The two calls run the same verified unit
+-- counter on existing operands. Bound expansion independently of how
+-- many times a shared concatenation occurs in its own inputs.
+countParts start p j a b =
+  let left = (start,Invoke p j [a])
+      right = (start+1,Invoke p j [b])
+      total = (start+2,Primitive Add (Register start) (Register (start+1)))
+  in Replace (Register (start+2)) [left,right,total]
+
+spine facts i rule p j args start = case facts of
+  Spines origins counts parts ->
+    let emit next = (EmitOp (Invoke p j args),next)
+        unchanged = emit facts
+        get n = fmapMaybe (original facts) (atMay n args)
+    in case (rule,args) of
+      (PreservesSpine index,_) -> case get index of
+        Just x -> emit (Spines (insertMap compare i x origins) counts parts)
+        _ -> unchanged
+      (Concatenates l r,_) -> case (get l,get r) of
+        (Just a,Just b) -> emit (Spines origins counts (insertMap compare i (a,b) parts))
+        _ -> unchanged
+      (SpineCount seed stride,[a]) ->
+        let x = original facts a
+            unit = seed == 0 && stride == 1
+            result = case known counts x of
+              Just n -> case scaled start seed stride n of
+                (value,steps) -> Replace value steps
+              Nothing -> case (unit,known parts x) of
+                (True,Just (l,r)) -> countParts start p j l r
+                _ -> EmitOp (Invoke p j [x])
+            name = case result of
+              Replace value _ -> value
+              _ -> Register i
+            remember = case x of
+              Register r -> if unit then insertMap compare r name counts else counts
+              _ -> counts
+        in (result,Spines origins remember parts)
+      _ -> unchanged
+
+-- Reserve two disjoint groups of four temporaries per call. Distribute
+-- over a choice only if neither arm retains a traversal.
+tree ctx sizes choices start p j a rule =
+  let apply = weighted rule ctx sizes
+      unchanged = EmitOp (Invoke p j [a])
+  in case apply start p j a of
+    Just (x,ops) -> Replace x ops
+    Nothing -> case (rule,known choices a) of
+      ((_,1,1),Just (test,x,y)) -> case (apply start p j x,apply (start+4) p j y) of
+        (Just left,Just right) -> Conditional test left right
+        _ -> unchanged
+      _ -> unchanged
+
+evaluate rules base facts i op = case facts of
+  Facts ctx sizes choices spines values ->
+    let save value = insertMap compare i value ctx
+        replace x = (Replace x [],Facts (save (Copy x)) sizes choices spines values)
+        emit x next = (EmitOp x,Facts ctx sizes choices spines next)
+        start = base+8*i
+    in case rewrite ctx spines (source facts) op of
+      Copy a -> replace a
+      PairOf a b ->
+        let next = if mapSize rules == 0 then sizes else pairSize sizes i a b
+        in (EmitOp (PairOf a b),Facts (save (PairOf a b)) next choices spines values)
+      Invoke p j args ->
+        let ordinary = EmitOp (Invoke p j args)
+            call = case (lookupMap compare j rules,args) of
+              (Just (TreeCount rule),[a]) -> (tree ctx sizes choices start p j a rule,spines)
+              (Just rule,_) -> spine spines i rule p j args start
+              _ -> (ordinary,spines)
+        in case call of
+          (result,next) ->
+            let bindings = case result of
+                  Replace a _ -> save (Copy a)
+                  _ -> ctx
+            in (result,Facts bindings sizes choices next [])
+      x -> if numbered x then case lookupBy same x values of
+          Just a -> replace a
+          Nothing -> emit x ((x,Register i):take 5 values)
+        else emit x []

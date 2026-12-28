@@ -1,31 +1,23 @@
 -- Derive a visit count and describe the cost of one non-base visit.
 -- Resolve calls in dependency order after sharing has chosen its helpers.
-export (Plan, Summary, summarize, prepare, estimate, treeWeight, closedSchedule, binaryWindow, forkDepth, allowed,
+export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, forkDepth, allowed,
         Schedule, BinarySum, Additive, BothChildren, SpineFold, Arithmetic, guarded,
         Fold, Uniform, SumHeads, HeadMode, CarriedSum, FixedSeed, SeedArgument,
-        Traversal, Countdown, RightSpine, Accumulation, Carry, OnReturn)
+        Traversal, Countdown, RightSpine, Accumulation, Carry, OnReturn, Initialized)
 import Bulk
 import Descent
 import IR
 import MachineCode
 import Map
 import Order
+import Executable
 import RuntimeBlock
+import Recurrence
 
 -- One component entry and one initial visit cost two debits. Each
 -- non-base visit adds one per recursive edge and one per resumption.
 data Measure = Spine | Nodes
 data Equation = Equation Measure Nat Nat Nat (List Nat)
-
-guardRank (Primitive EqNat (Register v) (Constant 0)) = Just (v,1)
-guardRank (Primitive EqNat (Constant 0) (Register v)) = Just (v,1)
-guardRank (Primitive LtNat (Register v) (Constant k)) = Just (v,k)
-guardRank _ = Nothing
-
-leaf (Yield _) = True
-leaf (Bind _ (Invoke _ _ _) _) = False
-leaf (Bind _ _ more) = leaf more
-leaf _ = False
 
 -- A right projection drops one spine link. A left projection need
 -- not shorten the spine, even when the tree gets much smaller.
@@ -35,9 +27,6 @@ lag _ _ = Nothing
 
 -- Visiting both immediate children once gives n internal nodes and
 -- n+1 leaves. Count the extra leaf per node in the fixed charge.
-partition [Projection False,Projection True] = True
-partition [Projection True,Projection False] = True
-partition _ = False
 measure k resumes steps =
   let fixed = resumes + length steps
   in if k == 1 && partition steps then Just (Equation Nodes 1 fixed 1 [])
@@ -59,48 +48,14 @@ source rank facts stable (Register v) =
       Just (Decrement 1) -> Rest
       _ -> Unknown
 
--- Stable parameters must pass through every self-call unchanged.
--- Straight-line code fixes the multiplicity of all remaining calls.
-children _ _ _ cutoff facts (Yield _) resumes steps stable calls =
-  case measure cutoff resumes steps of
+-- Only the execution plan assigns a price to a recursive edge.
+equation batch (Loop index rank k _ _ edges facts stable calls) =
+  let step (Descend _ d _) = d
+      suspended (Descend _ _ tailCall) = not tailCall
+      describe (j,args) = (entryKey j,map (source rank facts stable) args)
+  in case measure k (length (filter suspended edges)) (map step edges) of
     Nothing -> Nothing
-    Just eq -> Just (eq,facts,stable,calls)
-children self rank index cutoff facts (Bind (SiteOf i _ _) op more) resumes steps stable calls =
-  let next = children self rank index cutoff
-  in case op of
-    Invoke _ j args -> if j /= self then
-        next facts more resumes steps stable ((entryKey j,args):calls)
-      else case atMay index args of
-        Just (Register v) -> case lookup v facts of
-          Just step ->
-            let kept (p,pos) = case atMay pos args of
-                  Just (Register q) -> p == q
-                  _ -> False
-                saved = if final i more then resumes else resumes+1
-            in next facts more saved (step:steps) (filter kept stable) calls
-          Nothing -> Nothing
-        _ -> Nothing
-    _ -> case reduction op of
-      Just (Register v,step) ->
-        next (if v == rank then (i,step):facts else facts) more resumes steps stable calls
-      _ -> next facts more resumes steps stable calls
-children _ _ _ _ _ _ _ _ _ _ = Nothing
-
-equation batch self params (Bind (SiteOf i _ _) op
-    (Decide (SiteOf j _ _) (Register v) base body rest)) =
-  if i /= v || not (final j rest) || not (leaf base) then Nothing else
-  case guardRank op of
-    Nothing -> Nothing
-    Just (rank,k) ->
-      let positions = zip params (indices (length params))
-      in case lookup rank positions of
-        Nothing -> Nothing
-        Just index -> case children self rank index k [] body 0 [] positions [] of
-          Nothing -> Nothing
-          Just (eq,facts,stable,calls) ->
-            let describe (key,args) = (key,map (source rank facts stable) args)
-            in Just (Plan index eq batch (map describe calls))
-equation _ _ _ _ = Nothing
+    Just eq -> Just (Plan index eq batch (map describe calls))
 
 -- A uniform fold adds a fixed amount for each link. Carry records the rank
 -- slot in a two-argument tail call. OnReturn records the base literal
@@ -108,7 +63,7 @@ equation _ _ _ _ = Nothing
 -- A sum either carries the accumulator or saves the head across
 -- the call. The latter starts at a literal or an invariant argument.
 data Traversal = Countdown | RightSpine
-data Accumulation = Carry Nat | OnReturn Nat
+data Accumulation = Carry Nat | OnReturn Nat | Initialized Nat
 data HeadMode = CarriedSum Nat | FixedSeed Nat | SeedArgument Nat
 data Fold = Uniform Traversal Accumulation Nat | SumHeads HeadMode
 data Schedule = BinarySum (Nat,Nat) (Nat,Nat) Nat Bool
@@ -198,9 +153,15 @@ spineFold _ _ _ = Nothing
 
 -- A discarded call needs only the visit equation. Keep the exact
 -- fold too for calls supplying state or a later operand.
-summarize enabled batch self params body =
-  let describe plan = (plan,fmapMaybe SpineFold (spineFold params body plan))
-  in if enabled then fmapMaybe describe (equation batch self params body) else Nothing
+-- The hidden accumulator starts in a frame slot. Callers still supply
+-- one argument. Price the transformed tail transfer with that seed.
+initialize [] fold = Just fold
+initialize [seed] (Uniform RightSpine (Carry 0) n) = Just (Uniform RightSpine (Initialized seed) n)
+initialize _ _ = Nothing
+
+summarize enabled batch self params body recurrence initial =
+  let describe plan = (plan,fmapMaybe SpineFold (bindMaybe (spineFold params body plan) (initialize initial)))
+  in if enabled then fmapMaybe describe (bindMaybe recurrence (equation batch)) else Nothing
 
 leaves rank (Yield (Register i)) = if rank == i then Just (0,1) else Nothing
 leaves _ (Yield (Constant n)) = if n < 2 then Just (n,n) else Nothing
@@ -252,42 +213,6 @@ weight terms (Bind (SiteOf i _ _) (Primitive Add a b) more) =
       Just (y,right) -> fmapMaybe (\z -> x+y+z) (weight (i:right) more)
 weight _ _ = Nothing
 
--- The node result is c + l*F(left) + r*F(right). Follow projections
--- through the block so child order and intervening arithmetic do not
--- affect which coefficient receives each recursive result.
-coefficient _ (Constant n) = Just (n,0,0)
-coefficient env (Register i) = lookup i env
-
-affine _ _ env (Yield a) = coefficient env a
-affine root fields env (Bind (SiteOf i _ _) op more) =
-  let next = affine root fields
-      save (c,l,r) = if max c (max l r) >= wide then Nothing
-                     else next ((i,(c,l,r)):env) more
-      scale k (c,l,r) = save (k*c,k*l,k*r)
-  in case op of
-    Project side (Register x) ->
-      if root == x then affine root ((i,side):fields) env more else Nothing
-    Invoke _ _ [Register x] -> case lookup x fields of
-      Just side -> save (if side then (0,0,1) else (0,1,0))
-      Nothing -> Nothing
-    Primitive Add a b -> case (coefficient env a,coefficient env b) of
-      (Just (c,l,r),Just (d,x,y)) -> save (c+d,l+x,r+y)
-      _ -> Nothing
-    Primitive Mul (Constant k) a -> bindMaybe (coefficient env a) (scale k)
-    Primitive Mul a (Constant k) -> bindMaybe (coefficient env a) (scale k)
-    _ -> Nothing
-affine _ _ _ _ = Nothing
-
--- The visit equation proves that the only calls are recursive calls
--- on opposite children. The zero leaf starts the numeral induction.
-treeWeight self [root] body = case body of
-  Bind _ _ (Decide _ _ (Yield (Constant 0)) branch _) ->
-    case equation Nothing self [root] body of
-      Just (Plan 0 (Equation Nodes 1 4 _ _) _ []) -> affine root [] [] branch
-      _ -> Nothing
-  _ -> Nothing
-treeWeight _ _ _ = Nothing
-
 -- The node equation establishes a call on each immediate child.
 -- Record which child runs first, and check the saved sibling and
 -- result against the same scheduled pair as a binary sum.
@@ -328,7 +253,7 @@ additive self [rank,acc] (Bind _ _ (Decide _ _ base more _)) =
   if final acc base then loop rank self [acc] [] more else Nothing
 additive _ _ _ = Nothing
 
-closedSchedule Nothing self params body = case summarize True Nothing self params body of
+closedSchedule Nothing self params body recurrence initial = case summarize True Nothing self params body recurrence initial of
   Just (_,Just fast) -> Just fast
   Just (Plan 0 (Equation Spine 2 4 d [e]) _ [],_) -> binary params e d body
   Just (Plan 0 (Equation Nodes 1 4 _ _) _ [],_) -> treeOrder params body
@@ -338,7 +263,7 @@ closedSchedule Nothing self params body = case summarize True Nothing self param
     _ -> Nothing
   Just (Plan 0 (Equation Spine 1 1 1 []) _ (_:_),_) -> additive self params body
   _ -> Nothing
-closedSchedule _ _ _ _ = Nothing
+closedSchedule _ _ _ _ _ _ = Nothing
 
 -- Count non-base invocations. The rolling window starts with zeroes,
 -- then A(n) = 1 + sum A(n-d). This works for any invariant price.

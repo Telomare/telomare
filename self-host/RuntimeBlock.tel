@@ -1,79 +1,14 @@
--- Only statements needed by the result survive. Going backwards makes
--- a discarded call as cheap to remove as a discarded projection.
-export (Body, Yield, Bind, Decide, Site, SiteOf, Phase, Serial, Spawn, Sync,
-        final, reads, nativeBlock, entryBlock)
-import Bundle
+-- Scheduling consumes only executable code. Build live sets in the
+-- chosen order so a moved producer cannot leave stale captures behind.
+export (Site, SiteOf, Phase, Serial, Spawn, Sync, scheduleBody)
+import Executable
 import IR
 import Map
-import TreeFold
-import TreeSize
 
 -- The suffix needs its result and these other registers. Operands
 -- used only to produce the result are absent from this set.
 data Phase = Serial | Spawn Nat (List Atom) (List Atom) | Sync
 data Site = SiteOf Nat (Map Nat ()) Phase
-data Body = Yield Atom | Bind Site Operation Body | Decide Site Atom Body Body Body
-data Frame = Save Nat Operation | Merge Nat Atom | Compute (List (Nat,Operation))
-
--- A call whose result is returned directly needs no resume label.
-final i (Yield (Register j)) = i == j
-final _ _ = False
-
-use (Register i) live = insertMap compare i () live
-use _ live = live
-reads (Copy a) = [a]
-reads (Project _ a) = [a]
-reads (PairOf a b) = [a,b]
-reads (Primitive _ a b) = [a,b]
-reads (Invoke _ _ args) = args
-reads (Abstract _ args) = args
-
--- After verification the native path can forward a projection directly
--- from a known pair. Record canonical operands on the way down. On the
--- way up the ordinary liveness rule drops pairs whose last use vanished,
--- including the input tuple that specialization builds for step.
-known facts (Register i) = lookupMap compare i facts
-known _ _ = Nothing
-source ctx a = case known ctx a of
-  Just (Copy b) -> b
-  _ -> a
-rewrite ctx op =
-  let get = source ctx
-  in case op of
-    Copy a -> Copy (get a)
-    PairOf a b -> PairOf (get a) (get b)
-    Project side a -> case known ctx (get a) of
-      Just (PairOf x y) -> Copy (if side then y else x)
-      _ -> Project side (get a)
-    Primitive p a b -> Primitive p (get a) (get b)
-    Invoke p j args -> Invoke p j (map get args)
-    Abstract _ _ -> op
-
-assign scales base ctx sizes i op rest =
-  let remember value = insertMap compare i value ctx
-      save x = Children (Save i x) (ctx,sizes,rest) []
-  in case rewrite ctx op of
-    Copy a -> Continue (remember (Copy a),sizes,rest)
-    PairOf a b ->
-      let next = if null scales then sizes else pairSize sizes i a b
-      in Children (Save i (PairOf a b)) (remember (PairOf a b),next,rest) []
-    x -> case weighted scales ctx sizes base i x of
-      Nothing -> save x
-      Just (a,steps) ->
-        let next = (remember (Copy a),sizes,rest)
-        in if null steps then Continue next else Children (Compute steps) next []
-
-visit scales base (ctx,sizes,Block [] a) =
-  let x = source ctx a in Right (Leaf (Yield x,use x emptyMap))
-visit scales base (ctx,sizes,Block (PackFix s:xs) r) =
-  let rest = Block xs r
-      next = (ctx,sizes,rest)
-  in case s of
-    Assign i op -> Right (assign scales base ctx sizes i op rest)
-    Choose i test a x b y ->
-      Right (Children (Merge i (source ctx test)) next [(ctx,sizes,Block a x),(ctx,sizes,Block b y)])
-    _ -> Right (Continue next)
-
 -- Pair calls within one straight-line region. Walk backwards through
 -- the intervening assignments to find just the second call's producers.
 -- If this slice reaches the first result there is a true dependence.
@@ -104,29 +39,17 @@ schedule i (Invoke pos j xs) rest = case candidate rest [] of
         in Just (foldr (place Serial) left early)
 schedule _ _ _ = Nothing
 
-join (Compute steps) [(rest,live)] =
-  let keep (i,op) (body,needed) = if memberMap compare i needed
-        then place Serial (i,op) (body,needed) else (body,needed)
-  in Right (foldr keep (rest,live) steps)
-join (Save i op) [(rest,live)] =
-  if memberMap compare i live then
-    case schedule i op rest of
-      Just result -> Right result
-      Nothing -> Right (place Serial (i,op) (rest,live))
-  else Right (rest,live)
-join (Merge i test) [(rest,live),(yes,a),(no,b)] =
-  if memberMap compare i live then
-    let saved = deleteMap compare i live
-        before = unionMap compare (unionMap compare a b) saved
-    in Right (Decide (SiteOf i saved Serial) test yes no rest,use test before)
-  else Right (rest,live)
-join _ _ = Left Limit
+placeCall i op (rest,live) = case schedule i op rest of
+  Just result -> result
+  Nothing -> place Serial (i,op) (rest,live)
 
--- Simplify before liveness and fork pairing. An eliminated call must
--- neither retain its argument nor leave an offer at a sibling call.
-entryBlock scales fuel (Block xs a) =
-  let run weights base = mapRight fst (foldTree (visit weights base) join Limit fuel (emptyMap,emptyMap,Block xs a))
-  in if null scales then run [] 0 else case registerLimit fuel xs 4 of
-    Nothing -> run [] 0
-    Just base -> run scales base
-nativeBlock = entryBlock []
+prepare (Yield x) = (Yield x,use x emptyMap)
+prepare (Bind i op rest) = placeCall i op (prepare rest)
+prepare (Decide i test yes no rest) = case prepare rest of
+  (tailBody,live) -> case (prepare yes,prepare no) of
+    ((left,a),(right,b)) ->
+      let saved = deleteMap compare i live
+          before = unionMap compare (unionMap compare a b) saved
+      in (Decide (SiteOf i saved Serial) test left right tailBody,use test before)
+
+scheduleBody body = fst (prepare body)

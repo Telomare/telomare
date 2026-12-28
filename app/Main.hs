@@ -15,7 +15,7 @@ import Backend.X86.ELF (ElfInput(..), buildElfModule)
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (defaultModuleName, generateHaskell)
 import Bindgen.Schema (Schema(..))
-import Telomare (Definition(..), graphFile, bundled, cachedCompiler, checkFileWithStats, typesFile, inspectFile, schemaFile, cBindings)
+import Telomare (Definition(..), graphFile, bundled, cachedCompiler, checkFileWithStats, typesFile, inspectFile, optimizationFile, schemaFile, cBindings)
 import qualified CompilerHost as Host
 import Options
 import StoreHost (testCommand, reportCache)
@@ -37,6 +37,7 @@ usage = unlines
   , "    to select a trusted compiler executable."
   , "  telomare types FILE.tel                  print the public interface"
   , "  telomare graph FILE.tel                  print definition IDs and dependencies"
+  , "  telomare optimizations FILE.tel          inspect native fold and sharing decisions"
   , "  telomare ir FILE.tel                     inspect verified first-order code"
   , "  telomare test FILE.tel [--store DIR] [--no-cache]"
   , "  telomare bindgen FILE.tel --lang haskell|c [-o DIR] [--name NAME]"
@@ -145,5 +146,6 @@ main = getArgs >>= \args -> case args of
     forM_ defs $ \(Definition name digest refs) -> do
       putStrLn (name ++ " #" ++ digest)
       forM_ refs $ \(n,d) -> putStrLn ("  -> " ++ n ++ " #" ++ d)
+  ["optimizations",file] -> optimizationFile file >>= orDie >>= putStr
   ["ir",file] -> inspectFile file >>= orDie >>= putStr
   _ -> die usage

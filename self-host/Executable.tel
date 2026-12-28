@@ -1,0 +1,107 @@
+-- Between certification and scheduling, a site is just the name bound
+-- by the expression. Decisions return one value to a shared suffix.
+export (Body, Yield, Bind, Decide, callsOnPath, branchingRecursion, final, reads, use, simplifyLocal, simplify, entryBody)
+import Bundle
+import IR
+import Map
+import TreeFold
+import TreeSize
+import ValueFacts
+
+data Body site = Yield Atom | Bind site Operation (Body site)
+               | Decide site Atom (Body site) (Body site) (Body site)
+data Frame = Save Nat Operation | Merge Nat Atom | Compute (List (Nat,Operation))
+           | Select Nat Atom (Atom,List (Nat,Operation)) (Atom,List (Nat,Operation))
+
+-- Opposite arms never run together. The shared continuation runs
+-- after either arm and adds to the maximum along one path.
+callsOnPath _ (Yield _) = 0
+callsOnPath match (Bind _ op rest) =
+  let cost = callsOnPath match rest
+  in case op of
+    Invoke _ j _ -> if match j then cost+1 else cost
+    _ -> cost
+callsOnPath match (Decide _ _ a b rest) =
+  max (callsOnPath match a) (callsOnPath match b) + callsOnPath match rest
+
+branchingRecursion self body = callsOnPath (\j -> j == self) body > 1
+
+-- A call whose result is returned directly needs no resume label.
+final i (Yield (Register j)) = i == j
+final _ _ = False
+
+use (Register i) live = insertMap compare i () live
+use _ live = live
+reads (Copy a) = [a]
+reads (Project _ a) = [a]
+reads (PairOf a b) = [a,b]
+reads (Primitive _ a b) = [a,b]
+reads (Invoke _ _ args) = args
+reads (Abstract _ args) = args
+
+assign i (result,facts) rest =
+  let next = (facts,rest)
+  in case result of
+    EmitOp x -> Children (Save i x) next []
+    Replace _ steps -> if null steps then Continue next else Children (Compute steps) next []
+    Conditional test a b -> Children (Select i test a b) next []
+
+visit rules base (facts,Block [] a) =
+  let x = source facts a in Right (Leaf (Yield x,use x emptyMap))
+visit rules base (facts,Block (PackFix s:xs) r) =
+  let rest = Block xs r
+      arm ys z = (facts,Block ys z)
+  in case s of
+    Assign i op -> Right (assign i (evaluate rules base facts i op) rest)
+    Choose i test a x b y -> case source facts test of
+      Constant n ->
+        let takeArm ys z = Continue (arm (append ys (PackFix (Assign i (Copy z)):xs)) r)
+        in Right (if n == 0 then takeArm b y else takeArm a x)
+      t ->
+        let after = if mapSize rules == 0 || not (null a && null b) then facts
+                    else choose facts i t (source facts x) (source facts y)
+        in Right (Children (Merge i t) (after,rest) [arm a x,arm b y])
+    _ -> Right (Continue (facts,rest))
+
+-- Backward demand drops unused computations before any scheduling.
+keep (i,op) (rest,live) =
+  if memberMap compare i live
+  then (Bind i op rest,foldr use (deleteMap compare i live) (reads op))
+  else (rest,live)
+merge i test (rest,live) (yes,a) (no,b) =
+  if memberMap compare i live then
+    let saved = deleteMap compare i live
+        before = unionMap compare (unionMap compare a b) saved
+    in (Decide i test yes no rest,use test before)
+  else (rest,live)
+-- Fusion exposes projections of newly adjacent pair constructors.
+-- With no call rules, evaluation can only emit an operation or alias
+-- its result. Reuse backward demand so escaping pairs survive.
+local facts (Yield a) =
+  let value = source facts a in (Yield value,use value emptyMap)
+local facts (Bind i op rest) = case evaluate emptyMap 0 facts i op of
+  (EmitOp x,next) -> keep (i,x) (local next rest)
+  (Replace a [],next) -> local next rest
+  _ -> keep (i,op) (local facts rest)
+local facts (Decide i test a b rest) =
+  merge i (source facts test) (local facts rest) (local facts a) (local facts b)
+simplifyLocal body = fst (local (emptyFacts emptyMap) body)
+
+computed (x,steps) = foldr keep (Yield x,use x emptyMap) steps
+join (Compute steps) [rest] = Right (foldr keep rest steps)
+join (Save i op) [rest] = Right (keep (i,op) rest)
+join (Merge i test) [rest,yes,no] = Right (merge i test rest yes no)
+join (Select i test a b) [rest] = Right (merge i test rest (computed a) (computed b))
+join _ _ = Left Limit
+
+-- New registers are local to this body. Include the formal parameters
+-- even when the highest one is unused or the block has no binders.
+simplifyWith sizes params rules fuel (Block xs a) =
+  let run summaries base = mapRight fst (foldTree (visit summaries base) join Limit fuel (emptyFacts sizes,Block xs a))
+      lower = foldl (\n i -> max n (i+1)) 0 params
+  in if mapSize rules == 0 then run emptyMap 0 else case registerLimit fuel xs lower of
+    Nothing -> run emptyMap 0
+    Just base -> run rules base
+
+simplify = simplifyWith emptyMap
+entryBody = simplifyWith boundarySizes [0,1,2,3]

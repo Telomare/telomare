@@ -1,18 +1,21 @@
 -- Logical sizes in the entry block are affine in the two boundary
 -- sizes. Keep the coefficients, not an expression tree: sharing a
 -- child doubles its contribution without duplicating its calculation.
-export (Size, pairSize, weighted)
+export (Size, boundarySizes, pairSize, weighted, scaled)
 import IR
 import Map
 import MachineCode
 
 data Size = Size Nat Nat Nat
 
+-- Only the entry receives these facts. Local sizes start with literals.
+boundarySizes =
+  let state = Size 0 1 0
+      input = Size 0 0 1
+  in mapFromList compare [(0,state),(1,input),(2,state),(3,input)]
+
 size facts (Constant n) = Just (Size n 0 0)
-size facts (Register i) =
-  if i == 0 || i == 2 then Just (Size 0 1 0)
-  else if i == 1 || i == 3 then Just (Size 0 0 1)
-  else lookupMap compare i facts
+size facts (Register i) = lookupMap compare i facts
 
 pairSize facts i a b = case (size facts a,size facts b) of
   (Just (Size c x y),Just (Size d u v)) ->
@@ -64,8 +67,9 @@ shared ctx start p j rule offset factor x fuel =
       _ -> stop x
     _ -> stop x
 
-weighted scales ctx facts base i (Invoke p j [a]) = case lookup j scales of
-  Nothing -> Nothing
-  Just (k,1,1) -> fmapMaybe (linear (base+4*i) k) (size facts a)
-  Just rule -> shared ctx (base+4*i) p j rule 0 1 a (mapSize ctx+1)
-weighted _ _ _ _ _ _ = Nothing
+weighted (k,1,1) ctx facts start p j a = fmapMaybe (linear start k) (size facts a)
+weighted rule ctx facts start p j a = shared ctx start p j rule 0 1 a (mapSize ctx+1)
+
+scaled start offset factor x = case term start x factor of
+  (product,steps) -> case add (start+1) product (Constant offset) of
+    (result,rest) -> (result,append steps rest)

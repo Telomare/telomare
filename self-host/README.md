@@ -108,6 +108,40 @@ termination, match coverage, refinements, contracts and laws.
 Tag 91 identifies a callback that keeps growing during recursive
 specialization. Its payload names the called function.
 
+Request 18 reports [native optimizations](../docs/self-hosting.md#executable-optimization).
+Row `(0,0,123,[helpers])` precedes one `(instance,before,122,after:rule)`
+per direct target of the entry block. A change inside another function
+adds `(instance,before,124,caller:after:rule)`. Counts are static and
+argument indices start at zero. The rules are `[0]` for no
+summary, `[1,c,l,r]` for a tree fold, `[2,seed,stride]` for an
+initialized spine count, `[3,index]` for a preserved spine and
+`[4,i,j]` for the sum of two spine lengths. Fusion of two calls
+adds one `(producer,consumer,125,[loop])` row. For a group of independent
+folds or searches, the first two fields identify the first two calls
+in order. The payload starts with the loop ID and appends the remaining
+function IDs.
+For example, `(3,4,125,[8,5,6])` records folds 3, 4, 5 and 6 as loop 8.
+Readers that assumed a singleton payload for tag 125 should take its
+first element as the loop ID. The combined loop can then consume a
+shared producer. A generated loop may itself be the consumer of
+another fusion. The same function IDs can appear with different loop
+IDs for distinct input positions or caller-specific result expressions.
+A map kept separate for
+parallel batches adds `(producer,consumer,126,[])`. Fusion into a first
+projection adds `(producer,0,127,[loop])`. Selecting fields of a function
+result adds `(source,0,128,[routine])` once per generated routine. Two
+callers selecting the same fields can share a routine if its input
+fields are available from the source's current arguments. The compiler
+adapts each call as needed. Temporary call targets use IDs but produce
+no rows, so routine IDs can have gaps. A wrapper can
+request another routine for its callee. These rows appear in dependency
+order. Local decisions do not need a routine of their own.
+Row `(routine,0,129,slots)` lists the zero-based argument positions
+that now carry selected fields or zero for an unused argument. A slot
+appears once even if successive worklist visits narrow it further.
+The routine ID and arity stay the same. Readers that handle request 18
+must accept these rows and rules before upgrading BuildMain.
+
 Request 4 compiles the native step. Request 5 forecasts cost and cells,
 request 6 forecasts work and span, and request 7 forecasts just the
 instruction debit. Rebuild older copies of BuildMain and use the same

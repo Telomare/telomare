@@ -4,12 +4,15 @@ export (share)
 import MachineCode
 import Map
 
--- Compare the entire expression while collecting at most two free
--- slots. A scheduler operation or implicit machine input stops a match.
-data InputsUsed = None | One Nat | Two Nat Nat | Reject
-addInput i None = One i
-addInput i (One a) = if i == a then One a else Two a i
-addInput i (Two a b) = if i == a || i == b then Two a b else Reject
+-- Compare specialized bodies up to a bijection of their free slots.
+-- Each occurrence supplies arguments in first-use order. Local binders
+-- and repeated uses must agree, even if both callers pass equal values.
+data InputsUsed = None | One (Nat,Nat) | Two (Nat,Nat) (Nat,Nat) | Reject
+agrees (i,j) (x,y) = i == x && j == y
+apart (i,j) (x,y) = i /= x && j /= y
+addInput p None = One p
+addInput p (One a) = if agrees p a then One a else if apart p a then Two a p else Reject
+addInput p (Two a b) = if agrees p a || agrees p b then Two a b else Reject
 addInput _ Reject = Reject
 
 consumer First First = True
@@ -20,7 +23,8 @@ consumer _ _ = False
 
 matchCode _ _ _ Reject = Reject
 matchCode d (ReadSlot i) (ReadSlot j) inputs =
-  if i /= j then Reject else if i < d then inputs else addInput (i-d) inputs
+  if i < d || j < d then (if i == j then inputs else Reject)
+  else addInput (i-d,j-d) inputs
 matchCode _ (NatCode i) (NatCode j) inputs = if i == j then inputs else Reject
 matchCode _ (Use 17) (Use 17) inputs = inputs
 matchCode d (Seq a x) (Seq b y) inputs =
@@ -65,9 +69,9 @@ record start mid x state = case state of
        case lookupMap compare key seen of
          Nothing -> Search end spent (insertMap compare key (Site start end x) seen) cuts
          Just (Site i j y) ->
-           let both args =
-                 let earlier = insertMap compare i (Cut j i args) cuts
-                 in Search end cost seen (insertMap compare start (Cut end i args) earlier)
+           let both pairs =
+                 let earlier = insertMap compare i (Cut j i (map snd pairs)) cuts
+                 in Search end cost seen (insertMap compare start (Cut end i (map fst pairs)) earlier)
            in case matchCode 0 x y None of
              Reject -> Search end cost seen cuts
              None -> both []

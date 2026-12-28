@@ -56,7 +56,7 @@ recursive function charges three per pair. The native compiler derives
 [Tree](Tree.tel) has weight one, so the call disappears entirely.
 The runtime already updates these summaries when committing a new state.
 The C references in `run.sh` still traverse Tree, so this case now
-compares two algorithms. Use [SelectedTree](SelectedTree.tel) to
+compares two algorithms. Use [Subtree](Subtree.tel) to
 exercise the recursive native traversal.
 Neither program needs a new checkpoint format.
 
@@ -334,6 +334,754 @@ before collecting. Instruction bytes for the compiler itself grew from
 29.9 to 30.7 million (2.8%) with the inline sequences, and compiling with
 the revised emitter takes 1.2% more debits.
 
+## Counting without building the list
+
+The [forecast checks](../../self-host/BuildCheck.hs) use state `7`
+and input `[1,2,3,4,5,6,7,8]`. The callback follows the first child
+once per unit of the input's logical size.
+
+```haskell
+spin 0 x = x
+spin n x = spin (n-1) (firstTree x)
+step ((_,n),(s,i)) = (s,length (map (spin n) (forest i)))
+```
+
+These are successful step debits with four workers. The earlier build
+selected batches before publishing the map's result summary. The new
+build simplifies the caller first.
+
+| Expression | Earlier | New |
+| --- | ---: | ---: |
+| Length of the map, directly or through helpers | 400 | 11 |
+| Sum of those lengths inside a recursive traversal of the input | 1841 | 71 |
+| Emptiness test on the map | 390 | 1 |
+| Length of the state forest appended to the input forest | 34 | 20 |
+| Both the length and the mapped list escape | 400 | 400 |
+
+The first case goes from three worker offers to zero and from 44 fresh
+cells to two. Returning the list still requires computing every element.
+Use `telomare optimizations` to inspect which calls remain and
+`--parallel-stats` on the step to measure dispatch.
+
+### Consuming the mapped elements
+
+On the same input and state, count each child list and add the input
+size to each count. Sum the resulting eight values.
+
+```haskell
+step ((_,n),(s,i)) = (s,sum (map (\x -> n + length (forest x)) (forest i)))
+```
+
+| Implementation | Result | Debits | Fresh cells | Batch offers |
+| --- | ---: | ---: | ---: | ---: |
+| Separate map and sum | 388 | 84 | 45 | 3 |
+| Hand-written left fold | 388 | 63 | 12 | 0 |
+| Compiler fusion | 388 | 63 | 11 | 0 |
+
+The direct comparison used
+`foldl (\a x -> a + (n + length (forest x))) 0 (forest i)`.
+These are step counters with four workers. They do not establish a
+wall-clock speedup. Returning the mapped list alongside the sum keeps
+all three batch offers. A second regression uses subtraction in reversed
+operand order to catch traversal or operand reversal.
+
+### Composing maps and choosing batches
+
+With the same state and input, let `sizes` be
+`map (\x -> length (forest x)) (forest i)`. These measurements compare
+the earlier single-primitive fold fusion with composed stages.
+
+| Consumer | Debits before | Debits after | Fresh cells before | Fresh cells after |
+| --- | ---: | ---: | ---: | ---: |
+| `sum (map (\y -> n+y*2) sizes)` | 84 | 63 | 36 | 11 |
+| `foldl (\a y -> if y < 4 then a+n else a*2+y) 3 sizes` | 84 | 63 | 37 | 12 |
+| `map (\y -> n+y*2) sizes` | 92 | 74 | 44 | 43 |
+
+The last case retains three batch offers. The first two remove the
+intermediate lists and run serially.
+
+To test the cost of always fusing into a fold, use a branching callback.
+
+```haskell
+fib 0 = 1
+fib 1 = 1
+fib n = fib (n-1) + fib (n-2)
+step (_, (s,i)) = (s,sum (map (\x -> fib (length (forest x))) (forest i)))
+```
+
+Keeping the map separate raises the small example from 395 to 416
+debits and from 18 to 44 fresh cells. For sixteen copies of 22, the
+median elapsed time with four workers fell from 4.58 ms to 3.26 ms
+in one local run. Both versions returned 458512. This comparison used
+12 alternating runs per version including process startup, with other
+builds running. The times illustrate the tradeoff and are too noisy
+to establish a general threshold.
+
+### Filtering without intermediate lists
+
+On state `7` and input `[1,2,3,4,5,6,7,8]`, compare the previous
+map and fold fusion with the same compiler extended to filters.
+
+| Pipeline | Result | Debits before → after | Fresh cells before → after | Stack words before → after |
+| --- | --- | ---: | ---: | ---: |
+| Filter, map, sum | 186 | 91 → 81 | 20 → 15 | 8 → 0 |
+| Map, two filters, ordered fold | 104 | 108 → 63 | 48 → 11 | 12 → 0 |
+| Map, filter, return the list | `[1,2,3,4]` | 88 → 67 | 39 → 14 | 8 → 8 |
+| Filter, length | 4 | 73 → 63 | 15 → 10 | 8 → 0 |
+
+The [forecast checks](../../self-host/BuildCheck.hs) give the source
+and exact budgets. The first list-producing implementation computed
+the tail before testing the predicate. That used 16 stack words in the
+third case because every element saved a frame. Moving the recursive
+call into the arms allows rejected elements to transfer directly.
+With input `[6,7]` both elements are rejected and stack use is zero.
+
+### Stopping at the first result
+
+Use the same state and input as above. Let `sizes` be
+`map (\x -> length (forest x)) (forest i)` and `positive x = 0 < x`.
+The table compares the previous compiler and Prelude with early exit
+and the revised Prelude.
+
+| Consumer | Debits before → after | Fresh cells before → after |
+| --- | ---: | ---: |
+| `any positive sizes` | 76 → 6 | 35 → 3 |
+| `all positive sizes` | 84 → 63 | 35 → 10 |
+| `find positive sizes` | 76 → 6 | 36 → 4 |
+| `headMaybe sizes` | 74 → 5 | 37 → 4 |
+| `headMaybe (filter (\x -> 2 < x) sizes)` | 69 → 17 | 19 → 6 |
+
+The first match occurs immediately for `any` and `find`. The `all`
+case traverses the whole input and saves the intermediate list.
+As a check on the skipped suffix, both `any` and `find` still took
+six debits on `[1,50000,50000]` with a ten-debit step budget.
+
+### Bounded prefixes
+
+On the same eight-element input and state, let `sizes` be
+`map (\x -> length (forest x)) (forest i)` and `big x = 2 < x`.
+Compare the previous search fusion with bounded prefix fusion.
+
+| Expression | Result | Debits before → after | Fresh cells before → after |
+| --- | --- | ---: | ---: |
+| `sum (take 3 sizes)` | 6 | 87 → 18 | 41 → 6 |
+| `sum (takeWhile (\x -> x < 4) sizes)` | 6 | 87 → 24 | 40 → 6 |
+| `take 2 (filter big sizes)` | `[3,4]` | 75 → 27 | 20 → 9 |
+| `filter big (take 2 sizes)` | `[]` | 84 → 12 | 39 → 5 |
+
+The predicate must inspect the fourth element to determine where
+the prefix ends. The fixed bound stops before calculating it.
+The [forecast tests](../../self-host/BuildCheck.hs) also cover two
+independent counts separated by a filter, zero counts, a prefix
+shared with another consumer and exhaustion inside a search.
+
+### Skipping prefixes
+
+On the same input and state, use `small x = x < 3` and the mapped
+lengths `sizes` from the preceding comparison. These are step counters
+before and after adding `drop` and `dropWhile` to fusion.
+
+| Expression | Result | Debits before → after | Fresh cells before → after |
+| --- | --- | ---: | ---: |
+| `sum (take 3 (drop 2 sizes))` | 12 | 83 → 26 | 38 → 7 |
+| `sum (take 3 (dropWhile small sizes))` | 12 | 83 → 33 | 38 → 8 |
+| `take 4 (dropWhile small sizes)` | `[3,4,5,6]` | 88 → 46 | 42 → 13 |
+| `take 2 (drop 2 (filter big sizes))` | `[5,6]` | 79 → 44 | 22 → 12 |
+| `drop 2 (drop 1 (forest i))` | `[4,5,6,7,8]` | 8 → 8 | 5 → 5 |
+
+The last case already shares the suffix. Collecting it in a new loop
+would allocate one link and save a continuation for each retained
+element. The [forecast checks](../../self-host/BuildCheck.hs) also
+apply a Fibonacci callback before `drop 2` and `take 1`. On
+`[50000,50000,1,50000]` the step evaluates only the third callback
+and uses 11 debits.
+
+### Paired traversals
+
+Use state `[2,5,1,4]` and input `[1,2,3,4,5,6,7,8]`. The dot product
+multiplies the lengths of the two elements' forests and sums the
+products. The filter accepts pairs whose first length is below five.
+
+| Expression | Result | Debits before → after | Fresh cells before → after |
+| --- | --- | ---: | ---: |
+| Dot product using `zipWith` | 31 | 55 → 45 | 17 → 11 |
+| Dot product folding over `zip` | 31 | 55 → 45 | 21 → 11 |
+| `length (zip xs ys)` | 4 | 17 → 7 | 12 → 3 |
+| `take 2 (filter small (zip xs ys))` | `[(2,1),(1,3)]` | 32 → 22 | 18 → 12 |
+| Return the zipped list and its length | Four pairs and 4 | 17 → 17 | 13 → 13 |
+
+Fusing the traversals alone brought the second row to 15 fresh cells.
+Reapplying local simplification removed four temporary pairs. The
+[forecast tests](../../self-host/BuildCheck.hs) check both dot products
+against the same limits and exercise exhaustion of either input.
+
+### Mapping the inputs to a zip
+
+On the same state and input, map `length` of each element's forest
+over each list before pairing. Compare the compiler with downstream
+zip fusion alone against one that also fuses the input maps.
+
+| Consumer | Result | Debits before → after | Fresh cells before → after |
+| --- | --- | ---: | ---: |
+| Sum the products | 31 | 112 → 45 | 53 → 11 |
+| Return the pairs | `[(2,1),(5,2),(1,3),(4,4)]` | 116 → 49 | 61 → 19 |
+| Find the first pair with left < right | `Just (1,3)` | 110 → 31 | 57 → 13 |
+
+The first row now matches the direct dot product. The search stops
+after three pairs, even though the right list has eight elements.
+The separate maps could run in parallel batches. These counters
+measure work and allocation, so they do not predict elapsed time
+for expensive callbacks on multiple workers.
+
+### Filtering the inputs to a zip
+
+Keep the state and input above. Filter the state for elements with
+forest length above two and the input for lengths above three. The
+two retained lists start with `[5,4]` and `[4,5]` respectively.
+Compare materializing the filtered inputs with advancing each cursor
+independently.
+
+| Consumer | Result | Debits before → after | Fresh cells before → after |
+| --- | --- | ---: | ---: |
+| Return the pairs | `[(5,4),(4,5)]` | 102 → 57 | 28 → 16 |
+| Sum the products of the lengths | 40 | 126 → 81 | 28 → 16 |
+| Take the first pair | `[(5,4)]` | 100 → 38 | 27 → 12 |
+| Count the pairs | 2 | 100 → 55 | 24 → 12 |
+
+The [forecast tests](../../self-host/BuildCheck.hs) also use state
+`[120]`. The first predicate measures that head once while the second
+input rejects three elements. The whole step takes 148 debits.
+Retesting the waiting head on each retry would add three traversals
+of 120 links.
+
+### Composing input pipelines
+
+Map each element to its forest length before filtering with the same
+thresholds. Compare the preceding compiler, which could absorb one
+filter per cursor, with the compiler that also absorbs earlier stages.
+
+| Consumer | Result | Debits before → after | Fresh cells before → after |
+| --- | --- | ---: | ---: |
+| Return the pairs | `[(5,4),(4,5)]` | 111 → 57 | 47 → 16 |
+| Sum the products | 40 | 109 → 55 | 43 → 12 |
+| Take the first pair | `[(5,4)]` | 109 → 38 | 46 → 12 |
+| Find the first pair with left < right | `Just (4,5)` | 108 → 54 | 46 → 15 |
+| Take two after the left filter and four before the right filter | `[(5,4)]` | 64 → 38 | 23 → 13 |
+
+With state `[120]` the mapped version also takes 148 debits because
+the loop retains the computed length on retries. Hidden arguments
+can cost space even when little work is done. For example, zipping
+`take 0` of the state filtered for lengths above zero with the input
+filtered for lengths above one took 5 → 3 debits and 3 → 4 fresh cells.
+
+### Fusion across intervening computations
+
+Use state `[2,5,1,4]` and input `[1,2,3,4,5,6,7,8]`. Compare matching
+adjacent operations with following single-use register dependencies.
+The first two programs build both lists before consuming either one.
+
+| Program | Result | Debits before → after | Fresh cells before → after |
+| --- | --- | ---: | ---: |
+| Map both lists to forest lengths and sum each | `(12,36)` | 122 → 89 | 56 → 16 |
+| Filter both lists for lengths above two and count each | `(2,6)` | 109 → 89 | 26 → 16 |
+| Interleaved filters and zip with a later capture | 174 | 142 → 60 | 66 → 14 |
+| Read the first mapped value under two checks | 1 | 74 → 5 | 34 → 3 |
+| Two decision arms use the same map | 502 | 84 → 84 | 36 → 36 |
+
+The zip sums `x*y+k`, where `x` and `y` are lengths below five on the
+left and above two on the right. The program computes `k` from the
+state's length and the input size after producing both filtered lists.
+The [forecast checks](../../self-host/BuildCheck.hs) also cover a
+capture computed by a decision and a list used both in a branch and
+in its continuation. The last row keeps the original shared map.
+
+### Sharing one traversal between folds
+
+For state `[2,5,1,4]` and input `[1,2,3,4,5,6,7,8]`, let `ys` be
+the input mapped to forest lengths and `small` the elements of `ys`
+below five. Compare the single-use dependency pass alone with pairing
+independent folds before that pass.
+
+| Expression | Result | Debits before → after | Fresh cells before → after |
+| --- | --- | ---: | ---: |
+| `(sum ys,product ys)` | `(36,40320)` | 94 → 63 | 39 → 13 |
+| `(sum small,product small)` | `(10,24)` | 79 → 63 | 19 → 13 |
+| `(sum small,length small)` | `(10,4)` | 79 → 63 | 18 → 11 |
+| `((sum ys,product ys),ys)` | Both results and the list | 94 → 84 | 40 → 39 |
+| Second fold seeded by `sum ys` | 9718 | 94 → 94 | 38 → 38 |
+
+The last fold updates `a` with `a*2+x`. It must start after the
+sum completes. Returning `ys` still requires the list, but the two
+consumers can share one traversal. The [forecast tests](../../self-host/BuildCheck.hs)
+also use distinct seeds for the same function and combine folds after
+a zip or slice.
+
+Grouping all eligible folds before looking for a single use can remove
+a shared map that survived pairwise fusion. With the same state and
+input, the following measurements compare those two strategies.
+
+| Expression | Debits, pairs → groups | Fresh cells, pairs → groups |
+| --- | ---: | ---: |
+| `(sum small,product small,length small)` | 79 → 63 | 21 → 14 |
+| `((sum ys,product ys),(c,d))` | 94 → 63 | 45 → 20 |
+
+Here `c = foldl (\a x -> a*2+x) 3 ys` and
+`d = foldl (\a x -> a+x*2) 7 ys`. The second result has a different
+shape from the loop's flat tuple. In this version repacking has a fixed
+cost. On empty input that example used 11 fresh cells with grouping
+and 10 with pairs. Computing the result at exit lowers this to 8.
+Separate calls could run in parallel, so the saved work does not
+establish a wall-clock speedup on multiple workers.
+
+### Sharing a traversal with searches
+
+Use the same state, input, `ys` and `small` as above. Let `above k` test
+whether the element exceeds `k`, and `below k` whether it is smaller.
+Compare the version that groups only reductions with the version that
+also carries searches.
+
+| Expression | Debits before → after | Fresh cells before → after |
+| --- | ---: | ---: |
+| `(sum ys,any (above 2) ys)` | 88 → 63 | 38 → 12 |
+| `(all (below 3) ys,sum ys)` | 88 → 63 | 37 → 11 |
+| `(find (above 2) ys,sum ys,find (above 5) ys)` | 95 → 63 | 42 → 16 |
+| `(find (above 2) small,length small,all (below 3) small)` | 81 → 63 | 20 → 15 |
+| `(all (below 3) ys,any (above 2) ys)` | 82 → 82 | 36 → 36 |
+
+In this version the final row still uses separate calls. Both searches
+can stop on the third element. To check that a grouped search skips later tests,
+the [native regression](../../self-host/BuildCheck.hs) sums the lengths
+`[1,18,19]` while checking `any (\x -> 0 < fib x)`. With both Fibonacci
+base cases equal to one, the first predicate succeeds. The sum is 38
+and the whole step takes 52 debits, including just two for `fib 1`.
+The search saves one tagged answer per hit. This and the final tuple
+can increase allocation on short inputs.
+
+### Stopping a group of searches
+
+Using the same inputs and predicates, compare separate searches with
+one loop that stops after the last answer. Let `fs` map each forest
+length through the recursive Fibonacci function above.
+
+| Expression | Debits before → after | Fresh cells before → after |
+| --- | ---: | ---: |
+| `(all (below 3) ys,any (above 2) ys)` | 82 → 18 | 36 → 7 |
+| `(find (above 1) ys,find (above 4) ys)` | 83 → 33 | 39 → 12 |
+| `(any (above 0) fs,find (above 1) fs)` | 411 → 20 | 46 → 10 |
+| `((any (above 2) ys,find (above 4) ys),ys)` | 84 → 81 | 39 → 41 |
+
+The Fibonacci example needs just two mapped elements. On both `[1,2]`
+and `[1,2,30,31]` it takes 20 debits and 10 fresh cells. A full
+parallel map would evaluate the expensive suffix. A late answer can
+instead favor parallel evaluation. These counts measure work and
+allocation, with no wall-clock comparison.
+
+The last program returns the list as well. Both versions must build
+it, so sharing saves only three debits and costs two additional cells
+for the tagged answers.
+
+### Computing the result at loop exit
+
+Compare the same grouped loops before and after moving the caller's
+result calculation to the exit. For the eight-element input above, let
+`a = sum ys`, `b = product ys`, and use `c` and `d` from the four-fold
+example. The measured debit count was unchanged in each row.
+
+| Result | Debits | Fresh cells before → after |
+| --- | ---: | ---: |
+| `(a,b)` | 63 | 13 → 13 |
+| `a+b` | 63 | 12 → 11 |
+| `((a,b),(c,d))` | 63 | 20 → 17 |
+| `(a+b)*(c+d)` | 63 | 17 → 14 |
+| `(sum small + product small)*length small` | 63 | 14 → 12 |
+| `(sum ys + product ys,sum zs * product zs)` | 89 | 22 → 20 |
+
+Here `zs` contains the forest lengths from the state. In the final
+row the compiler schedules all four calls before the two arithmetic
+operations. Following uses across the second group saves both temporary
+pairs. A scan that required adjacent arithmetic saved neither.
+The [regression cases](../../self-host/BuildCheck.hs) also cover a
+branch that still needs the original answers. Such a caller retains
+the tuple. These savings are per invocation, independent of input
+length, and specialized exits can increase executable size.
+
+Two interleaved groups that each return a sum and product illustrate
+why the compiler checks for the standard tuple after skipping unrelated
+operations. Generating a private copy of the same loop increased the
+x86-64 forecast executable from 128,248 to 148,768 bytes. Sharing the
+loop restored the original size and retained the reduction from 24 to
+22 fresh cells. The [query tests](../../self-host/BuildCheck.hs) check
+both reuse of a tuple loop and separation of distinct arithmetic exits.
+
+### Selecting fields of a result
+
+Compare the compiler with fused loop exits against the same compiler
+with result demand enabled. Use state `[2,5,1,4]`, input
+`[1,2,3,4,5,6,7,8]` and one worker. Set `n = length (forest i)` and
+use Fibonacci numbers starting at 1 and 1. The recursive example is
+
+```telomare
+stats 0 = (0,1)
+stats n = let p = stats (n-1) in (fst p+1,snd p+fib n)
+```
+
+| Output | Debits before → after | Fresh cells before → after |
+| --- | ---: | ---: |
+| `fst (stats n)` | 361 → 29 | 19 → 3 |
+| `let p = stats n in (fst p,p)` | 361 → 361 | 20 → 20 |
+| `fst (if n < 3 then (n+1,fib n) else (n+2,fib (n+1)))` | 229 → 11 | 4 → 2 |
+
+The first example removes the Fibonacci calls and the pairs built on
+return. The second needs the full value. In a control with a direct
+nonrecursive definition `stats n = (n+1,fib n)`, inlining and local
+simplification already remove the unused work. The final row shows
+where the decision prevents that local simplification. The
+[native tests](../../self-host/BuildCheck.hs) also check an update
+that needs both fields and a nested result read across different arms.
+
+Cloning large routines can cost more code than it saves. For the same
+BuildMain sources on x86-64, local decisions alone emitted 36,148,535
+bytes. Unrestricted function variants emitted 40,143,088 bytes.
+Requiring each variant to shrink the original body by at least a
+quarter gave the same size as local decisions alone. Limiting each
+variant to 64 bindings and decisions gave 36,107,054 bytes and kept
+four variants. These measurements use the compiler's reported code
+size before linking. The cap is a heuristic for individual routines,
+so total growth still depends on how many layouts callers request.
+
+### Selecting fields through wrappers
+
+With the same `stats`, state, input and worker count, compare direct
+result selection with demand propagated through calls. Recursive
+wrappers keep the calls visible after ordinary inlining.
+
+```telomare
+wrap 0 n = stats n
+wrap k n = wrap (k-1) n
+outer 0 n = wrap 1 n
+outer k n = outer (k-1) n
+```
+
+| Output | Debits before → after | Fresh cells before → after |
+| --- | ---: | ---: |
+| `fst (outer 2 n)` | 368 → 36 | 23 → 7 |
+| `(fst (outer 2 n),fst (wrap 1 n),fst (stats n))` | 739 → 75 | 45 → 13 |
+| `let p = outer 2 n in (fst p,p)` | 368 → 368 | 24 → 24 |
+| `fst (if n < 3 then stats n else wrap 2 (n+1))` | 585 → 35 | 23 → 5 |
+
+The first two rows reuse one layout per function. The third returns
+the entire pair, so the Fibonacci work is still required. Changing
+the base of `wrap` to `let p = stats n in (snd p,fst p+2)` and asking
+for `snd (wrap 2 n)` reduced debits from 365 to 33 and fresh cells
+from 21 to 5. That case requires a different selection in the callee.
+
+### Selecting argument fields
+
+Use the same one-worker setup, `n = 8` and Fibonacci definition.
+Compare result propagation alone with the additional argument pass.
+Each example calls `use 2` with the indicated arguments. Write
+`x = (n+1,fib n)` and `y = (fib (n+1),n+2)`. The first two examples
+pass the argument through unchanged until the base case.
+
+| Base case and update | Debits before → after | Fresh cells before → after |
+| --- | ---: | ---: |
+| `fst p` on `x` | 149 → 15 | 6 → 4 |
+| `fst p + fst (snd p)` on `(n+1,(n+2,fib n))` | 149 → 15 | 7 → 5 |
+| `fst p` on `x`, advancing `(fst p+1,snd p+1)` | 149 → 15 | 8 → 4 |
+| `fst p` on `x`, advancing `(fst p+snd p,snd p+1)` | 149 → 149 | 8 → 8 |
+| `fst p` on `x y`, advancing `(fst p+snd q,snd p) q` | 367 → 15 | 11 → 5 |
+
+The final row needs a field of `q` only during recursion. Treating
+every parameter missing from the first round as fully demanded left
+233 debits and 7 fresh cells. Starting with absent fields lets the
+second round discover the use of `snd q` and discard `fib (n+1)`.
+
+In a separate test, the base case returned the first field of the
+first argument and each step rotated all pair arguments by one slot.
+Seven pairs reached coverage in eight rounds and reduced fresh cells
+from 17 to 10. With eight pairs the compiler kept the original layout
+and both versions used 19 fresh cells.
+
+### Propagating demand between calls
+
+Compare separate result and argument passes with the compiler that
+feeds new argument projections back into result selection. Use the
+same state, one worker, `n = 8` and Fibonacci numbers starting at 1
+and 1. Here the first component of `stats` also starts at 1.
+
+```telomare
+stats 0 = (1,1)
+stats k = let p = stats (k-1) in (fst p+1,snd p+fib k)
+use 0 p = fst p
+use k p = use (k-1) p
+change 0 p = (fst p+2,snd p+1)
+change k p = change (k-1) p
+```
+
+| Output | Debits before → after | Fresh cells before → after |
+| --- | ---: | ---: |
+| `use 2 (stats n)` | 365 → 33 | 22 → 5 |
+| `use 2 (change 1 (change 2 (stats n)))` | 372 → 40 | 28 → 9 |
+| `let p = stats n in use 2 p + use 1 p` | 368 → 36 | 24 → 7 |
+| `let p = stats n in (use 2 p,p)` | 365 → 365 | 23 → 23 |
+
+Running the pass once misses the producer behind `change`. Selecting
+its first result exposes the demand on its argument in the next
+round. With seven intervening calls to `change 1`, work fell from
+386 to 54 debits. With eight, the compiler reached the round limit.
+It still reduced fresh cells from 46 to 38, while work stayed at 389
+debits. In both cases the outputs matched.
+
+The final rewrite of recursive arguments matters too. Replace the
+second equation of `use` with `use k p = use (k-1) (stats (fst p))`.
+For `use 1 (n,0)`, handling only calls between routines left all 364
+debits. Processing the recursive update reduced that to 32.
+
+### Local demand worklist
+
+Use the same program and input as above, nesting `change 1` between
+`stats n` and `use 2`. Compare eight whole-program rounds with a
+worklist that revisits the caller after processing its new dependencies.
+
+| Intermediate calls | Execution debits before → after | Fresh cells before → after |
+| ---: | ---: | ---: |
+| 8 | 389 → 57 | 38 → 21 |
+| 12 | 401 → 69 | 50 → 29 |
+| 24 | 437 → 105 | 86 → 53 |
+| 63 | 554 → 222 | 203 → 131 |
+| 64 | 557 → 557 | 206 → 150 |
+
+Each intermediate call here takes a visit to the caller and one to
+its new variant. With 64 calls the 128 visits run out before reaching
+`stats`. Finishing pending conversions still removes intermediate pairs.
+An earlier experiment discarded the whole request on exhaustion. At
+63 calls it used 554 debits and 211 fresh cells, losing even the gains
+from the old eight rounds.
+
+To measure compilation work, run the native compiler for a paired
+`build` request with `--jobs 1 --parallel-stats` and 16 million compiler
+cells. Both compiler executables were built by the previous compiler.
+For the wider program add 40 independent terms `fI n n` to the step
+output, with `fI 0 a = a` and `fI k a = fI (k-1) (a+C)` for distinct
+constants C from 1 through 40. The table gives compiler debits for
+the entire request, including verification and native emission.
+
+| Intermediate calls | Independent terms | Whole-program rounds | Worklist |
+| ---: | ---: | ---: | ---: |
+| 0 | 0 | 6,956,295 | 6,954,480 |
+| 0 | 40 | 17,106,093 | 17,089,564 |
+| 7 | 0 | 7,723,239 | 7,696,696 |
+| 7 | 40 | 18,191,094 | 18,058,921 |
+| 24 | 0 | 8,895,538 | 9,579,899 |
+| 24 | 40 | 19,677,875 | 20,523,499 |
+
+At seven calls both strategies reach the producer. The worklist saves
+26,543 compiler debits on the small program and 132,173 with the extra
+terms. At 24 calls it spends more because it continues specializing
+after the old limit. These counts measure compiler work. Elapsed time can vary.
+
+### Sharing result variants across input layouts
+
+Repeat the worklist experiment above. Previously, once the first
+`change` variant narrowed its pair argument to a scalar, each new
+request for the same result built another copy. Sharing that variant
+requires selecting the scalar at each new call. Both versions retain
+the 128-visit limit. The table shows compiler debits for the paired
+build, using the previous worklist compiler to build the new compiler.
+
+| Intermediate calls | Independent terms | Separate copies | Shared routine |
+| ---: | ---: | ---: | ---: |
+| 0 | 0 | 6,954,480 | 6,954,489 |
+| 0 | 40 | 17,089,564 | 17,089,573 |
+| 7 | 0 | 7,696,696 | 7,135,145 |
+| 7 | 40 | 18,058,921 | 17,496,334 |
+| 24 | 0 | 9,579,899 | 7,425,639 |
+| 24 | 40 | 20,523,499 | 18,366,880 |
+
+At 24 calls without extra terms, the native step executable shrinks
+from 87,888 to 66,488 bytes and the forecast executable from 538,848
+to 214,344 bytes. Execution still takes 105 debits. At 64 calls the
+saved visits let the compiler reach `stats`, reducing execution from
+557 to 225 debits. It still reaches the producer at 126 calls (411
+debits). At 127 the fallback finishes outstanding conversions and
+leaves the producer intact (746 debits, 276 fresh cells).
+
+### Charging for generated code
+
+Compare the shared worklist above, the same compiler with its visit
+limit doubled, and the [size and savings policy](../../docs/self-hosting.md#executable-optimization).
+Build both candidates with the shared worklist compiler. Use the same
+paired build measurement with one worker and 16 million cells. Rerun
+all three with the same source bundle and host. The table gives
+compiler debits, including the prelude.
+
+| Program | 128 visits | 256 visits | Size and savings |
+| --- | ---: | ---: | ---: |
+| 24 intermediate calls | 7,465,906 | 7,465,906 | 7,466,298 |
+| 160 intermediate calls | 15,398,896 | 15,157,562 | 15,158,498 |
+| 240 intermediate calls | 22,330,321 | 24,499,232 | 24,500,486 |
+| 256 intermediate calls | 23,986,814 | 27,597,040 | 27,344,713 |
+| Four stages, short second field | 11,030,215 | 11,030,215 | 9,253,082 |
+| Four stages, long second field | 13,258,696 | 13,258,696 | 13,259,946 |
+| Six stages, short second field | 13,391,994 | 13,391,994 | 10,773,731 |
+
+At 240 calls both candidates produce identical binaries and reach
+`stats`. Spending about 10% more compiler debits than the old limit
+reduces execution from 1,085 to 753 debits and from 615 to 485 fresh
+cells. At 256 calls all three miss `stats` and execution takes 1,133
+debits. The new policy uses 544 fresh cells there, compared with 663
+for the original and 535 for the doubled limit.
+
+For the stage experiment, keep `use` and replace the chain with
+independent functions numbered from zero. Each has the following
+shape, adding the stage number plus one twenty times in the first
+field. Use `snd p` for the short second field and add one twenty
+times to it for the long field. Include both calls for each stage
+in the output tuple, so the original routine is still needed.
+
+```telomare
+stage0 0 p = (fst p+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1,snd p)
+stage0 k p = stage0 (k-1) p
+-- Output for this stage
+-- (use 2 (stage0 1 (n+1,n+2)),stage0 2 (n+3,n+4))
+```
+
+Both fixed limits generate all four variants in both cases. With
+short second fields, declining the batch shrinks the step executable
+from 87,208 to 74,760 bytes and the forecast executable from 669,240
+to 423,320 bytes. Execution still costs 55 debits but allocates 49
+fresh cells instead of 41. With long second fields the estimated
+savings justify all four variants. Both candidates then emit identical
+binaries. These measurements motivate charging for duplication and
+crediting removed bindings. Static counts can overestimate savings
+when the backend folds arithmetic or an expensive arm rarely runs.
+
+### Choosing specializations individually
+
+Use the same build protocol and rerun the previous compiler alongside
+one that accepts each result request and its dependencies separately.
+In the four-stage example with short second fields, three variants fit.
+The old policy discarded all four. Partial acceptance raises compiler
+debits from 9,224,767 to 10,559,210 and increases the forecast binary
+from 423,320 to 607,760 bytes. Both versions take 55 execution debits.
+Fresh cells fall from 49 to 43. When the second fields are long, all
+four variants fit and the compiler counts differ by only 20 debits.
+
+To test whether a rejected request blocks a later one, use the first
+three short stages above. Append two more results to the tuple, first
+`use 2 (big 1 (n,3))` and then `use 2 (stats n)`. Define `big` like
+`stage0` with 49 increments. Use the earlier `stats` whose second field
+includes `fib k`. For a dependency test, replace the call to `big` with
+`use 2 (wrap 1 (n,3))` followed by `use 2 (change 1 (n+5,4))`.
+Define `wrap 0 p = change 1 p` and have its recursive step pass
+`(fst p+48,snd p)`, writing the addition as 48 successive increments.
+
+| Extra requests | Compiler debits before → after | Execution debits before → after | Fresh cells before → after |
+| --- | ---: | ---: | ---: |
+| Large routine then producer | 11,144,723 → 11,813,182 | 405 → 73 | 65 → 42 |
+| Producer then large routine | 11,145,914 → 11,813,998 | 405 → 73 | 65 → 42 |
+| Wrapper, helper, producer | 11,029,818 → 11,774,345 | 415 → 83 | 75 → 50 |
+
+The rejected wrapper gives back the charge for its provisional helper.
+The later call to `change` can then request the helper independently.
+Stopping at the first refusal would miss the producer in the first
+and third rows.
+
+Order can still matter when an earlier request succeeds. Keep just the
+three short stages and `use 2 (stats n)`, varying each stage from 21 to
+26 additions. With 23 additions, putting the producer first takes 66
+execution debits and putting it last takes 398. The three stages fit
+by themselves and leave too little for the producer. With 24 additions
+the third stage is refused, leaving enough for the producer in either
+order. This is a counterexample to treating rewrite order as a ranking
+of expected benefit.
+
+### Prioritizing call elimination
+
+Repeat the ordering experiment above with the same paired build and
+one compiler worker. Compare rewrite order with one retry that reserves
+room for a request that removes a call. As a simpler control, raise the
+initial allowance from 128 to 134 while keeping the overall ceiling at
+256. Six units pay for one more retained addition in each of the three
+stages when those additions have no offsetting savings.
+
+| Additions per stage, producer last | Rewrite order | Six extra units | Priority retry |
+| --- | ---: | ---: | ---: |
+| 22 | 66 | 66 | 66 |
+| 23 | 398 | 66 | 66 |
+| 24 | 66 | 398 | 66 |
+| 25 | 66 | 66 | 66 |
+
+Entries are execution debits. Raising the allowance moves the slowdown
+one row down. With the retry, every width from 21 through 26 takes 66
+debits with the producer first or last. At width 23 both orders also
+allocate 37 fresh cells. The later producer now drops the invocation
+of `fib` inside `stats`.
+
+For two more cases at width 24, replace the final `use 2 (stats n)`
+with either two tuple entries, `use 2 (stats n),use 1 (stats (n+2))`,
+or one conditional, `use 2 (if n < 4 then stats n else stats (n+1))`.
+
+| Program | Compiler debits before → after | Execution debits before → after |
+| --- | ---: | ---: |
+| 23 additions, producer first | 10,269,700 → 10,269,186 | 66 → 66 |
+| 23 additions, producer last | 11,452,299 → 10,279,526 | 398 → 66 |
+| Two entries | 11,661,467 → 10,467,006 | 1,327 → 91 |
+| Conditional | 11,634,435 → 10,441,010 | 618 → 68 |
+
+In the two-entry case both calls share the producer, so only the
+first new definition contributes to cost and savings. In the conditional,
+discarding the failed arm's cost estimate along with its provisional
+code prevented the retry and left execution at 618 debits. Keeping
+just the estimate lets the compiler reconsider both arms together.
+
+The extra scan can add compiler work. The paired counts include the
+effect of changing the generated step and forecast. On the earlier
+24-call chain with 40 independent terms, which needs no priority
+retry, compiler work changed from 18,392,979 to 18,392,574 debits.
+
+### Competing recursive calls
+
+Keep the three stages and `stats` from the ordering experiment. Give
+stage zero 24 additions and the other two 23 each. Replace the second
+field of each stage by `cheap 1 (snd p)`. Each projected routine now
+drops one call. The stages can drop one iteration of a loop, while
+`stats` can drop the `fib k` computation on every recursive step.
+
+```telomare
+cheap 0 x = x
+cheap k x = cheap (k-1) (x*2)
+```
+
+For the choice case, replace the step with
+`cheap k x = if x < 3 then cheap (k-1) (x+2) else cheap (k-1) (x*2)`.
+Compare counting every removed call equally, giving priority to a
+callee with multiple self-call sites anywhere in its body, and giving
+priority to one with multiple self-calls on a single path. Use the
+same total allowance and at most one retry in each version.
+
+| Eight input items | Equal priority | Count sites | Count on a path |
+| --- | ---: | ---: | ---: |
+| Loop, producer last | 407 | 78 | 78 |
+| Choice, producer last | 407 | 407 | 78 |
+| Choice, producer first | 78 | 78 | 78 |
+
+The columns give execution debits. The two arms of the choice are
+mutually exclusive. Counting sites across both arms gives `cheap`
+the same priority as `fib`. With the path test the late producer
+also reduces maximum depth from 16 to 1 and fresh cells from 58 to
+45. In the paired build with one worker, compiler debits fall from
+11,835,074 to 10,664,528 for the late choice. The early choice goes
+from 10,652,519 to 10,653,480. On the 24-call chain with 40 unrelated
+terms the compiler spends 505 additional debits out of 18,396,091.
+
+The compiler does not know the runtime input size. With the producer
+last and the simple loop, the empty input reaches the base case
+immediately. Preserving a `cheap` call then raises execution from 51
+to 54 debits. At one item the change is 56 to 57, at two items 65 to
+60, and at ten items 985 to 84. This is a profitability heuristic.
+The actual step and forecast still use the same selected program.
+
 ## Comparing lists with small numbers
 
 A list compares with a number by its length. The runtime used to measure
@@ -406,13 +1154,13 @@ scheduler. The baseline has the same problem.
 Run `python3 bench/native/parallel.py` from the repository root. Set
 `TELOMARE` or `COMPILER` as above. The script starts one persistent
 process per worker count, rotates the order, checks every output and
-times a complete input/output exchange. SelectedTree and Fib use one million
+times a complete input/output exchange. Subtree and Fib use one million
 cells. FibBatches uses 110,000. The script prints
 scheduling counters from a separate run. Each median
 uses 15 records after three warm-ups.
 
 The original Tree timings below predate boundary size reuse. The script
-now uses [SelectedTree](SelectedTree.tel) to keep the traversal.
+now uses [Subtree](Subtree.tel) to keep the traversal.
 On a Ryzen 9 9950X pinned to CPUs 4–7, the median of three such runs
 gave these times in milliseconds per record.
 
@@ -676,6 +1424,29 @@ across repetitions and worker counts.
 | 1 | 26.499 s | 25.859 s | 2.4% |
 | 4 | 24.914 s | 24.037 s | 3.5% |
 
+### Sharing across caller slots
+
+The optimizer compares repeated decisions up to a bijection of their
+free slots. The two occurrences can read different parameters, but
+they must agree on which reads repeat. The predicate and operands still
+count towards the two-input limit.
+
+I compiled the same BuildMain source bundle with two native compilers
+built by the same parent. They differed only in Sharing.tel. The control
+used the version from `1b2ef44`. The host used 260 million compiler
+cells. Each timing covers a single compile and link on a busy machine.
+
+| Slot comparison | Instruction bytes | Functions | Elapsed |
+| --- | ---: | ---: | ---: |
+| Identical indices | 35,178,626 | 1,036 | 47.69 s |
+| Consistent renaming | 34,861,179 | 1,041 | 47.38 s |
+
+The five additional helpers saved 317,447 bytes (0.90%). The elapsed
+times give little evidence about speed. The code size reduction and
+the [divisor counterexample](#where-automatic-sharing-could-help)
+favor making this choice after verification. A large helper remains
+visible during proof, even if its callers later share the same code.
+
 ## Instruction prediction
 
 How much work does it take to predict a step's instruction count?
@@ -808,8 +1579,8 @@ columns bound live cells in the step.
 | [TailLength](TailLength.tel) | 1,000 | 35,087 | 17 | 5 | 5 |
 | [SelectedTree](SelectedTree.tel) | 1,000 | 288,095 | 21 | 2,004 | 5 |
 
-The historical tree columns used Tree before size reuse. The current
-columns use SelectedTree with the same traversal.
+The historical tree columns used Tree before size reuse. The newer
+columns used SelectedTree before conditional size propagation.
 The conditional and direct Fibonacci steps both fit in 34 cells.
 The [tree rule](../../proofs/native-recursion.md#space-for-structural-counts)
 uses three stack words on this numeral input. It predicts five live
@@ -1008,7 +1779,9 @@ crossings to price the two additions in each batch.
 ### Predicting tree shapes
 
 [SelectedTree](SelectedTree.tel) counts the checkpoint on a zero command
-and the input otherwise. Its selected argument keeps the recursive walk.
+and the input otherwise. It now selects the host size in one debit.
+Use [Subtree](Subtree.tel) for the traversal measurements. Its
+two-node command depends on an unknown projection.
 The historical columns used the original Tree traversal. With state 42,
 the first two inputs below both cost 4,095 step debits and expose
 1,023 forks. The [shape summary](../../proofs/native-recursion.md#tree-height-and-live-frames)
@@ -1028,8 +1801,8 @@ reserve. The predictor's own debit count appears in `--parallel-stats`.
 work=$(mktemp -d)
 awk 'BEGIN { x = "0"; for (i=0; i<10; i++) x = "(" x "," x ")"; print x }' > "$work/trees"
 printf '1023\n1000000000000\n' >> "$work/trees"
-telomare compile bench/native/SelectedTree.tel --emit native-span -o "$work/span"
-telomare compile bench/native/SelectedTree.tel --emit native-cost -o "$work/cost"
+telomare compile bench/native/Subtree.tel --emit native-span -o "$work/span"
+telomare compile bench/native/Subtree.tel --emit native-cost -o "$work/cost"
 "$work/span" --state 42 --jobs 4 --parallel-stats --instructions 3000 < "$work/trees"
 "$work/cost" --state 42 --jobs 1 --parallel-stats --instructions 3000 < "$work/trees"
 ```
@@ -1072,6 +1845,13 @@ these runs stay immediate. With wider results the summary visits
 one threshold per limb.
 
 ### Predicting list lengths
+
+A run of `bench/native/run.sh` with the third rebuilt compiler measured
+2,281 ns for Length and 2,426 ns for TailLength on 1,000 links.
+Both took 1,003 debits, two fresh cells and no continuation words.
+Other tests ran concurrently. The two dispatch times varied in order
+across the controls, so the reliable comparison is the identical
+resource count. The table below predates accumulator conversion.
 
 [Length](../../examples/surface/Length.tel) adds one as each recursive
 call returns. [TailLength](TailLength.tel) adds one before each transfer.

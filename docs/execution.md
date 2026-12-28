@@ -280,7 +280,7 @@ operands of known size. For example, [EditedTree](../bench/native/EditedTree.tel
 weighs the updated state without traversing it. A pair with an unknown
 child still requires traversal. Rebuild steps and forecasts together.
 Existing checkpoints remain valid.
-Their right spines have lengths 8, 1 and 3, so Length costs 19, 5 and 9.
+Their right spines have lengths 8, 1 and 3, so Length costs 11, 4 and 6.
 Each prediction spends one debit. Finding a list's length can still
 require scanning its spine, and an intermediate tree may need a fresh
 node count.
@@ -492,14 +492,15 @@ Try three inputs with eight nodes each.
 
 ```sh
 telomare compile examples/surface/Length.tel --emit native-cost -o "$work/length-cost"
-telomare compile bench/native/SelectedTree.tel --emit native-cost -o "$work/tree-cost"
+telomare compile bench/native/Subtree.tel --emit native-cost -o "$work/tree-cost"
 for run in length-cost tree-cost; do
   printf '8\n[7]\n[1,2,2]\n' | "$work/$run" --state 42 --jobs 1 --instructions 34
 done
 ```
 
-Length follows only the right spine and predicts 19, 5 and 9 debits.
-SelectedTree chooses the checkpoint for zero and the input otherwise.
+Length follows only the right spine and predicts 11, 4 and 6 debits.
+Subtree selects a projected child for a two-node command, the checkpoint
+for zero and the input otherwise. The projection keeps the traversal.
 It predicts 35 debits for each input, and 3, 4 and 7 stack words. In
 the numeral `8` every left child is empty. Consecutive frames that save
 only zeros [share one word](../proofs/native-recursion.md#the-continuation-stack),
@@ -532,7 +533,7 @@ like the one in [Fib.tel](../bench/native/Fib.tel), the forecast can
 compute an entire call tree's contribution in one pass over the ranks
 from zero to the argument. This also works [inside a map](../bench/native/README.md#predicting-parallelism-inside-a-map).
 
-For a [dynamically selected tree](../bench/native/SelectedTree.tel), the predictor measures
+For a [dynamically selected tree](../bench/native/Subtree.tel), the predictor measures
 height as well as size. A balanced tree of 1,023 pairs and the numeral
 `1023` both cost 4,095 debits and expose 1,023 forks. Their spans are
 23 and 2,049. The predictor handles each numeric subtree as a chain of
@@ -550,10 +551,9 @@ for src in examples/surface/Length.tel bench/native/TailLength.tel; do
 done
 ```
 
-The first forecast prints `(2000000000003, 2000000000003, 0, 0, 2, 1, 5, 2)`.
-The second prints `(1000000000003, 1000000000003, 0, 0, 2, 0, 5, 2)`.
-Both traversals are serial. The first resumes once per link to add one.
-The second updates its accumulator before each tail call.
+Both print `(1000000000003, 1000000000003, 0, 0, 2, 0, 5, 2)`.
+The compiler moves the increment into a tail loop in the first program.
+The second already carries its accumulator explicitly.
 
 [SumList](../bench/native/README.md#predicting-list-sums) also makes
 one tail call per link. For `(7,1000000000000)` it adds seven once

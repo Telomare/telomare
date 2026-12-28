@@ -102,14 +102,14 @@ foldSummary key _ (Uniform walk mode stride) result =
 -- stride bounds every suffix and sum by the final value. An empty frame
 -- only counts in the run at the top of the stack.
 countSummary key walk mode stride result = case mode of
-  Carry i -> countFrom key walk stride result i False (\d -> ReadSlot (d+2-i))
-  OnReturn x -> countFrom key walk stride result 0 True (\_ -> literal x)
+  Carry i -> countFrom key walk stride result 2 i False (\d -> ReadSlot (d+2-i))
+  OnReturn x -> countFrom key walk stride result 1 0 True (\_ -> literal x)
+  Initialized x -> countFrom key walk stride result 1 0 False (\_ -> literal x)
 
-countFrom key walk stride result rank resume seed =
-  let arity = if resume then 1 else 2
-      input = ReadSlot rank
+countFrom key walk stride result arity rank resume seed =
+  let input = ReadSlot rank
       n = ReadSlot 0
-      numeric = if resume then unit else Seq (seed 0) IsNumeral
+      numeric = if arity == 1 then unit else Seq (seed 0) IsNumeral
       measure = case walk of
         Countdown -> input
         RightSpine -> times unit input

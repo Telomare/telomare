@@ -47,6 +47,615 @@ every machine jump to decrease would reject ordinary recursive folds.
 The induction establishes both termination and the same result as
 evaluating the body with ordinary calls, assuming sufficient resources.
 
+### Executable transformations
+
+Each register has one definition in its enclosing block or a parent.
+Forwarding substitutes a dominating definition. Local value numbering
+requires identical operations and ordered canonical operands. A
+projection must select the same side. Neither arm exports a private
+definition. A constant test allows the selected arm to bind its result
+before the suffix. In the reverse walk a dead result can discard all
+its producers that have no other uses. Certification already discharged
+their obligations and established termination. Resource use can change,
+so all forecasts start from the new schedule.
+
+For a unary right-spine fold with immediate base `b` and positive
+immediate increment `c`, the only non-base operations are the tail
+projection, a recursive call on that tail and addition of the constant.
+The result is a numeral by induction. On a spine of length `n`, after
+`i` transfers the new cursor has length `n-i` and the hidden slot holds
+`b+i*c`. Returning the slot at zero gives the original answer. The
+initial slot is local to the frame. It costs no argument link, and
+each transfer costs one visit with no resume. A left projection fails
+this rule even if the source terminates.
+
+For a producer, follow the tail of the returned pair to a recursive
+result. That call must pass the immediate right projection of the
+tested cursor in its original argument position. A decision computing
+the head can have arbitrary certified arms. Registers private to
+those arms cannot establish the tail relation. Other calls need no
+restriction because only the returned tail contributes to the length.
+
+At zero, returning zero or the tested cursor gives length zero.
+Induction gives one output link per input link. A count `b+c*n` or
+a comparison of spine lengths can therefore use the original cursor.
+If a dominating unit count supplies `n`, another affine count can use
+its result. Projections and structural equality can observe the head,
+so ordinary demand keeps the producer for those uses and escaping values.
+
+If the base returns another parameter, require that same register
+at the corresponding position of the contributing recursive call.
+Induction then gives the sum of the two lengths. Checking the base
+alone would miscompile `replace [] ys = ys` with recursive case
+`replace (x:xs) ys = x : replace xs []`. Only the zero-seeded unit
+count splits into two calls and an addition. Splitting a nonzero-seeded
+count the same way would charge the seed twice. The inserted calls
+consume existing operands and undergo no further splitting in this pass.
+
+### Selecting result fields
+
+For each register, join the projection paths that can be observed
+in the suffix and either arm. A whole-value use includes every path.
+At a projection, prepend its side to the paths of its result. Since
+definitions dominate uses, a reverse traversal sees every use before
+the corresponding definition. Both children demanded in full are
+equivalent to one whole-value demand.
+
+At each exit, match every internal node of the demand against a
+dominating pair constructor. Keep a whole subtree unchanged. Keep
+both selected children in order if both are needed, or return the
+only selected child directly. By induction on the demand tree each
+observed path then returns the same operand when its projections at
+unary nodes become copies. A returning decision must admit this
+construction in both arms. The unchanged test picks the same arm.
+An opaque exit cannot justify removing a constructor.
+
+For a recursive routine, first select the exits and remove dead
+bindings. A direct tail return can forward the compact result.
+For each other surviving self call, require that the selected paths
+cover all its remaining observations. For example, computing
+`(fst p + snd p, snd p + 1)` still needs both fields of the recursive
+result `p` even when the caller reads only the first. Reject that
+variant. Otherwise induction on the certified decreasing calls gives
+the same observed operands for each update. Arguments are unchanged
+and no new recursive edge is introduced. This argument applies to a
+single recursive function. Members of mutual groups are never offered
+as candidates for new result layouts.
+
+For calls to other functions, induct in component order. A direct
+return can forward the requested layout from a previously verified
+component. In a computed return, each callee supplies the layout
+determined by its surviving uses. These layouts may differ from
+the enclosing result layout. In either case the induction hypothesis
+and the path argument above preserve each observed operand.
+
+A provisional rewrite may use a source ID in place of a missing
+variant. Such a rewrite records the dependency and cannot be emitted.
+Only a rewrite with no pending requests can publish its body. Each
+retry reads the current cache and takes its recursive target from
+the current supply, so IDs consumed by dependencies cannot alias it.
+Both arms must succeed before a decision can use a compact layout.
+On failure the original supply still contains every definition
+referenced before the attempt.
+
+### Selecting argument fields
+
+Relate each original parameter to its compact value by the same
+projection paths as for results. No observations are allowed of an
+absent parameter, so zero suffices. At each call the compiler inserts
+projections and pair constructors to produce the chosen layout. Local
+simplification preserves these values. If an input is opaque the
+projections can remain in the caller.
+
+For a recursive call, inspect the body with the proposed layouts
+applied to its arguments. Ignore an operand that forwards the same
+parameter in the same position. During analysis only, a constant
+stands in for that operand. It is used only as an argument of an
+opaque call, so it cannot influence a test or a retained computation.
+At emission the forwarded operand already satisfies the relation.
+An argument passed to a different position must supply the receiving
+position's layout, even when its original position has no other uses.
+
+Join all observed paths into the proposed layouts and repeat. Accept
+only when the layouts cover all reads, including reads introduced by
+packing the recursive arguments. By induction on the original certified
+calls, the same tests select the same arms, the compact arguments are
+related to the original next arguments, and the returned value agrees.
+The proof uses coverage only, so stopping early and keeping the original
+calling convention is safe. Processing components in dependency order
+establishes the same relation for calls across components.
+
+### Propagating demand between calls
+
+The inserted argument projections are ordinary uses for result
+selection. Join all of them with the existing uses of each register,
+including any whole-value use. The result proof applies to the callee
+with its current argument layout. A new variant starts with that same
+layout. Its callers need further conversion only if the variant
+subsequently narrows its arguments. Probes of recursive argument
+layouts cannot publish variants. Only the final rewrite can do so.
+
+Compare a source selection S and a completed variant selection T in
+the same coordinates. Variants created before the worklist start from
+the original parameters, so use both cumulative selections. Variants
+created during the worklist inherit the completed source layout, so
+use Whole for S and only the variant's subsequent changes for T.
+
+Require S to cover T in every slot. Mutual coverage allows a direct
+call. Otherwise compute R = `relative S T` so that packing by S and
+then R gives the same value as packing by T. For Whole use T directly.
+An absent target needs only zero. At a unary node in S, coverage
+forces T to ignore the same missing side. Recurse on the retained
+side without projecting again. At a binary node both children are
+available, so apply the induction hypothesis on each side and pack
+the selected results. Two unchanged children can keep their pair.
+This proves the claim by induction on S. For example, if S retains
+the outer pair of selected leaves and T needs only the right leaf,
+take the second field of the compact pair exactly once. Passing the
+pair directly would give the callee a pair where it expects a leaf.
+If coverage fails, leave the ordinary specialization path available.
+
+### Local demand worklist
+
+Before a visit, let `b` be the next free routine ID. Every existing
+target has an ID below `b`. The visit applies the outstanding input
+conversions to its calls. Any new variants are derived from completed
+bodies, so their calls to older targets also use the current layouts.
+Only the requesting caller and the new definitions can reference the
+fresh IDs. Reserve those IDs and keep the new cache entries private
+until each definition is complete. This excludes a forward reference
+to a pending sibling through the cache.
+
+Process the new definitions in dependency order, then revisit their
+caller. Each of these tasks starts at `b`, ignoring input conversions
+on older IDs. Its own recursive edges are handled by the local coverage
+proof. New dependencies introduced during a retry obey the same
+invariant with a new starting ID. A completed group therefore cannot
+need another visit. Later callers start at zero and apply the full
+selection for each callee.
+
+To compose two selections, follow the second through the retained
+paths of the first. A unary node in the first selection has disappeared
+from the representation, so descend through it without consuming a
+projection. At a binary node descend on both corresponding sides.
+Induction on the first selection gives the same value as applying both
+selections in order. A fresh variant inherits its source's completed
+selection at creation.
+
+When reuse requires conversion, reserve a fresh ID for calls in the
+batch and record its relative selection and completed destination.
+The fresh ID is at least `b` even when its destination is older.
+The same visit that adapts arguments replaces the ID by the destination.
+A retry therefore skips that edge. A batch containing only such links
+still schedules a retry. No link needs a routine body or a report row.
+
+Every recursive worklist step consumes one unit for the visit plus
+a nonnegative charge for new definitions. For a variant of size V
+from a source of size S, the charge is V + max(0, V − max(0, S − V)).
+It lies between V and 2V. Consequently the sum of sizes admitted by
+one worklist is at most its initial allowance. This bounds newly
+admitted bodies at the time of selection. It does not bound the code
+inserted by subsequent argument adaptation or the cost of examining a
+tentative batch.
+
+Reserve one unit for the visit. Carry the remaining limit, amount
+spent and routine supply through the rewrite together. At each call,
+the supply contains every target used by earlier successful requests.
+Resolving the new request extends that supply privately. Every new
+definition increases the tentative amount by its charge. Cache hits
+and links add no definitions. A successful resolution therefore
+preserves the limit and returns targets for all of its dependencies.
+
+If a charge would exceed the limit or a dependency fails, keep the
+original call and the state at the start of that request. Earlier
+calls cannot refer to IDs allocated later. All tentative cache entries,
+links, definitions and charges disappear together, so a later request
+may safely reuse those IDs. A helper shared with an earlier successful
+request remains in the starting supply and keeps its original charge.
+The same argument applies if a decision discards a tentative rewrite
+of one arm when the other arm fails.
+
+Result selection can redirect an invocation or delete its binding.
+It preserves the binding ID on redirection. New pair bindings use fresh
+IDs and local simplification introduces no new calls. Comparing the
+surviving invocation IDs with the original sites therefore identifies
+the dropped calls even when recursive edges now target a fresh routine.
+
+For each dropped call to a published routine, bound the number of
+direct self-calls on one path through its body. A yield has none.
+A binding contributes one exactly when it calls the routine itself.
+At a decision, execution chooses one arm and then continues in the
+suffix. The larger arm count plus the suffix count is an upper bound
+by induction, even when some combinations of choices are infeasible.
+This distinguishes potentially branching recursion from a single
+recursive call per path. It gives no bound on the depth of recursion.
+
+Track two priorities, eliminating calls to potentially branching
+routines and eliminating any calls. For each, a rejected request can
+leave the minimum missed cost M. Restore the supply and accepted
+charges on failure of either arm, preserving only those minima.
+Neither contains a reference to a discarded definition. Let L be
+the allowance after paying for the visit, S the accepted charges
+and P the portion of S spent below a given priority. If
+L − S < M ≤ L − S + P, cap lower-priority spending at L − S + P − M
+on the second attempt. Use the highest eligible priority. Both
+attempts check the same total limit L. The second attempt resolves
+dependencies anew because sharing may have changed their cost.
+
+Both attempts start with the same task, input table and supply. Select
+the rewritten body, table, spending and supply from one attempt
+together, before publishing anything. Each attempt satisfies the
+argument and result invariants independently. The comparison of static
+call counts therefore affects only profitability. There is at most one
+extra attempt per visit, and the recursive worklist charges the selected
+attempt and one visit as before.
+
+At exhaustion, finish the pending tasks in dependency order with an
+empty result table and cache. This finite traversal cannot create new
+dependencies and still applies every outstanding conversion. Compute
+recurrence facts only when committing each finished group.
+
+### Maps, filters and left folds
+
+[Fusion](../self-host/Fusion.tel) recognizes an empty base and a
+step on a nonempty cursor. A map returns one pair ending in the
+recursive result. A filter ends in a decision. One arm returns that
+pair and the other returns the recursive result directly. Either
+orientation is valid. Both calls must use the immediate tail with every
+other parameter unchanged. Checking just the accepting call would
+miscompile a filter that raises its threshold on each rejection.
+
+The shared check in [Bulk](../self-host/Bulk.tel) excludes another
+self-call and reads of the recursive result while computing a head.
+The predicate and head calculation may use the element and invariant
+captures. They must be independent of the cursor, tail and enclosing
+empty test. The same restrictions apply to a fold update, which may
+also read its accumulator. An update adding the length of the remaining
+tail cannot be represented by this calculation.
+
+A kernel may test guards and decrement prefix counts before yielding
+a value. Composition substitutes a yield for the next kernel's
+element in every operation, decision and yield. Shift that kernel's
+binders and parameters above all the first kernel's register numbers,
+including guard results, even for repeated uses of the same function.
+A decision binds its result once. Rejection has no continuation in
+the next kernel. Induction on the guards gives the same accepted
+elements, in the same order, as the separate traversals.
+
+For list output, acceptance prepends one element to the recursively
+computed tail. A filter rejection tail-calls the loop directly. This gives
+the same list by induction on input length. For a fold, the base
+returns the accumulator and each step advances the cursor with all
+other captures unchanged. After consuming `k` input links, the
+accumulator is the fold of the accepted prefix with the original seed.
+Rejection leaves it unchanged. A proved spine count with seed `b`
+and stride `c` therefore gives `b+c*m` for `m` accepted elements.
+All paths decrease the input length. No reordering law is required.
+
+### Combining independent folds
+
+Before indexing uses, scan each straight sequence of bindings for
+left folds. A candidate has one cursor, an unconditional update and
+an accumulator returned at exhaustion. A proved spine count fits the
+same form with a literal seed and a constant increment. Independent
+[searches](#first-result-and-exhaustion) can form a group on their own
+or join full folds. The scan indexes each pending group by its input
+and each pending result by its group. Before processing an operation,
+close every group whose result it reads. A decision closes all groups
+and starts fresh scans for each arm and for its continuation.
+
+Move each group's folds to the last call in that group. No operation
+through that call reads any earlier result in the group. This includes
+reads by the last call itself, so no member can supply a seed or a
+capture to another member. All arguments still dominate the new site,
+and the calls execute on the same paths. Closing a group on the first
+read can miss opportunities among its remaining members, but avoids
+moving any definition past a use.
+
+Identify the head registers. Shift each subsequent update above the
+preceding register range and saved result. This keeps calls with
+different seeds independent even when they use the same function.
+After any accepted prefix, each accumulator equals its own fold over
+that prefix. Initially each equals its seed. The step computes every
+update from the same element and its own old accumulator, then transfers
+all results together. A rejected element updates none. This argument
+does not require associativity. Cache a loop with the default exit by
+its ordered sequence of function IDs and cursor slot. A common prefix
+of IDs is insufficient because the remaining updates can differ.
+
+The default exit constructs a right-nested tuple in call order.
+When the caller needs individual fields, project them back into the
+original registers.
+Each projection temporary adds a common offset above all original
+binders and parameters to a distinct member's result register. The
+combined call now has one cursor operand. The ordinary dependency pass
+can remove its producer only when the remaining use count permits it.
+
+### Computing the caller’s result at loop exit
+
+Start the set of known registers with the answers of the group.
+Follow the straight sequence after the last call. Skip bindings
+independent of all known registers. A binding that reads a known
+register can move if its other inputs are known registers or literals
+and its operation is a copy, projection, pair or primitive. Add its
+result to the set. Stop at a decision or the first dependent binding
+that cannot move. This excludes calls, including recursive edges and
+calls that may themselves belong to another group.
+
+By uniqueness of definitions, a skipped instruction cannot use a
+later result. It reads none of the earlier moved values by construction.
+Check the entire suffix, including both arms of every decision, for uses
+of any known register except the last moved result. If any such use
+exists or nothing moved, keep the default exit. Otherwise bind that
+one result at the last call and remove its original calculation. No
+other definition moved into the loop has a use left in the caller.
+Two groups cannot claim the same binding. The first operation combining
+values from both would require an operand outside each group's set.
+
+The result expression retains its own register names through producer
+fusion. At lowering, map the expression's inputs in call order to
+the answer slots, including defaults for missed searches. Rename
+the expression's locals above the kernel and those slots. Induction
+over its bindings gives the same final value as unpacking the tuple
+and running those operations in the caller. Normal exhaustion and all
+earlier exits use this same computation. Moving pure operations across
+unrelated work preserves values. The forecast uses the new schedule.
+
+If the collected expression builds exactly the default tuple, use the
+shared loop and bind its result directly. Compare the rightmost pair
+first, then its successive parents. This check sees the same shape
+even when unrelated operations separate the pair constructions.
+The fold IDs alone cannot distinguish addition from multiplication
+of the same answers. Give each specialized exit a fresh routine ID.
+Subsequent producer fusion can cache against that ID. A general
+multiple-return calling convention would also need rules for suspended
+calls, worker results, stack roots and forecasts. Computing a single
+result at exit leaves those interfaces unchanged. The tradeoff is
+that several independently live answers still require the tuple.
+
+### Following single-use dependencies
+
+Registers in the simplified body have unique definitions, including
+the registers local to decision arms. Track a list producer from its
+definition through its scope. Its entry starts unused. A single operand
+occurrence identifies a consumer by its result register and operation.
+A second occurrence blocks fusion, even in the same call or a different
+arm. Tests and yields also block fusion because they cannot consume an
+element kernel. Both arms and the continuation contribute to the same
+index for enclosing definitions.
+
+Resolve each producer after processing its scope. At this point its
+entry describes every use in the rewritten suffix. The only eligible
+consumers are a call with the list in a cursor position, a recognized
+count, or a first projection. A successful rewrite deletes the producer
+and replaces this operand at the consumer with the producer's arguments.
+Record each argument occurrence against the surviving site. Its other
+operands retain their edges. When another producer reaches the same
+site, use the latest replacement operation. Looking up only the original
+operation would lose the first replacement when both inputs to a zip
+fuse. Counting distinct sites alone would miss a list used by both
+inputs. These rules maintain the use invariant by backward induction.
+
+The original producer dominates its use, so its arguments are available
+at the consumer along with any later captures. Surviving bindings and
+decisions keep their order. If a path skips the consumer, removing the
+producer on that path preserves the result because the verified call
+is pure and terminating. Resource costs may change. Apply the recorded
+edits once after planning, then analyze and schedule the new bodies.
+
+Fresh registers start above the retained parameters, projections and
+kernel binders. A fresh function number belongs to one producer,
+consumer and input position. The compiler emits the loop before its
+first caller.
+
+### Paired producers
+
+The paired case requires distinct cursor parameters, two empty
+branches yielding zero and one recursive call on both immediate tails.
+All other arguments are invariant. The head calculation may read
+either element but neither cursor, tail, empty test or recursive result.
+A loop that pairs every left element with the first right element fails
+the back edge check. With four left elements and two right elements it
+produces four results, while a lockstep traversal produces two.
+
+Induct on the shorter remaining length. If either cursor is empty the
+consumer receives its exhaustion result without projecting either
+input. Otherwise the kernel receives the same two heads as the
+original producer. Every continuing path, including rejection by a
+downstream filter, advances both cursors exactly once. The induction
+hypothesis applies with the updated consumer state. A stopping path
+has no recursive call.
+
+The same induction extends to replacing any one cursor with a map
+or another zip. Require that the producer emits exactly one value
+on every nonempty iteration and that the result list occurs once,
+as the selected input. Replace that head with the producer's yield
+and keep the other cursors and captures, shifting all their registers
+together. The shortest remaining length is now the minimum over the
+producer's inputs and the untouched inputs. Every continuing path
+still shortens each by one. An upstream filter violates the premise.
+For example, removing 2 from [2,5] before pairing with [1,3] gives
+[(5,1)]. Advancing both inputs on rejection would give [(5,3)].
+
+The generated loop depends on which formal received the map.
+For the same mapper and zip, mapping the first argument and mapping
+the second argument can require different projections and argument
+orders. Include that formal in the cache key, even across mutually
+exclusive arms of a decision.
+
+After composition, local value facts replace projections only when
+the corresponding constructor dominates the use. The backward demand
+pass takes the union of both arms and the continuation at each live
+decision. Thus any remaining use of a whole pair keeps its constructor.
+
+### Independent input pipelines
+
+Each cursor can own a kernel with one success register. The row
+kernel reads that register. Composition substitutes the preceding
+producer's yield into the input kernel, leaving the success register
+as the boundary between input and row. Register bounds and renaming
+include the input kernel, its flags and its success register.
+
+Induct on the sum of remaining input lengths. The minimum length can
+stay unchanged when the longest input rejects a head. At entry the
+first `phase` input kernels have already yielded for the current row.
+Their source heads and prefix states still refer to the beginning
+of their successful iterations. Each result is either the original
+head or a saved value. Zero is a valid result, so readiness is
+independent of the value. The last kernel never has to wait.
+
+If any cursor or quota is empty, no further row exists. Otherwise
+resume at kernel `phase`. Rejection at position `n` advances just
+that input, commits the count and flag changes on its path and sets
+`phase` to `n`. The sum strictly decreases. Earlier inputs still
+satisfy the entry invariant. A waiting kernel bypasses its tests
+and returns the saved result. A test may bind a local used later,
+so the generated decisions keep those bindings in scope. On the
+waiting path their placeholder values are never observed.
+
+Successful changes remain pending until all inputs advance. Every
+success reaches every quota and clears every `dropWhile` flag in
+that kernel. Thus the pending changes follow from the kernel alone.
+Recomputing a decrement from the unchanged count on a retry gives
+the same pending count. Committing it immediately would lose the
+last element of `take 1` if another input rejected its first head.
+
+On a complete row, every continuing path advances all cursors,
+commits all pending changes, clears saved values and resets `phase`
+to zero. This includes rejection by a downstream filter. The sum
+strictly decreases again. A stop has no recursive edge.
+
+The compiler also needs a termination proof for generating this loop.
+Putting the recursive call on the remaining inputs inside the kernel
+success callback made the verifier lose track of the shorter list.
+The smaller example below reproduces diagnostic 90.
+
+```haskell
+walk done changes [] = done changes
+walk done changes (x:xs) = walk done (x:changes) xs
+seek [] pending = length pending
+seek (x:xs) pending = walk (\changes -> seek xs (append changes pending)) [] x
+step (_, (s,i)) = (s,seek (map forest (forest i)) [])
+```
+
+Computing the pending changes from the quotas and flags lets `seek`
+build the continuation on the remaining inputs directly. Its callback
+only binds the yielded value. Each traversal now has a direct
+structural decrease.
+
+### Bounded prefixes
+
+A filter failure advances to the next input. A `takeWhile` failure
+returns the empty list without a recursive call. Its accepting arm
+must build a link over the call on the immediate tail with the same
+captures. In a pipeline the failed test runs the final consumer's
+empty case, including its current accumulator or search default.
+Separate copies of that case rename their local binders and keep the
+same parameters.
+
+Recognize `take` by two zero tests, on a count and on a distinct
+list parameter. Both bases return empty. The step returns exactly
+the current head followed by a recursive call on the immediate tail
+with count decreased by one and other parameters unchanged. Requiring
+a unit decrease matters. Starting at three and subtracting two on each
+call returns only two elements from a sufficiently long input.
+
+At loop entry, each remaining count equals its initial value minus
+the number of elements that reached that stage. A zero count anywhere
+means no further output is possible, so testing all counts before
+computing the next element is valid. Inside the iteration, the kernel
+records decrements as it passes each `take`. Each transfer uses only
+the decrements in scope on that path. A later filter rejection keeps
+the decrement and an earlier rejection leaves the count unchanged.
+This preserves the invariant for nested prefixes. The element that
+reduces a count to zero still runs through the downstream stages.
+Testing for zero immediately after decrement would drop that element.
+
+### Skipping prefixes
+
+The count and cursor checks for `drop` are the same as those for
+`take`. At count zero, the base must return the cursor itself. With
+a positive count, the recursive step must return the result directly
+after subtracting exactly one and passing the immediate tail.
+The fused loop therefore skips one element and decreases its count
+on each visit to the stage until zero. At zero it passes the current
+element onward. A preceding map whose result is needed only after
+that test can run in the passing arm. An earlier predicate remains
+in place. Its rejection skips the countdown entirely.
+
+For `dropWhile`, the advancing arm passes all captures unchanged.
+The other arm must return the current head paired with the immediate
+tail. Returning the tail alone would lose the first failing element.
+A hidden flag starts true and remains true as long as every element
+reaching the predicate has been dropped. The first failure clears
+the flag and passes that element onward. All transfers from this
+point carry the cleared flag, even when a later filter rejects this
+same element. The switch encloses only the predicate. Earlier maps
+can still supply values after the switch has turned off.
+
+Each flag occupies a physical slot alongside the public arguments.
+A stacked frame puts its return label after all those slots. Counting
+only public arguments placed the label over a flag when a collecting
+loop suspended to prepend a retained head. The caller still supplies
+only the public arguments. Initialization belongs to the loop frame.
+
+### First result and exhaustion
+
+A search uses the same guard as a filter. Its advancing arm is a
+tail call on the immediate tail with identical captures. The other
+arm computes a result independent of the cursor and tail, with no
+self-call. An unconditional first result needs no advancing arm.
+Both forms preserve the entire empty-case computation, including
+calls to other functions and reads of invariant parameters. Recognizing
+the guard and the two arms only requires the branching structure.
+Recurrence pricing separately requires a straight, call-free empty arm.
+Fusion checks that the default neither calls the search recursively
+nor reads its cursor or guard. Its local binders
+are renamed with the consumer and the generated loop reserves fresh
+registers above both the empty case and the kernel.
+
+After each transfer, every input link already passed has either been
+rejected by a producer or sent the consumer down its advancing arm.
+Consequently the first successful yield is exactly the original
+consumer's answer. If no yield occurs, the empty case supplies that
+answer. Skipping suffix computations preserves values because the
+original program is certified to terminate and its callbacks are pure.
+The new schedule determines the resource forecast.
+
+Each search sharing a cursor with other consumers becomes an accumulator.
+Zero denotes a pending search. The pair `(1,value)` denotes a completed
+search even when `value` is zero. After any accepted prefix, a pending
+search has seen no successful yield, and a completed search holds the
+first such yield. Initially the prefix is empty. A rejected row leaves
+all accumulators unchanged. On an accepted row a pending search runs
+the original guard and tags a success. A completed search bypasses
+both the guard and its result computation. These transitions maintain
+the invariant separately for every search. At exhaustion project the
+payload on success and run the original empty arm only on failure.
+The synthetic state parameter is above the local registers of both
+arms, so shifting a search into a group preserves its default's scope.
+
+At loop entry a group consisting entirely of searches can use the
+ordinary exhaustion path when every state is nonzero. By the invariant,
+all the answers are fixed. Further rows would leave them unchanged,
+so the same tuple is returned and no default runs. If any search is
+pending, the usual cursor and quota tests still determine exhaustion.
+The completion check precedes head projections, input retries and
+element computations. This ordering also lets a fused map skip the
+unused suffix, even when a branching callback would otherwise favor
+a parallel batch.
+
+A single reduction disables this extra exit for the whole group.
+For example, the first positive element fixes the answer of
+`any (\x -> 0 < x)`, but later elements can still change a sum.
+Testing only the search states in that group would truncate the sum.
+
+A direct first projection uses the same exit with zero on empty
+input, matching the primitive projection. A nonempty test before the
+projection may remain in the caller only when it is independent of
+the eliminated result. No later use of that result is allowed. The
+source obligation for checked `head` is discharged before this pass.
+
 ### Shared conditional expressions
 
 [Sharing](../self-host/Sharing.tel) operates on framed value
@@ -59,7 +668,9 @@ order, literals, callees and slot references. It excludes scheduler
 operations and reads of the implicit machine input.
 
 Under `d` local bindings a slot below `d` still denotes the same local.
-Every other read names an input `i-d` at the extraction site. Pass each
+A local must match the same local at the other occurrence. Free slots
+must correspond bijectively, so repeated references cannot become
+independent arguments or vice versa. Every other read names an input `i-d` at the extraction site. Pass each
 distinct input once, in order of first use, and replace its reads by
 `d` or `d+1` according to argument position. The right-hand side of a
 binding uses the old depth and its suffix uses the extended depth.
@@ -556,7 +1167,7 @@ V((x,xs)) = 1 + r + V(x) + V(xs)
 Equivalently, there are `N` internal calls and `N + 1` leaf calls.
 This is the existing unit countdown equation with fixed charge `2 + r`
 and argument `N`. The step and component entries add two more debits.
-The [selected tree benchmark](../bench/native/SelectedTree.tel) saves two continuations
+The [subtree benchmark](../bench/native/Subtree.tel) saves two continuations
 per pair, giving `3 + 4 * N`.
 
 The [boundary](../spec.txt) supplies exact sizes for state and input.
@@ -570,7 +1181,7 @@ to the counter as well as the resulting predictions.
 #### Reusing a boundary size
 
 A visit count does not by itself determine a result. For a unary fold
-on both children, [NativeEquation](../self-host/NativeEquation.tel)
+on both children, [Recurrence](../self-host/Recurrence.tel)
 checks the zero base and interprets the recursive arm as an affine
 function of the two child results. A literal contributes `(k,0,0)`.
 Calls on the first and second projections contribute `(0,1,0)` and
@@ -610,7 +1221,10 @@ by induction over the entry block.
   This counts both occurrences of a shared child, even when the runtime
   stores only one copy. Compressing a numeral preserves its logical size.
 * Each choice arm inherits the incoming facts. Facts established in
-  either arm stay local to that arm.
+  either arm stay local to that arm. For a selection between two
+  outer operands with known sizes, select the scaled size using the
+  same predicate. Each arm has its own temporary range. The original
+  selection can still serve any other uses of the payload.
 
 Thus a proven fold on a known operand returns `k*c + k*x*S + k*y*I`.
 An unknown child prevents deriving a fact for the pair. In particular,
@@ -988,6 +1602,9 @@ order. Check its input and destination according to the schedule.
   Either parameter or evaluation order works. The base returns the
   accumulator. Guard its initial value `x` as a numeral because
   addition on trees can build pairs.
+* **Initialized** uses the carried schedule with one external parameter
+  and an immediate local seed. The [conversion](#executable-transformations)
+  establishes the numeral invariant and preserves the argument tuple.
 * **On return** has one parameter and an immediate base literal `x`.
   The recursive arm takes the unit step, calls itself, adds `c` to
   that result and returns the sum. Its only suspension saves no

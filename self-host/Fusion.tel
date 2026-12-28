@@ -1,0 +1,880 @@
+-- Each stage consumes one element and can skip it, emit a new element or
+-- update an accumulator or return a result. Only a complete row advances every cursor.
+export (Pattern, Supply, FunctionOrigin, Original, Fused, Projected, highest, projectedId, reuseProjection, projectRoutine, routineId, formals, initial, nextId, describe, fuse, drain, pending, retained)
+import Bulk
+import Executable
+import IR
+import Map
+import Order
+import Tokens
+import Ranks
+import Recurrence
+import ValueFacts
+
+-- Only source routines have certified blocks. A generated loop records
+-- its ordered source routines and its own public calling convention.
+data FunctionOrigin = Original Instance | Fused Nat (List Nat) Nat (List Nat)
+                    | Projected Nat (List Nat) Nat (List Nat)
+routineId (Projected i _ _ _) = i
+routineId (Original inst) = instanceId inst
+routineId (Fused i _ _ _) = i
+formals (Projected _ params _ _) = params
+formals (Original inst) = parameters inst
+formals (Fused _ params _ _) = params
+
+-- Each cursor owns its parameter, head and tail, even after a fold
+-- replaces the collecting output. Any input can then absorb a map.
+-- An input kernel binds one output register before the row kernel runs.
+data Cursor = Cursor Nat Nat Nat (Maybe (Nat,Kernel))
+-- Carry names the accumulator updated by the final yield. Earlier
+-- updates each have a parameter and a saved value, in source order.
+data Acc = Reduce Nat | Search Nat (Body Nat)
+-- A result expression has its own register space. Its only inputs
+-- are the final answers in call order, independent of cursor shifts.
+data Exit = Tuple | Assemble (List Nat) (Body Nat)
+data Output = Collect | Carry Acc (List (Acc,Nat)) Exit | Stop (Body Nat)
+
+slotOf (Reduce i) = i
+slotOf (Search i _) = i
+shiftAcc shift (Reduce i) = Reduce (shift i)
+shiftAcc shift (Search i base) =
+  let move (Register r) = Register (shift r)
+      move a = a
+  in Search (shift i) (rename shift move base)
+
+-- Countdown consumes a count on rejection. Begin clears a hidden
+-- flag on acceptance, so later elements bypass its predicate.
+data Gate = Skip | Exhaust | Countdown Nat Nat | Begin Nat
+data Kernel = Give (Body Nat) | Guard Nat Bool Gate (Body Nat) Kernel
+            | Quota Nat Nat Kernel
+data Pattern = Walk (List Nat) Cursor (List Cursor) Kernel Output | Counter Nat Nat | Branching
+
+anyRead match (Yield a) = match a
+anyRead match (Bind _ op rest) = any match (reads op) || anyRead match rest
+anyRead match (Decide _ test a b rest) =
+  match test || anyRead match a || anyRead match b || anyRead match rest
+uses i = anyRead (sameAtom (Register i))
+
+-- Check the full back edge. Apart from the immediate tail and the
+-- optional accumulator, all parameters must be invariant.
+advance xs t i = Register (if i == xs then t else i)
+tailCall self params xs t j args =
+  j == self && length args == length params &&
+    all id (zipWith sameAtom args (map (advance xs t) params))
+
+element self params xs t (Bind out (Invoke _ j args) more) =
+  if tailCall self params xs t j args then kernel id id j out more else Nothing
+element _ _ _ _ _ = Nothing
+
+skips self params xs t (Bind i (Invoke _ j args) rest) =
+  final i rest && tailCall self params xs t j args
+skips _ _ _ _ _ = False
+
+-- Extend only the first computation. Its locals still dominate all
+-- later tests and the yielded element.
+prefix f (Give body) = Give (f body)
+-- A fixed drop can decide without the head. Delay any preceding
+-- element calculation until the first stage that actually reads it.
+prefix f (Guard i side (Countdown n d) test more) =
+  Guard i side (Countdown n d) test (prefix f more)
+prefix f (Guard i side failure test more) = Guard i side failure (f test) more
+prefix f (Quota n d more) = Quota n d (prefix f more)
+
+-- Filter and search both advance unchanged in one arm. The other
+-- either builds a link over the recursive result or exits immediately.
+selective self params xs x t base (Decide i test a b (Yield (Register result))) =
+  let accept side body =
+        let guard value = Guard i side Skip (Yield test) (Give value)
+        in case (base,element self params xs t body) of
+          (Yield (Constant 0),Just value) -> Just (guard value,Collect)
+          _ -> case (base,body) of
+            (Yield (Constant 0),Bind v (PairOf (Register h) (Register r)) rest) ->
+              if h == x && r == t && final v rest
+              then Just (Guard i side (Begin v) (Yield test) (Give (Yield (Register x))),Collect)
+              else Just (guard body,Stop base)
+            _ -> Just (guard body,Stop base)
+      untilFalse side body = case base of
+        Yield (Constant 0) ->
+          fmapMaybe (\value -> (Guard i side Exhaust (Yield test) (Give value),Collect))
+                    (element self params xs t body)
+        _ -> Nothing
+  in if i /= result then Nothing
+     else if skips self params xs t b then accept True a
+     else if skips self params xs t a then accept False b
+     else case (a,b) of
+       (_,Yield (Constant 0)) -> untilFalse True a
+       (Yield (Constant 0),_) -> untilFalse False b
+       _ -> Nothing
+selective self params xs x t base (Bind i op rest) =
+  fmapMaybe (prepend (Bind i op)) (selective self params xs x t base rest)
+selective self params xs x t base (Decide i test a b rest) =
+  fmapMaybe (prepend (Decide i test a b)) (selective self params xs x t base rest)
+selective _ _ _ _ _ _ _ = Nothing
+
+prepend f (item,out) = (prefix f item,out)
+
+transition self params xs x t base more =
+  let fallback = selective self params xs x t base more
+  in case base of
+    Yield (Constant 0) -> case element self params xs t more of
+      Just body -> Just (Give body,Collect)
+      Nothing -> fallback
+    Yield (Register acc) -> if acc == xs || not (elem acc params) then fallback else
+      case update self params xs t acc more of
+        Just body -> Just (Give body,Carry (Reduce acc) [] Tuple)
+        Nothing -> fallback
+    _ -> fallback
+
+update self params xs t acc (Bind i (Invoke _ j args) (Yield (Register z))) =
+  let pairs = zip params args
+      unchanged (v,a) = v == acc || sameAtom a (advance xs t v)
+  in if i == z && j == self && length args == length params && all unchanged pairs
+     then fmapMaybe Yield (lookup acc pairs) else Nothing
+update self params xs t acc (Bind i op rest) =
+  fmapMaybe (Bind i op) (update self params xs t acc rest)
+update self params xs t acc (Decide i test a b rest) =
+  fmapMaybe (Decide i test a b) (update self params xs t acc rest)
+update _ _ _ _ _ _ = Nothing
+
+independent check (Give body) = check body
+independent check (Quota _ _ more) = independent check more
+independent check (Guard _ _ _ test more) = check test && independent check more
+
+-- Both counted prefixes test the count and cursor, then advance
+-- the cursor and subtract exactly one from the count.
+counted self params n xs t k d j args =
+  let next i = if i == n then Register d else advance xs t i
+  in n /= xs && n == k && self == j && length args == length params &&
+     all id (zipWith sameAtom args (map next params))
+
+bounded self params n (Constant 0) (Just (_,xs,1,Yield (Constant 0),
+    Bind x (Project False (Register a)) (Bind t (Project True (Register b))
+    (Bind d (Primitive Sub (Register k) (Constant 1))
+    (Bind r (Invoke _ j args)
+    (Bind v (PairOf (Register y) (Register z)) (Yield (Register out)))))),_)) =
+  if xs == a && xs == b && x == y && r == z && v == out &&
+     counted self params n xs t k d j args
+  then Just (Walk params (Cursor xs x t Nothing) [] (Quota n d (Give (Yield (Register x)))) Collect)
+  else Nothing
+bounded self params n (Register suffix) (Just (_,xs,1,Yield (Constant 0),
+    Bind t (Project True (Register b)) (Bind d (Primitive Sub (Register k) (Constant 1))
+    (Bind r (Invoke _ j args) rest)),_)) =
+  if suffix /= xs || xs /= b || not (final r rest) || not (counted self params n xs t k d j args)
+  then Nothing else
+  let x = 1 + foldl max t (r:d:params)
+      item = Guard r False (Countdown n d) (Yield (Register n)) (Give (Yield (Register x)))
+  in Just (Walk params (Cursor xs x t Nothing) [] item Collect)
+bounded _ _ _ _ _ = Nothing
+
+-- Put the switch around the predicate before composing earlier maps.
+-- Their results are still needed after the first retained element.
+switch params x t (Guard i side (Begin flag) test more) =
+  let result = 1 + foldl max (highest test) (x:t:i:flag:params)
+      pass = Yield (if side then truth else zero)
+      gated = Decide result (Register flag) test pass (Yield (Register result))
+  in Guard i side (Begin flag) gated more
+switch _ _ _ item = item
+
+-- A later stage receives an element, never the original list, its
+-- tail or the guard's register. Check both arms of every decision.
+walk self params (Bind test _ _) (Just (_,xs,1,base,Bind x (Project False (Register a)) rest,_)) =
+  let valid body = safe self xs body && not (uses test body)
+      save t check (item,out) =
+        if independent check item then Just (Walk params (Cursor xs x t Nothing) [] (switch params x t item) out) else Nothing
+  in if a /= xs || not (valid base) then Nothing else case rest of
+    Bind t (Project True (Register b)) more ->
+      if b /= xs then Nothing else
+      bindMaybe (transition self params xs x t base more) (save t (\body -> valid body && not (uses t body)))
+    _ -> save (1 + foldl max (highest rest) (x:params)) valid (Give rest,Stop base)
+-- Both empty arms must terminate with the same empty list. Check
+-- the entire back edge, including captures, before stripping the cons.
+walk self params (Bind first _ _) (Just (_,xs,1,Yield (Constant 0),Bind second op rest,_)) =
+  let inner = iteration params (Bind second op rest)
+  in case inner of
+    Just (_,ys,1,Yield (Constant 0),
+      Bind x (Project False (Register a)) (Bind t (Project True (Register b))
+      (Bind y (Project False (Register c)) (Bind u (Project True (Register d))
+      (Bind r (Invoke _ j args) more)))),_) ->
+        let next v = if v == ys then Register u else advance xs t v
+            valid body = not (any (\v -> uses v body) [first,second,xs,ys,t,u])
+        in if xs == ys || a /= xs || b /= xs || c /= ys || d /= ys ||
+              j /= self || length params /= length args ||
+              not (all id (zipWith sameAtom args (map next params)))
+           then Nothing else case kernel id id self r more of
+             Just body -> if valid body
+                          then Just (Walk params (Cursor xs x t Nothing) [Cursor ys y u Nothing] (Give body) Collect)
+                          else Nothing
+             _ -> Nothing
+    _ -> bounded self params xs zero inner
+walk self params _ (Just (_,n,1,Yield base,more,_)) =
+  bounded self params n base (iteration params more)
+walk _ _ _ _ = Nothing
+
+describe _ _ (Just (SpineCount seed stride)) = Just (Counter seed stride)
+describe inst body _ =
+  let self = instanceId inst
+      params = parameters inst
+  in case walk self params body (iteration params body) of
+    Just stage -> Just stage
+    Nothing -> if branchingRecursion self body then Just Branching else Nothing
+
+highest (Yield _) = 0
+highest (Bind i _ rest) = max i (highest rest)
+highest (Decide i _ a b rest) = max (max i (highest rest)) (max (highest a) (highest b))
+bound (Give body) = highest body
+bound (Quota _ d more) = max d (bound more)
+bound (Guard i _ gate test more) =
+  let top = max i (max (highest test) (bound more))
+  in case gate of
+    Countdown _ d -> max top d
+    Begin flag -> max top flag
+    _ -> top
+limit params primary others body =
+  let include top (Cursor _ y u check) =
+        let next = max top (max y u)
+        in case check of
+          Nothing -> next
+          Just (i,pipe) -> max next (max i (bound pipe))
+  in 1 + foldl include (foldl max (bound body) params) (primary:others)
+
+-- Substitute the previous yield for the next element, shifting every
+-- other register. Even two instances of the same mapper are disjoint.
+renameOp get op = case op of
+  Copy a -> Copy (get a)
+  Project side a -> Project side (get a)
+  PairOf a b -> PairOf (get a) (get b)
+  Primitive p a b -> Primitive p (get a) (get b)
+  Invoke p j args -> Invoke p j (map get args)
+  Abstract name args -> Abstract name (map get args)
+
+rename shift get (Yield a) = Yield (get a)
+rename shift get (Bind i op rest) =
+  Bind (shift i) (renameOp get op) (rename shift get rest)
+rename shift get (Decide i test a b rest) =
+  let go = rename shift get
+  in Decide (shift i) (get test) (go a) (go b) (go rest)
+
+finish k (Yield a) = k a
+finish k (Bind i op rest) = Bind i op (finish k rest)
+finish k (Decide i test a b rest) = Decide i test a b (finish k rest)
+
+shiftGate shift (Countdown n d) = Countdown (shift n) (shift d)
+shiftGate shift (Begin flag) = Begin (shift flag)
+shiftGate _ gate = gate
+
+shiftKernel shift get (Give body) = Give (rename shift get body)
+shiftKernel shift get (Guard i side failure test more) =
+  Guard (shift i) side (shiftGate shift failure) (rename shift get test) (shiftKernel shift get more)
+shiftKernel shift get (Quota n d more) = Quota (shift n) (shift d) (shiftKernel shift get more)
+
+-- Splice the consumer at the single success exit. A rejected element
+-- never evaluates a later predicate or update.
+spliceBody put (Yield a) = put a
+spliceBody put (Bind i op rest) = prefix (Bind i op) (spliceBody put rest)
+spliceBody put (Decide i test a b rest) = prefix (Decide i test a b) (spliceBody put rest)
+splice put (Give body) = spliceBody put body
+splice put (Guard i side failure test more) = Guard i side failure test (splice put more)
+splice put (Quota n d more) = Quota n d (splice put more)
+
+joinStages params primary others item extras y input remaining body out =
+  let offset = limit params primary others item
+      shift i = offset+i
+      put target a =
+        let get (Register i) = if i == y then a else Register (shift i)
+            get c = c
+        in shiftKernel shift get target
+      move (Register r) = Register (shift r)
+      move a = a
+      result = case out of
+        Collect -> Collect
+        Stop base -> Stop (rename shift move base)
+        Carry i saved exit -> Carry (shiftAcc shift i) (map (\(a,r) -> (shiftAcc shift a,shift r)) saved) exit
+      moveInput (i,pipe) = (shift i,shiftKernel shift move pipe)
+      moveCursor (Cursor list h r pipe) =
+        Cursor (shift list) (shift h) (shift r) (fmapMaybe moveInput pipe)
+      inputs = append others (map moveCursor remaining)
+      build cursor row = (append params (map shift extras),cursor,inputs,row,result)
+      attach i pipe = case primary of
+        Cursor list x t _ ->
+          build (Cursor list x t (Just (shift i,pipe))) (shiftKernel shift move body)
+      inline _ = build primary (splice (put body) item)
+  in case input of
+    Just (i,pipe) -> attach i (splice (put pipe) item)
+    Nothing -> case (remaining,item) of
+      ([],_) -> inline ()
+      (_,Give _) -> inline ()
+      _ -> attach y item
+
+-- An exhausted downstream quota stops even a preceding filter.
+-- Test every quota before evaluating any element. Its decrement is
+-- visible only on paths that actually reach that stage.
+quotas (Give _) = []
+quotas (Guard _ _ _ _ more) = quotas more
+quotas (Quota n d more) = (n,d):quotas more
+
+flags (Give _) = []
+flags (Quota _ _ more) = flags more
+flags (Guard _ _ (Begin flag) _ more) = (flag,1):flags more
+flags (Guard _ _ _ _ more) = flags more
+
+runKernel done skip end changes (Give body) = finish (done changes) body
+runKernel done skip end changes (Quota n d more) =
+  Bind d (Primitive Sub (Register n) (Constant 1))
+    (runKernel done skip end ((n,Register d):changes) more)
+runKernel done skip end changes (Guard i side failure test more) =
+  let accepted = case failure of
+        Begin flag -> (flag,zero):changes
+        _ -> changes
+      pass = runKernel done skip end accepted more
+      reject = case failure of
+        Countdown n d -> Bind d (Primitive Sub (Register n) (Constant 1))
+                            (skip ((n,Register d):changes) i)
+        Exhaust -> end i
+        _ -> skip changes i
+      branch a = Decide i a (if side then pass else reject) (if side then reject else pass) (Yield (Register i))
+  in finish branch test
+
+-- Each search stores zero until a match, then a tagged answer.
+-- Resolve its default only at exhaustion. The payload can itself be zero.
+answer _ (Reduce a) = a
+answer i (Search _ _) = i
+resolveAnswer _ (Reduce _) rest = rest
+resolveAnswer i (Search a base) rest =
+  let found = Bind (i+1) (Project True (Register a)) (Yield (Register (i+1)))
+  in Decide i (Register a) found base rest
+
+-- Reserve two registers per answer and one per interior pair.
+packed i last [] = answer i last
+packed i _ (_:_) = i+2
+pack i last [] rest = resolveAnswer i last rest
+pack i last ((a,_):more) rest =
+  let tail = packed (i+3) last more
+      pair = Bind (i+2) (PairOf (Register (answer i a)) (Register tail)) rest
+  in pack (i+3) last more (resolveAnswer i a pair)
+
+emptyResult _ Collect = Yield zero
+emptyResult i (Carry acc saved Tuple) =
+  pack i acc saved (Yield (Register (packed i acc saved)))
+emptyResult i (Carry acc saved (Assemble names body)) =
+  let members = append (map fst saved) [acc]
+      positions = zip (map (\n -> i+2*n) (indices (length members))) members
+      values = zip names (map (\(r,a) -> answer r a) positions)
+      offset = i+2*length members
+      shift r = offset+r
+      get (Register r) = Register (fromMaybe (shift r) (lookup r values))
+      get c = c
+      resolve rest (r,a) = resolveAnswer r a rest
+  in foldl resolve (rename shift get body) positions
+emptyResult _ (Stop base) = base
+
+-- A waiting input keeps its cursor and, if necessary, one computed
+-- value. Bypass each predicate while preserving the scope of locals
+-- shared between a predicate and a later test or yield.
+originalHead x (Give (Yield (Register h))) = x == h
+originalHead x (Guard _ _ _ _ more) = originalHead x more
+originalHead x (Quota _ _ more) = originalHead x more
+originalHead _ _ = False
+
+bypass local ready pass k (Yield a) =
+  Decide (local k+2) ready (Yield pass) (Yield a) (Yield (Register (local k+2)))
+bypass local ready pass k (Bind i op rest) =
+  let tmp = local i+3
+      compute = Bind tmp op (Yield (Register tmp))
+  in Decide i ready (Yield zero) compute (bypass local ready pass k rest)
+bypass local ready pass k (Decide i test a b rest) =
+  let tmp = local i+3
+      compute = Decide tmp test a b (Yield (Register tmp))
+  in Decide i ready (Yield zero) compute (bypass local ready pass k rest)
+
+waiting local ready slot stored (Give body) =
+  if stored then Give (Decide (local slot+5) ready (Yield (Register (local slot+4))) body
+                              (Yield (Register (local slot+5))))
+  else Give body
+waiting local ready slot stored (Quota n d more) =
+  Quota n d (waiting local ready slot stored more)
+waiting local ready slot stored (Guard i side gate test more) =
+  let pass = if side then truth else zero
+      guarded = case (stored,more) of
+        (False,Give (Yield _)) -> Decide (local i+2) ready (Yield pass) test (Yield (Register (local i+2)))
+        _ -> bypass local ready pass i test
+  in Guard i side gate guarded (waiting local ready slot stored more)
+
+-- Only a group of searches can finish before its input. Each nonzero
+-- state already holds an answer, including when its payload is zero.
+searchSlots (Carry acc saved _) =
+  let members = acc:map fst saved
+      searching (Search _ _) = True
+      searching _ = False
+  in if all searching members then map slotOf members else []
+searchSlots _ = []
+
+-- Reconstruct one ordinary loop. Keeping the recursive map call before
+-- its kernel lets the existing batch scheduler recognize composed maps.
+lower pos i j fresh params (Cursor xs x t input) others item out =
+  let primary = Cursor xs x t input
+      cursors = primary:others
+      select (Cursor list h tail (Just (slot,pipe))) = [(list,h,tail,slot,pipe)]
+      select _ = []
+      checks = concatMap select cursors
+      inputFlags = concatMap (\(_,_,_,_,pipe) -> flags pipe) checks
+      inputQuotas = concatMap (\(_,_,_,_,pipe) -> quotas pipe) checks
+      freshLocal = limit params primary others item
+      base = emptyResult freshLocal out
+      test = max freshLocal (1 + highest base)
+      phase = test+4
+      multiple = length checks > 1
+      progress n = if multiple then [(phase,n)] else []
+      -- Each source binder reserves a retry, readiness test, guard
+      -- result, temporary, saved payload and resumed payload.
+      local k = phase+1+6*k
+      needsValue h pipe more = not (null more || originalHead h pipe)
+      caches [] = []
+      caches ((_,h,_,slot,pipe):more) =
+        if needsValue h pipe more then (local slot+4,0):caches more else caches more
+      saved = caches checks
+      initial = concat [flags item,inputFlags,progress 0,saved]
+      result = test+1
+      call = test+2
+      pairReg = test+3
+      -- Each early exhaustion has its own copy of the base's locals.
+      end k =
+        let shift r = local test + k*test + r
+            move (Register r) = Register (if elem r params then r else shift r)
+            move a = a
+        in rename shift move base
+      tails = map (\(Cursor list _ u _) -> (list,Register u)) cursors
+      invoke updates =
+        let arg v = fromMaybe (Register v) (lookup v updates)
+        in Invoke pos fresh (map arg (append params (map fst initial)))
+      resume n = map (\(k,v) -> (k,Constant v)) (progress n)
+      clear = map (\(k,_) -> (k,zero)) saved
+      recur updates = invoke (concat [updates,tails,resume 0,clear])
+      -- Accepted inputs defer their state changes until the entire
+      -- row advances. A retry commits only the current input's changes.
+      -- Every successful path crosses every quota and Begin gate.
+      pending = append (map (\(n,d) -> (n,Register d)) inputQuotas)
+                       (map (\(k,_) -> (k,zero)) inputFlags)
+      seek _ [] _ rest = rest
+      seek n ((list,h,tail,slot,pipe):more) held rest =
+        let ready = local slot+1
+            stored = needsValue h pipe more
+            retain = if stored then (local slot+4,Register slot):held else held
+            next = seek (n+1) more retain rest
+            accept _ a = Bind slot (Copy a) next
+            retry changes k =
+              let updates = concat [[(list,Register tail)],changes,resume n,held]
+              in Bind (local k) (invoke updates) (Yield (Register (local k)))
+            runInput = runKernel accept retry end []
+        in if null more then runInput pipe else
+           Bind ready (Primitive LtNat (Constant n) (Register phase))
+             (runInput (waiting local (Register ready) slot stored pipe))
+      transfer r updates = Bind r (recur updates) (Yield (Register r))
+      skip changes k = transfer (local k) changes
+      cons a = Bind pairReg (PairOf a (Register call)) (Yield (Register pairReg))
+      collect changes a = Bind call (recur changes) (cons a)
+      step acc saved changes a =
+        let update (param,r) = (slotOf param,Register r)
+        in transfer call ((slotOf acc,a):append (map update saved) changes)
+      run = case (out,item) of
+        (Collect,Give body) -> Bind call (recur pending) (finish cons body)
+        (Collect,_) -> runKernel collect skip end pending item
+        (Carry acc saved _,_) -> runKernel (step acc saved) skip end pending item
+        (Stop _,_) -> runKernel (\_ -> Yield) skip end pending item
+      source = Register xs
+      fields (Cursor list h r _) rest =
+        Bind h (Project False (Register list)) (Bind r (Project True (Register list)) rest)
+      more = foldr fields (seek 0 checks [] run) cursors
+      branch a = Decide result a base more (Yield (Register result))
+      check (n,d) rest = Decide (local d) (Register n) rest (Yield truth) (Yield (Register (local d)))
+      inputs = map (\(Cursor ys _ u _) -> (ys,u)) others
+      -- Check completion before projecting heads or running input
+      -- kernels. A pending search still needs the usual cursor test.
+      empty = Yield (Register test)
+      answered slot rest = Decide (local slot) (Register slot) rest empty (Yield (Register (local slot)))
+      done = case searchSlots out of
+        [] -> empty
+        slots -> foldr answered (Yield truth) slots
+      exhausted = foldr check done (concat [quotas item,inputQuotas,inputs])
+      loop = Bind test (Primitive EqNat source zero) (finish branch exhausted)
+      clean = case out of
+        Carry _ (_:_) _ -> True
+        _ -> not (null others)
+  in (Fused fresh params i j,if clean then simplifyLocal loop else loop,initial)
+
+-- Remember generated stages as consumers for the next step of a chain.
+data Supply = Supply Nat (Map (List Nat) Nat) (Map Nat Pattern)
+                     (List (FunctionOrigin,Body Nat,List (Nat,Nat)),List (Nat,Nat,Nat)) (List (Nat,Nat))
+nextId (Supply n _ _ _ _) = n
+initial n = Supply n emptyMap emptyMap ([],[]) []
+drain (Supply n cache stages (defs,_) kept) = (reverse defs,Supply n cache stages ([],[]) kept)
+-- Keep the reserved IDs but withhold the new cache entries until
+-- each dependency has established its final calling convention.
+pending (Supply _ cache stages _ kept) (Supply n _ _ (defs,links) _) =
+  (reverse defs,links,Supply n cache stages ([],[]) kept)
+
+retained (Supply _ _ _ _ kept) = reverse kept
+
+generate pos i j make (Supply n cache stages (defs,links) kept) = case make () of
+  (params,primary,others,item,out) ->
+    let loop = lower pos i j n params primary others item out
+        stage = Walk params primary others item out
+    in (n,Supply (n+1) cache (insertMap compare n stage stages) (loop:defs,links) kept)
+
+-- Result variants share the fresh ID supply and emission order with
+-- loops, but have a separate cache namespace and no cursor pattern.
+projectedId source layout (Supply _ cache _ _ _) =
+  lookupMap (compareList compare) (1:source:layout) cache
+
+-- A committed result variant either accepts the current inputs (1)
+-- or needs a further selection at the call site (2).
+reuseProjection plan (Projected i _ j layout) (Supply n cache stages batch kept) =
+  let keep = Supply n cache stages batch kept
+  in case plan j i of
+    Nothing -> keep
+    Just direct ->
+      let key = (if direct then 1 else 2):j:layout
+      in Supply n (insertMap (compareList compare) key i cache) stages batch kept
+reuseProjection _ _ supply = supply
+
+-- A link reserves a temporary call target for this batch. The caller
+-- will apply its pending argument selection exactly once, just as for
+-- a new routine. No function is emitted for the temporary ID.
+projectRoutine source params layout make (Supply n cache stages (defs,links) kept) =
+  let updated = insertMap (compareList compare) (1:source:layout) n cache
+      finish emitted batch = Just (Right (emitted,Supply (n+1) updated stages batch kept))
+  in case lookupMap (compareList compare) (2:source:layout) cache of
+    Just target -> finish Nothing (defs,(n,source,target):links)
+    Nothing -> case make n of
+      Nothing -> Nothing
+      Just (body,[]) ->
+        let def = (Projected n params source layout,body,[])
+        in finish (Just body) (def:defs,links)
+      Just (_,requests) -> Just (Left requests)
+
+-- The same mapper can feed either side of the same zip.
+intern pos i j slot make (Supply n cache stages defs kept) =
+  let key = 0:i:slot:j
+  in case lookupMap (compareList compare) key cache of
+    Just k -> (k,Supply n cache stages defs kept)
+    Nothing ->
+      let updated = insertMap (compareList compare) key n cache
+      in generate pos i j make (Supply n updated stages defs kept)
+
+-- Early exit can avoid the expensive callback on the entire suffix.
+boundedStage (Give _) = False
+boundedStage (Guard _ _ Exhaust _ _) = True
+boundedStage (Guard _ _ _ _ more) = boundedStage more
+boundedStage _ = True
+
+preferBatch _ _ _ _ _ (Stop _) = False
+preferBatch _ _ _ [] (Give _) Collect = False
+preferBatch facts params (Give item) _ body out =
+  let branching j = case lookupMap compare j facts of
+        Just Branching -> j > 1
+        _ -> False
+  in null (searchSlots out) && not (boundedStage body) && length params <= 16 && callsOnPath branching item > 0
+preferBatch _ _ _ _ _ _ = False
+
+-- Two suffix operations already share the retained spine. Turning
+-- them into a collecting loop would copy it and save a frame per link.
+suffix (Guard _ _ (Countdown _ _) _ (Give (Yield _))) = True
+suffix (Guard _ _ (Begin _) _ (Give (Yield _))) = True
+suffix _ = False
+sharesSuffix item body Collect = suffix item && suffix body
+sharesSuffix _ _ _ = False
+
+consumer facts stages j = case lookupMap compare j stages of
+  Just stage -> Just stage
+  Nothing -> lookupMap compare j facts
+
+-- A proved spine count has a hidden seed and ignores the head.
+-- Expose the seed as an ordinary fold parameter for composition.
+asWalk (Just (Counter seed stride)) [input] =
+  let op = Primitive Add (Register 1) (Constant stride)
+      item = Give (Bind 4 op (Yield (Register 4)))
+  in Just (Walk [0,1] (Cursor 0 2 3 Nothing) [] item (Carry (Reduce 1) [] Tuple),[input,Constant seed])
+asWalk (Just pattern) args = Just (pattern,args)
+asWalk Nothing _ = Nothing
+
+-- The intermediate list must occur exactly once, in a cursor slot.
+-- Retain all other arguments in formal order, including other inputs.
+inputSlot v params args cursors =
+  let pairs = zip params args
+      matches (_,a) = sameAtom (Register v) a
+  in if length params /= length args then Nothing else case filter matches pairs of
+    [(slot,_)] ->
+      let selected (Cursor list _ _ _) = list == slot
+          extras = filter (\pair -> fst pair /= slot) pairs
+      in case find selected cursors of
+        Just (Cursor _ y _ pipe) -> Just (slot,y,pipe,extras,filter (\c -> not (selected c)) cursors)
+        _ -> Nothing
+    _ -> Nothing
+
+-- Rewrite at the consumer, where both its captures and the producer's
+-- arguments are available. The use index has already established that
+-- the producer has exactly one use in the entire function.
+connect facts v (Invoke _ i args) (Invoke p j actual)
+    (Supply n cache stages defs kept) =
+  let supply = Supply n cache stages defs kept
+      unchanged = (Nothing,supply)
+      keep = (Nothing,Supply n cache stages defs ((i,j):kept))
+      combine slot make extra = case intern p i [j] slot make supply of
+        (target,updated) -> (Just (Invoke p target (append args extra)),updated)
+  in case lookupMap compare i facts of
+    Just (Walk params primary others item Collect) -> case asWalk (consumer facts stages j) actual of
+      Just (Walk other first more body mode,inputs) ->
+        case inputSlot v other inputs (first:more) of
+          Nothing -> unchanged
+          Just (slot,y,input,extras,remaining) ->
+            if sharesSuffix item body mode then unchanged
+            else if null others && preferBatch facts params item more body mode then keep
+            else case (others,input) of
+              -- A kernel on a nested zip would need to retry a group of inputs.
+              (_:_,Just _) -> unchanged
+              _ ->
+                let make _ = joinStages params primary others item (map fst extras) y input remaining body mode
+                in combine slot make (map snd extras)
+      _ -> unchanged
+    _ -> unchanged
+connect facts v (Invoke p i args) (Project False (Register r)) supply =
+  if r /= v then (Nothing,supply) else case lookupMap compare i facts of
+    Just (Walk params primary others item Collect) ->
+      let make _ = (params,primary,others,item,Stop (Yield zero))
+      in case intern p i [] 0 make supply of
+        (target,s) -> (Just (Invoke p target args),s)
+    _ -> (Nothing,supply)
+connect _ _ _ _ supply = (Nothing,supply)
+
+-- Index only in-scope list producers. Register names are unique across
+-- both arms and the continuation. A second occurrence, even in the
+-- same call or an exclusive arm, prevents removal of the definition.
+data Use = Unused | Sole Nat Operation | Blocked
+data Edit = Remove | Rewrite Nat Operation | Split (List Nat) Nat Operation
+data Graph = Graph (Map Nat Use) (Map Nat Edit) Supply
+
+record site (Register v) links = case lookupMap compare v links of
+  Nothing -> links
+  Just Unused -> insertMap compare v site links
+  _ -> insertMap compare v Blocked links
+record _ _ links = links
+
+expose facts v (Invoke _ i _) links = case lookupMap compare i facts of
+  Just (Walk _ _ _ _ Collect) -> insertMap compare v Unused links
+  _ -> links
+expose _ _ _ links = links
+
+-- A fusion replaces one operand by the producer's arguments. Redirect
+-- just those edges. Other inputs still name the same consumer site,
+-- whose latest operation is in the edit map.
+resolve facts v op (Graph links edits supply) =
+  let finish before site changes s =
+        let edges = if mapSize before == 0 then before else foldr (record site) before (reads op)
+        in Graph edges changes s
+      keep before s = finish before (Sole v op) edits s
+  in case lookupMap compare v links of
+    Nothing -> keep links supply
+    Just (Sole out original) ->
+      let before = deleteMap compare v links
+          current = case lookupMap compare out edits of
+            Just (Rewrite _ updated) -> updated
+            _ -> original
+      in case connect facts v op current supply of
+        (Nothing,s) -> keep before s
+        (Just updated,s) ->
+          let changes = insertMap compare v Remove (insertMap compare out (Rewrite out updated) edits)
+          in finish before (Sole out updated) changes s
+    _ -> keep (deleteMap compare v links) supply
+
+plan _ (Yield a) (Graph links edits s) = Graph (record Blocked a links) edits s
+plan facts (Bind v op rest) (Graph links edits s) =
+  let scope = Graph (expose facts v op links) edits s
+  in resolve facts v op (plan facts rest scope)
+plan facts (Decide _ test a b rest) (Graph links edits s) =
+  let start = Graph (record Blocked test links) edits s
+  in plan facts rest (plan facts b (plan facts a start))
+
+-- Each member updates one state on the same unmodified input.
+data Fold = Fold Nat Pos Nat (List Nat) Cursor Acc (Body Nat) (List Atom) (Body Nat)
+resultOf (Fold out _ _ _ _ _ _ _ _) = out
+targetOf (Fold _ _ i _ _ _ _ _ _) = i
+extrasOf (Fold _ _ _ params (Cursor xs _ _ _) _ _ args _) =
+  filter (\pair -> fst pair /= xs) (zip params args)
+
+-- Normalize a search to an absorbing update. The outer decision
+-- bypasses the entire predicate and witness calculation on later rows.
+-- Put the state above the default's locals as well as the kernel.
+searchUpdate params cursor item base =
+  let acc = max (limit params cursor [] item) (1 + highest base)
+      hit _ value = Bind (acc+1) (PairOf truth value) (Yield (Register (acc+1)))
+      miss _ _ = Yield zero
+      probe = runKernel hit miss (\_ -> Yield zero) [] item
+      row = Decide (acc+2) (Register acc) (Yield (Register acc)) probe (Yield (Register (acc+2)))
+  in (Search acc base,row)
+
+foldCall facts out (Invoke p i actual) rest = case asWalk (lookupMap compare i facts) actual of
+  Just (Walk params cursor [] item mode,args) -> case cursor of
+    Cursor xs _ _ Nothing -> case lookup xs (zip params args) of
+      Just (Register source) ->
+        let save formals acc body inputs = Just (source,Fold out p i formals cursor acc body inputs rest)
+        in case (item,mode) of
+          (Give body,Carry acc [] Tuple) -> save params acc body args
+          (_,Stop base) -> case searchUpdate params cursor item base of
+            (acc,row) -> save (slotOf acc:params) acc row (zero:args)
+          _ -> Nothing
+      _ -> Nothing
+    _ -> Nothing
+  _ -> Nothing
+foldCall _ _ _ _ = Nothing
+
+-- Share just the head. Give each update a disjoint register range,
+-- saving its yield before the next update runs.
+chain _ _ acc body [] = ([],body,acc,[])
+chain x saved acc body (f:fs) = case f of
+  Fold _ _ _ params cursor b right _ _ -> case cursor of
+    Cursor _ y _ _ ->
+      let shift k = saved+1+k
+          get (Register k) = Register (if k == y then x else shift k)
+          get value = value
+          next = shift (limit params cursor [] (Give right))
+          extra = map (compose shift fst) (extrasOf f)
+      in case chain x next (shiftAcc shift b) (rename shift get right) fs of
+        (more,rest,last,updates) ->
+          let update value = Bind saved (Copy value) rest
+          in (append extra more,finish update body,last,(acc,saved):updates)
+
+-- Follow data dependencies across unrelated bindings. Calls stay
+-- at their original sites, even when their operands are all local.
+memberOf known (Register i) = memberMap compare i known
+memberOf _ _ = False
+closed _ (Invoke _ _ _) = False
+closed _ (Abstract _ _) = False
+closed known op =
+  let local (Constant _) = True
+      local a = memberOf known a
+  in all local (reads op)
+
+-- Every skipped binding is independent of the values moved so far.
+-- Registers are unique, so it cannot depend on any later binding.
+collectResult known steps (Bind i op rest) =
+  if not (any (memberOf known) (reads op)) then collectResult known steps rest
+  else if closed known op then
+    collectResult (insertMap compare i () known) ((i,op):steps) rest
+  else resultPrefix known steps (Bind i op rest)
+collectResult known steps rest = resultPrefix known steps rest
+
+-- Only the final binding may escape. Its name replaces the last
+-- fold result at the call site, leaving all unrelated calls in order.
+resultPrefix _ [] _ = Nothing
+resultPrefix known ((out,op):more) rest =
+  let bind body (i,value) = Bind i value body
+      body = foldl bind (Bind out op (Yield (Register out))) more
+  in if anyRead (memberOf (deleteMap compare out known)) rest then Nothing
+     else Just (out,body,mapKeys known)
+
+-- Recognize the default tuple after unrelated bindings have been
+-- skipped. The escape check already covered every interior pair.
+standard [] out body = final out body
+standard (first:more) out (Bind i (PairOf (Register a) (Register b)) rest) =
+  a == first && b == out && standard more i rest
+standard _ _ _ = False
+
+resultPlan earlier out rest =
+  let names = reverse (out:earlier)
+      known = foldr (\i -> insertMap compare i ()) emptyMap names
+  in case collectResult known [] rest of
+    Just (i,body,moved) ->
+      let exit = if standard earlier out body then Tuple else Assemble names body
+      in (exit,Just (i,moved))
+    Nothing -> (Tuple,Nothing)
+
+-- Groups are accumulated newest first. Move all calls to the last
+-- site, where the captures and seeds of every member are available.
+combine base (latest:earlier) (edits,supply) = case latest of
+  Fold out p _ _ _ _ _ _ rest -> case reverse (latest:earlier) of
+    (Fold _ _ i params first acc body args _):others ->
+      let make exit _ = case first of
+            Cursor _ x _ _ ->
+              let start = limit params first [] (Give body)
+              in case chain x start acc body others of
+                (extra,row,last,updates) ->
+                  (append params extra,first,[],Give row,Carry last updates exit)
+          inputs = append args (map snd (concatMap extrasOf others))
+          ids = map targetOf others
+          names = map resultOf earlier
+          install edit removed s =
+            let remove v = insertMap compare v Remove
+            in (insertMap compare out edit (foldr remove edits removed),s)
+          -- A caller-specific exit is not identified by the fold IDs.
+          build Tuple = intern p i ids 0 (make Tuple) supply
+          build exit = generate p i ids (make exit) supply
+      in case resultPlan names out rest of
+        (exit,plan) -> case build exit of
+          (target,s) ->
+            let call = Invoke p target inputs
+            in case plan of
+              Nothing -> install (Split names base call) names s
+              Just (v,moved) -> install (Rewrite v call) moved s
+    [] -> (edits,supply)
+combine _ [] state = state
+
+-- Index pending groups by source and by result. Reading any result
+-- closes its entire group before considering the reading operation,
+-- including a fold whose seed depends on an earlier member.
+data Pending = Pending (Map Nat (List Fold)) (Map Nat Nat) (List (List Fold))
+remember (a:b:more) done = (a:b:more):done
+remember _ done = done
+close (Register r) (Pending groups owners done) =
+  case lookupMap compare r owners of
+    Nothing -> Pending groups owners done
+    Just source ->
+      let group = fromMaybe [] (lookupMap compare source groups)
+          forget f = deleteMap compare (resultOf f)
+      in Pending (deleteMap compare source groups) (foldr forget owners group) (remember group done)
+close _ pending = pending
+
+gather facts base pending (Bind out op rest) state =
+  case foldr close pending (reads op) of
+    Pending groups owners done ->
+      let next = case foldCall facts out op rest of
+            Just (source,f) ->
+              let group = f:fromMaybe [] (lookupMap compare source groups)
+              in Pending (insertMap compare source group groups) (insertMap compare out source owners) done
+            Nothing -> Pending groups owners done
+      in gather facts base next rest state
+gather facts base (Pending groups _ done) end state =
+  let ready = foldr remember done (mapValues groups)
+      updated = foldr (combine base) state ready
+      go = gather facts base (Pending emptyMap emptyMap [])
+  in case end of
+    Decide _ _ a b rest -> go rest (go b (go a updated))
+    _ -> updated
+
+-- Multiple live answers still need their original names.
+unpack earlier out base op rest =
+  let project (tailReg,more) first =
+        let tmp = base+first
+            field i side = Bind i (Project side (Register tmp))
+        in (tmp,field first False (field tailReg True more))
+  in case foldl project (out,rest) earlier of
+    (tmp,more) -> Bind tmp op more
+
+applyEdits _ (Yield a) = Yield a
+applyEdits edits (Bind i op rest) =
+  let more = applyEdits edits rest
+  in case lookupMap compare i edits of
+    Just Remove -> more
+    Just (Rewrite v updated) -> Bind v updated more
+    Just (Split first tmp call) -> unpack first i tmp call more
+    Nothing -> Bind i op more
+applyEdits edits (Decide i test a b rest) =
+  let go = applyEdits edits in Decide i test (go a) (go b) (go rest)
+
+rewrite edits body = if mapSize edits == 0 then body else applyEdits edits body
+
+fuse facts params body supply =
+  let base = 1 + foldl max (highest body) params
+  in case gather facts base (Pending emptyMap emptyMap []) body (emptyMap,supply) of
+    (groups,s) ->
+      let grouped = rewrite groups body
+      in case plan facts grouped (Graph emptyMap emptyMap s) of
+        Graph _ edits updated -> (rewrite edits grouped,updated)

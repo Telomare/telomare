@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- Public portable compiler API. Only the bootstrap component sees the seed.
 module Telomare
-  ( Compiled, compileFile, inspectFile, terminalFile, cBindings, typesFile, schemaFile, schemaSources
+  ( Compiled, compileFile, inspectFile, optimizationFile, terminalFile, cBindings, typesFile, schemaFile, schemaSources
   , Definition(..), graphFile, checkFile, checkFileWithStats, testFile, CacheStats(..), testFileWithStats, bundled, cachedCompiler
   ) where
 
@@ -107,6 +107,45 @@ compileFile path = fmap (fmap fst) (request Nothing 9 path (const portable))
 inspectFile :: FilePath -> IO (Either String String)
 inspectFile path = fmap (fmap fst) $ request Nothing 9 path $ \_ ->
   fmap (ppProgram . executable) . decodeProgram
+
+optimizationFile :: FilePath -> IO (Either String String)
+optimizationFile path = fmap (fmap fst) $ request Nothing 18 path $ \_ reply ->
+  unlines <$> traverse explain (fromListV (sndV reply))
+  where
+    explain v = case (fst (row v), map spineLen (fromListV (snd (row v)))) of
+      (123,[n]) -> Right ("Outlined helpers  " ++ show n)
+      (125,[target]) -> Right ("Fused #" ++ show (spineLen (fstV v)) ++
+        " into #" ++ show (spineLen (fstV (sndV v))) ++ " as loop #" ++ show target)
+      (125,target:others) -> Right ("Fused folds #" ++ show (spineLen (fstV v)) ++
+        concatMap (\i -> ", #" ++ show i) (spineLen (fstV (sndV v)):others) ++
+        " as loop #" ++ show target)
+      (127,[target]) -> Right ("Fused #" ++ show (spineLen (fstV v)) ++
+        " into first projection as loop #" ++ show target)
+      (128,[target]) -> Right ("Selected fields of #" ++ show (spineLen (fstV v)) ++
+        " as routine #" ++ show target)
+      (129,slots@(_:_)) -> Right ("Narrowed arguments of #" ++ show (spineLen (fstV v)) ++
+        " at positions " ++ show slots)
+      (126,[]) -> Right ("Kept map #" ++ show (spineLen (fstV v)) ++
+        " before consumer #" ++ show (spineLen (fstV (sndV v))) ++
+        " for parallel batches (branching recursion)")
+      (122,n:rule) -> describe v "entry" n rule
+      (124,caller:n:rule) -> describe v ("in #" ++ show caller) n rule
+      _ -> Left "invalid optimization report"
+    describe v location n rule = do
+        let i = spineLen (fstV v)
+            before = spineLen (fstV (sndV v))
+            calls = " " ++ location ++ " calls " ++ show before ++ " -> " ++ show n
+        detail <- case rule of
+          [1,k,1,1] -> Right ("node count times " ++ show k ++
+            if n > 0 then " (remaining size unknown)" else "")
+          [1,c,l,r] -> Right ("tree fold with coefficients " ++ show (c,l,r))
+          [2,seed,stride] -> Right ("spine accumulator with seed " ++ show seed ++
+            " and stride " ++ show stride)
+          [3,index] -> Right ("preserves spine of argument " ++ show (index+1))
+          [4,i,j] -> Right ("adds spine lengths of arguments " ++ show (i+1) ++ " and " ++ show (j+1))
+          [0] -> Right "no supported fold or spine preservation rule"
+          _ -> Left "invalid optimization rule"
+        Right ("#" ++ show i ++ calls ++ "  " ++ detail)
 
 graphFile :: FilePath -> IO (Either String [Definition])
 graphFile path = fmap (fmap fst) (request Nothing 16 path (const decodeGraph))

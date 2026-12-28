@@ -153,6 +153,13 @@ preparedChecks = do
 
 -- Exercise the query protocol with the embedded compiler or a rebuilt
 -- executable. Use an empty Prelude so every declaration is explicit.
+nestedCount :: String
+nestedCount = unlines
+  [ "items _ [] = []", "items n (_:xs) = n : items n xs"
+  , "size [] = 0", "size (_:xs) = 1 + size xs"
+  , "total _ [] = 0", "total n (PackFix x:xs) = size (items n x) + total n xs"
+  , "step ((_,n),(s,PackFix i)) = (s,total n i)" ]
+
 queryChecks :: Runner -> IO ()
 queryChecks run = do
   preparedChecks
@@ -172,6 +179,114 @@ queryChecks run = do
   terminal <- rows 14 program
   unless (map fst schema == [115,116] && any ((==109) . fst) portable &&
           terminal == schema ++ [(121,zeroV)] ++ portable) (fail "inconsistent portable output")
+  decisions <- rows 18 (unlines
+    ["walk (PackFix []) = 0","walk (PackFix (x:xs)) = 1 + walk x + walk (PackFix xs)",
+     "step ((_,n),(s,i)) = (s,walk (if n == 0 then s else i))"])
+  unless (decisions == [(123,listV [N 0]),(122,listV (map N [0,1,1,1,1]))])
+    (fail "missing selected tree optimization")
+  nested <- rows 18 nestedCount
+  unless (any (\(tag,v) -> tag == 124 && map spineLen (drop 1 (fromListV v)) == [0,3,1]) nested)
+    (fail ("missing nested map elimination " ++ show nested))
+  fused <- rows 18 (unlines
+    ["items _ [] = []", "items n (x:xs) = (n+x) : items n xs",
+     "reduce a [] = a", "reduce a (x:xs) = reduce (a+x) xs",
+     "step ((_,n),(s,_)) = (s,(reduce 0 (items n [1,2]),reduce 1 (items n [2,3])))"])
+  unless (length (filter ((==125) . fst) fused) == 1 &&
+          [spineLen (fstV v) | (122,v) <- fused] == [0,0])
+    (fail ("expected one shared fused loop " ++ show fused))
+  grouped <- rows 18 (unlines
+    ["run a [] = a", "run a (x:xs) = run (a+x) xs",
+     "step ((_,n),(s,_)) =", "  let ys = [n,2]",
+     "  in (s,(run 1 ys,run 2 ys,run 3 ys,run 4 ys))"])
+  unless ([length (fromListV v) | (125,v) <- grouped] == [3])
+    (fail ("expected a single loop recording four folds " ++ show grouped))
+  let exits result = rows 18 (unlines
+        ["run a [] = a", "run a (x:xs) = run (a+x) xs",
+         "step ((_,n),(s,_)) =", "  let ys = [n,2]", "      zs = [n,3]",
+         "      a = run 1 ys", "      b = run 2 zs",
+         "      c = run 3 ys", "      d = run 4 zs", "  in (s," ++ result ++ ")"])
+      loops = length . filter ((==125) . fst)
+  tuples <- exits "((a,c),(b,d))"
+  arithmetic <- exits "(a+c,b*d)"
+  unless (loops tuples == 1 && loops arithmetic == 2)
+    (fail ("unexpected reuse of grouped loop exits " ++ show (tuples,arithmetic)))
+  let variants update result = do
+        report <- rows 18 (unlines
+          ["stats 0 = (0,1)", "stats n = let p = stats (n-1) in (" ++ update ++ ",snd p+1)",
+           "step ((_,n),(s,_)) = (s," ++ result ++ ")"])
+        pure [v | (128,v) <- report]
+  layouts <- variants "fst p+1" "(fst (stats n),fst (stats (n+1)),snd (stats n))"
+  coupled <- variants "fst p+snd p" "fst (stats n)"
+  escaped <- variants "fst p+1" "let p = stats n in (fst p,p)"
+  large <- variants ("fst p" ++ concat (replicate 65 "+n")) "fst (stats n)"
+  unless (null large) (fail "duplicated a large routine to select a field")
+  unless (length layouts == 2 && head layouts /= last layouts && null coupled && null escaped)
+    (fail ("unexpected result variants " ++ show (layouts,coupled,escaped)))
+  let forwarded result = do
+        report <- rows 18 (unlines
+          ["stats 0 = (0,1)", "stats n = let p = stats (n-1) in (fst p+1,snd p+1)",
+           "wrap 0 n = stats n", "wrap k n = wrap (k-1) n",
+           "outer 0 n = wrap 1 n", "outer k n = outer (k-1) n",
+           "bad 0 = (0,1)", "bad n = let p = bad (n-1) in (fst p+snd p,snd p+1)",
+           "step ((_,n),(s,_)) = (s," ++ result ++ ")"])
+        pure [v | (128,v) <- report]
+  chain <- forwarded "(fst (outer 2 n),fst (wrap 1 n),fst (stats n))"
+  rejected <- forwarded "fst (if n < 3 then outer 2 n else bad n)"
+  unless (length chain == 3 && null rejected)
+    (fail ("expected shared dependencies and rollback on incompatible exits " ++ show (chain,rejected)))
+  let argumentSlots update = do
+        report <- rows 18 (unlines
+          ["use 0 p q = fst p + snd q", "use k p q = use (k-1) " ++ update,
+           "step ((_,n),(s,_)) = (s,use 1 (n,2) (3,n))"])
+        pure [map spineLen (fromListV v) | (129,v) <- report]
+  stableSlots <- argumentSlots "p q"
+  swappedSlots <- argumentSlots "q p"
+  unless (stableSlots == [[1,2]] && null swappedSlots)
+    (fail ("unexpected recursive argument layouts " ++ show (stableSlots,swappedSlots)))
+  let joint result = do
+        report <- rows 18 (unlines
+          ["stats 0 = (1,1)", "stats n = let p = stats (n-1) in (fst p+1,snd p+1)",
+           "use 0 p = fst p", "use k p = use (k-1) p",
+           "change 0 p = (fst p+2,snd p+1)", "change k p = change (k-1) p",
+           "step ((_,n),(s,_)) = (s," ++ result ++ ")"])
+        pure (length [() | (128,_) <- report], length [() | (129,_) <- report])
+  viaCall <- joint "use 2 (stats n)"
+  sameLayout <- joint "(fst (stats n),use 1 (stats (n+1)))"
+  adaptedLayout <- joint "(fst (change 1 (n,2)),use 2 (change 1 (n+1,3)))"
+  whole <- joint "let p = stats n in (use 2 p,p)"
+  let chain = iterate (\x -> "change 1 (" ++ x ++ ")") "stats n"
+  deep <- joint ("use 2 (" ++ chain !! 12 ++ ")")
+  unless (deep == (2,2)) (fail ("expected two variants and two narrowed routines " ++ show deep))
+  let counts = map fst [viaCall,sameLayout,adaptedLayout,whole]
+  unless (counts == [1,1,1,0]) (fail ("unexpected producer variants " ++ show counts))
+  -- The first large selection fits. The next needs a helper before
+  -- its wrapper can be priced. Neither may survive rejection, and
+  -- the final small selection must still see the remaining budget.
+  let additions = concat (replicate 48 "+1")
+  partialBatch <- rows 18 (unlines
+    ["use 0 p = fst p", "use k p = use (k-1) p",
+     "big 0 p = (fst p" ++ additions ++ ",snd p)", "big k p = big (k-1) p",
+     "helper 0 p = (fst p+2,snd p+1)", "helper k p = helper (k-1) p",
+     "wrap 0 p = helper 1 p", "wrap k p = wrap (k-1) (fst p" ++ additions ++ ",snd p)",
+     "small 0 = (1,1)", "small k = let p = small (k-1) in (fst p+1,snd p+1)",
+     "step ((_,n),(s,_)) = (s,(use 2 (big 1 (n,3)),use 2 (wrap 1 (n,3)),use 2 (small n)))"])
+  unless (length [() | (128,_) <- partialBatch] == 2 &&
+          length [() | (129,_) <- partialBatch] == 2)
+    (fail ("unexpected variants after an over-budget wrapper " ++ show partialBatch))
+  kept <- rows 18 (unlines
+    ["fib 0 = 1", "fib 1 = 1", "fib n = fib (n-1) + fib (n-2)",
+     "items [] = []", "items (x:xs) = fib x : items xs",
+     "reduce a [] = a", "reduce a (x:xs) = reduce (a+x) xs",
+     "step (_, (s,_)) = (s,reduce 0 (items [3,4]))"])
+  unless (any ((==126) . fst) kept && all ((/=125) . fst) kept)
+    (fail ("expected parallel map before fold " ++ show kept))
+  -- The native reply includes code, relocations and root maps. A
+  -- repeated expression should compile exactly like an explicit alias.
+  let sums result = rows 4 ("step ((s,n),_) = let a = s+n in (a," ++ result ++ ")")
+  alias <- sums "a"
+  repeated <- sums "s+n"
+  different <- sums "s*n"
+  unless (repeated == alias && different /= alias) (fail "local value numbering")
   api <- rows 11 "export (shown)\nshown x = x\nhidden x = x"
   unless (map fst api == [111]) (fail "private term in interface")
   markers <- ask 11 "answer = 42\nidentity x = x\nstep (_, (s,i)) = (s,i)"
@@ -702,6 +817,14 @@ nativeChecks run = do
     unless (result == (ExitSuccess,unlines (map showVal [expected,env]),""))
       (fail ("native environment: " ++ show result))
 
+-- A two-node command selects a subtree of unknown size. The other
+-- records exercise both traversal orders and stack compression.
+selectedTree :: String -> [String]
+selectedTree expr =
+  [ "walk (PackFix []) = 0", "walk (PackFix (x:xs)) = " ++ expr
+  , "firstTree (PackFix []) = PackFix []", "firstTree (PackFix (x:_)) = x"
+  , "step ((_,n),(s,i)) = (s,walk (if n == 2 then firstTree i else if n == 0 then s else i))" ]
+
 -- The two expansions of mix see a predicate and a free argument
 -- beneath a chain of local bindings. The outer branches differ.
 sharingProgram :: String -> String -> [String]
@@ -816,7 +939,7 @@ parallelChecks run = do
       (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
   profile dependent "8\n" "(15, 15, 0, 0, 3, 0, 6, 3)\n"
   profile independent "0\n8\n" "(6, 4, 1, 1, 260, 0, 9, 6)\n(22, 12, 1, 1, 260, 0, 9, 6)\n"
-  -- The resumed sum becomes the next record's countdown. Taking the
+  -- The accumulated sum becomes the next record's countdown. Taking the
   -- left child instead reaches zero in one visit on a numeric input.
   let savedCount child = unlines
         [ "go (PackFix []) = 7", "go (PackFix (x:xs)) = go " ++ child ++ " + 5"
@@ -824,8 +947,8 @@ parallelChecks run = do
         , "step ((s,_),(_,i)) = (go i,spin s 0)" ]
       spines = "1000000000000\n[7]\n0\n"
   profileWithin "350" (savedCount "(PackFix xs)") spines
-    (unlines ["(2000000000012, 2000000000003, 1, 1, 257, 1, 6, 3)",
-              "(5000000000014, 5000000000010, 1, 1, 257, 1, 7, 3)",
+    (unlines ["(1000000000012, 1000000000003, 1, 1, 257, 0, 6, 3)",
+              "(5000000000013, 5000000000010, 1, 1, 257, 0, 7, 3)",
               "(17, 15, 1, 1, 256, 0, 5, 2)"])
   profile (savedCount "x") spines
     (unlines ["(14, 10, 1, 1, 257, 1, 6, 3)", "(21, 15, 1, 1, 257, 1, 7, 3)", "(22, 20, 1, 1, 256, 0, 5, 2)"])
@@ -900,9 +1023,7 @@ parallelChecks run = do
   -- Same node count and height can hide different compression. Check
   -- both visit orders, including the single-node case and a numeric
   -- subtree entered with an ordinary continuation already pending.
-  let countTree expr = unlines
-        [ "walk (PackFix []) = 0", "walk (PackFix (x:xs)) = " ++ expr
-        , "step ((_,n),(s,i)) = (s,walk (if n == 0 then s else i))" ]
+  let countTree = unlines . selectedTree
       trees = "0\n1\n3\n(0,(1,0))\n(1,1)\n[7]\n"
   profileWithin "200" (countTree "1 + walk x + walk (PackFix xs)") trees
     (unlines ["(31, 17, 7, 7, 510, 3, 5, 2)", "(7, 5, 1, 1, 256, 1, 5, 2)",
@@ -1181,6 +1302,12 @@ forecastChecks run = do
     unless (length bodies == countBodies) (fail ("unexpected sharing for " ++ show (term,arm)))
   suspended "shared decision" (sharingProgram "+1" "n") "3"
     [("1","1"),("5","29"),("11","135")] (Just (replicate 3 "(2, 0, 6, 3)"))
+  -- Alpha-equivalent specializations read different free slots. A
+  -- repeated operand must agree at every use, including the fallback.
+  let shifted = take 1 (sharingProgram "+1" "n") ++
+        ["step ((s,n),_) = if n < 8 then (s,mix n s) else (s,mix s n + 100)"]
+  suspended "renamed arguments" shifted "3"
+    [("1","1"),("5","29"),("11","102")] (Just (replicate 3 "(2, 0, 6, 3)"))
   -- Two shared levels give 4 + 9*walk i. The retained checkpoint
   -- still contains both pairs. Check projection order independently.
   let edited expr node =
@@ -1203,14 +1330,14 @@ forecastChecks run = do
   -- against the no-GC host. Feeding a computed state to another call
   -- makes an incorrect result visible in the next instruction count.
   -- Run under exactly the forecast's limits for cells and stack.
-  let composed name program initial budget samples = do
-        let source = unlines (additive ++ program)
-            (inputs,values,reports) = unzip3 samples
+  let composed name program = measured compile name (unlines (additive ++ program))
+      measured build name source initial budget samples = do
+        let (inputs,values,reports) = unzip3 samples
             args = ["--state",initial]
         rows <- mapM (either fail pure . parseVal) reports
         let limit i = show (maximum (1:map (\v -> spineLen (fstV (iterate sndV v !! i))) rows))
-        step@(code :| defs) <- compile nativeBundle source >>= decode
-        clock :| helpers <- compile forecastBundle source >>= decode
+        step@(code :| defs) <- build nativeBundle source >>= decode
+        clock :| helpers <- build forecastBundle source >>= decode
         linked code defs $ \execute -> do
           result <- execute (args ++ ["--stack",limit (1::Int),"--cells",limit 2]) (unlines inputs)
           unless (result == (ExitSuccess,unlines values,"")) (fail (name ++ show result))
@@ -1222,6 +1349,783 @@ forecastChecks run = do
           unless (status == ExitSuccess && null err) (fail (name ++ show (status,out,err)))
           checkDispatch step initial inputs out
       accumulating update = ["go 0 x = x","go k x = " ++ update,"step ((s,n),_) = (go n s,g s)"]
+  let mapped = ["spin 0 x = x", "spin n x = spin (n-1) (firstTree x)"]
+      full make source = run (make "Root" [("Root",source)] libraryFiles)
+      sample name program output report =
+        measured full name (unlines program) "7" "16000" [("[1,2,3,4,5,6,7,8]",output,report)]
+      count expr = mapped ++ ["step ((_,n),(s,i)) = (s,length (" ++ expr ++ "))"]
+  sample "batchable map through helpers" (mapped ++
+    ["transform n xs = map (spin n) xs", "measure xs = length xs",
+     "step ((_,n),(s,i)) = (s,measure (transform n (forest i)))"]) "8" "(11, 0, 13, 2)"
+  sample "branching map" (count "map (\\x -> if null (forest x) then x else spin n x) (forest i)")
+    "8" "(11, 0, 13, 2)"
+  sample "nested map" (mapped ++ ["total _ [] = 0",
+    "total n (x:xs) = length (map (spin n) (forest x)) + total n xs",
+    "step ((_,n),(s,i)) = (s,total n (forest i))"]) "36" "(71, 16, 22, 11)"
+  sample "empty test" (mapped ++
+    ["step ((_,n),(s,i)) = (s,if null (map (spin n) (forest i)) then 10 else 22)"])
+    "22" "(1, 0, 12, 1)"
+  sample "escaping map" (mapped ++
+    ["step ((_,n),(s,i)) = let ys = map (spin n) (forest i) in (s,(length ys,ys))"])
+    "(8, 8)" "(400, 0, 56, 45)"
+  sample "count through append" (count "map (spin n) (append (map (spin n) (forest i)) (forest s))")
+    "15" "(20, 0, 14, 3)"
+  sample "changing suffix" ["replace [] ys = ys", "replace (x:xs) ys = x : replace xs []",
+    "step (_, (s,i)) = (s,length (replace (forest i) (forest s)))"] "8" "(29, 16, 23, 12)"
+  let elements = "map (\\x -> n + length (forest x)) (forest i)"
+      reduction op = "step ((_,n),(s,i)) = (s," ++ op ++ " (" ++ elements ++ "))"
+  sample "sum of map" [reduction "sum"] "388" "(63, 0, 22, 11)"
+  measured full "ordered fused fold" (reduction "foldl (\\a x -> x-a) 2" ++ "\n") "7" "1000"
+    [("0","2","(3, 0, 7, 4)"),("[1,2,3,4,5,6,7,8]","6","(63, 0, 23, 12)")]
+  sample "branching element in a fold"
+    ["step ((_,n),(s,i)) = (s,sum (map (\\x -> if null (forest x) then n else length (forest x)) (forest i)))"]
+    "36" "(63, 0, 22, 11)"
+  sample "fold inside recursion"
+    ["go _ [] = 0", "go n (x:xs) = sum (map (\\y -> n+length (forest y)) (forest x)) + go n xs",
+     "step ((_,n),(s,i)) = (s,go n (forest i))"] "1584" "(143, 24, 30, 19)"
+  sample "fold and return mapped elements"
+    ["step ((_,n),(s,i)) = let ys = " ++ elements ++ " in (s,(sum ys,ys))"]
+    "[388, 45, 46, 47, 48, 49, 50, 51, 52]" "(84, 0, 57, 46)"
+  let lengths = "map (\\x -> length (forest x)) (forest i)"
+      timesTwo = "map (\\y -> n+y*2) (" ++ lengths ++ ")"
+      output expr = "step ((_,n),(s,i)) = (s," ++ expr ++ ")"
+  sample "two maps into sum" [output ("sum (" ++ timesTwo ++ ")")] "424" "(63, 0, 22, 11)"
+  sample "composed batched map" [output timesTwo]
+    "[46, 48, 50, 52, 54, 56, 58, 60]" "(74, 0, 54, 43)"
+  sample "same mapper twice" ["double xs = map (\\x -> x*2) xs",
+    output ("sum (double (double (" ++ lengths ++ ")))")] "144" "(63, 0, 21, 10)"
+  sample "captured branching fold"
+    [output ("foldl (\\a y -> if y < 4 then a+n else a*2+y) 3 (" ++ lengths ++ ")")]
+    "4470" "(63, 0, 23, 12)"
+  sample "call in fold update" ["spin 0 a = a", "spin n a = spin (n-1) (a+2)",
+    output ("foldl (\\a x -> spin x a) 3 (" ++ lengths ++ ")")] "75" "(115, 0, 38, 27)"
+  sample "fold observes remaining tail" ["peek a [] = a", "peek a (x:xs) = peek (a+x+length xs) xs",
+    output ("peek 0 (" ++ lengths ++ ")")] "64" "(128, 0, 54, 43)"
+  measured full "retain independent branching jobs" (unlines
+    ["fib 0 = 1", "fib 1 = 1", "fib n = fib (n-1) + fib (n-2)",
+     output "sum (map (\\x -> fib (length (forest x))) (forest i))"]) "7" "30000"
+    [("[1,2,3,4,5,6,7,8]","87","(416, 14, 55, 44)")]
+  let selected = "filter (\\x -> length (forest x) < 5) (forest i)"
+      kept = "filter (\\x -> x < 5) (" ++ lengths ++ ")"
+      conditional suffix = ["select n [] = []",
+        "select n (x:xs) = if length (forest x) < n then " ++ suffix,
+        output "sum (map (\\x -> length (forest x)) (select 4 (forest i)))"]
+  measured full "filter before map and sum"
+    (unlines [output ("sum (map (\\x -> n+length (forest x)) (" ++ selected ++ "))")]) "7" "16000"
+    [("0","0","(3, 0, 4, 1)"),("[6,7]","0","(22, 0, 10, 5)"),
+     ("[1,2,3]","33","(30, 0, 15, 9)"),("[1,2,3,4,5,6,7,8]","186","(81, 0, 26, 15)")]
+  sample "ordered fold after two filters"
+    [output ("foldl (\\a y -> a*2+y) 3 (filter (\\x -> 2 < x) (filter (\\x -> x < 7) (" ++ lengths ++ ")))")]
+    "104" "(63, 0, 22, 11)"
+  measured full "only accepted elements need frames" (unlines [output kept]) "7" "16000"
+    [("[6,7]","0","(22, 0, 9, 4)"),("[1,2,3,4,5,6,7,8]","[1, 2, 3, 4]","(67, 8, 25, 14)")]
+  sample "escaping filter" ["step (_, (s,i)) = let ys = " ++ kept ++ " in (s,(sum ys,ys))"]
+    "[10, 1, 2, 3, 4]" "(73, 8, 28, 17)"
+  sample "filtered count" [output ("length (" ++ selected ++ ")")] "4" "(63, 0, 21, 10)"
+  sample "filtered count with seed" ["score [] = 7", "score (_:xs) = 3 + score xs",
+    output ("score (" ++ selected ++ ")")] "19" "(63, 0, 22, 11)"
+  sample "reject on true" (conditional "select n xs else x : select n xs")
+    "30" "(103, 0, 27, 16)"
+  sample "changing capture on rejection" (conditional "x : select n xs else select (n+3) xs")
+    "25" "(114, 12, 35, 24)"
+  sample "same filter with different captures" ["cut n xs = filter (\\x -> x < n) xs",
+    output ("cut 4 (cut 7 (" ++ lengths ++ "))")] "[1, 2, 3]" "(66, 6, 26, 15)"
+  let search name consumer = measured full name
+        (unlines [output (consumer ++ " (" ++ lengths ++ ")")]) "7" "16000"
+      eight = "[1,2,3,4,5,6,7,8]"
+  search "first witness" "any (\\x -> 0 < x)"
+    [("0","0","(3, 0, 4, 1)"),("[0,0,3]","1","(14, 0, 9, 3)"),
+     ("[0,0]","0","(9, 0, 5, 2)"),(eight,"1","(6, 0, 14, 3)")]
+  search "first counterexample" "all (\\x -> 0 < x)"
+    [("0","1","(3, 0, 4, 1)"),("[1,0,3]","0","(9, 0, 9, 3)"),
+     (eight,"1","(63, 0, 21, 10)")]
+  search "find mapped element" "find (\\x -> 0 < x)"
+    [("[0,0]","1","(9, 0, 5, 2)"),("[0,0,3]","(1, 3)","(14, 0, 10, 4)"),
+     (eight,"(1, 1)","(6, 0, 15, 4)")]
+  search "optional head" "headMaybe"
+    [("0","1","(2, 0, 4, 1)"),("[0,0]","(1, 0)","(4, 0, 6, 3)")]
+  sample "checked head" [output "head (map (\\x -> length (forest x)) (i:forest i))"]
+    "8" "(12, 0, 15, 4)"
+  sample "first filtered value" [output ("headMaybe (filter (\\y -> 2 < y) (" ++ lengths ++ "))")]
+    "(1, 3)" "(17, 0, 17, 6)"
+  sample "escaping search input" ["step (_, (s,i)) = let ys = " ++ lengths ++
+    " in (s,(find (\\x -> 0 < x) ys,ys))"] "[(1, 1), 1, 2, 3, 4, 5, 6, 7, 8]" "(76, 0, 48, 37)"
+  sample "changing search parameter" ["seek _ [] = 0",
+    "seek k (x:xs) = if k < x then x else seek (k-1) xs",
+    output ("seek 6 (" ++ lengths ++ ")")] "4" "(79, 0, 47, 36)"
+  sample "early exit before expensive suffix"
+    ["fib 0 = 1", "fib 1 = 1", "fib n = fib (n-1) + fib (n-2)",
+     output "any (\\x -> 0 < x) (map (\\x -> fib (length (forest x))) (forest i))"]
+    "1" "(8, 0, 15, 4)"
+  sample "search in recursive caller" ["go [] = 0",
+    "go (x:xs) = (if any (\\y -> y < 1) (map (\\y -> length (forest y)) (forest x)) then 1 else 0) + go xs",
+    output "go (forest i)"] "8" "(51, 16, 21, 10)"
+  let sizes = "(" ++ lengths ++ ")"
+      prefix name expr = measured full name (unlines [output expr]) "7" "16000"
+      limited = "take 3 " ++ sizes
+      belowFour = "takeWhile (\\x -> x < 4) " ++ sizes
+      aboveTwo xs = "filter (\\x -> 2 < x) (" ++ xs ++ ")"
+  prefix "sum bounded input" ("sum (" ++ limited ++ ")")
+    [("0","0","(3, 0, 6, 3)"),("[1]","1","(7, 0, 8, 4)"),(eight,"6","(18, 0, 17, 6)")]
+  prefix "first failed predicate" ("sum (" ++ belowFour ++ ")")
+    [("0","0","(3, 0, 4, 1)"),("[4,1,2,3]","0","(9, 0, 10, 3)"),(eight,"6","(24, 0, 17, 6)")]
+  sample "filter before take" [output ("take 2 (" ++ aboveTwo lengths ++ ")")]
+    "[3, 4]" "(27, 4, 20, 9)"
+  sample "filter after take" [output (aboveTwo ("take 2 " ++ sizes))]
+    "0" "(12, 0, 16, 5)"
+  sample "two independent quotas"
+    [output ("foldl (\\a x -> a*2+x) 3 (take 2 (" ++ aboveTwo ("take 5 " ++ sizes) ++ "))")]
+    "22" "(25, 0, 20, 9)"
+  sample "zero quota before expensive filter"
+    [output ("sum (take 0 (filter (\\x -> 9 < x) " ++ sizes ++ "))")] "0" "(3, 0, 13, 2)"
+  sample "search exhausted by prefix" [output ("find (\\x -> 4 < x) (" ++ belowFour ++ ")")]
+    "1" "(24, 0, 17, 6)"
+  sample "prefix count" [output "length (takeWhile (\\x -> length (forest x) < 4) (forest i))"]
+    "3" "(24, 0, 17, 6)"
+  sample "materialized prefix" [output belowFour] "[1, 2, 3]" "(27, 6, 20, 9)"
+  sample "shared prefix" ["step (_, (s,i)) = let xs = " ++ limited ++ " in (s,(sum xs,xs))"]
+    "[6, 1, 2, 3]" "(26, 6, 23, 12)"
+  sample "non-unit decrease" ["stride 0 _ = []", "stride _ [] = []",
+    "stride n (x:xs) = x : stride (n-2) xs", output ("sum (stride 3 " ++ sizes ++ ")")]
+    "3" "(84, 4, 51, 40)"
+  sample "bounded branching work"
+    ["fib 0 = 1", "fib 1 = 1", "fib n = fib (n-1) + fib (n-2)",
+     output "sum (take 1 (map (\\x -> fib (length (forest x))) (forest i)))"]
+    "1" "(9, 0, 16, 5)"
+  let afterTwo = "drop 2 " ++ sizes
+      afterSmall = "dropWhile (\\x -> x < 3) " ++ sizes
+  prefix "sum slice" ("sum (take 3 (" ++ afterTwo ++ "))")
+    [("0","0","(3, 0, 7, 4)"),("[1,2]","0","(5, 0, 9, 4)"),(eight,"12","(26, 0, 18, 7)")]
+  sample "predicate slice" [output ("sum (take 3 (" ++ afterSmall ++ "))")]
+    "12" "(33, 0, 19, 8)"
+  prefix "return predicate slice" ("take 4 (" ++ afterSmall ++ ")")
+    [("[1,2]","0","(12, 0, 10, 5)"),("[1,2,3,1,2,4,5]","[3, 1, 2, 4]","(38, 8, 23, 13)")]
+  prefix "first retained element rejected downstream"
+    ("take 2 (filter (\\x -> x < 3) (" ++ afterSmall ++ "))")
+    [("[1,2,3,1,2,4,5]","[1, 2]","(29, 4, 20, 10)")]
+  sample "independent predicate flags"
+    ["cut n xs = dropWhile (\\x -> x < n) xs", output ("take 3 (cut 4 (cut 2 " ++ sizes ++ "))")]
+    "[4, 5, 6]" "(45, 6, 25, 14)"
+  sample "predicate stops after first failure"
+    [output "length (dropWhile (\\x -> length (forest x) < 3) (forest i))"]
+    "6" "(23, 0, 16, 5)"
+  sample "filter before slice" [output ("take 2 (drop 2 (" ++ aboveTwo lengths ++ "))")]
+    "[5, 6]" "(44, 4, 23, 12)"
+  sample "preserve shared suffix" [output "drop 2 (drop 1 (forest i))"]
+    "[4, 5, 6, 7, 8]" "(8, 0, 16, 5)"
+  sample "skip inside quota" [output ("sum (drop 2 (take 4 " ++ sizes ++ "))")]
+    "7" "(18, 0, 17, 6)"
+  measured full "discard expensive ends" (unlines
+    ["fib 0 = 1", "fib 1 = 1", "fib n = fib (n-1) + fib (n-2)",
+     output "sum (take 1 (drop 2 (map (\\x -> fib (length (forest x))) (forest i))))"])
+    "7" "1000" [("[50000,50000,1,50000]","1","(11, 0, 13, 6)")]
+  sample "skip by two" ["jump 0 xs = xs", "jump _ [] = []", "jump n (_:xs) = jump (n-2) xs",
+    output ("sum (jump 3 " ++ sizes ++ ")")] "33" "(86, 0, 49, 38)"
+  sample "omit failing element" ["pick [] = []", "pick (x:xs) = if x < 3 then pick xs else xs",
+    output ("sum (pick " ++ sizes ++ ")")] "30" "(85, 0, 48, 37)"
+  let paired name program = measured full name (unlines program) "[2,5,1,4]" "16000"
+      both name expr value report =
+        paired name [output expr] [("[1,2,3,4,5,6,7,8]",value,report)]
+      dot = output "sum (zipWith (\\x y -> length (forest x) * length (forest y)) (forest s) (forest i))"
+      zipped = "(zip (forest s) (forest i))"
+  paired "stop at either empty input" [dot]
+    [("0","0","(3, 0, 9, 2)"),("[3,1]","11","(24, 0, 16, 7)"),
+     ("[1,2,3,4]","31","(45, 0, 22, 11)"),("[1,2,3,4,5,6,7,8]","31","(45, 0, 26, 11)")]
+  measured full "empty left input" (unlines [dot]) "0" "16000" [("[3,1]","0","(3, 0, 6, 2)")]
+  both "project both fields without constructing pairs"
+    ("foldl (\\a p -> a + length (forest (fst p)) * length (forest (snd p))) 0 " ++ zipped)
+    "31" "(45, 0, 26, 11)"
+  both "paired length" ("length " ++ zipped) "4" "(7, 0, 18, 3)"
+  both "paired capture"
+    "sum (zipWith (\\x y -> length (forest x) * n + length (forest y)) (forest s) (forest i))"
+    "538" "(45, 0, 27, 12)"
+  both "advance both inputs on rejection"
+    ("take 2 (filter (\\p -> length (forest (fst p)) < 5) " ++ zipped ++ ")")
+    "[(2, 1), (1, 3)]" "(22, 4, 27, 12)"
+  paired "shared pairs" ["step (_, (s,i)) = let pairs = " ++ zipped ++ " in (s,(pairs,length pairs))"]
+    [("[1,2,3,4,5,6,7,8]","([(2, 1), (5, 2), (1, 3), (4, 4)], 4)","(17, 12, 28, 13)")]
+  paired "second cursor stays put"
+    ["stay [] _ = []", "stay _ [] = []", "stay (x:xs) (y:ys) = (x,y) : stay xs (y:ys)",
+     output "length (stay (forest s) (forest i))"] [("[3,1]","4","(17, 12, 25, 16)")]
+  let fromMaps expr = ["step (_, (s,i)) =",
+        "  let sizes xs = map (\\x -> length (forest x)) xs",
+        "  in (s," ++ expr ++ ")"]
+      mappedDot = fromMaps "sum (zipWith (\\x y -> x*y) (sizes (forest s)) (sizes (forest i)))"
+      mappedZip = "zip (sizes (forest s)) (sizes (forest i))"
+      sameMapper = ["step (_, (s,i)) =",
+        "  let change xs = map (\\x -> PackFix [x]) xs",
+        "      pair xs ys = zip xs ys",
+        "  in if null (forest s) then (s,pair (change (forest i)) (forest i))",
+        "     else (s,pair (forest s) (change (forest i)))"]
+      longInput = "[1,2,3,4,5,6,7,8]"
+  paired "dot product through two maps" mappedDot
+    [("0","0","(3, 0, 10, 3)"),("[3,1]","11","(24, 0, 16, 7)"),
+     (longInput,"31","(45, 0, 26, 11)")]
+  paired "collect mapped pairs" (fromMaps mappedZip)
+    [(longInput,"[(2, 1), (5, 2), (1, 3), (4, 4)]","(49, 12, 34, 19)")]
+  paired "search mapped pairs" (fromMaps ("find (\\p -> fst p < snd p) (" ++ mappedZip ++ ")"))
+    [(longInput,"(1, 1, 3)","(31, 0, 28, 13)")]
+  paired "keep captures on the correct side" ["step ((_,n),(s,i)) =",
+    "  let a = map (\\x -> length (forest x) + n) (forest s)",
+    "      b = map (\\x -> length (forest x) + 2) (forest i)",
+    "  in (s,take 2 (drop 1 (zipWith (\\x y -> x-y) a b)))"]
+    [(longInput,"[45, 40]","(27, 4, 27, 12)")]
+  measured full "map first slot" (unlines sameMapper) "0" "16000"
+    [("[3,1]","[((3, 0), 3), ((1, 0), 1)]","(7, 6, 13, 9)")]
+  paired "map second slot" sameMapper [("[3,1]","[[2, 3], [5, 1]]","(7, 6, 18, 9)")]
+  paired "shared map feeds both slots" ["step (_, (s,i)) =",
+    "  let a = map (\\x -> length (forest x)) (forest i)", "  in (s,zip a a)"]
+    [("[3,1]","[(3, 3), (1, 1)]","(24, 6, 25, 16)")]
+  paired "left rejection preserves the right input" ["step (_, (s,i)) =",
+    "  let a = filter (\\x -> 2 < length (forest x)) (forest s)",
+    "      b = map (\\x -> length (forest x)) (forest i)", "  in (s,zip a b)"]
+    [(longInput,"[(5, 1), (4, 2)]","(36, 6, 28, 13)")]
+  paired "three cursors" ["step (_, (s,i)) =",
+    "  let a = zip (forest s) (forest i)", "  in (s,length (zip a (forest i)))"]
+    [(longInput,"4","(7, 0, 19, 4)")]
+  let filtered expr = ["step (_, (s,i)) =",
+        "  let a = filter (\\x -> 2 < length (forest x)) (forest s)",
+        "      b = filter (\\x -> 3 < length (forest x)) (forest i)",
+        "  in (s," ++ expr ++ ")"]
+      onPairs name expr value report =
+        paired name (filtered expr) [(longInput,value,report)]
+  paired "independent filtered cursors" (filtered "zip a b")
+    [("0","0","(3, 0, 9, 2)"),("[1,2,3]","0","(30, 0, 18, 8)"),
+     ("[4,0,5]","[(5, 4), (4, 5)]","(45, 6, 23, 13)"),
+     (longInput,"[(5, 4), (4, 5)]","(57, 6, 31, 16)")]
+  -- The first predicate visits 120 links only once across three retries.
+  measured full "hold accepted head" (unlines (filtered "zip a b")) "[120]" "16000"
+    [(longInput,"((120, 4), 0)","(148, 3, 22, 10)")]
+  onPairs "fold filtered pairs"
+    "sum (zipWith (\\x y -> length (forest x)*length (forest y)) a b)" "40" "(81, 0, 31, 16)"
+  onPairs "quota counts only completed pairs" "take 1 (zip a b)" "((5, 4), 0)" "(38, 2, 27, 12)"
+  onPairs "search filtered pairs"
+    "find (\\p -> length (forest (fst p)) < length (forest (snd p))) (zip a b)"
+    "(1, 4, 5)" "(80, 0, 34, 19)"
+  onPairs "count filtered pairs" "length (zip a b)" "2" "(55, 0, 27, 12)"
+  onPairs "reject whole pair after input retries"
+    "filter (\\p -> length (forest (fst p)) < 5) (zip a b)" "((4, 5), 0)" "(69, 2, 32, 17)"
+  paired "hold two accepted heads while a third cursor retries"
+    ["step (_, (s,i)) =",
+     "  let a = filter (\\x -> 2 < length (forest x)) (forest s)",
+     "      b = filter (\\x -> 3 < length (forest x)) (forest i)",
+     "      c = filter (\\x -> length (forest x) < 3) (forest i)",
+     "  in (s,zip (zip a b) c)"]
+    [(longInput,"[((5, 4), 1), ((4, 5), 2)]","(64, 8, 36, 21)"),
+     ("[4,5,6,7,8,0,1]","[((5, 4), 0), ((4, 5), 1)]","(92, 8, 36, 22)")]
+  let cursorInputs left right expr =
+        ["step (_, (s,i)) =",
+         "  let sizes xs = map (\\x -> length (forest x)) xs",
+         "      a = " ++ left, "      b = " ++ right, "  in (s," ++ expr ++ ")"]
+      leftSizes = "filter (\\x -> 2 < x) (sizes (forest s))"
+      rightSizes = "filter (\\x -> 3 < x) (sizes (forest i))"
+      mappedInputs = cursorInputs leftSizes rightSizes
+      late = "[0,0,0,0,8,8]"
+  paired "map before both filters" (mappedInputs "zip a b")
+    [(longInput,"[(5, 4), (4, 5)]","(57, 6, 31, 16)"),(late,"[(5, 8), (4, 8)]","(61, 6, 26, 13)")]
+  measured full "retain a computed value across retries" (unlines (mappedInputs "zip a b")) "[120]" "16000"
+    [(longInput,"((120, 4), 0)","(148, 3, 22, 10)")]
+  paired "fold after two input pipelines" (mappedInputs "sum (zipWith (\\x y -> x*y) a b)")
+    [(longInput,"40","(55, 0, 27, 12)")]
+  paired "stop after a complete row" (mappedInputs "take 1 (zip a b)")
+    [(longInput,"((5, 4), 0)","(38, 2, 27, 12)")]
+  paired "input quota before and after filtering"
+    (cursorInputs ("take 2 (" ++ leftSizes ++ ")") "filter (\\x -> 3 < x) (take 4 (sizes (forest i)))" "zip a b")
+    [(longInput,"((5, 4), 0)","(38, 3, 28, 13)"),(late,"0","(27, 0, 20, 7)")]
+  paired "hold the last element of an input quota"
+    (cursorInputs "filter (\\x -> 2 < x) (take 2 (sizes (forest s)))" ("take 1 (" ++ rightSizes ++ ")") "zip a b")
+    [(late,"((5, 8), 0)","(39, 3, 23, 10)")]
+  paired "independent slices"
+    (cursorInputs "dropWhile (\\x -> x < 3) (sizes (forest s))"
+      "takeWhile (\\x -> x < 6) (drop 2 (sizes (forest i)))" "zip a b")
+    [(longInput,"[(5, 3), (1, 4), (4, 5)]","(50, 9, 32, 17)")]
+  paired "commit a slice flag on local rejection"
+    (cursorInputs "filter (\\x -> x < 5) (dropWhile (\\x -> x < 3) (sizes (forest s)))"
+      "filter (\\x -> 1 < x) (dropWhile (\\x -> x < 4) (sizes (forest i)))" "take 2 (zip a b)")
+    [(longInput,"[(1, 4), (4, 5)]","(57, 4, 32, 17)")]
+  paired "map between input predicates"
+    (cursorInputs "filter (\\x -> x < 5) (map (\\x -> x+1) (filter (\\x -> 1 < x) (sizes (forest s))))"
+      "drop 1 (filter (\\x -> 2 < x) (sizes (forest i)))" "zip a b")
+    [(longInput,"((3, 4), 0)","(49, 3, 29, 14)")]
+  -- A pair (0,n) prints as n+1. A computed zero is a ready value.
+  paired "hold zero across input retries"
+    (cursorInputs "filter (\\x -> x < 3) (map (\\x -> x-2) (sizes (forest s)))" rightSizes "zip a b")
+    [(longInput,"[5, 6, (2, 6)]","(66, 9, 32, 17)")]
+  paired "resume a value computed by a decision"
+    ["step (_, (s,i)) =",
+     "  let sizes xs = map (\\x -> if null (forest x) then 7 else length (forest x)) xs",
+     "      a = " ++ leftSizes, "      b = " ++ rightSizes, "  in (s,zip a b)"]
+    [(longInput,"[(5, 4), (4, 5)]","(57, 6, 31, 16)")]
+  paired "empty quota stops both inputs"
+    ["step (_, (s,i)) =",
+     "  let a = take 0 (filter (\\x -> 0 < length (forest x)) (forest s))",
+     "      b = filter (\\x -> 1 < length (forest x)) (forest i)", "  in (s,zip a b)"]
+    [(longInput,"0","(3, 0, 19, 4)")]
+  paired "resume two computed values"
+    ["step (_, (s,i)) =",
+     "  let sizes xs = map (\\x -> length (forest x)) xs",
+     "      a = " ++ leftSizes, "      b = " ++ rightSizes,
+     "      c = filter (\\x -> x < 3) (sizes (forest i))",
+     "  in (s,zip (zip a b) c)"]
+    [("[4,5,6,7,8,0,1]","[((5, 4), 0), ((4, 5), 1)]","(92, 8, 36, 22)")]
+  -- The two definitions precede both uses. A rewrite of one use must
+  -- neither discard the other nor make its arguments appear shared.
+  let interleaved producer consumer = ["step (_, (s,i)) =",
+        "  let produce xs = " ++ producer,
+        "      a = produce (forest s)", "      b = produce (forest i)",
+        "      c = " ++ consumer ++ " a", "      d = " ++ consumer ++ " b",
+        "  in (s,(c,d))"]
+      oneMap result = ["step ((_,n),(s,i)) =",
+        "  let ys = map (\\x -> length (forest x)) (forest i)", "  in (s," ++ result ++ ")"]
+  paired "interleaved maps and folds"
+    (interleaved "map (\\x -> length (forest x)) xs" "sum")
+    [(longInput,"(12, 36)","(89, 0, 31, 16)")]
+  paired "interleaved filters and counts"
+    (interleaved "filter (\\x -> 2 < length (forest x)) xs" "length")
+    [(longInput,"(2, 6)","(89, 0, 31, 16)")]
+  paired "redirect both inputs through a later capture"
+    ["step ((_,n),(s,i)) =",
+     "  let sizes xs = map (\\x -> length (forest x)) xs",
+     "      a = sizes (forest s)", "      b = sizes (forest i)",
+     "      c = filter (\\x -> x < 5) a", "      d = filter (\\y -> 2 < y) b",
+     "      k = length (forest s) + n", "      z = zipWith (\\x y -> x*y+k) c d",
+     "  in (s,sum z)"]
+    [(longInput,"174","(60, 0, 29, 14)")]
+  paired "consumer captures a decision result"
+    ["step ((_,n),(s,i)) =",
+     "  let a = map (\\x -> length (forest x)) (forest s)",
+     "      b = map (\\x -> length (forest x)) (forest i)",
+     "      k = if n < 6 then 2 else length (forest s)",
+     "  in (s,sum (zipWith (\\x y -> k+x*y) a b))"]
+    [("[1]","4","(11, 0, 14, 6)"),(longInput,"47","(51, 0, 28, 13)")]
+  paired "one use inside an arm" (oneMap "if n < 5 then 9 else sum ys")
+    [("[1]","9","(1, 0, 9, 1)"),(longInput,"36","(63, 0, 25, 10)")]
+  paired "projection under two checks"
+    ["step ((_,n),(s,i)) =", "  let xs = forest i",
+     "      ys = map (\\x -> length (forest x)) xs",
+     "  in (s,if null xs then 0 else if n < 6 then 9 else head ys)"]
+    [("0","0","(1, 0, 8, 1)"),("[1]","9","(1, 0, 9, 1)"),(longInput,"1","(5, 0, 18, 3)")]
+  paired "keep a producer shared by opposite arms"
+    (oneMap "if n < 5 then sum ys else foldl (\\a y -> a*2+y) 0 ys")
+    [("[1]","1","(13, 0, 16, 8)"),(longInput,"502","(84, 0, 51, 36)")]
+  paired "keep a producer shared by an arm and the continuation"
+    ["step ((_,n),(s,i)) =", "  let ys = map (\\x -> length (forest x)) (forest i)",
+     "      a = if n < 5 then sum ys else 9", "  in (s,(a,sum ys))"]
+    [("[1]","(1, 1)","(16, 0, 19, 11)"),(longInput,"(9, 36)","(84, 0, 52, 37)")]
+  paired "a branch yield keeps the original list"
+    ["step ((_,n),(s,i)) =", "  let ys = map (\\x -> length (forest x)) (forest i)",
+     "      zs = if n < 6 then ys else []", "  in (s,(zs,sum ys))"]
+    [("[1]","((1, 0), 1)","(13, 0, 17, 9)"),(longInput,"37","(84, 0, 51, 36)")]
+  paired "a test on the filtered list keeps the original list"
+    ["step (_, (s,i)) =", "  let ys = filter (\\x -> 3 < length (forest x)) (forest i)",
+     "  in (s,if null ys then 9 else length ys)"]
+    [("[1]","9","(7, 0, 11, 3)"),(longInput,"5","(75, 10, 31, 16)")]
+  paired "two redirected uses still share their input"
+    ["step (_, (s,i)) =", "  let ys = map (\\x -> length (forest x)) (forest i)",
+     "      a = filter (\\x -> x < 5) ys", "      b = filter (\\x -> 2 < x) ys",
+     "  in (s,zip a b)"]
+    [(longInput,"[(1, 3), (2, 4), (3, 5), (4, 6)]","(90, 12, 59, 44)")]
+  let selectedResult defs result = defs ++
+        ["step (_, (s,i)) =", "  let n = length (forest i)", "  in (s," ++ result ++ ")"]
+      expensive = ["fib 0 = 1","fib 1 = 1","fib n = fib (n-1) + fib (n-2)"]
+      stats = expensive ++ ["stats 0 = (0,1)",
+        "stats n = let p = stats (n-1) in (fst p+1,snd p+fib n)"]
+      wrapped = stats ++ ["wrap 0 n = stats n","wrap k n = wrap (k-1) n"]
+      chainDefs = wrapped ++ ["outer 0 n = wrap 1 n","outer k n = outer (k-1) n"]
+  paired "forward demand through two recursive wrappers"
+    (selectedResult chainDefs "fst (outer 2 n)")
+    [("0","0","(12, 0, 10, 3)"),(longInput,"8","(36, 1, 22, 7)")]
+  paired "retain a whole result alongside a compact chain"
+    (selectedResult chainDefs "(fst (outer 1 n),outer 2 n)")
+    [("[1,2,3,4]","(4, 4, 12)","(76, 8, 32, 21)")]
+  paired "select different fields in caller and callee"
+    (selectedResult (stats ++ ["wrap 0 n = let p = stats n in (snd p,fst p+2)",
+                               "wrap k n = wrap (k-1) n"]) "snd (wrap 2 n)")
+    [(longInput,"10","(33, 1, 20, 5)")]
+  paired "forward a decision to different callees"
+    (wrapped ++ ["step (_, (s,i)) =", "  let n = length (forest i)",
+                 "      p = if n < 3 then stats n else wrap 2 (n+1)", "  in (s,fst p)"])
+    [("0","0","(5, 0, 8, 1)"),(longInput,"9","(35, 1, 20, 5)")]
+  paired "discard work in both arms of a local choice"
+    (selectedResult (expensive ++ ["stats n = if n < 3 then (n+1,fib n) else (n+2,fib (n+1))"])
+      "fst (stats n)")
+    [("0","1","(3, 0, 8, 1)"),(longInput,"10","(11, 0, 17, 2)")]
+  paired "discard an independent recursive field" (selectedResult stats "fst (stats n)")
+    [("0","0","(5, 0, 8, 1)"),(longInput,"8","(29, 1, 18, 3)")]
+  paired "two layouts alongside the original routine"
+    (selectedResult stats "(fst (stats n),fst (stats (n+1)),snd (stats n),stats n)")
+    [("[1,2,3,4]","(4, 5, 12, 4, 12)","(121, 8, 32, 21)")]
+  paired "retain sibling used by recursive update"
+    (selectedResult ["stats 0 = (0,1)","stats n = let p = stats (n-1) in (fst p+snd p,snd p+1)"]
+      "fst (stats n)")
+    [(longInput,"36","(29, 1, 26, 11)")]
+  paired "join nested demands across arms"
+    ["stats 0 = ((0,1),(2,3))", "stats n = let p = stats (n-1) in " ++
+      "((fst (fst p)+1,snd (fst p)+2),(fst (snd p)+3,snd (snd p)+4))",
+     "step (_, (s,i)) =", "  let n = length (forest i)", "      p = stats n",
+     "  in (s,if n < 3 then fst (fst p) else snd (snd p))"]
+    [("0","0","(5, 0, 8, 1)"),(longInput,"35","(29, 1, 26, 11)")]
+  paired "forward compact tail results"
+    (selectedResult ["go 0 a b = (a,b)","go n a b = go (n-1) (a+1) (b*2)"] "fst (go n 1 2)")
+    [("0","1","(5, 0, 10, 3)"),(longInput,"9","(21, 0, 19, 4)")]
+  let argumentCase name defs result =
+        paired name (selectedResult (expensive ++ defs) result)
+      forwardedPair = ["use 0 p = fst p","use k p = use (k-1) p"]
+  argumentCase "forward a selected argument through two routines"
+    (forwardedPair ++ ["outer 0 p = use 2 p","outer k p = outer (k-1) p"])
+    "outer 2 (n+1,fib n)" [(longInput,"9","(19, 0, 21, 6)")]
+  argumentCase "pack two paths of a nested argument"
+    ["use 0 p = fst p + fst (snd p)","use k p = use (k-1) p"]
+    "use 2 (n+1,(n+2,fib n))" [(longInput,"19","(15, 0, 20, 5)")]
+  argumentCase "discover a field needed by a recursive update"
+    ["use 0 p q = fst p","use k p q = use (k-1) (fst p+snd q,snd p) q"]
+    "use 2 (n+1,fib n) (fib (n+1),n+2)" [(longInput,"29","(15, 0, 20, 5)")]
+  argumentCase "retain both fields across a recursive swap"
+    ["use 0 p q = fst p + snd q","use k p q = use (k-1) q p"]
+    "use 1 (n+1,fib n) (fib (n+1),n+2)" [("[1,2,3,4]","13","(58, 8, 20, 9)")]
+  argumentCase "narrow a recursive argument built by a decision"
+    ["use 0 p = fst p","use k p = use (k-1) (if k < 2 then (fst p+1,snd p) else (fst p+3,snd p))"]
+    "use 2 (n+1,fib n)" [(longInput,"13","(15, 0, 19, 4)")]
+  argumentCase "select arguments after result specialization"
+    ["use 0 p = (fst p+1,snd p+2)","use k p = use (k-1) p"]
+    "fst (use 2 (n+1,fib n))" [(longInput,"10","(15, 0, 19, 4)")]
+  let producer = ["stats 0 = (1,1)","stats k = let p = stats (k-1) in (fst p+1,snd p+fib k)"]
+      changePair = ["change 0 p = (fst p+2,snd p+1)","change k p = change (k-1) p"]
+      pipeline = producer ++ forwardedPair
+  argumentCase "consumer narrows producer result" pipeline "use 2 (stats n)"
+    [("0","1","(9, 0, 10, 3)"),(longInput,"9","(33, 1, 20, 5)")]
+  argumentCase "narrow the producer of a recursive argument"
+    (producer ++ ["use 0 p = fst p","use k p = use (k-1) (stats (fst p))"])
+    "use 1 (n,0)" [("0","1","(8, 0, 9, 2)"),(longInput,"9","(32, 1, 20, 5)")]
+  argumentCase "propagate through two intermediate calls" (pipeline ++ changePair)
+    "use 2 (change 1 (change 2 (stats n)))" [(longInput,"13","(40, 1, 24, 9)")]
+  let changes = iterate (\x -> "change 1 (" ++ x ++ ")") "stats n"
+  argumentCase "reach the producer through twelve pending calls" (pipeline ++ changePair)
+    ("use 2 (" ++ changes !! 12 ++ ")") [(longInput,"33","(69, 1, 44, 29)")]
+  argumentCase "reuse a small variant beyond the old visit limit" (pipeline ++ changePair)
+    ("use 2 (" ++ changes !! 128 ++ ")") [(longInput,"265","(417, 1, 276, 261)")]
+  -- Each stage is also used whole. Keep the retained code and caller
+  -- identical while varying how much work specialization can remove.
+  let stages = [("stage" ++ show i,show (i+1)) | i <- [0..3 :: Int]]
+      stageWith width second (f,c) =
+        [f ++ " 0 p = (fst p" ++ concat (replicate width ("+" ++ c)) ++
+         "," ++ second ++ ")",
+         f ++ " k p = " ++ f ++ " (k-1) p"]
+      stageDefs width dropped = stageWith width ("snd p" ++ concat (replicate dropped "+1"))
+      calls (f,_) = ["use 2 (" ++ f ++ " 1 (n+1,n+2))", f ++ " 2 (n+3,n+4)"]
+      batchCase name dropped value cost = argumentCase name
+        (forwardedPair ++ concatMap (stageDefs 20 dropped) stages)
+        ("(" ++ intercalate "," (concatMap calls stages) ++ ")") [(longInput,value,cost)]
+  batchCase "retain three affordable selections in a four-stage batch" 0
+    "(29, (31, 12), 49, (51, 12), 69, (71, 12), 89, 91, 12)" "(55, 0, 58, 43)"
+  batchCase "credit removed bindings in the same batch" 20
+    "(29, (31, 32), 49, (51, 32), 69, (71, 32), 89, 91, 32)" "(55, 0, 56, 41)"
+  let prefix = take 3 stages
+      wrapper = ["wrap 0 p = change 1 p",
+                 "wrap k p = wrap (k-1) (fst p" ++ concat (replicate 48 "+1") ++ ",snd p)"]
+      stageCalls = concatMap calls prefix
+      producerCall = "use 2 (stats n)"
+      ordered name terms expected = argumentCase name
+        (pipeline ++ concatMap (stageDefs 23 0) prefix)
+        ("(" ++ intercalate "," terms ++ ")") [(longInput,expected,"(66, 1, 52, 37)")]
+  ordered "keep a producer that eliminates a recursive call" (producerCall : stageCalls)
+    "(9, 32, (34, 12), 55, (57, 12), 78, 80, 12)"
+  ordered "make room for a late producer under the same budget" (stageCalls ++ [producerCall])
+    "(32, (34, 12), 55, (57, 12), 78, (80, 12), 9)"
+  -- All four requests remove calls. Two self-calls in opposite arms
+  -- still execute at most once per iteration of the cheap routine.
+  let pricedStages = concat (zipWith (\width -> stageWith width "cheap 1 (snd p)") [24,23,23] prefix)
+      competing name update terms expected = argumentCase name
+        (pipeline ++ ["cheap 0 x = x","cheap k x = " ++ update] ++ pricedStages)
+        ("(" ++ intercalate "," terms ++ ")") [(longInput,expected,"(78, 1, 60, 45)")]
+      linearCall = "cheap (k-1) (x*2)"
+      late = stageCalls ++ [producerCall]
+      lateResult = "(33, (35, 24), 55, (57, 24), 78, (80, 24), 9)"
+  competing "retain early branching call savings" linearCall (producerCall : stageCalls)
+    "(9, 33, (35, 24), 55, (57, 24), 78, 80, 24)"
+  competing "prefer branching recursion over linear calls" linearCall late lateResult
+  competing "count mutually exclusive calls on separate paths"
+    ("if x < 3 then cheap (k-1) (x+2) else " ++ linearCall) late lateResult
+  let shared name extra value cost = argumentCase name
+        (pipeline ++ concatMap (stageDefs 24 0) prefix)
+        ("(" ++ intercalate "," (stageCalls ++ extra) ++ ")") [(longInput,value,cost)]
+  shared "retry a choice without retaining provisional targets"
+    ["use 2 (if n < 4 then stats n else stats (n+1))"]
+    "(33, (35, 12), 57, (59, 12), 81, (83, 12), 10)" "(68, 1, 52, 37)"
+  shared "charge a shared producer only once on retry"
+    [producerCall,"use 1 (stats (n+2))"]
+    "(33, (35, 12), 57, (59, 12), 81, (83, 12), 9, 11)" "(91, 1, 56, 41)"
+  argumentCase "reuse a helper requested by a rejected wrapper"
+    (pipeline ++ concatMap (stageDefs 20 0) prefix ++ changePair ++ wrapper)
+    ("(" ++ intercalate "," (concatMap calls prefix) ++
+     ",use 2 (wrap 1 (n,3)),use 2 (change 1 (n+5,4)),use 2 (stats n))")
+    [(longInput,"(29, (31, 12), 49, (51, 12), 69, (71, 12), 58, 15, 9)","(83, 1, 65, 50)")]
+  argumentCase "compose two selections on a nested argument"
+    (forwardedPair ++ changePair ++
+     ["outer 0 p = use 2 (change 1 (fst (fst p),snd (snd p)))",
+      "outer k p = outer (k-1) p"])
+    "outer 2 ((n+1,fib n),(fib n,fib (n+1)))" [(longInput,"11","(22, 0, 23, 8)")]
+  argumentCase "finish generated dependencies before their wrapper"
+    (pipeline ++ changePair ++ ["wrap 0 p = change 1 p","wrap k p = wrap (k-1) p"])
+    "use 2 (wrap 2 (stats n))" [(longInput,"11","(40, 1, 24, 9)")]
+  argumentCase "share a completed producer between sibling callers"
+    (pipeline ++ changePair ++
+     ["a 0 n = use 2 (change 1 (stats n))","a k n = a (k-1) n",
+      "b 0 n = use 3 (change 2 (stats n))","b k n = b (k-1) n"])
+    "(a 1 n,b 2 (n+1))" [(longInput,"(11, 12)","(72, 1, 32, 17)")]
+  argumentCase "adapt a pair to a shared scalar specialization"
+    (forwardedPair ++ changePair) "(fst (change 1 (n+1,fib n)),use 2 (change 1 (n+2,fib n)))"
+    [(longInput,"(11, 12)","(21, 0, 24, 9)")]
+  argumentCase "adapt a compacted fork to a single leaf"
+    (forwardedPair ++ ["change 0 p = (snd (snd p)+2,fst (fst p)+1)",
+                       "change k p = change (k-1) p"])
+    "(fst (change 1 ((0,0),(0,n+1))),use 2 (change 1 ((0,0),(0,n+3))))"
+    [(longInput,"(11, 13)","(21, 0, 24, 9)")]
+  argumentCase "reuse both projections independently"
+    (forwardedPair ++ changePair ++ ["right 0 p = snd p","right k p = right (k-1) p"])
+    ("(fst (change 1 (n+1,2)),snd (change 1 (5,n+2))," ++
+     "use 2 (change 1 (n+3,5)),right 1 (change 2 (1,n+4)))")
+    [(longInput,"(11, 11, 13, 13)","(31, 0, 32, 17)")]
+  argumentCase "consumer needs two nested result paths"
+    ["stats 0 = ((1,1),2)",
+     "stats k = let p = stats (k-1) in ((fst (fst p)+1,snd (fst p)+fib k),snd p+2)",
+     "use 0 p = fst (fst p) + snd p","use k p = use (k-1) p"]
+    "use 2 (stats n)" [(longInput,"27","(33, 1, 30, 15)")]
+  argumentCase "consumer shares an escaping pair" pipeline "let p = stats n in (use 2 p,p)"
+    [("[1,2,3,4]","(5, 5, 12)","(57, 8, 26, 15)")]
+  -- Combining consumers first leaves a single edge for producer fusion.
+  let foldCase name program value report =
+        paired name program [(longInput,value,report)]
+      sizesBinding = "  let ys = map (\\x -> length (forest x)) (forest i)"
+      selectedBinding = "  let ys = filter (\\x -> x < 5) (map (\\x -> length (forest x)) (forest i))"
+      reduce binding result = ["step (_, (s,i)) =", binding, "  in (s," ++ result ++ ")"]
+  paired "sum and product in one traversal" (reduce sizesBinding "(sum ys,product ys)")
+    [("0","2","(3, 0, 11, 4)"),("[0,3]","(3, 0)","(12, 0, 15, 6)"),
+     (longInput,"(36, 40320)","(63, 0, 28, 13)")]
+  foldCase "independent ordered updates with a capture"
+    ["step ((_,n),(s,i)) =",sizesBinding,
+     "      a = foldl (\\acc x -> acc*2+x) 3 ys",
+     "      b = foldl (\\acc x -> if x < 4 then acc+n else acc+x) 5 ys",
+     "  in (s,a+b)"] "1437" "(63, 0, 28, 13)"
+  foldCase "one fold function with two seeds"
+    ["step (_, (s,i)) =",sizesBinding,
+     "      run seed xs = foldl (\\a x -> a*2+x) seed xs",
+     "  in (s,(run 2 ys,run 5 ys))"] "(1014, 1782)" "(63, 0, 28, 13)"
+  foldCase "two folds after a filter" (reduce selectedBinding "(sum ys,product ys)")
+    "(10, 24)" "(63, 0, 28, 13)"
+  foldCase "two folds after a slice"
+    (reduce "  let ys = take 3 (dropWhile (\\x -> x < 3) (map (\\x -> length (forest x)) (forest i)))"
+      "(sum ys,product ys)") "(12, 60)" "(33, 0, 26, 11)"
+  foldCase "two folds after a zip"
+    ["step (_, (s,i)) =", "  let sizes xs = map (\\x -> length (forest x)) xs",
+     "      ys = zipWith (\\x y -> x+y) (sizes (forest s)) (sizes (forest i))",
+     "  in (s,(sum ys,product ys))"] "(22, 672)" "(45, 0, 29, 14)"
+  foldCase "retain a returned list while combining folds"
+    (reduce sizesBinding "((sum ys,product ys),ys)")
+    "[(36, 40320), 1, 2, 3, 4, 5, 6, 7, 8]" "(84, 0, 54, 39)"
+  foldCase "late independent seed"
+    ["step (_, (s,i)) =",sizesBinding,"      a = sum ys","      seed = length (forest s)",
+     "      b = foldl (\\acc x -> acc*2+x) seed ys","  in (s,(a,b))"]
+    "(36, 1526)" "(69, 0, 29, 14)"
+  foldCase "second seed reads the first result"
+    ["step (_, (s,i)) =",sizesBinding,"      a = sum ys",
+     "  in (s,foldl (\\acc x -> acc*2+x) a ys)"] "9718" "(94, 0, 53, 38)"
+  foldCase "intervening use prevents pairing"
+    ["step (_, (s,i)) =",sizesBinding,"      a = sum ys",
+     "      b = foldl (\\acc x -> acc*2+x) (a+1) ys","  in (s,(a,b))"]
+    "(36, 9974)" "(94, 0, 54, 39)"
+  paired "count as a second fold" (reduce selectedBinding "(sum ys,length ys)")
+    [("0","1","(3, 0, 8, 1)"),(longInput,"(10, 4)","(63, 0, 26, 11)")]
+  paired "seeded count as the first fold"
+    (["score [] = 7","score (_:xs) = 3 + score xs"] ++ reduce selectedBinding "(score ys,product ys)")
+    [("0","(7, 1)","(3, 0, 12, 5)"),(longInput,"(19, 24)","(63, 0, 28, 13)")]
+  foldCase "preserve another use of the first result"
+    ["step (_, (s,i)) =",sizesBinding,"      a = sum ys","      b = product ys",
+     "  in (s,((a,b),a))"] "((36, 40320), 36)" "(63, 0, 29, 14)"
+  foldCase "interleaved fold pairs on distinct inputs"
+    ["step (_, (s,i)) =", "  let sizes xs = map (\\x -> length (forest x)) xs",
+     "      a = sizes (forest s)", "      b = sizes (forest i)",
+     "      c = sum a", "      d = sum b", "      e = product a", "      f = product b",
+     "  in (s,((c,e),(d,f)))"]
+    "((12, 40), 36, 40320)" "(89, 0, 37, 22)"
+  foldCase "two counters with separate strides"
+    (["score [] = 7","score (_:xs) = 3 + score xs"] ++ reduce selectedBinding "(score ys,length ys)")
+    "(19, 4)" "(63, 0, 27, 12)"
+  foldCase "two folds on an existing list"
+    ["step (_, (s,i)) =", "  let xs = forest i",
+     "      a = foldl (\\acc x -> acc + length (forest x)) 0 xs",
+     "      b = foldl (\\acc x -> acc * length (forest x)) 1 xs",
+     "  in (s,(a,b))"]
+    "(36, 40320)" "(115, 0, 36, 21)"
+  paired "four independent folds with regrouped results"
+    ["step (_, (s,i)) =",
+     sizesBinding,
+     "      a = sum ys",
+     "      b = product ys",
+     "      c = foldl (\\acc x -> acc*2+x) 3 ys",
+     "      d = foldl (\\acc x -> acc+x*2) 7 ys",
+     "  in (s,((a,b),(c,d)))"]
+    [("0","(2, 3, 7)","(3, 0, 15, 8)"),
+     (longInput,"((36, 40320), 1270, 79)","(63, 0, 32, 17)")]
+  paired "three filtered folds including a count"
+    (reduce selectedBinding "(sum ys,product ys,length ys)")
+    [("0","[0, 1]","(3, 0, 13, 6)"),
+     (longInput,"(10, 24, 4)","(63, 0, 29, 14)")]
+  foldCase "reuse an interior pair of a fused result"
+    ["step (_, (s,i)) =",
+     sizesBinding,
+     "      a = sum ys",
+     "      b = product ys",
+     "      c = foldl (\\acc x -> acc*2+x) 3 ys",
+     "      bc = (b,c)",
+     "      abc = (a,bc)",
+     "  in (s,(abc,bc))"]
+    "((36, 40320, 1270), 40320, 1270)" "(63, 0, 31, 16)"
+  foldCase "a seed reads the middle result of a group"
+    ["step (_, (s,i)) =",
+     sizesBinding,
+     "      a = sum ys",
+     "      b = product ys",
+     "      c = foldl (\\acc x -> acc*2+x) 3 ys",
+     "      d = foldl (\\acc x -> acc+x*2) b ys",
+     "      e = sum ys",
+     "  in (s,(a,b,c,d,e))"]
+    "(36, 40320, 1270, 40392, 36)" "(94, 0, 61, 46)"
+  foldCase "same first two folds with different third updates"
+    ["step (_, (s,i)) =",
+     "  let sizes xs = map (\\x -> length (forest x)) xs",
+     "      ys = sizes (forest i)",
+     "      zs = sizes (forest s)",
+     "      a = sum ys",
+     "      b = product ys",
+     "      c = foldl (\\acc x -> acc*2+x) 3 ys",
+     "      d = sum zs",
+     "      e = product zs",
+     "      f = foldl (\\acc x -> acc+x*2) 7 zs",
+     "  in (s,((a,b,c),(d,e,f)))"]
+    "((36, 40320, 1270), 12, 40, 31)" "(89, 0, 41, 26)"
+  -- The result expression runs only on an exit. Its inputs are the
+  -- final accumulator values, including defaults for missed searches.
+  paired "combine four answers without a temporary tuple"
+    ["step (_, (s,i)) =",sizesBinding,"      a = sum ys","      b = product ys",
+     "      c = foldl (\\acc x -> acc*2+x) 3 ys",
+     "      d = foldl (\\acc x -> acc+x*2) 7 ys",
+     "  in (s,(a+b)*(c+d))"]
+    [("0","10","(3, 0, 13, 6)"),(longInput,"54440244","(63, 0, 29, 14)")]
+  foldCase "use a filtered count in the exit"
+    (reduce selectedBinding "(sum ys + product ys)*length ys")
+    "136" "(63, 0, 27, 12)"
+  foldCase "combine answers on early producer exhaustion"
+    (reduce "  let ys = takeWhile (\\x -> x < 5) (map (\\x -> length (forest x)) (forest i))"
+      "sum ys + product ys") "34" "(32, 0, 23, 8)"
+  let seeking = ["seek n [] = n+2","seek n (x:xs) = if n < x then x else seek n xs"]
+  paired "combine two search results on completion or exhaustion"
+    (seeking ++ reduce sizesBinding "seek 1 ys + seek 4 ys")
+    [("0","9","(3, 0, 13, 6)"),(longInput,"7","(33, 0, 28, 13)")]
+  paired "combine search results with a reduction"
+    (seeking ++ ["step (_, (s,i)) =",sizesBinding,"      a = sum ys",
+     "      b = seek 1 ys","      c = seek 5 ys","  in (s,(a+b)*c)"])
+    [("0","21","(3, 0, 14, 7)"),(longInput,"228","(63, 0, 32, 17)")]
+  paired "a branch still needs the original answers"
+    ["step ((_,n),(s,i)) =",sizesBinding,"      a = sum ys","      b = product ys",
+     "      c = a+b","  in (s,if n < 5 then (c,a) else (c,b))"]
+    [("0","(1, 0)","(3, 0, 12, 5)"),(longInput,"(40356, 40320)","(63, 0, 29, 14)")]
+  foldCase "outside operand stays in the caller"
+    ["step ((_,n),(s,i)) =",sizesBinding,"      a = sum ys","      b = product ys",
+     "  in (s,a*n+b)"] "41904" "(63, 0, 28, 13)"
+  paired "same two folds with distinct exits across decision arms"
+    ["step ((_,n),(s,i)) =",sizesBinding,
+     "  in (s,if n < 5 then sum ys + product ys else sum ys * product ys)"]
+    [("0","1","(6, 0, 9, 2)"),(longInput,"1451520","(84, 0, 51, 36)")]
+  paired "one arm returns a tuple and the other uses arithmetic"
+    ["step ((_,n),(s,i)) =",sizesBinding,
+     "  in (s,if n < 5 then (sum ys,product ys) else (sum ys + product ys,9))"]
+    [("0","2","(6, 0, 11, 4)"),(longInput,"(40356, 9)","(84, 0, 52, 37)")]
+  foldCase "combine results across an independent group"
+    ["step (_, (s,i)) =",sizesBinding,"      a = sum ys","      b = product ys",
+     "      first = a+b","      zs = map (\\x -> length (forest x)) (forest s)",
+     "      c = sum zs","      d = product zs","      second = c*d",
+     "  in (s,(first,second))"]
+    "(40356, 480)" "(89, 0, 35, 20)"
+  -- A completed search bypasses its entire update. A zero payload
+  -- is a hit, and each search has its own result and default.
+  paired "sum and first witness" (reduce sizesBinding "(sum ys,any (\\x -> 2 < x) ys)")
+    [("0","1","(3, 0, 8, 1)"),("[0,1,2]","(3, 0)","(15, 0, 15, 5)"),
+     (longInput,"(36, 1)","(63, 0, 27, 12)")]
+  foldCase "first counterexample before a sum"
+    (reduce sizesBinding "(all (\\x -> x < 3) ys,sum ys)") "37" "(63, 0, 26, 11)"
+  paired "two independent witnesses around a fold"
+    (reduce sizesBinding "(find (\\x -> 2 < x) ys,sum ys,find (\\x -> 5 < x) ys)")
+    [("[1,2]","(1, 3, 1)","(12, 0, 15, 6)"),
+     (longInput,"((1, 3), 36, 1, 6)","(63, 0, 31, 16)")]
+  paired "skip expensive predicate after a hit but keep summing"
+    (["fib 0 = 1","fib 1 = 1","fib n = fib (n-1) + fib (n-2)"] ++
+     reduce sizesBinding "(sum ys,any (\\x -> 0 < fib x) ys)")
+    [("[1,18,19]","(38, 1)","(52, 0, 18, 8)")]
+  foldCase "filtered counter between two searches"
+    (reduce selectedBinding "(find (\\x -> 2 < x) ys,length ys,all (\\x -> x < 3) ys)")
+    "[(1, 3), 4]" "(63, 0, 30, 15)"
+  paired "computed default uses an invariant capture"
+    ["seek n [] = (n,n+1)","seek n (x:xs) = if 2 < x then (x,n) else seek n xs",
+     "step ((_,n),(s,i)) =",sizesBinding,"  in (s,(sum ys,seek n ys))"]
+    [("[0,1,2]","(3, 6, 7)","(15, 0, 19, 9)"),
+     (longInput,"(36, 3, 44)","(63, 0, 31, 16)")]
+  paired "call the search default only on a miss"
+    ["fib 0 = 1","fib 1 = 1","fib n = fib (n-1) + fib (n-2)",
+     "seek n [] = fib n","seek n (x:xs) = if 0 < x then x else seek n xs",
+     "step ((_,n),(s,i)) =",sizesBinding,"  in (s,(sum ys,seek n ys))"]
+    [("[0,0]","3","(15, 2, 13, 6)"),("[1,18,19]","(38, 1)","(50, 0, 20, 10)")]
+  paired "zero witness stays distinct from a miss"
+    (["seek [] = 42","seek (x:xs) = if x < 3 then x else seek xs"] ++
+     reduce sizesBinding "(seek ys,sum ys)")
+    [("[0,1,2]","4","(15, 0, 15, 5)"),("[5,4]","(42, 9)","(18, 0, 14, 5)")]
+  -- The combined loop may stop only when every search has answered.
+  foldCase "two searches finish on the same row"
+    (reduce sizesBinding "(all (\\x -> x < 3) ys,any (\\x -> 2 < x) ys)")
+    "2" "(18, 0, 22, 7)"
+  paired "finish when the last witness arrives or the input ends"
+    (reduce sizesBinding "(find (\\x -> 1 < x) ys,find (\\x -> 4 < x) ys)")
+    [("0","(1, 1)","(3, 0, 9, 2)"),("[1,2]","((1, 2), 1)","(12, 0, 16, 7)"),
+     (longInput,"((1, 2), 1, 5)","(33, 0, 27, 12)")]
+  foldCase "first search finishes last"
+    (reduce sizesBinding "(find (\\x -> 4 < x) ys,find (\\x -> 1 < x) ys)")
+    "((1, 5), 1, 2)" "(33, 0, 27, 12)"
+  paired "stop before mapping an expensive suffix"
+    (["fib 0 = 1","fib 1 = 1","fib n = fib (n-1) + fib (n-2)"] ++
+     reduce "  let ys = map (\\x -> fib (length (forest x))) (forest i)"
+       "(any (\\x -> 0 < x) ys,find (\\x -> 1 < x) ys)")
+    [("[1,2]","(1, 1, 2)","(20, 2, 19, 10)"),
+     ("[1,2,30,31]","(1, 1, 2)","(20, 2, 21, 10)")]
+  foldCase "four searches finish on different rows"
+    (reduce sizesBinding "(headMaybe ys,find (\\x -> 2 < x) ys,all (\\x -> x < 6) ys,any (\\x -> 0 < x) ys)")
+    "((1, 1), (1, 3), 2)" "(42, 0, 31, 16)"
+  paired "independent captures and defaults of the same search"
+    (["seek n [] = (n,n+1)","seek n (x:xs) = if n < x then (x,n) else seek n xs"] ++
+     reduce sizesBinding "(seek 2 ys,seek 5 ys)")
+    [("[1,2,3,4]","((3, 2), 5, 6)","(25, 0, 25, 14)"),
+     (longInput,"((3, 2), 6, 5)","(42, 0, 32, 17)")]
+  paired "zero counts as a completed search"
+    (["seek [] = 42","seek (x:xs) = if x < 3 then x else seek xs"] ++
+     reduce sizesBinding "(seek ys,find (\\x -> 2 < x) ys)")
+    [("[0,1,3,9]","(0, 1, 3)","(16, 0, 19, 8)")]
+  foldCase "a bounded producer ends before the last hit"
+    (reduce "  let ys = takeWhile (\\x -> x < 5) (map (\\x -> length (forest x)) (forest i))"
+      "(find (\\x -> 2 < x) ys,find (\\x -> 6 < x) ys)")
+    "((1, 3), 1)" "(32, 0, 25, 10)"
+  foldCase "searches share a zip of filtered inputs"
+    ["step (_, (s,i)) =", "  let sizes xs = map (\\x -> length (forest x)) xs",
+     "      a = filter (\\x -> x < 5) (sizes (forest s))",
+     "      b = filter (\\x -> 2 < x) (sizes (forest i))",
+     "      ys = zipWith (\\x y -> x+y) a b",
+     "  in (s,(find (\\x -> 5 < x) ys,any (\\x -> 7 < x) ys))"]
+    "((1, 9), 1)" "(54, 0, 31, 16)"
+  foldCase "second search depends on the first answer"
+    ["seek n [] = 0","seek n (x:xs) = if n < x then x else seek n xs",
+     "step (_, (s,i)) =",sizesBinding,"      a = seek 2 ys","  in (s,(a,seek a ys))"]
+    "(3, 4)" "(83, 0, 54, 39)"
+  foldCase "two folds and three independent searches"
+    (reduce sizesBinding "(sum ys,find (\\x -> 2 < x) ys,product ys,any (\\x -> x < 3) ys,all (\\x -> x < 9) ys)")
+    "(36, (1, 3), 40320, 1, 1)" "(63, 0, 35, 20)"
   composed "result becomes state" ["step ((s,n),_) = (g n,g s)"] "2" "50"
     [("6","2","(57, 10, 6, 3)"),("0","377","(1509, 24, 5, 2)"),("2","1","(9, 2, 6, 3)")]
   composed "branch selects both fields"
@@ -1235,11 +2139,7 @@ forecastChecks run = do
     "2" "50" [("6","18446744073709551629","(51, 10, 10, 7)"),("18","4181","(16723, 34, 5, 2)")]
   let countBody expr = ["walk (PackFix []) = 0","walk (PackFix (x:xs)) = " ++ expr,
                         "step (_, (s,i)) = (s,walk i)"]
-      -- Selecting either boundary tree at runtime retains the real
-      -- traversal and exercises stack pricing in both visit orders.
-      selected expr = take 2 (countBody expr) ++
-        ["step ((_,n),(s,i)) = (s,walk (if n == 0 then s else i))"]
-      tree = selected "1 + walk x + walk (PackFix xs)"
+      tree = selectedTree "1 + walk x + walk (PackFix xs)"
       links = countBody "1 + walk (PackFix xs)"
       tailLinks seed = ["go (PackFix []) a = a","go (PackFix (_:xs)) a = go (PackFix xs) (a+1)",
                         "step ((s,_),(_,i)) = (s,go i " ++ seed ++ ")"]
@@ -1260,11 +2160,14 @@ forecastChecks run = do
     [("[7]","114","(1, 0, 10, 3)"),
      ("36893488147419103232","221360928884514619518","(1, 0, 22, 9)"),
      ("3","221360928884514619548","(1, 0, 24, 9)")]
+  composed "selected boundary"
+    (take 2 tree ++ ["step ((_,n),(s,i)) = (s,walk (if n == 0 then s else i))"]) "42" "24"
+    [("0","42","(1, 0, 4, 1)"),("1000000000000","1000000000000","(1, 0, 4, 1)")]
   composed "compressed tree stack" tree "42" "24"
     [("0","42","(171, 3, 5, 2)"),("1","1","(7, 1, 5, 2)"),("1000","1000","(4003, 3, 5, 2)")]
   composed "ordinary tree stack" tree "42" "34"
     [("[7]","8","(35, 4, 6, 2)"),("[1,2,2]","8","(35, 7, 8, 2)")]
-  composed "opposite child order" (selected "walk (PackFix xs) + walk x + 1") "42" "40"
+  composed "opposite child order" (selectedTree "walk (PackFix xs) + walk x + 1") "42" "40"
     [("8","8","(35, 3, 5, 2)"),("(3,(0,(0,(2,4))))","13","(55, 8, 9, 2)")]
   -- Runs of zero frames end, resume and change label along one path.
   composed "zero runs in a tree" tree "42" "80"
@@ -1274,8 +2177,17 @@ forecastChecks run = do
   let balanced = iterate (\x -> "(" ++ x ++ "," ++ x ++ ")") "0" !! 10
   composed "balanced tree stack" tree "42" "2200"
     [(balanced,"1023","(4095, 19, 516, 2)")]
-  composed "empty frames" links "42" "32"
-    [("1000","1000","(2003, 1, 5, 2)"),("[1,2,2]","3","(9, 1, 8, 2)")]
+  composed "converted spine" links "42" "32"
+    [("1000","1000","(1003, 0, 5, 2)"),("[1,2,2]","3","(6, 0, 8, 2)")]
+  -- Only the length of the mapped list matters. Its unit count also
+  -- supplies a second affine fold. One traversal, no intermediate list.
+  composed "combined spine folds"
+    ["pairs [] = []","pairs (x:xs) = (x,x):pairs xs",
+     "size [] = 0","size (_:xs) = 1 + size xs",
+     "score [] = 7","score (_:xs) = score xs + 3",
+     "step (_, (s,PackFix i)) = let xs = pairs i in (s,(size xs,score xs))"] "42" "80"
+    [("0","8","(3, 0, 4, 1)"),("[1,2,2]","(3, 16)","(6, 0, 9, 3)"),
+     ("1000","(1000, 3007)","(1003, 0, 6, 3)")]
   composed "tail spine" (tailLinks "0") "42" "32"
     [("1000","1000","(1003, 0, 5, 2)"),("[1,2,2]","3","(6, 0, 8, 2)")]
   composed "tail spine crosses immediate limit" (tailLinks "s") "9223372036854775807" "32"
@@ -1357,7 +2269,7 @@ forecastChecks run = do
   suspended "nonzero tree leaf"
     ("walk (PackFix []) = 1" : drop 1 (countBody "walk x + walk (PackFix xs) + 1")) "48"
     [("0","1"),("[7]","17")] Nothing
-  suspended "different increment" (selected "2 + walk x + walk (PackFix xs)") "4"
+  suspended "different increment" (selectedTree "2 + walk x + walk (PackFix xs)") "4"
     [("8","16"),("[7]","16")] Nothing
   composed "two invariant calls" (accumulating "go (k-1) (g 3 + x + g 4)") "2" "60"
     [("1","2","(38, 6, 9, 6)"),("0","89","(357, 18, 7, 4)")]

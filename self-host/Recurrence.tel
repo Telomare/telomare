@@ -1,0 +1,176 @@
+-- A description of one recursive iteration in executable register
+-- names. No frame layout, meter units or scheduling decisions occur here.
+export (Recurrence, Loop, RecursiveEdge, Descend, iteration, analyze, partition, rule, accumulate)
+import Descent
+import Executable
+import IR
+import MachineCode
+import ValueFacts
+
+-- Edges are in reverse program order. Keep the result register as well
+-- as the reduction so a consumer can interpret the combining expression.
+data RecursiveEdge = Descend Nat Reduction Bool
+data Recurrence = Loop Nat Nat Nat (Body Nat) (Body Nat) (List RecursiveEdge)
+                       (List (Nat,Reduction)) (List (Nat,Nat)) (List (Nat,List Atom))
+
+guardRank (Primitive EqNat (Register v) (Constant 0)) = Just (v,1)
+guardRank (Primitive EqNat (Constant 0) (Register v)) = Just (v,1)
+guardRank (Primitive LtNat (Register v) (Constant k)) = Just (v,k)
+guardRank _ = Nothing
+
+leaf (Yield _) = True
+leaf (Bind _ (Invoke _ _ _) _) = False
+leaf (Bind _ _ more) = leaf more
+leaf _ = False
+
+partition [Projection False,Projection True] = True
+partition [Projection True,Projection False] = True
+partition _ = False
+-- Stable parameters must pass through every self-call unchanged.
+-- Straight-line code fixes the multiplicity of all remaining calls.
+children _ _ _ facts (Yield _) steps stable calls = Just (steps,facts,stable,calls)
+children self rank index facts (Bind i op more) steps stable calls =
+  let next = children self rank index
+  in case op of
+    Invoke _ j args -> if j /= self then
+        next facts more steps stable ((j,args):calls)
+      else case atMay index args of
+        Just (Register v) -> case lookup v facts of
+          Just step ->
+            let kept (p,pos) = case atMay pos args of
+                  Just (Register q) -> p == q
+                  _ -> False
+                edge = Descend i step (final i more)
+            in next facts more (edge:steps) (filter kept stable) calls
+          Nothing -> Nothing
+        _ -> Nothing
+    _ -> case reduction op of
+      Just (Register v,step) ->
+        next (if v == rank then (i,step):facts else facts) more steps stable calls
+      _ -> next facts more steps stable calls
+children _ _ _ _ _ _ _ _ = Nothing
+
+-- The guard and the returning arms are useful even when an element
+-- callback branches and there is no single price for a visit.
+iteration params (Bind i op (Decide j (Register v) base body rest)) =
+  if i /= v || not (final j rest) then Nothing else
+  case guardRank op of
+    Nothing -> Nothing
+    Just (rank,k) ->
+      let positions = zip params (indices (length params))
+      in fmapMaybe (\index -> (index,rank,k,base,body,positions)) (lookup rank positions)
+iteration _ _ = Nothing
+
+analyze self params block = case iteration params block of
+  Nothing -> Nothing
+  Just (index,rank,k,base,body,positions) ->
+    -- Pricing needs a call-free base. Fusion can preserve a computed
+    -- default verbatim after checking its dependencies.
+    if not (leaf base) then Nothing else case children self rank index [] body [] positions [] of
+      Nothing -> Nothing
+      Just (edges,facts,stable,calls) ->
+        Just (Loop index rank k base body edges facts stable calls)
+
+-- The node result is c + l*F(left) + r*F(right). Follow projections
+-- through the block so child order and intervening arithmetic do not
+-- affect which coefficient receives each recursive result.
+coefficient _ (Constant n) = Just (n,0,0)
+coefficient env (Register i) = lookup i env
+
+affine env (Yield a) = coefficient env a
+affine env (Bind i op more) =
+  let next = affine
+      save (c,l,r) = if max c (max l r) >= wide then Nothing
+                     else next ((i,(c,l,r)):env) more
+      scale k (c,l,r) = save (k*c,k*l,k*r)
+  in case op of
+    Project _ _ -> next env more
+    Invoke _ _ _ -> next env more
+    Primitive Add a b -> case (coefficient env a,coefficient env b) of
+      (Just (c,l,r),Just (d,x,y)) -> save (c+d,l+x,r+y)
+      _ -> Nothing
+    Primitive Mul (Constant k) a -> bindMaybe (coefficient env a) (scale k)
+    Primitive Mul a (Constant k) -> bindMaybe (coefficient env a) (scale k)
+    _ -> Nothing
+affine _ _ = Nothing
+
+-- Zero at the leaf and numeral-preserving operations establish the
+-- induction. The two basis vectors belong to actual recursive results.
+treeWeight [_] (Just (Loop _ _ 1 (Yield (Constant 0)) body
+    [Descend i (Projection a) _,Descend j (Projection b) _] _ _ [])) =
+  let basis side = if side then (0,0,1) else (0,1,0)
+  in if partition [Projection a,Projection b]
+     then affine [(i,basis a),(j,basis b)] body else Nothing
+treeWeight _ _ = Nothing
+
+-- A literal base and a constant increment imply a numeral result by
+-- induction. Move that increment across the recursive call. The edge
+-- proves that the sole argument is the immediate tail of the cursor.
+stride i (Primitive Add (Register j) (Constant n)) = if i == j then Just n else Nothing
+stride i (Primitive Add (Constant n) (Register j)) = if i == j then Just n else Nothing
+stride _ _ = Nothing
+
+uniform [_] (Just (Loop _ _ 1 (Yield (Constant seed))
+    (Bind _ _ (Bind i (Invoke _ _ [_]) (Bind j op (Yield out))))
+    [Descend _ (Projection True) False] _ _ [])) =
+  if not (sameAtom out (Register j)) then Nothing else
+  countRule seed (stride i op)
+uniform _ _ = Nothing
+
+countRule seed (Just n) = if n == 0 || n >= wide || seed >= wide then Nothing else Just (SpineCount seed n)
+countRule _ _ = Nothing
+
+accumulate [cursor] (Bind test guard (Decide result _ _
+    (Bind t step (Bind i (Invoke p f [arg]) (Bind j _ _))) _))
+    (Just (SpineCount seed n)) =
+  let acc = 1 + foldl max cursor [test,result,t,i,j]
+      update = Primitive Add (Register acc) (Constant n)
+      call = Bind i (Invoke p f [arg,Register j]) (Yield (Register i))
+      more = Bind t step (Bind j update call)
+      select = Decide result (Register test) (Yield (Register acc)) more (Yield (Register result))
+  in Just ((acc,seed),Bind test guard select)
+accumulate _ _ _ = Nothing
+
+-- Follow only the tail of the returned cons. An unrelated decision
+-- can compute its head, but a register local to an arm cannot supply
+-- the tail. Certification already guarantees termination of the head.
+suffixUnchanged Nothing _ = True
+suffixUnchanged (Just (index,v)) args = case atMay index args of
+  Just a -> sameAtom a (Register v)
+  Nothing -> False
+
+links _ _ _ _ _ children (Bind i (PairOf _ (Register t)) (Yield (Register out))) =
+  i == out && elem t children
+links self rank index suffix tails children (Bind i op rest) =
+  let next xs ys = links self rank index suffix xs ys rest
+  in case op of
+    Project True (Register v) -> next (if v == rank then i:tails else tails) children
+    Invoke _ j args -> case atMay index args of
+      Just (Register t) ->
+        let child = j == self && elem t tails && suffixUnchanged suffix args
+        in next tails (if child then i:children else children)
+      _ -> next tails children
+    _ -> next tails children
+links self rank index suffix tails children (Decide _ _ _ _ rest) =
+  links self rank index suffix tails children rest
+links _ _ _ _ _ _ _ = False
+
+-- A zero base gives the cursor length. A base that returns an invariant
+-- argument adds that argument's length. Check the actual back edge.
+producer self params block = case iteration params block of
+  Just (index,rank,1,Yield base,body,positions) ->
+    let check suffix result = if links self rank index suffix [] [] body then Just result else Nothing
+    in case base of
+      Constant 0 -> check Nothing (PreservesSpine index)
+      Register v -> case lookup v positions of
+        Just k -> if k == index then check Nothing (PreservesSpine index)
+                  else check (Just (k,v)) (Concatenates index k)
+        Nothing -> Nothing
+      _ -> Nothing
+  _ -> Nothing
+
+rule self params body recurrence = case uniform params recurrence of
+  Just summary -> Just summary
+  Nothing -> case treeWeight params recurrence of
+    Just coefficients -> Just (TreeCount coefficients)
+    Nothing -> producer self params body

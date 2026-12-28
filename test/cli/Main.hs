@@ -431,13 +431,13 @@ nativeTimeTests compile = do
     , "step (_, (s,i)) = (s,burn (readNat 0 s) (readNat 0 i))" ] "1"
   cheap "Count" "1" "1000000000000" "1000000000003"
   -- The three inputs have eight nodes but different spine lengths.
-  -- The tail fold pays one visit per link, length pays two.
+  -- The paired folds share one visit per link and pay three fixed debits.
   compareTime "Spines"
     [ "total a [] = a", "total a (x:xs) = total (extendTree a x) xs"
     , "step (_, (s,i)) = let xs = forest i in (s,(length xs,total emptyTree xs))" ] "1"
-  cheap "Spines" "1" "8" "29"
-  cheap "Spines" "1" "[7]" "8"
-  cheap "Spines" "1" "[1,2,2]" "14"
+  cheap "Spines" "1" "8" "11"
+  cheap "Spines" "1" "[7]" "4"
+  cheap "Spines" "1" "[1,2,2]" "6"
   -- The count reads the state size directly. One call in walk is a tail transfer.
   -- Read both size fields after the previous input becomes state.
   compareTime "Folds"
@@ -451,7 +451,7 @@ nativeTimeTests compile = do
   -- tree must be measured without expanding its chain of pairs.
   writeFile "Tree.tel" (unlines
     [ "count (PackFix []) = 0", "count (PackFix (x:xs)) = 1 + count x + count (PackFix xs)"
-    , "step ((_,n),(s,i)) = (s,count (if n == 0 then s else i))" ])
+    , "step ((_,n),(s,i)) = (s,count (if n == 2 then firstTree i else if n == 0 then s else i))" ])
   compile ["compile","Tree.tel","--emit","native-span"]
   let balanced = iterate (\x -> "(" ++ x ++ "," ++ x ++ ")") "0" !! 10
       checkSpan name limit inputs expected = do
@@ -496,19 +496,19 @@ nativeTimeTests compile = do
           ["(" ++ intercalate ", " [t,k,r,f] ++ ")" | ((t,r,f),k) <- zip rows ("0":repeat stack)]
         checkSpan name "300" inputs
           ["(" ++ intercalate ", " [t,t,"0","0",f,k,r,f] ++ ")" | ((t,r,f),k) <- zip rows ("0":repeat stack)]
-  lengths "Length" ["step (_, (s,i)) = (s,length (forest i))"] "1"
-    ["3","19","5","9","2000000000003","2000000000005"]
+  lengths "Length" ["step (_, (s,i)) = (s,length (forest i))"] "0"
+    ["3","11","4","6","1000000000003","1000000000004"]
   lengths "TailLength" ["go [] n = n","go (_:xs) n = go xs (n+1)",
                         "step (_, (s,i)) = (s,go (forest i) 0)"] "0"
     ["3","11","4","6","1000000000003","1000000000004"]
-  -- An ordinary prefix adds a sum, a push and a pop. The tail
+  -- An ordinary prefix adds one iteration. The tail
   -- projection shares the wide suffix, so it adds no decrement charge.
   let wideLists = ["9223372036854775811","(1,9223372036854775811)"]
   forecast "Length" "40" "42" "1" wideLists
-    ["(18446744073709551625, 1, 11, 9)","(18446744073709551627, 1, 12, 10)"]
+    ["(9223372036854775814, 0, 11, 9)","(9223372036854775815, 0, 12, 10)"]
   checkSpan "Length" "300" wideLists
-    ["(18446744073709551625, 18446744073709551625, 0, 0, 9, 1, 14, 9)",
-     "(18446744073709551627, 18446744073709551627, 0, 0, 10, 1, 16, 10)"]
+    ["(9223372036854775814, 9223372036854775814, 0, 0, 9, 0, 14, 9)",
+     "(9223372036854775815, 9223372036854775815, 0, 0, 10, 0, 16, 10)"]
   checkSpan "TailLength" "300" wideLists
     ["(9223372036854775814, 9223372036854775814, 0, 0, 9, 0, 14, 9)",
      "(9223372036854775815, 9223372036854775815, 0, 0, 10, 0, 16, 10)"]
@@ -700,7 +700,7 @@ nativeTimeTests compile = do
   cheap "UniformMap" "2" "1000000000000" "8000000000038"
   compareTime "Widths"
     ["step (_, (s,i)) = (s,map (\\x -> length (forest x)) (forest i))"] "24"
-  cheap "Widths" "13" "[5,2,1,2,3,4,3,2,9]" "105"
+  cheap "Widths" "13" "[5,2,1,2,3,4,3,2,9]" "74"
   -- The first call supplies a real value, the second only its cost.
   -- Both kinds of call target the same recursive component.
   fibStep "Branch" "(s,if f (n%5) == 1 then f n else 1 + f (n+1))" "2000"
@@ -802,9 +802,10 @@ main = do
   args <- getArgs
   case args of
     ["--content-store"] -> storeTests
+    ["--native"] -> withScratch nativeTests
     ["--prelude-examples"] -> preludeExamples
     [] -> allTests
-    _ -> fail "expected --content-store, --prelude-examples or no arguments"
+    _ -> fail "expected --content-store, --native, --prelude-examples or no arguments"
 
 preludeExamples :: IO ()
 preludeExamples =
