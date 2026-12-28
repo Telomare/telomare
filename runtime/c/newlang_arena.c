@@ -767,7 +767,8 @@ static nl_status exec_primitive(nl_session *s, int32_t site, nl_prim op, nl_val 
     if (v < NL_PAIR_TAG) { *out = (v > k) ? (v - k) : 0; return NL_OK; }
     nl_status st = load_bank(s, BANK_A, v);
     if (st != NL_OK) return st;
-    st = load_bank(s, BANK_B, k);
+    /* k is a count and can reach the pair tag, so it is not a value. */
+    st = fill_bank(s, BANK_B, k, 0);
     if (st != NL_OK) return st;
     bank_subtract(s, BANK_A, BANK_B);
     return save_bank(s, ctx, BANK_A, out);
@@ -1176,7 +1177,8 @@ nl_status nl_x86_prim2(nl_session *s, uint64_t site, uint32_t prim2,
     if (v < NL_PAIR_TAG) { *out = (v > k) ? (v - k) : 0; return NL_OK; }
     nl_status st = load_bank(s, BANK_A, v);
     if (st != NL_OK) return st;
-    st = load_bank(s, BANK_B, k);
+    /* k is a count and can reach the pair tag, so it is not a value. */
+    st = fill_bank(s, BANK_B, k, 0);
     if (st != NL_OK) return st;
     bank_subtract(s, BANK_A, BANK_B);
     return save_bank(s, ctx, BANK_A, out);
