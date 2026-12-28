@@ -72,14 +72,12 @@ static nl_val stage(nl_session *s, const fixture *f) {
     return pair(s, sizes, pair(s, 7, i));
 }
 
-// Start each batch at the same free list. With no collection, dispatch
-// can only consume a contiguous prefix. Rebuild that prefix off the clock.
+// Start each batch at the same cell. With no collection, dispatch only
+// consumes a prefix of the current free run, which ends at upper.
 static void rewind_arena(nl_vm_state *vm, int start) {
-    if (vm->upper >= vm->cap || vm->upper != vm->in_use || vm->next_free != vm->upper + 1)
-        abort();
-    for (int i = start; i <= vm->upper; i++) vm->second[i] = 0;
+    if (vm->next_free > vm->upper || vm->next_free != vm->in_use + 1) abort();
     vm->next_free = start;
-    vm->upper = vm->in_use = start-1;
+    vm->in_use = start-1;
 }
 
 static int64_t now(void) {
@@ -167,7 +165,7 @@ static void run(const fixture *f) {
         fresh[m] = vm->next_free - start;
         rewind_arena(vm, start);
         if (fresh[m] < 1) abort();
-        int fit = (CELLS - start) / fresh[m];
+        int fit = (vm->upper - start) / fresh[m];
         if (batch > fit) batch = fit;
     }
     if (batch < 1) abort();

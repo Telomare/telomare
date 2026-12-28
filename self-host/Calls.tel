@@ -93,16 +93,15 @@ enter p name site depth (Growth path) =
     Just (peak,count) ->
       if depth > peak then update depth (count+1) else Right (Growth path)
 
-queue p name site (Flat key depth args params template next) (Plan index pending path budget) w =
+queue p name site (Flat key depth args _ template count) (Plan index pending path budget) =
   case lookupMap nameOrder key index of
-    Just i -> Right (i,args,Plan index pending path budget,w)
+    Just i -> Right (i,args,Plan index pending path budget)
     Nothing -> case enter p name site depth path of
       Left e -> Left e
       Right child ->
         let i = 2 + mapSize index
-            more = Pending i p params template child:pending
-            plan = Plan (insertMap nameOrder key i index) more path budget
-        in Right (i,args,plan,reserve (next - counter w) w)
+            more = Pending key p count template child:pending
+        in Right (i,args,Plan (insertMap nameOrder key i index) more path budget)
 
 callback (PackFix (Closure _ _ _)) = True
 callback _ = False
@@ -133,19 +132,19 @@ recursiveCall world p (Code owner ref ar) env (Binding q n count rows sig hdr) a
       let value = embed (Closure (Code owner ref ar) env args)
           site = append (spelling (ownerName owner)) (refKey ref)
           d = Binding q n count rows sig hdr
-      in case flatten (work world) (counter next) value of
+      in case flatten (work world) 0 value of
         Left e -> Left e
         Right flat -> case expand plan flat d args w rest of
           Left e -> Left e
           -- Arguments have run. Preserve captures by matching before
-          -- flattening them into fresh parameters at the call boundary.
+          -- flattening them into parameters at the call boundary.
           Right (Just (jobs,trial)) ->
             invokeBody world False (homeOf owner ref env) d args [] jobs vs w trial rank
-          Right Nothing -> case queue p n site flat plan next of
+          Right Nothing -> case queue p n site flat plan of
             Left e -> Left e
-            Right (i,actuals,more,final) ->
+            Right (i,actuals,more) ->
               let jobs = append pre (CallInstance p i actuals:append post rest)
-              in stepOn jobs vs final more rank
+              in stepOn jobs vs next more rank
 
 bundle world p owner n fields args later rest vs w plan rank =
   let member name = case global world p (localSymbol owner (methodName n name)) of

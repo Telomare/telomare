@@ -65,8 +65,8 @@ typedef struct {
   nl_val *frame;        /* offset 16 */
   uint64_t reserved;        /* offset 24 */
   int64_t instructions; /* offset 32 */
-  int32_t next_free;    /* offset 40 */
-  int32_t upper;        /* offset 44 */
+  int32_t next_free;    /* offset 40, start of the free run being filled */
+  int32_t upper;        /* offset 44, its last cell */
   int32_t in_use;       /* offset 48 */
   int32_t cap;          /* offset 52 */
 } nl_vm_state;
@@ -105,20 +105,17 @@ void nl_session_close(nl_session *s);
 /* Configure once before running a native stream. The caller is one job.
    Counters describe the latest dispatch, including abandoned attempts. */
 typedef struct {
-  uint64_t offers, stolen, retries;
+  uint64_t tasks, stolen, retries;
   int64_t debits, attempt_debits;
   uint64_t fresh, collections, serial_finishes;
-  uint64_t batch_offers, batch_stolen, batch_debits;
   int32_t peak_workers;
 } nl_parallel_stats;
 /* Enable only when step and forecast advance together from the same seed. */
 void nl_session_set_stream_reserve(nl_session *s, bool enabled);
 nl_status nl_session_set_jobs(nl_session *s, unsigned jobs);
 nl_parallel_stats nl_session_parallel_stats(const nl_session *s);
-/* Generated code counts nested forks itself. It calls fork while a worker
-   is idle and claim when the innermost offer belongs to this level. */
-nl_status nl_x86_fork(nl_session *s, uint64_t site, uint32_t target,
-                      uint32_t flags, const nl_val *args, nl_val *out);
+/* Generated code records each fork itself and calls claim only at the
+   join of one that became a task. */
 nl_status nl_x86_claim(nl_session *s, uint64_t site, nl_val *ready);
 /* Objects from older compilers call these at every fork. They never offer
    work, so such objects run on one worker. */

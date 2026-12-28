@@ -663,6 +663,8 @@ expressions after verification. It visits bindings and decisions in
 preorder. Each candidate spans a contiguous interval. Removing nested
 intervals leaves disjoint replacements, so scanning and rewriting
 agree on the next position even when a whole subtree becomes a call.
+The positions of a function follow from the number of bindings and decisions
+in the ones before it, so each function can be scanned and rewritten alone.
 Arm sizes only guide the search. A match checks the operators, branch
 order, literals, callees and slot references. It excludes scheduler
 operations and reads of the implicit machine input.
@@ -819,6 +821,16 @@ across bindings. The local cannot escape its scope, and any outer value
 needed afterwards has kept its slot throughout. Applying this layout
 to both displacements and root sets makes each marked bit refer to the
 same value the code will read.
+
+The emitter can assemble the two arms of a branch independently. Both start
+from the layout at the branch, and neither changes it for the other. The end
+of the left arm is the end of the right one minus the right arm's size. Only
+the numbers of the root sets depend on the order, since a single walk from
+right to left numbers each set when it first meets it. A separate piece lists
+its own sets in that order. Joining the pieces from the right looks up each
+listed set in the table built so far and appends the new ones, so every set
+gets the number that the single walk would give it. Until then the numbers in
+a piece carry a tag that is larger than any word of text.
 
 To find that first unused slot, let `lo` be the header width and `k`
 the number of surviving non-header values. Their physical indices are
@@ -1079,12 +1091,12 @@ once and consumes both children, including two uses when they coincide.
 The low three mark bits track traversal progress. The upper five
 count remaining uses, saturating at 31. Saturated sums stay live.
 Each wide sum owns a fresh limb chain. Once the arithmetic banks
-hold the parent sum, the last use of a child can return its chain
-to the free list before the parent needs storage.
+hold the parent sum, the last use of a child can free its chain
+before the parent needs storage.
 Numeral leaves and the committed size are borrowed and never released.
 An extra use keeps the final answer live. The preceding collection
 invalidated the incremental commit index, so recycling cannot disturb
-an active free-list snapshot. This retry needs no additional table
+its record of the runs in use. This retry needs no additional table
 and changes neither logical sizes nor the dispatch bound.
 
 ### Countdown equations
@@ -1298,13 +1310,13 @@ countdowns as well as folds over data. Varying costs on a branching
 traversal, an unknown required operand or an unsummarized callee cause
 the enclosing call to use the ordinary recurrence.
 
-[Batched maps](../self-host/Bulk.tel) have a different fixed cost.
-For `n` elements and batch width `w`, the driver pays one entry,
-`n + 1` gathering visits, `floor(n/w) + n % w + 1` dispatch visits
-and `n` callback entries. Each leftover element runs individually.
-Add the element costs as above. Reversal preserves their sum, and the
-kernel has access only to the element and invariant captures. Check
-both the driver and callback for unaccounted helpers after sharing.
+[Maps](../self-host/Bulk.tel) outline the element computation. This adds
+one debit per element for the entry to that routine. Operands that were
+computed before the call on the tail move into it. They are pure and have no
+cost of their own, so neither the result nor the debits change otherwise. The loop is otherwise
+a regular component with one tail call, and the element costs add up as
+above. Check both the loop and the routine for unaccounted helpers after
+sharing.
 
 ### Composing instruction counts
 
@@ -1827,12 +1839,12 @@ bindings from the unchanged suffix. No choice, previously paired call or
 discarded invocation moves across the cut.
 
 The [machine](../self-host/Machine.tel) evaluates the first call
-locally. By the slice property, the offered arguments equal the arguments
+locally. By the slice property, the recorded arguments equal the arguments
 the second call sees on the serial path. A worker starts with that vector
 in fixed slots and a private continuation stack. Induct on the finite
 call tree. A successful worker returns the value the local second call
 would deliver to its continuation. The owner consumes the result once
-or abandons the offer and takes the original edge. It executes
+or drops the task and takes the original edge. It executes
 the same enclosing continuations in either case. A joining thread waits
 only for a running descendant. This strict order precludes a wait cycle,
 including on an error path that drains outstanding children.
@@ -1850,19 +1862,15 @@ leaves an element function independent of both the rest of the spine
 and every other invocation. An ordinary call inside that function cannot
 lead back to this component by the component order.
 
-Induct on the original list. The value is the list of element results
-in input order. The gather loop consumes one head per visit, prepending
-it to its accumulator. At the phase change the remaining work is the
-reversed input. After processing any prefix of this reversed list, the
-output accumulator contains the mapped suffix of the original input in
-source order. A full group saves four heads and their remaining tail.
-Three nested offers surround one local call. Joins are in reverse offer
-order, so the four results enter the frame in traversal order. Prepending
-them successively preserves the invariant. With fewer than four heads
-the loop consumes one per visit. Both phases terminate and the final
-accumulator is the required value. This also covers zero heads and
-compressed spines because the traversal uses the ordinary projections
-and pair constructor.
+The new body replaces this computation by a call to a routine that contains
+it. The call is an ordinary scheduled pair with the recursive one, so
+[the argument above](#independent-calls) applies. The recursive call comes
+first in the serial order and its result is live across the other call. The
+element's register is free after that call has taken its arguments, so it
+receives the routine's result. The final cons is unchanged. Induction on
+the list gives the same value as the original body. The added routine calls
+only functions that the original body called, so the call graph stays
+acyclic between components.
 
 ### Work and span
 
@@ -1871,42 +1879,31 @@ ordinary call arguments and saving and resuming continuations. An
 external steal pays the usual function entry. A detached internal
 transfer pays the same group header as the local jump and receives
 one credit for the extra function entry. Thus total successful logical
-debits are invariant. An offer subtracts its credits from the parent's
-balance before publication. A successful join returns just the unused
-credits. An unused offer returns the entire reservation.
+debits are invariant. A join subtracts exactly what the task spent.
 
-For a balance `b`, all reservation policies lend at most `floor(b/2)`.
-Binary forks and detached transfers use that amount. An external call
-offered alongside a local recursive transfer gets `floor(b/(k+4))`.
-The first such offer takes `k` from the available slots under the pool
-lock, capped at four. Each consecutive pending loop offer caps its
-own `k` at its predecessor's value minus one. Zero skips publication.
-The count belongs to the pending task, so joining or draining restores
-the previous bound without a separate counter. With no intervening
-work and stable capacity, the successive fractions retained by the
-caller telescope to at least `4/(k+4)` of its original balance. Rounding
-loans down and losing slots can only increase that fraction. This is
-a scheduling estimate. A long local traversal or an expensive child
-can still exhaust its budget.
+**The same tasks on every run.** Give each task a clock that counts the
+debits of its own code, leaving out the tasks it joins. Induct on the finite
+call tree. The clock of a task at each instruction depends only on its target
+and arguments. Its fork stack is a function of its control path, so at each
+beat the oldest record is too. Whether a task runs on another thread or in
+place, its clock starts at zero with no records, so it makes the same tasks.
+Hence the tree of tasks is a function of the program, state and input. This
+holds while no allocation fails.
 
-The first offer of a map batch divides by the number of lanes, using
-the peer count already staged for the allocation probe. Subsequent
-offers cap the half split at the preceding lane's original reservation
-when available. A worker may concurrently spend its own budget, so the
-caller reads only the immutable reservation. A skipped offer need not
-leave a predecessor. The half bound holds in either case. Each worker
-still has a disjoint budget and the join protocol is unchanged.
+**The budget.** Every task can spend the parent's remaining credits. All of
+its work is needed, because calls are pure and the parent always joins. A
+shared tally adds each task's debits at every beat. The tally never exceeds
+the true cost of the record, so passing the limit there proves that the serial
+run would too. Each thread adds its debits at least once per beat, so an
+attempt passes the limit by at most one beat per thread.
 
-When the root caller switches to serial execution it drains all pending
-offers. None of their results has reached a continuation. Their charges,
-including nested work, lie in disjoint reservations. The caller refunds
-these charges once and disables further offers and retries for this
-record. It still has the inputs to evaluate every discarded child. Thus
-the final debit is unchanged, and discarded work costs at most one extra
-meter budget. If the current frame has already unwound, the runtime
-instead discards the whole attempt and retries
-once. The two recovery paths are mutually exclusive. Scheduling and
-the extra worker entry are unmetered.
+When the root caller switches to serial execution it drops all outstanding
+tasks. None of their results has reached a continuation, and their debits
+have not been charged to the caller. It still has the inputs to evaluate
+every discarded child. Thus the final debit is unchanged. If the current
+frame has already unwound, the runtime instead discards the whole attempt
+and retries once. The two recovery paths are mutually exclusive. Scheduling
+and the extra worker entry are unmetered.
 
 The forecast takes the serial edge. Its trace nests an opening marker,
 the local stretch, a switch, the second stretch and a close. Both calls
@@ -1919,10 +1916,10 @@ unlimited workers and zero scheduling cost. It assigns each resume to
 its own stretch. In practice the owner can execute both resumes. The
 pending trace is finite and each node is expanded or consumed once.
 Only the selected branch contributes.
-For four lanes the three nested switches compute the maximum of the
-four child spans. The gather pass, loop headers, scalar remainder and
-result assembly stay on the serial path. The forecast prices the actual
-lowered loop, including its additional spine and argument construction.
+In a map each element's fork encloses the walk over the rest of the list.
+Its span is therefore the longest path that visits some number of links,
+runs one element and resumes the links above it. The forecast prices the
+actual lowered loop, including the arguments of the outlined routine.
 
 #### Summarizing a complete fork tree
 
@@ -2014,55 +2011,120 @@ recurrence preserves both cases without reconstructing the additions.
 
 ### Shared arena
 
-The ordinary allocator runs until the first admitted fork or collection.
-Either transition starts shared allocation with the original retry
-boundary still live. Between collections each worker owns a disjoint
-range of free cells. A claim removes up to 128 consecutive addresses
-from the free list, stopping at the first gap. Above the high-water mark
-all remaining cells are consecutive. Published values are immutable.
-The pool mutex orders allocation claims, publication and completion.
-Each of the at most `P - 1` outstanding tasks has one owner. Its slot
-remains occupied until the owner joins. Private frames, scratch banks
-and task descriptors are outside the value arena.
+The arena is divided into blocks of up to 8,192 cells. A thread claims
+whole blocks while it runs a task and is the only one to allocate in them.
+We call the blocks it holds the task's heap. Joining a task moves its
+blocks to the heap that joins it. A task that runs in place shares the
+heap of the thread it runs on. Private frames, scratch banks and task
+descriptors are outside the arena.
 
-Every worker drains its descendants before publishing completion. An
-empty pending stack on the root caller therefore implies that no task
-can access the arena until the caller publishes another offer. At an
-allocation in this state, the caller can restore the shared high-water
-mark, combine allocation counts and collect with its ordinary frame
-maps and helper operands. It pins the original boundary for a possible
-retry. A joined result has already entered the ordinary value flow.
-Dead worker frames are never traced. The sweep rebuilds the free list
-and invalidates every private allocation range before the next offer.
+A cell never changes after it is allocated, so it only refers to older
+cells. This is what lets a heap collect while other threads keep running.
+A lock orders every claim and the start of every stolen task, and each
+claim stamps its block with the current time.
 
-The first offer of a map group can also collect in this quiescent state.
-All arguments and peer heads are staged in scratch slots. The helper
-passes those values explicitly to the collector along with the boundary.
-The usual frame maps cover the remaining serial path. A size probe
-uses the idle collector stack and pushes at most one pending child per
-visited pair. Its limit is below the arena capacity, even for a shared
-input whose unfolding is much larger. Neither the probe nor the
-per-target admission history changes a continuation or charges credits.
+**Which cells belong to a heap.** Let a stolen task start at time `t`. It
+can reach its arguments and what it or the tasks it joined allocated. The
+arguments were allocated before `t` in blocks claimed before `t`. All the
+other cells are in blocks claimed after `t`. Its parent may claim blocks
+after `t` too, but their cells are newer than the arguments and so out of
+reach. Among the cells a task can reach, the ones in its own heap are
+therefore exactly those whose block has a stamp later than `t`. The
+record's own thread starts at time zero and owns every cell it can reach.
+
+**Which cells are live.** Suppose a heap collects and frees a cell `c`.
+Its own frames, [stack](#the-continuation-stack) and helper operands don't
+reach `c`, and neither do the arguments of its unjoined tasks. An ancestor
+only holds older cells, so it can't refer to `c`. An unjoined descendant
+starts from arguments that don't reach `c`, and everything else it holds
+is newer than those. So no thread can reach `c`. Tracing can also stop at
+the first cell outside the heap. Such a cell belongs to an ancestor, whose
+cells never refer to newer ones. The record's own thread also traces the
+original boundary for a retry.
+
+**Keeping marks.** Marks stay in place between collections, and tracing
+stops at a marked cell. Every cell that a marked one refers to in the same
+heap was marked with it or before it, and later allocations can't change
+that. Unmarked free cells are the only ones reused. A partial collection
+is therefore sound, but it keeps marked cells that have since died. A full
+one clears the marks first. The collector chooses it when the marked cells
+have doubled since the last full trace, or when the arena is empty and at
+most an eighth of the heap came back. Serial execution thus still succeeds
+whenever its live cells fit.
+
+A joined heap can refer to its parent's cells, which may be unmarked. Its
+marks would break the invariant, so a task clears them before it finishes.
+
+**Finished tasks.** A task that finishes has no frames and no unjoined
+tasks, so only its result is live. If it holds more than one block it
+collects before it reports the result, and no starving thread needs to
+collect that heap again.
+
+That collection also packs the live cells into as few blocks as hold them.
+Its cells can move because nothing else refers to them. An ancestor only
+holds older cells, every descendant has been joined, and the parent sees the
+result only after the task is reported as finished. All cells have the same
+size, so the pass needs no extra space. It keeps enough blocks for all the
+marked cells and moves those in the other blocks into the gaps. A moved cell
+loses its mark and stores its new address. A reference from the kept blocks
+to an unmarked cell of this heap therefore refers to a moved one, and it is
+replaced by the new address. References to an ancestor's cells stay as they
+are. Marks tell pairs from the limbs of numerals, whose first word is data.
+
+A finished task can still hold one nearly empty
+block until its join, and a turn can have 16,384 such tasks. An arena of a
+million cells or more has at least as many blocks. If the blocks run out
+anyway, the rules below apply.
+
+**When to collect.** A heap collects when it needs a block, or is about to
+join a task, and has at least as many unmarked cells as the arena has
+unclaimed. They must fill at least one block. Otherwise every join would
+collect while no block is unclaimed. A thread that can't get a block
+collects in any case before it starves.
+
+**When space runs out.** A thread that finds no block starves. It gives up
+its place and waits until an eighth of the blocks are unclaimed. Other
+threads that need a block collect their heap and then starve too. Two kinds
+of heap have no thread using them, and they are collected as well. A thread
+waiting for a join collects its own heap, with the same roots as just
+before it began to wait. A finished task that has not been joined is
+collected by a starving thread. Its only root is the result, because the
+task has joined or dropped all its own tasks and its frames are gone. A
+join has to wait until such a collection is over.
+
+If too few blocks are free, the starving threads give up once no thread is
+running, resuming or collecting and every waiting heap has been collected.
+This always happens. A running thread finishes, waits or starves within its
+instruction budget, each waiting heap is collected at most once per wait,
+and each finished one at most once. No new task starts during a shortage.
+A thread that waits for a join is waiting for a descendant, so a chain of
+waits ends at a thread in one of the other states. After giving up, no
+thread waits for space again in that record, so every task finishes or
+fails and all joins return.
+
+The record's own thread then drops the unjoined tasks without a result,
+takes over their blocks and continues serially. It joins the finished ones
+when it gets to them. If a collection leaves it without a free cell, it
+drops those as well and collects again. From then on it holds only what one
+worker would, so the record still succeeds whenever it would serially. It
+has the serial continuation and its live roots, plus the boundary until it
+switches. After discarding charged children, the next allocation forces
+a collection before their replacements allocate.
 
 A detached group allocates exactly the cells it would on the serial path,
-since its continuations live on the worker's own
-[stack](#the-continuation-stack). At a collection the caller has the
-serial continuation and its live roots, plus the boundary. Thus each
-interval starts with at least the live storage needed by the
-corresponding serial execution.
+since its continuations live on the worker's own stack. The forecast
+counts logical fresh allocations. Each heap fills its blocks in turn and
+leaves at most one partly filled when it is joined, so there are at most
+8,191 unused cells for each task and as many for the root. A task needs a
+fork and follows 4,000 debits of its parent's own work. With work `W` and
+`F` forks there are at most `N = min(F, floor(W / 4000))` tasks, and the
+padding is `8191 * (N + 1)` cells, or none if `N = 0` or there is a single
+job. This bounds addresses in a run without collections. Collecting only
+returns blocks for reuse. A whole-record retry collects first. Physical
+cumulative allocations can exceed the logical forecast when work is
+discarded.
 
-The forecast counts logical fresh allocations. Within an interval each
-participating worker reuses its current region across tasks, leaving at
-most 127 unused cells. There are at most `min(P, forks + 1)` participants.
-With a single job or no forks there is no padding. Sweeping returns
-unused tails and holes to the free list before extending the arena.
-After discarding charged children, the next allocation forces collection
-before their replacements allocate. A whole-record retry also collects
-first. Thus the address bound above the staged high-water mark needs
-only one padding allowance. Physical cumulative allocations can exceed
-the logical forecast when work is discarded.
-
-All tasks quiesce before collection or state publication. An unsuccessful
+All tasks quiesce before state publication. An unsuccessful
 parallel attempt releases its cells by collecting with the original
 boundary and committed state as roots. A single serial retry then has
 the ordinary collector and the full meter. The host alone checks the

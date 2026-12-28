@@ -38,7 +38,7 @@ changes rules caller (Block xs _) body =
           Just j -> if count == n then [] else [(i,n,124,j:detail)]
   in concatMap row (mapEntries targets)
 
-optimizationReport certified rules (body,functions,(kept,inputs)) (NativePlan original _) (NativePlan shared _) =
+optimizationReport certified rules (body,functions,(kept,inputs)) helpers =
   case inspectCertified certified of
     (Program _ entry,_) ->
       let nested (Optimized (Original inst) block _ _) =
@@ -49,4 +49,4 @@ optimizationReport certified rules (body,functions,(kept,inputs)) (NativePlan or
           compact (i,slots) = (i,0,129,slots)
           batch (i,j) = (i,j,126,[])
           rows = append (changes rules Nothing entry body) (concatMap (concatMap nested) functions)
-      in (0,(0,0,123,[length shared-length original]):append rows (append (map compact inputs) (map batch kept)))
+      in (0,(0,0,123,[helpers]):append rows (append (map compact inputs) (map batch kept)))

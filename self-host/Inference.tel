@@ -18,6 +18,7 @@ import Structures
 import Syntax
 import Theories
 import Tokens
+import Waves
 import Work
 
 data Context = Context (List (Fix List)) (List Theory) (List Description) (List (List Nat,Scheme))
@@ -413,13 +414,34 @@ run (_:remaining) ctx (Next (task:rest) state) = case advance ctx task rest stat
   Left e -> Left e
   Right next -> run remaining ctx next
 
+-- A finished component publishes closed schemes, so the ones that use it
+-- never see its variables. Each has its own store, and those that don't
+-- depend on each other are checked at once.
+inferWaves _ env done failure [] = case failure of
+  Just (_,e) -> Left e
+  Nothing ->
+    let parts = mapValues (mapFromList compare done)
+    in Right (env,concatMap (\(_,goals,_) -> goals) parts,concatMap (\(_,_,notes) -> notes) parts)
+inferWaves check env done failure (wave:rest) =
+  let results = map (\(i,component) -> (i,check env component)) (before failure wave)
+      finished = mapMaybe (\(i,r) -> either (const Nothing) (\x -> Just (i,x)) r) results
+      publish scope (_,(entries,_,_)) = foldl (\s (n,e) -> define s n e) scope entries
+  in inferWaves check (foldl publish env finished) (append finished done) (settle results failure) rest
+
+-- All names of a module are in scope from the start, so that a warning
+-- about hiding one doesn't depend on the order. Nothing can use the type
+-- of a name before its component is published.
 inferBindings fuel owner main env theories shapes overrides bindings =
   let ctx = Context fuel theories shapes overrides
-      limit = workLimit fuel
       kinds (DomainKey key ks) = (key,ks)
-      initial = State (beginStore limit (map kinds (mapValues (domains env)))) [] []
-  in case bindingComponents fuel bindings of
+      initial = State (beginStore (workLimit fuel) (map kinds (mapValues (domains env)))) [] []
+      declare scope d = define scope (bindingName d) (Entry (bindingName d) Function (mono unitType))
+      check scope component =
+        let root = Groups (Group owner main False) scope [component] ModuleEnd
+            entries inner d = fmapMaybe (\e -> (bindingName d,e)) (entry inner (bindingName d))
+        in mapRight (\(inner,goals,notes) -> (mapMaybe (entries inner) (flattenComponent component),goals,notes))
+                    (run fuel ctx (Next [root] initial))
+  in case bindingWaves fuel bindings of
     Left e -> Left e
-    Right components ->
-      let root = Groups (Group owner main False) env components ModuleEnd
-      in mapRight (\answer -> (answer,components)) (run fuel ctx (Next [root] initial))
+    Right (components,groups) ->
+      mapRight (\answer -> (answer,components)) (inferWaves check (foldl declare env bindings) [] Nothing groups)

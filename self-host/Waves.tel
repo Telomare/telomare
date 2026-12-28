@@ -1,0 +1,23 @@
+-- Rows that arrive after everything they depend on can be checked in
+-- waves. A wave holds the rows whose longest chain of dependencies has the
+-- same length, so none of them needs another. Every row keeps its position.
+export (waves, settle, before)
+import Map
+
+-- A row lists the names it provides and those it uses. Names that no
+-- earlier row provides don't count.
+waves cmp rows =
+  let place (i,levels,groups) (x,names,uses) =
+        let level = foldl (\n k -> max n (fromMaybe 0 (lookupMap cmp k levels))) 0 uses
+            known = foldl (\m k -> insertMap cmp k (level+1) m) levels names
+        in (i+1,known,insertMapWith compare append level [(i,x)] groups)
+  in case foldl place (0,emptyMap,emptyMap) rows of
+    (_,_,groups) -> map reverse (mapValues groups)
+
+-- A serial walk stops at the first failure by position. Everything that a
+-- row before it needs also comes before it, so only those rows still count.
+settle results failure = case find (compose isLeft snd) results of
+  Just (i,Left e) -> Just (i,e)
+  _ -> failure
+before Nothing wave = wave
+before (Just (n,_)) wave = filter (\(i,_) -> i < n) wave

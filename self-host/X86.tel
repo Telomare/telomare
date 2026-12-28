@@ -1,13 +1,14 @@
 -- System V x86-64. A function maps RAX to RAX. The next scratch
 -- slot and the set of roots at a call are independent.
-export (emitPlan)
+export (emitMeasured, emitPlan)
 import MachineCode
 import Map
 
 -- Keep a measured tree until branch distances are known. Each byte
--- and external relocation is written once in the final traversal.
+-- and external relocation is written once in the final traversal. Arms
+-- keep their sizes, so that large ones can be assembled independently.
 data Part = Bytes Nat Nat | External Nat Nat | Together Part Part
-          | ReadAt Nat | WriteAt Nat | EitherArm Part Part | BackEdge Nat
+          | ReadAt Nat | WriteAt Nat | EitherArm Nat Nat Part Part | BackEdge Nat
           | LocalScope Nat Nat Part | Address Nat | Detour Part Part
 data Fragment = Fragment Nat Part | Invalid
 
@@ -18,7 +19,7 @@ size Invalid = 0
 bytes xs = let n = length xs in Fragment n (Bytes n (foldr (\x p -> x+256*p) 1 xs))
 join (Fragment a x) (Fragment b y) = Fragment (a+b) (Together x y)
 join _ _ = Invalid
-arms (Fragment a x) (Fragment b y) = Fragment (a+b) (EitherArm x y)
+arms (Fragment a x) (Fragment b y) = Fragment (a+b) (EitherArm a b x y)
 arms _ _ = Invalid
 -- Lay out a rare case after code that never falls through, then JMP
 -- back to the start of that code.
@@ -46,12 +47,17 @@ enter = block [bytes [83,65,84,65,85,72,137],bytes [251,76,139,99,16,73,137],
 leave = bytes [65,93,65,92,91,195]
 success = join (bytes [73,137,69,0,49,192]) leave
 
--- sub qword [rbx+32],n / jnc ok / return InstructionLimit
--- Both immediate forms sign-extend. Reject an unencodable count.
+-- sub qword [rbx+32],n / jnc ok / ask the session for more credits
+-- Both immediate forms sign-extend. Reject an unencodable count. The
+-- call takes RAX in RSI and returns it in RAX, with a status in EDX.
+-- MOV RSI,RAX / MOV RDI,RBX / CALL [RBX+128] / TEST EDX,EDX / JZ ok
 debit n =
   let sub = if n < 128 then bytes [72,131,107,32,n]
             else if n < 2147483648 then immediate [72,129,107,32] n else Invalid
-  in block [sub,bytes [115,size leave+5,184,7,0,0,0],leave]
+      refuse = join (bytes [137,208]) leave
+      ask = block [bytes [72,137,198,72,137,223],immediate [255,147] 128,
+                   bytes [133,210,116,size refuse],refuse]
+  in block [sub,bytes [115,size ask],ask]
 charge = debit 1
 save d = write [73,137,132,36] d
 load d = slot [73,139,132,36] d
@@ -208,34 +214,37 @@ resident _ (NatCode n) = if n < wordLimit then Just (Immediate n) else Nothing
 resident locals (ReadSlot i) = lookupSlot locals i
 resident _ _ = Nothing
 
--- Only a fixed frame offers work. Stage already resident operands in
--- consecutive scratch slots. The helper copies them before returning
--- and roots them at batch checkpoints. Every offer balances a join.
--- ADD qword [RBX+96],1 enters a fork. Only call the scheduler while
--- the count at [RBX+88] says that a worker is idle.
-wanted = block [bytes [72,131,67,96,1],bytes [72,139,75,88],bytes [131,57,0]]
--- Leave the fork. An offer made at this level matches [RBX+104].
+-- Only a fixed frame records forks. Every operand is resident and stays
+-- in its slot until the join, so copying it takes no call. A record holds
+-- a word for the task it may become, the fork's level, the target, the
+-- frame and the arguments. The session has no room when it runs alone.
+-- ADD qword [RBX+96],1 / MOV RDX,[RBX+112] / CMP RDX,[RBX+120]
+recordSize = 160
+enterFork = block [bytes [72,131,67,96,1],bytes [72,139,83,112],bytes [72,59,83,120]]
+record i kind args =
+  let field (k,x) = join (rax x) (immediate [72,137,130] (32+8*k))
+      n = length args
+  in block [bytes [72,139,67,96],bytes [72,137,66,8],bytes [72,137,67,104],
+            immediate [72,199,2] 0,immediate [184] (i+67108864*(n+32*kind)),
+            bytes [72,137,66,16],bytes [76,137,98,24],
+            block (map field (zip (indices n) args)),
+            immediate [72,129,194] recordSize,bytes [72,137,83,112]]
+-- Leave the fork. A record made at this level matches [RBX+104]. Drop it
+-- and restore the level of the one below, unless it became a task.
 matched = block [bytes [72,139,75,96],bytes [72,131,107,96,1],bytes [72,59,75,104]]
-offer env locals d target kind args local =
-  let n = length args
-      m = length local
-      post i xs =
-        let stage k x = join (rax x) (save (d+k))
-            flags = if i == 0 then 0 else 256*m + 2*n + kind
-            send = block [immediate [186] i,immediate [185] flags,
-                          output [77,141,132,36] d,output [77,141,140,36] (d+length xs)]
-        in block (append (zipWith stage (indices (length xs)) xs) [invoke (d+length xs) 6 send])
-      work = case (lookupMap compare target env,traverseMaybe (resident locals) (append args local)) of
-        (Just i,Just xs) -> if n <= 16 && m <= 16 then post i xs else bytes []
-        _ -> bytes []
-  in block [wanted,immediate [15,132] (size work),arms work (bytes [])]
-offerFlags BinaryFork = 0
-offerFlags Detached = 1
-offerFlags Batch = 64
-offerFlags LoopFork = 128
-notice env locals d (Offer target kind args local) =
-  offer env locals d target (offerFlags kind) args local
-notice _ _ _ Joined = bytes []
+untouched = block [bytes [72,139,83,112],immediate [72,129,234] recordSize,bytes [72,131,58,0]]
+dropRecord = block [bytes [72,137,83,112],back [72,139,138] (recordSize-8),
+                    bytes [72,137,75,104],bytes [49,192]]
+joinFork d =
+  let claim = invoke d 7 (output [73,141,148,36] d)
+  in choose matched (bytes [49,192]) (choose untouched claim dropRecord)
+offer env locals target kind args =
+  case (lookupMap compare target env,traverseMaybe (resident locals) args) of
+    (Just i,Just xs) -> if length xs <= 16 && i < 67108864 then record i kind xs else bytes []
+    _ -> bytes []
+notice env locals (Offer target internal args _) =
+  Just (offer env locals target (if internal then 1 else 0) args)
+notice _ _ Joined = Nothing
 
 -- Compare the two sources in their own environments. The second
 -- binding sees one extra slot. Only resident operands can be reloaded
@@ -340,8 +349,12 @@ dropFrame n =
 popField i = immediate [72,139,129] (8*i)
 
 compile env locals d code = case code of
-  Before event body -> join (notice env locals d event) (compile env locals d body)
-  Ready -> choose matched (bytes [49,192]) (invoke d 7 (output [73,141,148,36] d))
+  Before event body ->
+    let rest = compile env locals d body
+    in case notice env locals event of
+      Nothing -> rest
+      Just work -> block [enterFork,immediate [15,131] (size work),arms work (bytes []),rest]
+  Ready -> joinFork d
   Taken -> bytes [72,139,67,64]
   Workers -> bytes [139,67,60]
   Pass -> state d locals
@@ -380,7 +393,7 @@ compile env locals d code = case code of
 -- Walk the measured tree backwards before assigning homes. Each arm
 -- starts with the same continuation. Only the test sees their union.
 data Plan = Chunk Nat Nat | Offset Nat | Helper Nat (Map Nat ())
-          | Series Plan Plan | Region Nat Nat (Map Nat ()) Plan
+          | Series Plan Plan | Arms Nat Nat Plan Plan | Region Nat Nat (Map Nat ()) Plan
 need i live = insertMap compare i () live
 analyse (Bytes n x) live = (live,Chunk n x)
 analyse (ReadAt i) live = (need i live,Offset i)
@@ -393,9 +406,9 @@ analyse (External symbol d) live =
 analyse (Together a b) live = case analyse b live of
   (mid,y) -> case analyse a mid of
     (before,x) -> (before,Series x y)
-analyse (EitherArm a b) live = case analyse b live of
+analyse (EitherArm m n a b) live = case analyse b live of
   (rightLive,y) -> case analyse a live of
-    (leftLive,x) -> (unionMap compare leftLive rightLive,Series x y)
+    (leftLive,x) -> (unionMap compare leftLive rightLive,Arms m n x y)
 analyse (Detour a b) live = case analyse a live of
   (before,x) -> case analyse b before of
     (rareLive,y) -> (unionMap compare before rareLive,Series x y)
@@ -426,22 +439,28 @@ vacant lo k xs =
 -- any spilled operands. A packed frame can append the new local directly.
 extend layout n d live =
   let saved = mapWithKey (\i _ -> home layout i) live
-      occupied = foldMapEntries (\i x xs -> if i < n then xs else x:xs) [] saved
-      highest = foldl max n occupied
-      count = length occupied
-      index = if highest < n+count then n+count else vacant n count occupied
-  in Layout n (d+1) (1+max index highest) (insertMap compare d index saved)
+      occupied _ = foldMapEntries (\i x xs -> if i < n then xs else x:xs) [] saved
+      place i x (top,count) = if i < n then (top,count) else (max x top,count+1)
+  in case foldMapEntries place (n,0) saved of
+    (highest,count) ->
+      -- Homes are usually packed. List them only when there is a gap.
+      let index = if highest < n+count then n+count else vacant n count (occupied ())
+      in Layout n (d+1) (1+max index highest) (insertMap compare d index saved)
 
 -- Intern physical root sets per function. A call protects the operands
 -- in its ABI, so the bitmap describes only the caller's continuation.
-data Sites = Sites (Map Nat Nat) (List Nat)
+-- The first field of the table is added to a number in the text.
+data Sites = Sites Nat (Map Nat Nat) (List Nat)
 data Assembly = Assembly Nat Nat (List Nat) (List Nat) Sites
-intern layout live (Sites ids masks) =
-  let bits = foldMapEntries (\i _ acc -> power 2 (home layout i) + acc) 0 live
-      n = mapSize ids
+number bits (Sites tag ids masks) =
+  let n = mapSize ids
   in case lookupMap compare bits ids of
-    Just i -> (i,Sites ids masks)
-    Nothing -> (n,Sites (insertMap compare bits n ids) (bits:masks))
+    Just i -> (i,Sites tag ids masks)
+    Nothing -> (n,Sites tag (insertMap compare bits n ids) (bits:masks))
+intern layout live (Sites tag ids masks) =
+  let bits = foldMapEntries (\i _ acc -> power 2 (home layout i) + acc) 0 live
+  in case number bits (Sites tag ids masks) of
+    (i,next) -> (tag+i,next)
 
 flatten (Chunk 0 _) _ a = a
 flatten (Chunk n x) _ (Assembly end slots text rels sites) =
@@ -451,10 +470,44 @@ flatten (Offset i) layout (Assembly end slots text rels sites) =
   in Assembly (end-4) (max (d+1) slots) ((wordLimit+8*d):text) rels sites
 flatten (Helper symbol roots) layout (Assembly end slots text rels sites) =
   case intern layout roots sites of
-    (i,next) -> Assembly (end-9) slots ((wordLimit+i):(wordLimit*256+232):text)
-                         ((end-4):symbol:rels) next
+    (site,next) -> Assembly (end-9) slots (site:(wordLimit*256+232):text)
+                            ((end-4):symbol:rels) next
 flatten (Series a b) layout out = flatten a layout (flatten b layout out)
+flatten (Arms _ _ a b) layout out = flatten a layout (flatten b layout out)
 flatten (Region n d live body) layout out = flatten body (extend layout n d live) out
+
+-- Arms share only the end offset, which their sizes decide, and the numbers
+-- of the root sets. Assemble large arms at once. The left one starts a new
+-- piece, which numbers its own sets. Tag those numbers with a value that no
+-- word of text reaches. The last piece already has the final numbers.
+data Pieces = Pieces Assembly (List Assembly)
+pieceSize = 262144
+ownSites = 144115188075855872
+begin tag end = Pieces (Assembly end 1 [] [] (Sites tag emptyMap [])) []
+beside n (Pieces (Assembly end _ _ _ _) _) = begin ownSites (end-n)
+assemble (Series a b) layout out = assemble a layout (assemble b layout out)
+assemble (Region n d live body) layout out = assemble body (extend layout n d live) out
+assemble (Arms m n a b) layout (Pieces piece rest) =
+  let out = Pieces piece rest
+  in if m+n < pieceSize then Pieces (flatten a layout (flatten b layout piece)) rest
+     else if m < pieceSize || n < pieceSize then assemble a layout (assemble b layout out)
+     else case (assemble a layout (beside n out),assemble b layout out) of
+       (Pieces x xs,Pieces y ys) -> Pieces x (append xs (y:ys))
+assemble plan layout (Pieces piece rest) = Pieces (flatten plan layout piece) rest
+
+-- Joining from the right numbers every set as one walk would have.
+splice _ [] after = after
+splice names (x:xs) after =
+  (if x < ownSites then x else wordLimit + fromMaybe 0 (lookupMap compare (x-ownSites) names)) : splice names xs after
+attach (Assembly end slots text rels (Sites _ _ masks)) (Assembly _ most after calls sites) =
+  let rename (ids,table) bits = case number bits table of
+        (i,next) -> (i:ids,next)
+  in case foldl rename ([],sites) (reverse masks) of
+    (ids,next) ->
+      let names = mapFromList compare (zip (indices (length masks)) (reverse ids))
+      in Assembly end (max slots most) (splice names text after) (append rels calls) next
+glue piece [] = piece
+glue piece (next:rest) = attach piece (glue next rest)
 
 -- A parallel assignment reads all sources before overwriting any home.
 -- Omit identities and allocate volatile registers to the remaining moves.
@@ -496,8 +549,10 @@ parallel env (Fixed n slots) d args =
 -- the header, either in RAX or in the fixed parameter slots.
 transfer env locals d offset (Finish x) = join (compile env locals d x) success
 transfer env locals d offset (Notify event body) =
-  let arg = notice env locals d event
-  in join arg (transfer env locals d (offset+size arg) body)
+  let rest start = transfer env locals d start body
+  in case notice env locals event of
+    Nothing -> rest offset
+    Just work -> access (Rarely enterFork 130 (bytes []) work) offset rest
 transfer env locals d offset (Restart x) =
   let arg = compile env locals d x
   in join arg (back [233] (offset+size arg+5))
@@ -602,38 +657,40 @@ assembleRoutine code env ((key,value):rest) =
 assembleRoutine code env [] = case block [enter,charge,routine env code] of
   Invalid -> Nothing
   Fragment n parts -> case analyse parts emptyMap of
-    (live,plan) -> case flatten plan (Layout 0 0 0 emptyMap) (Assembly n 1 [] [] (Sites emptyMap [])) of
-      Assembly end slots text rels (Sites _ masks) ->
-        if end == 0 && mapSize live == 0
-        then Just [(0,0,11,slots:text),(0,0,12,rels),(0,0,13,reverse masks)]
-        else Nothing
+    (live,plan) -> case assemble plan (Layout 0 0 0 emptyMap) (begin wordLimit n) of
+      Pieces piece rest -> case glue piece rest of
+        Assembly end slots text rels (Sites _ _ masks) ->
+          if end == 0 && mapSize live == 0
+          then Just [(0,0,11,slots:text),(0,0,12,rels),(0,0,13,reverse masks)]
+          else Nothing
 
 -- Definitions only refer to earlier definitions. Visit them backwards
 -- starting at the entry, skipping components outside its dependency set.
--- Count expression leaves on the same walk to estimate emission work.
+-- The leaves of a routine estimate the work of emitting it.
+data Job = Job Nat (List Nat) Routine
+jobOf uses c = Job (leaves uses) (symbols uses) c
 reachable [] _ = []
-reachable ((i,c):xs) m =
-  if memberMap compare i m then case routineUses c (0,m) of
-    (weight,next) -> (i,(weight,c)):reachable xs next
-  else reachable xs m
-
+reachable ((i,uses,c):xs) live =
+  if memberMap compare i live then (i,jobOf uses c):reachable xs (unionMap compare (callees uses) live)
+  else reachable xs live
 
 -- Number bodies before scheduling. Group similar amounts of work so
 -- that a single long job rarely holds up a batch of short ones. Put
 -- the rows back in number order before serializing the object.
-assembleOne env (i,c) =
+assembleOne env (i,Job _ reads c) =
   let resolve k = fmapMaybe (\j -> (k,j)) (lookupMap compare k env)
-      symbols = mapMaybe resolve (routineSymbols c)
-  in fmapMaybe (\rows -> (i,rows)) (assembleRoutine c emptyMap symbols)
-emitPlan (NativePlan defs root) =
-  let first = routineUses root (0,emptyMap)
-      called = reachable (reverse defs) (snd first)
-      numbers = map (\i -> i+1) (indices (length called))
-      env = mapFromList compare (zip (map fst called) numbers)
-      tasks = (fst first,root):map snd called
-      bucket i (k,c) = (k,[(i,c)])
-      bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
-      ordered = concat (mapValues bySize)
-  in case sequenceMaybe (map (assembleOne env) ordered) of
-    Nothing -> (4,[])
-    Just rows -> (0,(0,0,10,[3,length tasks]):concat (mapValues (mapFromList compare rows)))
+  in fmapMaybe (\rows -> (i,rows)) (assembleRoutine c emptyMap (mapMaybe resolve reads))
+emitMeasured rows = case reverse rows of
+  [] -> (4,[])
+  (_,uses,root):defs ->
+    let called = reachable defs (callees uses)
+        numbers = map (\i -> i+1) (indices (length called))
+        env = mapFromList compare (zip (map fst called) numbers)
+        tasks = jobOf uses root:map snd called
+        bucket i (Job k reads c) = (k,[(i,Job k reads c)])
+        bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
+        ordered = concat (mapValues bySize)
+    in case sequenceMaybe (map (assembleOne env) ordered) of
+      Nothing -> (4,[])
+      Just results -> (0,(0,0,10,[4,length tasks]):concat (mapValues (mapFromList compare results)))
+emitPlan plan = emitMeasured (measure plan)

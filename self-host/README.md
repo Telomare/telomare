@@ -147,7 +147,7 @@ request 6 forecasts work and span, and request 7 forecasts just the
 instruction debit. Rebuild older copies of BuildMain and use the same
 compiler and source bundle for the step and its forecasts.
 The success header is
-`(0,0,10,[3,functionCount])`. Version 3 targets System V x86-64.
+`(0,0,10,[4,functionCount])`. Version 4 targets System V x86-64.
 Each function has three rows, `(0,0,11,slots:chunks)`,
 `(0,0,12,[offset,helper,...])` and `(0,0,13,[mask,...])`.
 A chunk packs up to seven bytes in
@@ -156,9 +156,9 @@ Offsets count bytes from the start of
 the function to the four-byte displacement following a call opcode.
 Helpers 0 through 5 denote `nl_x86_tail`, `nl_x86_cons`,
 `nl_x86_prim1`, `nl_x86_call`, `nl_x86_prim2` and `nl_x86_nodes`.
-The host still accepts helper 5 from older compilers. Helpers 6 and 7
-require version 3 and name `nl_x86_fork` and `nl_x86_claim`. Version 3
-helpers 8, 9 and 10 name `nl_x86_cells`, `nl_x86_state_cells` and
+The host still accepts helper 5 from older compilers. Helper 7
+names `nl_x86_claim`, which joins a fork that became a task. Helpers 8, 9
+and 10 name `nl_x86_cells`, `nl_x86_state_cells` and
 `nl_x86_record_reserve`. They measure input and state separately and
 stage a successor payload bound for [stream forecasts](../docs/execution.md#forecasting-a-native-step).
 An embedding can opt in with `nl_session_set_stream_reserve(s, true)`
@@ -171,16 +171,14 @@ objects with the matching runtime and `-pthread`. The direct
 backend erases structural ranks. Function zero is the step. Each
 shared function has a higher number than every caller.
 
-For helper 6 the low bit of the flags selects a detached internal
-transfer. Bits 1 through 5 hold the argument count, bit 6 marks an
-ordered map element and bit 7 marks an external offer made alongside a
-local loop, which the runtime limits with its
-[credit policy](../proofs/native-recursion.md#work-and-span). The high
-bytes starting at bit 8 hold the number of additional operands. Those
-operands are the local call's arguments for a pair or the other heads
-for the first offer of a map batch. At a batch checkpoint the runtime
-roots all staged operands along with the original record boundary and
-the usual frame roots.
+Forks need no helper. The code writes a 160-byte record at the address
+held at session byte 112 if it is below the limit at 120. The record holds
+zero, the fork's level, a word for the target, the frame pointer and up to
+16 arguments. The low 26 bits of that word are the function number. Bits 26
+through 30 hold the argument count and bit 31 marks a detached internal
+transfer. When a debit exhausts the counter at byte 32, the code calls
+through the pointer at 128 with RAX in RSI. The call returns that value in
+RAX and a status in EDX.
 
 Each call has a `MOV ESI,site` immediately before the call opcode.
 The site is a zero-based index into the function's masks. Bit `i` marks
@@ -190,10 +188,10 @@ has an empty mask list. The runtime descriptor is unchanged.
 
 The CLI still accepts version 1 replies from pinned compilers. These
 omit row 13 and use the site number as the length of a rooted prefix.
-Version 2 replies use the same rows. Their code leaves the count of nested
-forks to the runtime, so the host links helpers 6 and 7 to stubs and the
-program runs on one worker.
-Rebuild older CLIs before pointing `--compiler` at a version 3 compiler.
+Replies of versions 2 and 3 use the same rows. Their code announces every
+fork, so the host links helpers 6 and 7 to stubs and the program runs on
+one worker.
+Rebuild older CLIs before pointing `--compiler` at a version 4 compiler.
 
 Request 8 builds the native step and cost forecast from one shared plan.
 After status zero the first row is `(0,0,14,[n])`. The next `n` rows

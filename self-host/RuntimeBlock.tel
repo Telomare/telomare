@@ -1,6 +1,6 @@
 -- Scheduling consumes only executable code. Build live sets in the
 -- chosen order so a moved producer cannot leave stale captures behind.
-export (Site, SiteOf, Phase, Serial, Spawn, Sync, scheduleBody)
+export (Site, SiteOf, Phase, Serial, Spawn, Sync, place, scheduleBody)
 import Executable
 import IR
 import Map
@@ -43,13 +43,13 @@ placeCall i op (rest,live) = case schedule i op rest of
   Just result -> result
   Nothing -> place Serial (i,op) (rest,live)
 
+-- The arms of a choice and the code after it can be scheduled at once.
 prepare (Yield x) = (Yield x,use x emptyMap)
 prepare (Bind i op rest) = placeCall i op (prepare rest)
-prepare (Decide i test yes no rest) = case prepare rest of
-  (tailBody,live) -> case (prepare yes,prepare no) of
-    ((left,a),(right,b)) ->
-      let saved = deleteMap compare i live
-          before = unionMap compare (unionMap compare a b) saved
-      in (Decide (SiteOf i saved Serial) test left right tailBody,use test before)
+prepare (Decide i test yes no rest) = case (prepare rest,(prepare yes,prepare no)) of
+  ((tailBody,live),((left,a),(right,b))) ->
+    let saved = deleteMap compare i live
+        before = unionMap compare (unionMap compare a b) saved
+    in (Decide (SiteOf i saved Serial) test left right tailBody,use test before)
 
 scheduleBody body = fst (prepare body)

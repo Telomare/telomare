@@ -169,15 +169,15 @@ of serializing inferred modules can outweigh reuse for cheap checks.
 The unit of reuse is a call to [verifyPasses](../self-host/Verify.tel).
 Its first-order program already includes assumptions, obligations and
 the bodies of reachable specialized instances. The key also contains the
-initial facts, verification modes and actual work budget. The result can
+initial facts, verification mode and actual work budget. The result can
 include a rank assignment. The compiler retains responsibility for
-rebuilding a specialization and retrying after an unsuccessful pass.
+rebuilding a specialization after an unsuccessful check.
 Any rebuilt program must match its own verifier key.
 
 [Runtime.Image](../runtime/hs/Runtime/Image.hs) walks the call graph
 backwards from the selected instances. Only their callers need to
 participate in nested lookups. The verifier itself runs in the ordinary
-interpreter, including its list-coverage retry. A hit for an enclosing
+interpreter, including its retries of failed groups. A hit for an enclosing
 group skips its entire computation. Misses are available locally before
 publication, so repeated proof inputs within a request share work.
 
@@ -347,9 +347,9 @@ takes the same verified program through [native lowering](#native-loop-sharing).
 | --- | --- |
 | [Bundle](../self-host/Bundle.tel) | Located declarations in dependency order. The implicit Prelude is a source module. Siblings, library files and the entry have distinct roles. |
 | [Bindings](../self-host/Bindings.tel) and [Index](../self-host/Index.tel) | Grouped clauses, lexical dependencies and a separate identity for each expression occurrence. A refinement attaches to an occurrence even when other uses have the same source position. |
-| [CheckModules](../self-host/CheckModules.tel) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. Bindings retain declaration order and the dependency groups used for inference. |
+| [CheckModules](../self-host/CheckModules.tel) | Public and private scopes, generalized types, data descriptions, checked method signatures, expanded implementation laws and outstanding proof obligations. Bindings retain declaration order and the dependency groups used for inference. Modules, and the groups inside each, are checked in [waves](#checking-in-waves). |
 | [Link](../self-host/Link.tel) and [ProofRoots](../self-host/ProofRoots.tel) | Resolved targets and an ordered list of independent proof requests per module. Each request identifies a binding, its inferred type and the reason for the check. |
-| [Specialize](../self-host/Specialize.tel) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. A work list visits each new instance. |
+| [Specialize](../self-host/Specialize.tel) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. All instances known so far are expanded at once, and the new ones they call form the next wave. |
 | [IR](../self-host/IR.tel) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
 | [Promises](../self-host/Promises.tel) and [Verify](../self-host/Verify.tel) | Independent declaration checks and a consistent order for each recursive group. The opaque `Certified` value binds the accepted specialization to its orders, including calls inside proof-only expressions. |
 | [Output](../self-host/Output.tel) | A prefix stream with distinct registers and literals, a return for each block and the chosen rank information for each instance. |
@@ -1031,9 +1031,9 @@ step (_, (s,i)) =
   in (s,(find (\x -> 1 < x) ys,find (\x -> 4 < x) ys))
 ```
 
-A composed map can still run in parallel batches. The batch scheduler
+A composed map can still run its elements in parallel. Forking them
 requires one input and one result per element. To keep independent
-work available to workers, the compiler keeps a batchable map separate
+work available to workers, the compiler keeps such a map separate
 from a zip, filter or fold when the element computation directly calls a function with multiple
 self-calls on one control-flow path. The decision appears in
 `telomare optimizations`. This is a static estimate. Small inputs can
@@ -1066,7 +1066,10 @@ up to a consistent renaming of at most two free input slots. A single
 surviving occurrence stays inline. Delaying this choice until after
 proof preserves the caller facts needed by the
 [positive divisor example](../bench/native/README.md#where-automatic-sharing-could-help). It can skip a match to limit
-search work. See the [measurements](../bench/native/README.md#integrated-native-sharing)
+search work. Only these comparisons go through the functions in order.
+Collecting the decisions of a function doesn't depend on the others. Neither
+does rewriting it, because the comparisons fix the numbers of all extracted
+functions first. Both are maps. See the [measurements](../bench/native/README.md#integrated-native-sharing)
 and the [slot argument](../proofs/native-recursion.md#shared-conditional-expressions).
 
 The native path follows projections through known pairs before the
@@ -1124,6 +1127,12 @@ values. The same layout determines frame offsets and bits in the
 collector's root maps. Calls with identical maps in one function share
 a site number. All offsets and site numbers have fixed widths, so this
 pass preserves the branch distances computed earlier.
+
+Two arms that each take at least 256 KB are assembled at the same time. The
+sizes already fix where each one ends. The left arm numbers its root maps
+from zero, and a [final pass](../proofs/native-recursion.md#roots-in-an-active-frame)
+from right to left replaces these numbers and joins the text. The result is
+the same as from a single walk.
 
 The layout records the header width so parameter accesses can use
 their original offsets directly. For each new local the emitter gathers
@@ -1451,32 +1460,39 @@ call's arguments through any intervening assignments. A slice that needs
 the first result rules out the pair. Otherwise its producers move before
 the first call and the pass rebuilds liveness for the new order. It stops
 at branches and existing pairs. The portable path keeps its old order.
+The two arms of a choice and the code after it need nothing from each other,
+so the pass schedules all three at once.
 
-[Machine](../self-host/Machine.tel) emits an offer before the first
-call, a choice between the stolen result and the ordinary second call,
+[Machine](../self-host/Machine.tel) emits a fork before the first
+call, a choice between a joined result and the ordinary second call,
 and a marker at the common continuation. The parent still builds the
 second argument tuple or saves the second continuation. In a worker,
 the reserved entry word `UINT64_MAX` selects arguments copied directly
 to fixed slots. A detached recursive call starts with an empty stack.
 This keeps both continuations and the observable state on the parent.
 
-An offer carries one of four [kinds](../self-host/MachineCode.tel).
-An internal second call is a detached transfer. For an external second
-call, the first call determines whether the parent continues its own
-recursive group or starts an ordinary binary fork. A map batch supplies
-its own kind. All four produce the same forecast marker. Bit 7 of the
-runtime flags identifies an external offer alongside a local loop.
-Older objects leave it clear and older runtimes ignore it. Recompile
-and relink to pick up the new [credit policy](../proofs/native-recursion.md#work-and-span).
+A fork only records whether its second call is a detached transfer to
+the same recursive group. The debit clock needs no other hint. It turns
+the oldest waiting fork into a task, so a loop that offers one call per
+iteration can hand out all of them, and no credits are divided up front.
 
 The [emitter](../self-host/X86.tel) accepts up to 16 arguments on
 each side, all resident slots or immediate numerals. Internal transfers
 in multi-member groups and unsupported operands stay serial. The session
-ABI holds the job count at byte 60 and the joined value at 64. Generated
-code counts nested forks at byte 96. It calls the runtime to make an offer
-only while the count of idle workers behind the pointer at 88 is nonzero.
-It calls it to join only if the level matches the last offer's at 104. With
-one worker it makes neither call.
+ABI holds the job count at byte 60 and the joined value at 64. At a fork,
+generated code copies the target and arguments to a record on the session's
+fork stack without a call. At the join it drops the record, or calls the
+runtime if the fork became a task. A session that runs alone has no room for
+records and skips both. Bytes 96 and 104 hold the current level and the
+level of the top record. Bytes 112 and 120 delimit the free records.
+
+**The debit clock.** The credit counter at byte 32 holds only the credits
+left until the next beat. The check that every loop already makes then
+calls the runtime through the pointer at 128, which refills the counter.
+A beat turns the oldest record of the current task into a new task. Only
+the oldest 16,384 forks of a task are recorded. Each task counts its own
+debits, whether it runs on a stolen thread or in place at its join, so the
+set of tasks does not depend on timing.
 
 [Bulk](../self-host/Bulk.tel) recognizes a second form of independence
 after specialization and verification. In a single-function recursive
@@ -1488,45 +1504,84 @@ element computation or a changing accumulator rules this out. Simple
 expressions without a non-builtin call keep the ordinary lowering.
 
 The native plan gives the element computation its own framed routine.
-The map reverses the input spine and works through four heads at a time.
-It offers three calls, evaluates one locally, then joins in reverse offer
-order and prepends all four results. Leftovers run individually. The
-group width bounds temporary storage independently of list length. Both
-cost forecasts see this same loop, including the reverse pass, argument
-tuples, local calls and output spine.
+The map stays an ordinary recursive function. It forks that routine for the
+head, calls itself on the tail, then joins and prepends the result. Any
+element can thus become a task, and a long one doesn't delay the others.
+RuntimeBlock may already have paired the call on the tail with the first call
+of the element. It then moved the operands of that call in front of both.
+Bulk returns them to the start of the element's routine.
+Each element keeps a frame on the continuation stack until the walk reaches
+the end of the list. All forecasts treat the map like any other recursion.
 
-The compiler uses this optimization for its own function emission.
-During the reachability walk X86 counts expression leaves per body.
+The compiler relies on this wherever items don't depend on each other. It
+first computes what the items share, such as size summaries or function
+numbers, then maps over them, and only then looks for the first error or
+adds up offsets. Promises, proofs of recursive groups, native plans and
+function emission all have this form. The specializer can't know the
+instances in advance, so it maps over one wave at a time. Each body numbers
+its registers and callees on its own. The specializer then gives new callees
+their final numbers in the order in which they were found, and a last map
+renames the bodies.
+
+A task hands out one waiting fork per beat. So a map can run at most about
+`1 + d/4000` elements at once if each costs `d` debits, however many threads
+there are. Scanning or rewriting a function costs less than a beat on
+average. The passes from lowering to emission therefore map over groups of 32
+functions, with `mapGroups` in [Work](../self-host/Work.tel).
+
+Lowering treats the entry as one more function, the last one. One walk of
+each finished function collects its callees and offers and counts its
+expression leaves. X86 finds the reachable functions from these summaries.
 It fixes function numbers in dependency order, groups bodies by that
 size estimate, and maps one assembler over them with a shared immutable
 numbering table. Each invocation produces its own code, relocations and
 root maps. Restoring number order before serialization makes emitted bytes
 independent of grouping and scheduling.
 
-The caller's outstanding offers also identify when collection is safe.
-Each worker joins its descendants before publishing a result. When the
-caller has no pending offers, its existing frame maps and the original
-boundary suffice to trace the record. The sweep returns holes and unused
-region tails to the free list. Workers can then claim new ranges of up
-to 128 adjacent cells. A collection before the first offer also pins
-the original boundary so a long serial prefix can precede parallel work.
+### Checking in waves
 
-The runtime stops offering work when one eighth of the free space at
-the start of the interval remains. At the next request for a range
-with no pending offers, it collects. With tasks outstanding,
-it keeps half that margin free so the owner can finish serially.
-On pressure the owner can drain pending work and take the serial edges
-already emitted for the corresponding calls.
+A module only needs the ones it imports, and a dependency group only needs
+the groups whose names it uses. [Waves](../self-host/Waves.tel) sorts such
+rows by the length of their longest chain of dependencies. Rows of the same
+length can't need each other, so one map checks them all. Both
+[CheckModules](../self-host/CheckModules.tel) and
+[Inference](../self-host/Inference.tel) use it.
 
-Each worker keeps a bounded table indexed by target. Short steals and
-withdrawals cause exponentially longer gaps between samples of the same
-target. The caller also checks the space claimed by the last outer pair.
-For a map, the first offer carries the other heads. When the caller has
-no outstanding work it can probe their combined size and collect before
-the batch, or decline all three offers for an oversized group. The probe
-assumes 48 allocation cells per ordinary input pair and inspects at most
-one pair per four cells claimed since collection. These estimates only
-affect scheduling. Recovery still handles underestimates.
+Each top-level group has a type store of its own. This is enough because a
+finished group publishes closed schemes, and its obligations only mention its
+own types and the shapes of declared data. Groups inside a `let` still share
+the store of the definition around them, since they can use the types of its
+parameters.
+
+Errors are the ones a serial walk would report. If a row fails, only rows
+before it can still fail with an earlier error, and everything they need
+comes before them too. So the remaining waves keep just those rows. All names
+of a module are in scope from the start. A warning that a pattern variable
+hides a definition therefore no longer depends on which was checked first.
+
+Each task collects its own cells while the others keep running. This
+needs no write barrier because no cell ever changes, so a cell only refers
+to older ones. Threads claim memory in blocks, and joining a task takes
+over its blocks. A task marks from its own frames and the arguments of its
+unjoined tasks, and stops at cells that belong to an ancestor. A task that
+finishes with more than one block marks from its result alone and moves the
+live cells together, because it may wait a long time for its join. Nobody
+else refers to those cells. No other cell ever moves. Marks also
+survive from one collection to the next, so a cell that stays live is
+usually traced once. The [memory argument](../proofs/native-recursion.md#shared-arena)
+explains why both are safe. A heap is due for collection once it has as
+many unmarked cells as the arena has unclaimed, and at least a block of
+them. If a task still runs out
+of space, it waits while the others collect, including those that wait for
+a join. If that frees too little, the caller keeps the results of finished
+tasks, drops the other tasks and takes the serial edges already emitted for
+their calls. It drops the results too if it runs out again.
+
+At most `P` threads run at once. A thread that waits for a running task
+gives up its place to a spare thread. A task that nobody has started runs
+in place on the thread that needs it. There is no estimate of a task's
+size. The beat bounds the cost of making tasks instead, since each one
+follows 4,000 debits of work.
 
 [NativeSpan](../self-host/NativeSpan.tel) interprets the same
 markers on the serial path. This measures available parallelism before

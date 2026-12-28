@@ -1145,9 +1145,563 @@ serial run. We searched for the smallest `--stack` that completes each of
 437 runs finished with the right answer and no retry or serial finish,
 including 92 with sanitizers. They stole 7,373 tasks.
 
-**Remaining cost.** A chain with nothing worth sharing still runs about
-45% slower with several workers. Idle workers make every fork ask the
-scheduler. The baseline has the same problem.
+**Remaining cost.** A chain with nothing worth sharing still ran about
+45% slower with several workers. Idle workers made every fork ask the
+scheduler. The baseline had the same problem. The [debit
+clock](#a-debit-clock) removes most of it.
+
+## A debit clock
+
+The scheduler used to offer work whenever a worker was idle, so the tasks
+depended on timing. Now a task turns its oldest waiting fork into a new
+task after every 4,000 debits of its own work. Debits depend only on the
+program and its input, so every run with at least two workers creates the
+same tasks. Each fork writes a record inline and calls the runtime only if
+it became a task. The baseline is `7b6c7fe`.
+
+These runs also used the Ryzen 7 7840HS, pinned to CPUs 0, 2, 4 and 6,
+which are separate cores. Times are medians in milliseconds per record.
+
+| Record | Baseline, 1 worker | 4 workers | Clock, 1 worker | 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| Fib, 28 | 4.40 | 1.81 | 5.00 | 1.74 |
+| MapFib, 28 | 44.8 | 20.3 | 45.0 | 15.8 |
+| MapCalls, 1,000,000 | 13.3 | 3.54 | 13.4 | 3.51 |
+| Tree, numeral 1,000,000 | 9.25 | 13.7 | 9.61 | 11.3 |
+| FibBatches, 400 | 30.8 | 14.6 | 29.5 | 22.8 |
+
+FibBatches is slower than before with four workers. Its groups are short,
+so few forks are old enough to become tasks before their join. A clock of
+10,000 debits made it worse. Fib takes 13% longer with one worker, and we
+have not explained that. MapFib and FibBatches run the same recursion
+without the cost.
+
+**Self-build.** With 1.4 billion cells, enough to avoid any collection,
+the dispatch that compiles BuildMain took these times in seconds. Each is
+the median of three runs.
+
+| Scheduler | 1 worker | 4 workers | Speedup |
+| --- | ---: | ---: | ---: |
+| Baseline | 12.84 | 10.85 | 1.18x |
+| Clock | 12.71 | 9.63 | 1.32x |
+| Clock, regions of 8,192 cells | | 8.71 | 1.46x |
+
+A simulation over the recorded forks predicted 1.47x with four workers
+and 1.63x with any number. The last row changes how many cells a worker
+reserves at once, from 128. We kept 128 at first because the parallel
+forecasts charge for the unused cells. Clocks between 2,000 and 10,000
+debits gave about the same time.
+
+**No gain at the usual size.** With 260 million cells the same compile
+took 19.6 to 20.7 s with four workers and 18.4 to 18.9 s with one, much
+like the baseline. The caller could only collect once it had joined all
+its tasks. Space ran out while some were outstanding, so it finished with
+one worker. [Memory per task](#memory-per-task) fixes this.
+
+**Checks.** We ran five programs 1,296 times on two, four and eight
+workers with a clock of 300 debits, varying the arena and the instruction
+limit. Two thirds of the runs used thread, address or undefined behavior
+sanitizers. Every result and refusal matched one worker. Where neither
+limit was tight, we also compared the task counts, and they were the same
+on every run.
+
+## Memory per task
+
+Each task now owns the blocks of cells it fills and collects them while the
+others keep running. Joining a task takes over its blocks. The
+[memory argument](../../proofs/native-recursion.md#shared-arena) explains
+why this needs neither a pause nor a write barrier. The baseline is
+`5c26aa5`, on the same machine as above. The runs with eight workers could
+use all 16 logical CPUs.
+
+This is the dispatch that compiles BuildMain with the usual 260 million
+cells, the median of three runs in alternating order. Both sides use the
+same object, and all 18 replies were identical. Another program kept about
+two CPUs busy throughout.
+
+| Workers | Baseline | Memory per task | Peak memory before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 17.49 s | 16.36 s | 5,106 MiB | 5,065 MiB |
+| 4 | 19.10 s | 12.57 s | 5,145 MiB | 4,672 MiB |
+| 8 | 18.95 s | 12.29 s | 5,144 MiB | 4,648 MiB |
+
+Small records barely collect, so they mostly show the cost of allocating.
+Each is the better of two medians, in milliseconds.
+
+| Record | Baseline, 1 worker | 4 workers | Per task, 1 worker | 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| Fib, 28 | 5.17 | 1.81 | 4.60 | 1.67 |
+| MapFib, 28 | 47.3 | 17.6 | 45.2 | 17.2 |
+| MapCalls, 1,000,000 | 13.8 | 3.66 | 10.4 | 2.75 |
+| Tree, numeral 1,000,000 | 9.85 | 10.7 | 10.6 | 11.0 |
+| FibBatches, 400 | 30.0 | 23.7 | 31.9 | 24.8 |
+
+**What helped.** Separate heaps alone brought four workers to 15.6 s.
+Keeping free cells as runs instead of a linked list made it 14.2 s, because
+allocation is a bump of a counter and a sweep only reads marks. Keeping
+marks between collections made it 13.2 s, since live cells are usually
+traced once. The rule below accounts for the rest. Blocks of 1,024 cells
+were about 0.4 s slower than blocks of 8,192.
+
+**When to collect.** A heap collects once it has as many unmarked cells as
+the arena has unclaimed. Our earlier rules compared the size of the heap
+with its live cells or kept part of the arena in reserve. Each needed a
+constant, and each value either collected thousands of times or let some
+task run out of space. The present rule collects 12 or 13 times.
+
+**Running out of space.** At first a task that found no block failed, and
+the caller finished alone. Idle heaps made that happen too often. A task
+that waits at a join, or has finished and not been joined, kept garbage
+that no other thread could collect. We ran a Fibonacci step whose sums each
+take a cell 500 times per size. It needs only a few dozen live cells and
+allocates 525,176. With eight workers 1% to 7% of the runs finished
+serially, at every size from 50,000 to 300,000 cells.
+
+Now such a task waits while all heaps are collected, the idle ones
+included. None of 7,500 runs with 16,000 to 300,000 cells finished serially,
+on two, four or eight workers. At 4,096 cells most runs with eight workers
+still do.
+
+This table shows the self-build dispatch before and after that change. All
+times are medians of three runs in alternating order, in seconds, and all
+60 replies were identical. They were taken when the machine was less busy
+than for the table above. One worker takes about 16 s.
+
+| Cells | 4 workers, failing | Waiting | 8 workers, failing | Waiting |
+| ---: | ---: | ---: | ---: | ---: |
+| 260 million | 12.4 | 11.9 | 11.6 | 11.7 |
+| 200 million | 12.7 | 12.8 | | |
+| 150 million | 17.7 | 17.1 | 20.6 | 16.6 |
+| 120 million | 18.3 | 17.2 | 17.6 | 16.8 |
+| 90 million | 21.5 | 21.4 | 20.1 | 20.8 |
+
+Several workers hold more live cells at once than one does, so at 150
+million cells and below the caller still finishes alone. That now costs
+little more than starting with one worker.
+
+**What we dropped.** An idle heap could also be collected in advance, once
+its garbage times the number of workers reaches the space left. None of
+3,000 runs fell back, but the self-build with four workers went from 12.7
+to 16.2 s. Our first version of waiting resumed as soon as one block was
+free. At 150 million cells it collected hundreds of times, fell back in the
+end and took 28 s. Waiting for a sixteenth of the arena once took 90 s. An
+eighth and a quarter gave about the same times. Waiting as soon as a
+collection leaves less than an eighth made 180 million cells too few.
+
+**Checks.** The 1,296 runs described above passed again, also with a
+runtime that collects almost constantly and overwrites every free cell. We
+compiled MapFib with that runtime at 20, 3 and 1.5 million cells on two,
+four and eight workers, with thread, address and undefined behavior
+sanitizers. The replies were identical, including runs that fell back.
+
+For waiting we repeated the 1,296 runs and compiled MapFib again, down to a
+million cells. We also ran the Fibonacci step 8,050 times at 100 to 20,000
+cells on up to 16 workers, with a clock of 300 debits and every free cell
+overwritten. In 1,050 of those runs a sanitizer was on. Every answer was
+right and nothing hung. Counters in a separate build showed thousands of
+waits that ended with space and thousands that gave up.
+
+## Parallel compiler passes
+
+With unlimited workers and no overhead, the clock's tasks could make the
+self-build at most 1.65 times as fast. We measured that by running a modified
+runtime that tracks the longest chain of dependent work through the actual
+tasks. Of the 423 million debits on that chain, emission took 106 million,
+modules and promises 96, verification 86, specialization 70, planning and
+sharing 51, and parsing 11.
+
+Most of these passes repeat independent work over a list. They were serial
+only because each item received the previous one's error or summary. The
+table gives work and the longest chain in millions of debits after each
+change.
+
+| Change | Work | Longest chain | Ratio |
+| --- | ---: | ---: | ---: |
+| Baseline, `5f52426` | 698 | 423 | 1.65 |
+| Prove recursive groups independently | 669 | 387 | 1.73 |
+| Fork every element of a map | 669 | 314 | 2.13 |
+| Map over promises, plans and size summaries | 669 | 280 | 2.39 |
+| Allocate frame slots with fewer passes | 663 | 277 | 2.40 |
+
+**Verification.** Size summaries need no proofs, so they are now computed
+first. The verifier then maps over the groups. This also saves work, since a
+retry keeps the proof of every group it can't affect. In exchange, a program
+with a failed proof is checked to the end before the first error is reported.
+
+**Maps.** A map used to reverse its list and run four elements at a time, so
+the longest of the four delayed the next group. It is now an ordinary
+recursive function that forks each element beside the rest of the list. This
+needs no special cost formula or scheduling event. It costs stack in
+proportion to the list, less than one more debit per element and up to twice
+the work for a forecast.
+
+This is the dispatch that compiles BuildMain, in seconds, for two runs in
+alternating order. Each side compiled the same source with its own compiler
+and runtime. Another program was active, so the times are higher than in the
+section above.
+
+| Cells | Workers | Baseline | Parallel passes |
+| ---: | ---: | ---: | ---: |
+| 260 million | 1 | 18.6, 20.6 | 18.0, 19.4 |
+| 260 million | 4 | 14.8, 15.2 | 12.8, 11.7 |
+| 260 million | 8 | 14.1, 13.7 | 11.5, 10.8 |
+| 200 million | 4 | 16.3, 16.0 | 19.4, 18.2 |
+| 150 million | 4 | 22.3, 19.9 | 19.6, 18.5 |
+| 150 million | 8 | 19.8, 19.8 | 18.0, 18.3 |
+| 120 million | 4 | 25.2, 20.8 | 20.0, 19.1 |
+| 90 million | 4 | 26.6, 24.9 | 24.4, 20.8 |
+
+At 200 million cells four workers are slower, because the caller now finishes
+alone there. The [next section](#packing-finished-tasks) fixes this.
+
+**Many finished tasks.** Up to 1,024 elements of a map can finish before the
+caller joins them, and each kept its garbage. With the new maps alone, four
+workers took 13.0 to 13.9 s instead of 12.0 s on a quiet machine. A task now
+collects before it finishes if it holds more than one block, which brought
+that to 10.6 s. Collecting only from 8 or 32 blocks was no better.
+
+A map of a million short elements showed another problem. In an arena of 8
+million cells the waiting tasks held nearly all 976 blocks, and the caller
+collected and scanned its long stack hundreds of times. It took 860 ms
+instead of 96. Arenas now have at least 4,096 blocks if the cells allow it,
+and it takes about as long as before.
+
+**Small records.** The five records timed above take as long as before. MapFib
+first seemed 10% slower and MapCalls 24% faster, but both have the same inner
+loops at other addresses. We linked each program at 16 offsets within 64
+bytes. MapFib took 40 to 47 ms and MapCalls 10 to 15 ms, before and after.
+Differences of that size between compilers therefore mean little unless they
+hold at several offsets.
+
+A map gains nothing when its elements are much shorter than the clock's 4,000
+debits, because each beat hands over only one of them. We mapped a counter
+loop over lists with 10 million steps in total. Each time is the best of three
+runs, in milliseconds, before and after the change.
+
+| Steps per element | Elements | 1 worker | 4 workers | 8 workers |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 1,000,000 | 100, 93 | 88, 92 | 90, 93 |
+| 100 | 100,000 | 23.7, 25.4 | 26.3, 28.7 | 27.1, 30.1 |
+| 1,000 | 10,000 | 16.8, 20.1 | 17.1, 20.2 | 18.5, 20.2 |
+| 10,000 | 1,000 | 16.5, 19.0 | 13.2, 9.4 | 16.3, 9.2 |
+| 100,000 | 100 | 15.5, 18.0 | 7.3, 7.2 | 8.8, 5.2 |
+
+The difference with one worker is again within the range due to placement,
+13 to 20 ms for both.
+
+**Checks.** The three stages of a rebuild were identical, and the 1,296 runs
+described above passed again. We also ran the Fibonacci step that fills the
+arena 3,472 times on up to 16 workers at 100 to 70,000 cells, with a clock of
+300 debits and every free cell overwritten. A sanitizer was on in 672 of those
+runs. Every answer was right and nothing hung. Runs finished alone only at
+4,096 cells and below.
+
+**What we dropped.** Giving up the outlined routine as well made the longest
+chain 492 million debits, because the ordinary rule only forks the first call
+of an element. Assigning frame homes in a separate parallel pass before
+joining the code added 5% work and lengthened the chain to 290 million.
+
+## Packing finished tasks
+
+With the new maps, four workers ran out of space at 200 million cells. We
+printed the owner of every block at the moment the runtime gave up. The
+caller was in a long map, and 1,012 finished elements waited for their joins.
+Those held 10,287 of the 24,415 blocks, but only 6.3 million
+live cells, 7.5% of that space. Each block had a few live cells left, so the
+collector couldn't release it. The caller then dropped all of these results,
+which had taken 234 of the 663 million debits.
+
+Two changes to the runtime fix this. Compiled code stays the same.
+
+- A finishing task moves its live cells together and releases the other
+  blocks. Only its result refers to them, so nothing else needs updating.
+- A caller that finishes alone keeps the results of finished tasks. It drops
+  them only if it runs out of space again.
+
+This is the self-build dispatch in seconds, for two runs in alternating
+order. The first column is `5f52426`, the second `664afa5`.
+
+| Cells | Workers | Before the parallel passes | Parallel passes | Packed |
+| ---: | ---: | ---: | ---: | ---: |
+| 260 million | 1 | 15.4, 18.1 | 14.9, 17.6 | 15.3, 17.6 |
+| 260 million | 4 | 12.1, 14.5 | 10.2, 12.1 | 9.2, 11.2 |
+| 260 million | 8 | 11.9, 13.9 | 9.4, 10.9 | 8.8, 10.4 |
+| 200 million | 4 | 13.8, 16.5 | 15.9, 18.0 | 9.7, 11.6 |
+| 200 million | 8 | 13.7, 15.2 | 15.1, 17.6 | 9.2, 10.9 |
+| 150 million | 4 | 18.2, 20.8 | 17.8, 18.7 | 11.8, 12.5 |
+| 150 million | 8 | 18.5, 20.3 | 16.2, 20.8 | 11.5, 13.4 |
+| 120 million | 4 | 19.6, 21.0 | 18.3, 19.4 | 13.3, 13.4 |
+| 90 million | 1 | 22.0, 22.0 | 22.3, 22.3 | 22.3, 22.3 |
+| 90 million | 4 | 25.0, 26.4 | 21.7, 22.9 | 18.4, 19.6 |
+| 90 million | 8 | 24.1, 24.0 | 22.1, 22.7 | 18.9, 19.0 |
+
+The caller no longer finishes alone at 120 million cells. At 90 million it
+still does, but it drops 31 to 49 million debits of work. With packing alone
+it dropped 214 to 233 million there and took 23 to 28 s with four workers.
+At 70 million cells several workers take as long as one, and at 60 million
+32 s instead of 31. The caller's own live cells, about 55 million, are then
+most of the arena. Small programs take as long as before.
+
+**What we dropped.** Smaller blocks are the simplest way to waste less space.
+Blocks of 1,024 or 256 cells were enough at 200 million, but took 13.7 and
+14.6 s there with four workers, and at 150 million the caller still finished
+alone.
+
+**Checks.** We ran two programs with wide numbers and with lists as results
+9,600 times on 2 to 16 workers, with a clock of 300 debits and every free
+cell overwritten. For each input we first searched for the fewest cells with
+which one worker succeeds. The runs used from one cell less up to 20 times
+that. Each gave the same answer or refusal as one worker. The caller finished
+alone in 7,277 runs and dropped finished results in 3,426. A sanitizer was on
+in 1,600 of them. The 1,296 runs described above also passed. They
+exposed an older race. After a record had reached its instruction limit, the
+caller read the number of tasks before the other workers had stopped. It
+didn't affect any answer. The caller now reads it afterwards.
+
+## Parallel specialization and assembly
+
+After the changes above, the longest chain of the self-build was 277 million
+debits. Specialization took 69 of them and emission 59. We changed both. Debits
+are in millions.
+
+| Change | Work | Longest chain | Ratio |
+| --- | ---: | ---: | ---: |
+| Baseline, `90a2347` | 661 | 277 | 2.39 |
+| Expand instances in waves | 664 | 248 | 2.68 |
+| Assemble large arms independently | 676 | 210 | 3.22 |
+
+**Specialization.** The specializer used to expand one instance at a time,
+because each took the next free registers and instance numbers. It now
+expands every instance it knows at once, then numbers the new ones they call.
+The self-build has 948 instances in 9 waves. We first simulated this from the
+measured cost of each instance, which predicted 37 million debits instead of
+69. The compiler renames each body at the end, which adds 0.5% work.
+
+**Assembly.** The whole pipeline is inlined into `step`, so that function has
+2.5 of the 7.8 million words of code. One serial walk assembled it. Now large
+arms are assembled as separate pieces. Only joining their text is serial. A
+limit of 64 KB per piece shortened the chain by less than one million more
+debits and added 8 million of work. With 1 MB the chain was 10 million longer.
+
+**Debits and time.** From debits alone it seemed that four workers would gain
+nothing from the second change, since emission has 367 million debits of work
+and a chain of only 59. But a debit in emission takes longer than one in
+specialization, and `step` took 3.2 of the 3.4 s of that phase. The chain
+only shows what could limit a run. Timing each phase showed what did.
+
+These are the dispatch times in seconds for two runs in alternating order. All
+use the same runtime and compile the same source.
+
+| Cells | Workers | Baseline | Waves | Waves and pieces |
+| ---: | ---: | ---: | ---: | ---: |
+| 260 million | 1 | 15.4, 15.3 | 15.4, 15.4 | 15.5, 15.5 |
+| 260 million | 4 | 9.2, 9.1 | 8.5, 8.5 | 8.2, 8.2 |
+| 260 million | 8 | 8.8, 8.8 | 7.9, 7.9 | 7.6, 7.4 |
+| 200 million | 4 | 9.6, 9.7 | 9.3, 9.3 | 8.5, 8.2 |
+| 150 million | 4 | 10.3, 10.2 | 9.5, 9.5 | 8.8, 8.7 |
+| 120 million | 4 | 11.0, 13.0 | 10.3, 11.9 | 9.5, 9.3 |
+| 90 million | 1 | 19.5, 21.5 | 19.5, 21.4 | 19.4, 20.8 |
+| 90 million | 4 | 16.0, 19.7 | 15.0, 17.8 | 15.4, 15.7 |
+| 90 million | 8 | 17.7, 19.5 | 15.7, 17.9 | 15.6, 17.8 |
+
+Another program was active during the last rows, so they vary more. At 90
+million cells the caller still finishes alone.
+
+The table was measured before a last fix, which restored the limit on the
+number of instances. We then timed the final version against the baseline
+twice more. At 260 million cells it took 7.9 and 8.2 s on four workers instead
+of 8.8 and 9.4, and 7.2 and 7.9 s on eight instead of 8.5 and 10.0. The second
+round was noisier. In it, the run with 200 million cells took 10.5 s instead
+of 10.2. In the first round it took 8.0 s instead of 9.3.
+
+**Correction.** These runs compile the source of `90a2347`, which has 1,011
+functions. The next version has 1,024. That was just enough to push `step` past
+the runtime's limit on recorded forks, so it was assembled in series again. With
+that source, waves and pieces took no less time than waves alone. The
+[next section](#checking-modules-in-waves) removes the cause.
+
+**Checks.** The old and new compilers return the same bytes for the self-build
+at every size above, and identical objects for the 56 example and benchmark
+programs that have a `step`. A new test has two arms of about 300 KB and runs
+at 40 cells. When we left the numbers of the root maps in the first arm
+unchanged, it failed.
+
+**What we dropped.** An earlier version of the assembly change computed the
+frame slots in parallel, but still walked every node in series afterwards. It
+made the chain longer.
+
+## Checking modules in waves
+
+Next we looked at the checks of the modules. They took 2.9 of about 10 s on
+four workers and hardly less on eight. The type checker took about 2.2 s of
+that. It ran through the modules, and the definitions in each, one by one.
+This table shows the self-build of `b2acbb6` in millions of debits, measured
+with the new limit on forks.
+
+| Change | Work | Longest chain | Ratio |
+| --- | ---: | ---: | ---: |
+| Baseline, `b2acbb6` | 679 | 211 | 3.22 |
+| A type store for each top-level group | 674 | 198 | 3.41 |
+| Waves of modules and groups, with the fix to maps | 675 | 156 | 4.33 |
+
+The checks of the modules themselves went from a chain of 77 million debits to
+23. They now take 1.0 s on four workers instead of 2.9, and 0.8 on eight
+instead of 2.7.
+
+**Smaller stores.** All definitions of a module used to share one type store.
+Since a finished group publishes closed schemes, each group can have its own.
+That alone saves 0.7% of the work.
+
+**Maps that didn't fork.** The waves first gained nothing, although both are
+ordinary maps. When an element begins with a call, its operands were computed
+before the call on the tail. The compiler then no longer recognized the map,
+and only paired the first call with the tail. It now does recognize it, and 39
+more maps in the compiler fork. For a map over 40 elements that each make two
+calls in a row, the chain went from 12,445 debits to 668. The cost is one debit
+for each element.
+
+**Long maps.** The runtime recorded at most 1,024 forks of a task. Any further
+elements ran in series, with everything inside them. The compiler emits its
+functions with such a map, the largest last. It now records up to 16,384 and
+divides the arena into at least as many blocks if it has a million cells.
+These are the times in seconds of a map over 20,000 elements of about 4,000
+debits:
+
+| Cells | One worker | Four, old limit | Four, new limit |
+| ---: | ---: | ---: | ---: |
+| 20 million | 0.54 | 0.45 | 0.26 |
+| 200 million | 0.70 | 0.67 | 0.38 |
+
+These are the dispatch times of the self-build in seconds, for two runs in
+alternating order. Another program used about one core throughout.
+
+| Cells | Workers | Baseline | New limit | All changes |
+| ---: | ---: | ---: | ---: | ---: |
+| 260 million | 1 | 17.8, 17.0 | 18.1, 17.1 | 17.8, 16.9 |
+| 260 million | 4 | 10.1, 10.1 | 10.1, 9.3 | 9.2, 8.0 |
+| 260 million | 8 | 9.8, 9.1 | 9.3, 8.5 | 7.4, 6.8 |
+| 200 million | 4 | 10.5, 10.3 | 10.6, 9.6 | 9.1, 8.8 |
+| 150 million | 4 | 10.7, 10.3 | 10.2, 10.2 | 8.9, 9.1 |
+| 120 million | 4 | 11.7, 11.8 | 10.5, 10.7 | 9.2, 9.6 |
+| 90 million | 4 | 17.0, 16.1 | 16.6, 16.7 | 14.5, 15.6 |
+| 90 million | 8 | 18.0, 18.5 | 16.8, 15.9 | 15.4, 14.3 |
+
+At 90 million cells the caller still finishes alone.
+
+**Checks.** With only the changes to the type checker, the self-build and all
+56 example and benchmark programs that have a `step` compile to the same bytes.
+We put one to eight errors into copies of the compiler's modules. In 370 such
+runs both versions reported the same first error. Of 169 source files, four get
+6 more warnings about a variable that hides a definition. Those used to depend
+on the order of the checks. The new map code is checked by its own tests and by
+the compiler, which reproduces itself.
+
+**What we dropped.** More blocks for the same limit, or a limit of 65,536
+forks, weren't clearly better. A map longer than the limit still runs its last
+elements in series. A finished task also keeps a whole block until it is
+joined, so a very long map can use up a small arena.
+
+## Lowering and sharing in parallel
+
+We then measured the passes between the proofs and the emission. They lower
+the verified program, extract repeated expressions and find the reachable
+functions. They took 2.0 s on four workers, and no less on eight. These are
+the times in seconds on four workers, as medians of five alternating runs with
+other programs running:
+
+| Pass | Before | After |
+| --- | ---: | ---: |
+| Lowering the functions | 0.32 | 0.51 |
+| Lowering the entry | 0.50 | in the row above |
+| Finding and extracting repeated expressions | 0.39 | 0.37 |
+| Checking the depth of calls | 0.30 | in the row above |
+| Finding the reachable functions | 0.42 | below 0.01 |
+| All, up to the emission | 1.97 | 0.92 |
+
+On eight workers the total goes from 2.00 to 0.84.
+
+The longest chain of the self-build goes from 156.7 to 130.8 million debits.
+The work goes from 676.5 to 671.1, and the ratio from 4.32 to 5.13.
+
+**Memory, not debits.** The first version made these passes maps and cut
+their chain in half, but it only saved 0.4 s. They read large plans that
+are no longer in the cache, and cost 130 to 290 ns per debit instead of the
+usual 27. Three walks over each function collected its calls. Now a single
+one does, right after the function is rewritten. The search for repeated
+expressions starts with the outermost ones and doesn't compare what is
+inside a match.
+
+**Short elements.** Some of the new maps still ran mostly in series. A task
+hands out one waiting fork for every 4,000 debits it pays. This table shows a
+map that does 20 million debits of work in elements of different sizes. The
+last column is the ratio of work to the longest chain.
+
+| Debits per element | One worker | Four | Eight | Ratio |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 84 ms | 87 ms | 87 ms | 1.25 |
+| 4,000 | 102 ms | 63 ms | 69 ms | 2.00 |
+| 16,000 | 96 ms | 33 ms | 34 ms | 4.98 |
+| 64,000 | 81 ms | 31 ms | 21 ms | 16.15 |
+
+Scanning a function costs 1,700 debits on average. The compiler now maps over
+groups of 32 functions in these passes. Without groups the chain is 137.4
+million debits. Groups of 8 or 128 come out within 0.3 million of 32. This only
+helps the compiler. Other programs still have the limit.
+
+These are the dispatch times of the self-build in seconds, for repeated runs
+in alternating order, with other programs running:
+
+| Cells | Workers | Before | After |
+| ---: | ---: | ---: | ---: |
+| 260 million | 1 | 18.4, 17.6 | 17.3, 16.6 |
+| 260 million | 4 | 9.6, 8.6, 9.3 | 8.4, 7.6, 7.7 |
+| 260 million | 8 | 7.3, 7.5, 7.4 | 6.3, 6.1, 6.0 |
+| 150 million | 4 | 9.1, 9.4, 9.8 | 8.1, 7.8, 8.7 |
+| 120 million | 4 | 9.6, 9.5, 9.4 | 8.0, 8.4, 8.3 |
+| 90 million | 4 | 19.7, 18.9, 17.6 | 13.5, 13.0, 13.8 |
+
+At 90 million cells the caller still finishes alone. On a quiet machine the
+gain was 5% on one worker, 12 to 16% on four and 16% on eight.
+
+**Checks.** The old and new compilers return the same bytes for the self-build
+at every size above. They also produce identical objects, executables and all
+three kinds of forecast for the example and benchmark programs, 279 files in
+all, and the same 66 errors for programs or modes that aren't supported.
+
+## The scheduler and the optimizer together
+
+The sections from [A debit clock](#a-debit-clock) up to this one were measured
+before the [executable optimizer](../../docs/self-hosting.md#executable-optimization) joined the compiler.
+The sections on fusion and streams were measured without the debit clock.
+These are dispatch times in seconds for compiling the optimizer branch's compiler,
+as medians of three alternating runs with another program running:
+
+| Workers | Optimizer with offers and batches | Optimizer with the debit clock |
+| ---: | ---: | ---: |
+| 1 | 34.0 | 28.1 |
+| 4 | 36.9 | 18.5 |
+| 8 | 37.0 | 17.6 |
+
+With 150 million cells instead of 260, four workers take 36.8 and 19.7 s.
+With 110 million the caller finishes alone in both, after 44.1 and 30.3 s.
+
+**The optimizer runs in series.** The self-build now costs 1,082 million
+debits, up from 671. Its longest chain grew from 131 to 527 million, so
+the ratio fell from 5.13 to 2.05. The optimizer accounts for 331 million of
+that chain. It goes through the functions in dependency order and passes
+rules, layouts and the next free number along. One recursive group of the
+new code adds a proof of 63 million. Fusion isn't the reason. A compiler
+built without it has the same ratio within 3%.
+
+**Maps.** A map over `n` elements used to take `3 + 2n + n/4 + n%4` debits
+in batches of four, plus the elements. It now takes `2 + 3n`. It also saves
+`n` cells, because it no longer reverses its input first, but uses a stack
+frame per element.
+
+**Streams.** Commits still visit only new and released cells. Freed cells go
+back as short runs, which cost a call to reuse. On the
+[edit benchmark](#where-the-host-spends-time) with 1,024 leaves, an edit of the
+cached tree takes 2.2 µs instead of 1.7. The plain fold takes 23 µs instead of 30.
 
 ## Parallel records
 
@@ -1179,9 +1733,10 @@ numeral 1,023 both cost 4,095 debits and expose 1,023 pairs of calls.
 Their ideal spans are 23 and 2,049 respectively. A high fork count alone
 is a poor admission rule.
 
-For ordinary pairs the scheduler samples both operand vectors, following at most seven
-pair links per operand. It requires remaining credits, two free regions
-and a task slot. An early run compiling Tree with BuildMain exposed
+The rest of this section describes the scheduler before the
+[debit clock](#a-debit-clock). It sampled both operand vectors of a pair,
+following at most seven links per operand. It required remaining credits,
+two free regions and a task slot. An early run compiling Tree with BuildMain exposed
 67,927 offers in 8,603,522 debits. Backing off for 2,048 local debits
 after a withdrawn offer or a steal of fewer than 1,024 debits reduced
 that to 4,697 offers in one run. Compiling still took 425 ms with four
@@ -1217,7 +1772,8 @@ could prevent more profitable work later in the record.
 
 ### Ordered maps and the compiler self-build
 
-The current scheduler backs off per target. [MapCalls](MapCalls.tel)
+These measurements predate the [debit clock](#a-debit-clock). That
+scheduler backed off per target. [MapCalls](MapCalls.tel)
 isolates the effect with eight independent loops of 100,000 increments.
 The output distinguishes all eight lanes. Run it alongside the other
 small benchmarks using `parallel.py`.
@@ -1679,7 +2235,7 @@ also covers loops where the inner cost changes on each iteration.
 
 ### Predicting space inside a map
 
-[MapFib](MapFib.tel) runs a full batch with four different Fibonacci
+[MapFib](MapFib.tel) maps over four different Fibonacci
 arguments. With state 42 and one worker, the following counts compare
 `native-cost` at `620bc1c` with [nested summaries](../../proofs/native-recursion.md#summaries-inside-the-recurrence).
 The step debits and cumulative fresh bounds agree across versions.
@@ -1697,6 +2253,9 @@ for mode in exe native-cost; do
     --instructions 250000000 --cells 2000000
 done
 ```
+
+Since maps [fork every element](#parallel-compiler-passes), the step takes
+two more debits and the forecasts take 853 and 877.
 
 For a smaller example, replace the list with `[n]`. At input 18 the
 predictor went from 1,166,396 to 165 debits and the reserve fell from
@@ -1726,13 +2285,15 @@ measure the predictor's own instruction debits.
 work=$(mktemp -d)
 for step in Fib MapFib; do
   telomare compile "bench/native/$step.tel" --emit native-span -o "$work/$step"
-  printf '18\n24\n' | "$work/$step" --state 42 --jobs 4 --parallel-stats --instructions 2000
+  printf '18\n24\n' | "$work/$step" --state 42 --jobs 4 --parallel-stats --instructions 2100
 done
 ```
 
 To reproduce the full trace, use the older compiler and replace
-`--instructions 2000` with `--instructions 450000000 --cells 24000000`.
-At input 24 the map exposes 710,646 forks. Four rolling windows handle
+`--instructions 2100` with `--instructions 450000000 --cells 24000000`.
+Maps now [fork every element](#parallel-compiler-passes). This adds two
+debits of work, and the forecasts take 1,982 and 2,006 debits.
+At input 24 the map exposes 710,647 forks. Four rolling windows handle
 the recursive calls, leaving the map's own scheduling events in the
 trace. Increasing the input by six adds six window advances per lane.
 Wide sums can also require extra work to count their limbs.
@@ -1815,32 +2376,33 @@ has its own limit, so its frames no longer contribute to that count.
 
 ### Predicting counter loops
 
-[MapCalls](MapCalls.tel) applies `spin n` to eight seeds in two
-batches. Each lane returns its seed plus `n` in `n+2` debits.
-With state 42 and four workers, the forecasts give `8*n+38` work,
-`2*n+20` span, six forks and depth three. The table measures the
-predictors' own instruction debits.
+[MapCalls](MapCalls.tel) applies `spin n` to eight seeds. Each lane
+returns its seed plus `n` in `n+2` debits. With state 42 and four
+workers, the forecasts give `8*n+43` work, `n+20` span, eight forks and
+depth eight. The table measures the predictors' own instruction debits.
+The last column of each pair includes the
+[change to maps](#parallel-compiler-passes), which doubled it.
 
 | Trips per lane | Cost at `148f368` | Cost now | Span at `148f368` | Span now |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 1,323 | 1,057 | 2,344 | 2,208 |
-| 1 | 1,603 | 1,049 | 2,624 | 2,200 |
-| 1,000 | 289,315 | 1,049 | 290,336 | 2,200 |
-| 1 trillion | unmeasured | 1,049 | unmeasured | 2,200 |
+| 0 | 1,323 | 2,119 | 2,344 | 3,881 |
+| 1 | 1,603 | 2,111 | 2,624 | 3,873 |
+| 1,000 | 289,315 | 2,111 | 290,336 | 3,877 |
+| 1 trillion | unmeasured | 2,111 | unmeasured | 3,885 |
 
 ```sh
 work=$(mktemp -d)
 for mode in native-cost native-span; do
   telomare compile bench/native/MapCalls.tel --emit "$mode" -o "$work/$mode"
   printf '0\n1\n1000\n1000000000000\n' |
-    "$work/$mode" --state 42 --jobs 4 --parallel-stats --instructions 3000
+    "$work/$mode" --state 42 --jobs 4 --parallel-stats --instructions 4000
 done
 ```
 
 The [counter summary](../../proofs/native-recursion.md#constant-increments)
 replaces the loop inside each callback. Both predictors still visit
 all eight lanes. At zero the argument tuples compress further and
-the fresh charge falls from 59 to 51 cells. All the additions in
+the fresh charge falls from 51 to 43 cells. All the additions in
 these runs stay immediate. With wider results the summary visits
 one threshold per limb.
 
@@ -2000,7 +2562,9 @@ linked list, finding a midpoint and copying a prefix could erase a win.
 ### Local x86-64 measurements
 
 These measurements predate the separate continuation stack and include
-frames in the fresh cell counts. Each callback ran 100,000 iterations at base 10. Times are milliseconds
+frames in the fresh cell counts. They also predate the
+[debit clock](#a-debit-clock), which replaced offers, loans
+and four-lane batches, so they no longer describe how work is shared. Each callback ran 100,000 iterations at base 10. Times are milliseconds
 per record, taking the median of nine runs of the comparison loop on
 the same executables. The first two timing columns compare the previous
 half split with the current reservation policy at four workers and two

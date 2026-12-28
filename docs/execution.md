@@ -118,15 +118,15 @@ size annotation. It retains the next roots before dropping the old
 ones. Only the first incoming reference activates a cell's children,
 and only the last release can free them. This works because arena
 values form immutable acyclic graphs. Temporary allocations need no
-reference updates during execution. They consume a prefix of the
-free list, whose saved links identify them at commit.
+reference updates during execution. They fill runs of free cells, and
+the runtime records each run it starts, so the commit can find them.
 
 The host builds this optional index after a full commit with at least
 256 live cells, provided the garbage count is at most the live count
-and the highest live address fits within twice that count. It uses
-four bytes per indexed address up to twice the live count at indexing,
-capped at the arena capacity, plus one sentinel slot. The allocation
-can persist across smaller states. A step can use it if it allocates
+and the highest block in use lies within the indexed range. That range
+covers twice the live count and up to three more blocks, capped at the
+arena capacity. The index uses four bytes per address in it, plus one
+sentinel slot. The allocation can persist across smaller states. A step can use it if it allocates
 at most as many cells as the previous state retained and stays within
 the indexed range. A collection during the step invalidates the index.
 Parallel sessions, rollback, unavailable index memory and steps outside
@@ -148,7 +148,7 @@ for a single function.
 ### Automatic parallelism within a record
 
 The self-hosted native compiler identifies independent calls. Run the
-generated executable with `--jobs P` to let idle workers take the second
+generated executable with `--jobs P` to let other workers take the second
 call while the current worker evaluates the first. The default is one.
 The limit is 64 including the caller. No source annotations are needed.
 The host processes records in order, so this also works for stateful
@@ -156,12 +156,14 @@ steps. The separate `telomare stream --jobs` option distributes whole
 records and has its own independence requirements.
 
 The compiler also recognizes ordered list maps whose element function
-calls another routine. A full group of four elements can use up to
-three additional workers. For example, compile
+calls another routine. Any number of elements can then run at once. A task
+starts after every 4,000 debits of work, so elements much shorter than that
+gain little. With elements of `d` debits each, about `1 + d/4000` run at once.
+If yours are shorter, map over groups of them. For example, compile
 [`MapCalls.tel`](../bench/native/MapCalls.tel) and run it on
 `100000` with `--jobs 4 --parallel-stats`. The eight results stay in
-source order regardless of which worker finishes first. Short groups
-run locally. The compiler needs no special name for the map function.
+source order regardless of which worker finishes first. The compiler
+needs no special name for the map function.
 
 ```sh
 work=$(mktemp -d)
@@ -172,53 +174,53 @@ printf '25\n' | "$work/span" --jobs 4 --instructions 500
 ```
 
 The step prints `75025`. The forecast for the same input prints
-`(485571, 51, 121392, 24, 509, 48, 2, 1)`.
+`(485571, 51, 121392, 24, 999303, 48, 2, 1)`.
 All participants share the configured cell arena. Each has its own
 thread stack, native frames and arithmetic banks outside that limit, and
 its own continuation stack of up to `--stack` words. Memory for that
 stack is only used as far as calls go.
-An ordinary fork lends half the remaining instruction credits to the
-child. When the caller continues a recursive loop and offers a separate
-function, it budgets for up to four outstanding offers in that chain.
-With three free slots, for example, the first offer gets one seventh.
-The caller keeps four shares for the rest of the traversal. A full map batch
-aims to give each of its four lanes a quarter. Unused credits return
-at the join. These choices affect retries and speed, while the logical
-debits for a successful step stay the same.
-The caller can collect between groups of tasks and reuse the freed
-cells. If space runs short during a fork, it can discard pending work,
-refund its credits and finish from the current frame with one worker.
-Repeated cheap or unclaimed offers slow down further offers to the same
-function. Other functions can still use the workers. A large map batch
-can trigger collection before it starts or run locally if it appears
-too large for the arena.
-If recovery in place is unsafe, for example after the caller exhausts
-its own instruction slice, the host retries the whole record once
-serially. Only the host commits. **Allow up to two instruction budgets
+The instruction meter decides what runs in parallel. After every 4,000
+debits of its own work, a task turns its oldest waiting call into a new
+task. Debits depend only on the program and its input, so the same tasks
+exist on every run with two or more workers. Threads only decide who runs
+each one and when. A record that costs less than 4,000 debits stays on one
+worker.
+Every task collects its own cells while the others keep running. A task
+that runs out of space waits until all of them have collected. Several
+tasks hold more live cells at once than one worker would. If less than an
+eighth of the arena is free after that, the caller finishes from the
+current frame with one worker. It keeps the results of finished tasks and
+drops the others. If space runs out again it drops the results too, so the
+record still succeeds whenever it would serially. More `--cells` avoid
+this. The host
+retries the whole record once serially when recovery in place is unsafe,
+for example when a worker reaches the instruction limit.
+Only the host commits. **Allow up to two instruction budgets
 per record** when planning physical work with multiple workers. The logical meter excludes
 scheduling, worker entry overhead, collection and I/O. Use one worker
-when a single attempt is required.
+when a single attempt is required. Workers share one tally of their debits,
+so an attempt can pass its budget by at most 4,000 debits for each task
+that has started and not finished.
 
-`--parallel-stats` prints offers, steals, peak participants including
-the caller and the final meter debits on stderr. `collections` counts
-collections that reopen parallel allocation. `serial_finishes` records
+`--parallel-stats` prints tasks, steals, peak participants including
+the caller and the final meter debits on stderr. A steal is a task that
+ran on another worker. `collections` counts
+collections by every task that was joined. `serial_finishes` records
 a switch to one worker within a record. `retries` counts whole-record
 restarts. `attempt_debits` counts discarded work in either recovery path.
-`attempt_cells` counts cumulative allocations through the end of parallel
-allocation, including the prefix before the first offer. It can exceed
-`--cells` when storage is reused. `batch_offers` and `batch_stolen`
-count the subset of offers and steals for map elements. `batch_debits`
-counts the work returned directly to the caller by successful map
-steals, including work their descendants performed. These counters
-describe scheduling activity and can include work before a retry.
-Scheduling varies between runs.
+`attempt_cells` counts cumulative allocations in the parallel attempt,
+including the prefix before the first task. It can exceed
+`--cells` when storage is reused. The number of tasks is the same on every
+run unless space runs short. Steals vary.
 See the [measurements](../bench/native/README.md#parallel-records).
 
 C hosts can call `nl_session_set_jobs` once after opening a native session
 and read `nl_session_parallel_stats` after a step. Rebuild the runtime
 when linking new objects. Recompile C hosts against the updated
 `nl_parallel_stats` and `nl_limits` definitions. A zero in the new `stack`
-field selects the default. Objects without offers run serially.
+field selects the default. Objects that call `nl_x86_offer` still link
+and run serially. Rebuild objects that call `nl_x86_fork`, which no longer
+exists.
 
 ### Predicting instruction debits
 
@@ -417,34 +419,39 @@ cells. Computing `fib n + fib (n+1)` needs 36 words and 6 cells.
 
 The same shortcut works [inside another function](../proofs/native-recursion.md#summaries-inside-the-recurrence).
 For example, [MapFib](../bench/native/MapFib.tel) maps Fibonacci over
-four consecutive numbers. The predictor follows the map driver and
+four consecutive numbers. The predictor follows the map's loop and
 uses a separate Fibonacci calculation for each element.
 
 ```sh
 telomare compile bench/native/MapFib.tel -o "$work/map"
 telomare compile bench/native/MapFib.tel --emit native-cost -o "$work/map-cost"
-echo 24 | "$work/map-cost" --state 42 --jobs 1 --instructions 600
-echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842593 --cells 25 --stack 52
+echo 24 | "$work/map-cost" --state 42 --jobs 1 --instructions 900
+echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842595 --cells 21 --stack 58
 ```
 
-The forecast prints `(2842593, 52, 25, 22)`. The step prints
-`[46368, 75025, 121393, 196418]`. The deepest of the four calls sets the
-stack height, with one worker or several.
+The forecast prints `(2842595, 58, 21, 18)`. The step prints
+`[46368, 75025, 121393, 196418]`. The loop keeps a few stack words per
+element until it reaches the end of the list, and then runs the last
+element first. The peak is at the deepest call plus the frames still
+waiting, with one worker or several. A map over a long list therefore
+needs stack in proportion to its length, like any other recursive function.
+A map with one captured value takes about three words per element. The
+default stack suffices unless the list fills two thirds of the arena.
 
 In [MapCalls](../bench/native/MapCalls.tel), each of eight lanes adds
 one to its own seed on every iteration. Try a trillion iterations
-per lane with a budget of 3,000 debits for each predictor.
+per lane with a budget of 4,000 debits for each predictor.
 
 ```sh
 for mode in native-cost native-span; do
   telomare compile bench/native/MapCalls.tel --emit "$mode" -o "$work/$mode"
-  echo 1000000000000 | "$work/$mode" --state 42 --jobs 4 --instructions 3000
+  echo 1000000000000 | "$work/$mode" --state 42 --jobs 4 --instructions 4000
 done
 ```
 
-The cost forecast prints `(8000000000038, 0, 62, 59)`. The span forecast
-prints `(8000000000038, 2000000000020, 6, 3, 567, 0, 62, 59)`. The map
-still runs two batches of four. For [constant increments](../proofs/native-recursion.md#constant-increments)
+The cost forecast prints `(8000000000043, 24, 54, 51)`. The span forecast
+prints `(8000000000043, 1000000000020, 8, 8, 73770, 24, 54, 51)`. All eight
+lanes can run at once, so the span is that of a single lane. For [constant increments](../proofs/native-recursion.md#constant-increments)
 the predictor counts how many arithmetic results need each extra
 64-bit limb. Here every result fits in an immediate numeral.
 
@@ -521,12 +528,15 @@ inherited values can still take time, even with a small instruction debit.
   pairs the runtime may leave serial. **Depth** is the maximum number
   of nested pairs.
 * **Tail** bounds fresh address space above the staged arena high-water
-  mark. With `k = min(P, forks + 1)`, it adds `127 * k` cells to **fresh**
-  when `k > 1`, for partially used allocation regions. Supply `--jobs P`
-  to the forecast executable to select this allowance. The last three
-  fields give the stack words and the live and cumulative cell bounds.
-  The cells can differ from `native-cost` when it uses a shortcut. Tail and
-  reserve describe different quantities and overlap in fresh cells.
+  mark if nothing is collected. Each task can leave part of a block of
+  8,192 cells unused. There are at most `n = min(forks, work / 4000)`
+  tasks, so it adds `8191 * (n + 1)` cells to **fresh** when `n > 0` and
+  the forecast executable runs with `--jobs` above 1. This is a loose
+  bound for long steps. Tasks collect while they run, so a step needs far
+  fewer cells than this. The last three fields give the stack words and
+  the live and cumulative cell bounds. The cells can differ from
+  `native-cost` when it uses a shortcut. Tail and reserve describe
+  different quantities and overlap in fresh cells.
 
 For [binary sums](../proofs/native-recursion.md#summarizing-a-complete-fork-tree)
 like the one in [Fib.tel](../bench/native/Fib.tel), the forecast can

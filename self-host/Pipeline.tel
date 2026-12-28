@@ -19,12 +19,12 @@ moduleSize (ParsedModule _ _ tokens _) n = foldr space n tokens
 dependencies _ earlier [] = Right earlier
 dependencies size earlier (m:ms) =
   let fuel = workList (2048 + 64 * size)
-      finish checked =
-        let pending = drop (length earlier) checked
+      finish pending =
+        let checked = append earlier pending
         in case link fuel checked of
           Left e -> Left (moduleName m,e)
           Right world -> mapRight (const pending) (verifyModules world checked pending)
-  in mapRight (append earlier) (inferWith finish [] (reverse earlier) (m:ms))
+  in mapRight (append earlier) (inferWith finish [] (reverse earlier) [] Nothing (moduleWaves (m:ms)))
 
 -- The implicit library and explicit imports have different reuse lifetimes.
 -- The entry is always last. A direct build of Prelude has no dependencies.

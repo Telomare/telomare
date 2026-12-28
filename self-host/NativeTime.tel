@@ -74,7 +74,7 @@ slice known d packed want code live =
     Before _ x -> go x live
     LetSlot x y ->
       let level = d+1
-          paid = mapSize (snd (codeUses x (0,emptyMap))) /= 0
+          paid = hasCalls x
           slots = if paid then insertMap compare level () packed else packed
       in case slice known level slots want y live of
         (suffix,m) ->

@@ -3,3 +3,12 @@
 -- Consumers only inspect the spine, never the token.
 workList n = forest (natTree n)
 workLimit tokens = spine (PackFix tokens)
+
+-- A task hands out one waiting call for every 4,000 debits it pays. Cheaper
+-- elements of a map are handed out too slowly to keep more than two threads
+-- busy, so make a call for every 32 of them.
+mapGroups f xs =
+  let gather x (n,group,groups) =
+        if n == 32 then (1,[x],group:groups) else (n+1,x:group,groups)
+  in case foldr gather (0,[],[]) xs of
+    (_,group,groups) -> concat (map (map f) (group:groups))
