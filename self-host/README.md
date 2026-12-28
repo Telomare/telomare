@@ -173,11 +173,14 @@ shared function has a higher number than every caller.
 
 For helper 6 the low bit of the flags selects a detached internal
 transfer. Bits 1 through 5 hold the argument count, bit 6 marks an
-ordered map element and the high bytes starting at bit 8 hold the
-number of additional operands. Those operands are the local call's
-arguments for a pair or the other heads for the first offer of a map
-batch. At a batch checkpoint the runtime roots all staged operands
-along with the original record boundary and the usual frame roots.
+ordered map element and bit 7 marks an external offer made alongside a
+local loop, which the runtime limits with its
+[credit policy](../proofs/native-recursion.md#work-and-span). The high
+bytes starting at bit 8 hold the number of additional operands. Those
+operands are the local call's arguments for a pair or the other heads
+for the first offer of a map batch. At a batch checkpoint the runtime
+roots all staged operands along with the original record boundary and
+the usual frame roots.
 
 Each call has a `MOV ESI,site` immediately before the call opcode.
 The site is a zero-based index into the function's masks. Bit `i` marks
