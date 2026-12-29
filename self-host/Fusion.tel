@@ -1,6 +1,6 @@
 -- Each stage consumes one element and can skip it, emit a new element or
 -- update an accumulator or return a result. Only a complete row advances every cursor.
-export (Pattern, Supply, FunctionOrigin, Original, Fused, Projected, highest, projectedId, reuseProjection, projectRoutine, routineId, formals, initial, nextId, describe, fuse, drain, pending, retained)
+export (Pattern, Supply, FunctionOrigin, Original, Fused, Projected, originKey, renameOrigin, highest, projectedId, reuseProjection, projectRoutine, routineId, formals, initial, nextId, describe, fuse, drain, pending, retained, branch, collect)
 import Bulk
 import Executable
 import IR
@@ -18,6 +18,13 @@ data FunctionOrigin = Original Instance | Fused Nat (List Nat) Nat (List Nat)
 routineId (Projected i _ _ _) = i
 routineId (Original inst) = instanceId inst
 routineId (Fused i _ _ _) = i
+-- What a generated routine computes. Source routines have no key.
+originKey (Fused _ params i js) = 1:i:length params:append params (length js:js)
+originKey (Projected _ params j layout) = 2:j:length params:append params layout
+originKey _ = []
+renameOrigin get (Projected i params j layout) = Projected (get i) params (get j) layout
+renameOrigin get (Fused i params j js) = Fused (get i) params (get j) (map get js)
+renameOrigin _ d = d
 formals (Projected _ params _ _) = params
 formals (Original inst) = parameters inst
 formals (Fused _ params _ _) = params
@@ -502,47 +509,71 @@ lower pos i j fresh params (Cursor xs x t input) others item out =
   in (Fused fresh params i j,if clean then simplifyLocal loop else loop,initial)
 
 -- Remember generated stages as consumers for the next step of a chain.
-data Supply = Supply Nat (Map (List Nat) Nat) (Map Nat Pattern)
+-- A component adds its own entries in front of those it shares with others.
+data Known = Known (Map (List Nat) Nat) (Map Nat Pattern)
+data Supply = Supply Nat Known Known
                      (List (FunctionOrigin,Body Nat,List (Nat,Nat)),List (Nat,Nat,Nat)) (List (Nat,Nat))
+unknown = Known emptyMap emptyMap
 nextId (Supply n _ _ _ _) = n
-initial n = Supply n emptyMap emptyMap ([],[]) []
-drain (Supply n cache stages (defs,_) kept) = (reverse defs,Supply n cache stages ([],[]) kept)
+initial n = Supply n unknown unknown ([],[]) []
+drain (Supply n shared own (defs,_) kept) = (reverse defs,Supply n shared own ([],[]) kept)
+
+routineFor key (Known shared _) (Known own _) = case lookupMap (compareList compare) key own of
+  Just i -> Just i
+  Nothing -> lookupMap (compareList compare) key shared
+stageOf (Supply _ (Known _ shared) (Known _ own) _ _) i = case lookupMap compare i own of
+  Just stage -> Just stage
+  Nothing -> lookupMap compare i shared
+enter key i (Known cache stages) = Known (insertMap (compareList compare) key i cache) stages
+
+-- Components that don't call each other can run at the same time. Each
+-- numbers its routines from a range of its own, chosen by its position.
+-- A range is larger than any arena could fill. All routines of a later
+-- wave have higher numbers.
+reach = 4294967296
+branch (Supply n shared _ _ _) k = Supply (n + k*reach) shared unknown ([],[]) []
+collect count (Supply start shared own batch kept) branches =
+  let join (Supply n (Known cache stages) _ _ found) (Supply _ _ (Known keys walks) _ more) =
+        let known = Known (foldMapEntries (insertMap (compareList compare)) cache keys)
+                          (foldMapEntries (insertMap compare) stages walks)
+        in Supply n known own batch (append more found)
+  in foldl join (Supply (start + count*reach) shared own batch kept) branches
+
 -- Keep the reserved IDs but withhold the new cache entries until
 -- each dependency has established its final calling convention.
-pending (Supply _ cache stages _ kept) (Supply n _ _ (defs,links) _) =
-  (reverse defs,links,Supply n cache stages ([],[]) kept)
+pending (Supply _ shared own _ kept) (Supply n _ _ (defs,links) _) =
+  (reverse defs,links,Supply n shared own ([],[]) kept)
 
 retained (Supply _ _ _ _ kept) = reverse kept
 
-generate pos i j make (Supply n cache stages (defs,links) kept) = case make () of
+generate pos i j make (Supply n shared (Known cache stages) (defs,links) kept) = case make () of
   (params,primary,others,item,out) ->
     let loop = lower pos i j n params primary others item out
         stage = Walk params primary others item out
-    in (n,Supply (n+1) cache (insertMap compare n stage stages) (loop:defs,links) kept)
+    in (n,Supply (n+1) shared (Known cache (insertMap compare n stage stages)) (loop:defs,links) kept)
 
 -- Result variants share the fresh ID supply and emission order with
 -- loops, but have a separate cache namespace and no cursor pattern.
-projectedId source layout (Supply _ cache _ _ _) =
-  lookupMap (compareList compare) (1:source:layout) cache
+projectedId source layout (Supply _ shared own _ _) = routineFor (1:source:layout) shared own
 
 -- A committed result variant either accepts the current inputs (1)
 -- or needs a further selection at the call site (2).
-reuseProjection plan (Projected i _ j layout) (Supply n cache stages batch kept) =
-  let keep = Supply n cache stages batch kept
+reuseProjection plan (Projected i _ j layout) (Supply n shared own batch kept) =
+  let keep = Supply n shared own batch kept
   in case plan j i of
     Nothing -> keep
     Just direct ->
       let key = (if direct then 1 else 2):j:layout
-      in Supply n (insertMap (compareList compare) key i cache) stages batch kept
+      in Supply n shared (enter key i own) batch kept
 reuseProjection _ _ supply = supply
 
 -- A link reserves a temporary call target for this batch. The caller
 -- will apply its pending argument selection exactly once, just as for
 -- a new routine. No function is emitted for the temporary ID.
-projectRoutine source params layout make (Supply n cache stages (defs,links) kept) =
-  let updated = insertMap (compareList compare) (1:source:layout) n cache
-      finish emitted batch = Just (Right (emitted,Supply (n+1) updated stages batch kept))
-  in case lookupMap (compareList compare) (2:source:layout) cache of
+projectRoutine source params layout make (Supply n shared own (defs,links) kept) =
+  let updated = enter (1:source:layout) n own
+      finish emitted batch = Just (Right (emitted,Supply (n+1) shared updated batch kept))
+  in case routineFor (2:source:layout) shared own of
     Just target -> finish Nothing (defs,(n,source,target):links)
     Nothing -> case make n of
       Nothing -> Nothing
@@ -552,13 +583,11 @@ projectRoutine source params layout make (Supply n cache stages (defs,links) kep
       Just (_,requests) -> Just (Left requests)
 
 -- The same mapper can feed either side of the same zip.
-intern pos i j slot make (Supply n cache stages defs kept) =
+intern pos i j slot make (Supply n shared own defs kept) =
   let key = 0:i:slot:j
-  in case lookupMap (compareList compare) key cache of
-    Just k -> (k,Supply n cache stages defs kept)
-    Nothing ->
-      let updated = insertMap (compareList compare) key n cache
-      in generate pos i j make (Supply n updated stages defs kept)
+  in case routineFor key shared own of
+    Just k -> (k,Supply n shared own defs kept)
+    Nothing -> generate pos i j make (Supply n shared (enter key n own) defs kept)
 
 -- Early exit can avoid the expensive callback on the entire suffix.
 boundedStage (Give _) = False
@@ -583,7 +612,7 @@ suffix _ = False
 sharesSuffix item body Collect = suffix item && suffix body
 sharesSuffix _ _ _ = False
 
-consumer facts stages j = case lookupMap compare j stages of
+consumer facts supply j = case stageOf supply j of
   Just stage -> Just stage
   Nothing -> lookupMap compare j facts
 
@@ -614,14 +643,14 @@ inputSlot v params args cursors =
 -- arguments are available. The use index has already established that
 -- the producer has exactly one use in the entire function.
 connect facts v (Invoke _ i args) (Invoke p j actual)
-    (Supply n cache stages defs kept) =
-  let supply = Supply n cache stages defs kept
+    (Supply n shared own defs kept) =
+  let supply = Supply n shared own defs kept
       unchanged = (Nothing,supply)
-      keep = (Nothing,Supply n cache stages defs ((i,j):kept))
+      keep = (Nothing,Supply n shared own defs ((i,j):kept))
       combine slot make extra = case intern p i [j] slot make supply of
         (target,updated) -> (Just (Invoke p target (append args extra)),updated)
   in case lookupMap compare i facts of
-    Just (Walk params primary others item Collect) -> case asWalk (consumer facts stages j) actual of
+    Just (Walk params primary others item Collect) -> case asWalk (consumer facts supply j) actual of
       Just (Walk other first more body mode,inputs) ->
         case inputSlot v other inputs (first:more) of
           Nothing -> unchanged

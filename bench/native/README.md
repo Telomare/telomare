@@ -1685,11 +1685,11 @@ as medians of three alternating runs with another program running:
 With 150 million cells instead of 260, four workers take 36.8 and 19.7 s.
 With 110 million the caller finishes alone in both, after 44.1 and 30.3 s.
 
-**The optimizer runs in series.** The self-build now costs 1,082 million
+**The optimizer ran in series.** The self-build now costs 1,082 million
 debits, up from 671. Its longest chain grew from 131 to 527 million, so
 the ratio fell from 5.13 to 2.05. The optimizer accounts for 331 million of
-that chain. It goes through the functions in dependency order and passes
-rules, layouts and the next free number along. One recursive group of the
+that chain. It went through the functions in dependency order and passed
+rules, layouts and the next free number along. The [next section](#optimizing-in-waves) changes that. One recursive group of the
 new code adds a proof of 63 million. Fusion isn't the reason. A compiler
 built without it has the same ratio within 3%.
 
@@ -1702,6 +1702,66 @@ frame per element.
 back as short runs, which cost a call to reuse. On the
 [edit benchmark](#where-the-host-spends-time) with 1,024 leaves, an edit of the
 cached tree takes 2.2 µs instead of 1.7. The plain fold takes 23 µs instead of 30.
+
+## Optimizing in waves
+
+The optimizer now handles the components of a program in
+[waves](../../docs/self-hosting.md#executable-optimization), so
+unrelated ones run in parallel. These are dispatch times in seconds for the
+request of the previous section, as medians of three alternating runs with
+260 million cells and nothing else running:
+
+| Workers | One component at a time | Waves |
+| ---: | ---: | ---: |
+| 1 | 25.9 | 25.0 |
+| 4 | 16.8 | 13.2 |
+| 8 | 16.1 | 12.0 |
+
+The steps below were added one after another. The numbers are millions of debits
+for the same request:
+
+| Version | Longest chain | Total work | Ratio |
+| --- | ---: | ---: | ---: |
+| One component at a time | 527 | 1,082 | 2.05 |
+| Waves, with components paired with their index by `zip` | 521 | 1,097 | 2.11 |
+| Waves, using the position that `waves` returns | 400 | 1,097 | 2.75 |
+| Demands stored on the bindings | 333 | 1,047 | 3.15 |
+
+**Waves alone gained almost nothing.** Fusion combined `zip` with the map over a
+wave. The result is a loop over two lists. When its function makes several calls,
+the element needs a routine of its own to be forked, and only a map over
+one list gets one. A small example shows the same. `two` makes three calls in a row, and
+each version applies it to 40 elements:
+
+| Expression | Work divided by longest chain |
+| --- | ---: |
+| `map (\x -> two x 3) xs` | 35.3 |
+| `map (\(x,y) -> two x y) (zip xs ys)` | 2.6 |
+| `zipWith two xs ys` | 2.6 |
+
+With a function that makes a single call, the zipped version forks as
+well as the map. Outlining the element of a loop over several lists would
+fix this for all programs. The optimizer avoids the zip instead, since
+`waves` already returns a position with each component.
+
+**Demands.** The analysis used to pass one map of all registers through the
+arms of each decision. Now a binding carries its own demand, and the map only holds
+registers bound further out. The output is the same, byte for byte.
+
+**Duplicates.** Components in one wave can't share what they generate. The
+self-build ended up with 112 fused loops instead of 90, and 18 result variants
+instead of 5. The compiler now merges identical ones at the end, which brings
+back the old numbers and doesn't lengthen the chain. Encoding all of them for
+the comparison had added 10 million debits. It now only encodes
+those with the same origin.
+
+**Memory.** At 170 million cells both versions finish in parallel. At 150 million
+either one can run out in some runs and finish on one worker.
+
+**The entry's constants come next.** Of the 164,798 lines in the
+compiler's own entry, 130,216 build pairs of constants, and only 5,551 of
+those pairs are distinct. Every pass has to walk all of them. In the optimizer
+the entry takes about 40 of the remaining 137 million debits on the chain.
 
 ## Parallel records
 

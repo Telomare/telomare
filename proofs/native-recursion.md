@@ -195,10 +195,31 @@ take the second field of the compact pair exactly once. Passing the
 pair directly would give the callee a pair where it expects a leaf.
 If coverage fails, leave the ordinary specialization path available.
 
+### Components in one wave
+
+A component's wave comes after those of all routines it calls. The code
+that a visit inlines or specializes belongs to such a routine, and so do the
+routines called there. A visit thus never needs a result from its own wave,
+and the order within a wave makes no difference.
+
+Component `i` of `n` takes its fresh IDs from the range that starts at
+`m + i·2³²`, where `m` is the first free ID of the wave. The next wave starts
+at `m + n·2³²`. A definition occupies arena cells, and an arena has fewer
+than 2³² of them, so the ranges don't overlap. Every ID from an earlier wave
+is smaller than every fresh one, as the next section requires. Renumbering
+at the end preserves the order.
+
+Two components can derive the same routine from the same source. Replace one
+by the other only if their origins, formal parameters, hidden initializers
+and code agree, after renaming callees that were already merged and
+giving their self-calls a common name. Then both compute the same function
+with the same calling convention. Definitions come in the order of waves
+and, within a component, after their callees. One pass is enough for that reason.
+
 ### Local demand worklist
 
-Before a visit, let `b` be the next free routine ID. Every existing
-target has an ID below `b`. The visit applies the outstanding input
+Before a visit, let `b` be the next free routine ID in its range. Every
+existing target it can reach has an ID below `b`. The visit applies the outstanding input
 conversions to its calls. Any new variants are derived from completed
 bodies, so their calls to older targets also use the current layouts.
 Only the requesting caller and the new definitions can reference the

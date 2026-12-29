@@ -1,6 +1,7 @@
--- Consume verified groups in dependency order. Every member sees the
--- same previously proved facts. Scheduling never decides which facts
--- will be available to callers.
+-- Consume verified groups in waves. A group only needs the facts and
+-- layouts of the routines it calls, and those are all in earlier waves.
+-- The waves follow from the program alone, so scheduling never decides
+-- which facts will be available to callers.
 export (Function, Optimized, optimize)
 import Bundle
 import Demand
@@ -8,32 +9,38 @@ import Executable
 import IR
 import Fusion
 import Map
+import Order
 import Ranks
 import Recurrence
 import ValueFacts
+import Waves
 
 data Function site = Optimized FunctionOrigin (Body site) (Maybe Recurrence) (List (Nat,Nat))
 
 prepare rules fuel inst =
   mapRight (\body -> (inst,body)) (simplify (parameters inst) rules fuel (bodyOf inst))
 
-publish rules facts [(inst,body)] =
+-- What callers may use: a summary, a loop to fuse with, and a body whose
+-- result can be narrowed. Only a routine without peers has them.
+data Shared = Shared (Map Nat Rule) (Map Nat Pattern) (Map Nat (List Nat,Body Nat))
+data Exports = Private | Exports Instance (Body Nat) (Maybe Rule) (Maybe Pattern)
+nothingShared = Shared emptyMap emptyMap emptyMap
+
+publish (Shared rules facts table) (Exports inst body summary pattern) =
+  let self = instanceId inst
+      put entry known = maybe known (\x -> insertMap compare self x known) entry
+  in Shared (put summary rules) (put pattern facts) (publishResult self (parameters inst) body table)
+publish shared Private = shared
+
+exports [(inst,body)] =
   let params = parameters inst
-      self = instanceId inst
-      recurrence = analyze self params body
-      summary = rule self params body recurrence
-      updated = case summary of
-        Just fact -> insertMap compare self fact rules
-        Nothing -> rules
-      patterns = case describe inst body summary of
-        Just pattern -> insertMap compare self pattern facts
-        Nothing -> facts
+      summary = rule (instanceId inst) params body (analyze (instanceId inst) params body)
       member = case accumulate params body summary of
         Nothing -> (Original inst,body,[])
         Just ((acc,seed),loop) ->
           (Original inst,loop,[(acc,seed)])
-  in (updated,patterns,[member])
-publish rules facts members = (rules,facts,map (\(inst,body) -> (Original inst,body,[])) members)
+  in ([member],Exports inst body summary (describe inst body summary))
+exports members = (map (\(inst,body) -> (Original inst,body,[])) members,Private)
 
 rewriteBody table facts params body supply = case projectResults table params body supply of
   (trimmed,s) -> fuse facts params trimmed s
@@ -43,31 +50,40 @@ rewriteMembers table facts ((inst,body):rest) supply = case rewriteBody table fa
   (loop,s) -> case rewriteMembers table facts rest s of
     (more,u) -> ((inst,loop):more,u)
 
-emitGenerated done supply = case drain supply of
-  (routines,s) ->
-    (foldl (\groups routine -> [routine]:groups) done routines,s)
+-- Generated routines come before the group that asked for them.
+improve fuel (Shared rules facts table) supply group =
+  let finish members = case rewriteMembers table facts members supply of
+        (bodies,s) -> case (exports bodies,drain s) of
+          ((optimized,shared),(routines,u)) -> (append (map singleton routines) [optimized],shared,u)
+  in mapRight finish (traverseEither (prepare rules fuel) group)
 
-groups fuel [] rules facts table supply done main =
-  let finish body = case rewriteBody table facts [0,1,2,3] body supply of
-        (entry,s) -> case emitGenerated done s of
-          (allDefs,u) -> case settle (nextId u) (reverse allDefs) entry of
-            (defs,root,changes) -> (defs,rules,root,(retained u,changes))
-  in mapRight finish (entryBody rules fuel main)
-groups fuel (group:rest) rules facts table supply done main =
-  case traverseEither (prepare rules fuel) group of
+improveWaves _ _ shared supply done [] = Right (shared,supply,concat (reverse done))
+improveWaves fuel count shared supply done (wave:rest) =
+  let run (i,group) = improve fuel shared (branch supply i) group
+  in case sequenceEither (map run wave) of
     Left e -> Left e
-    Right members -> case rewriteMembers table facts members supply of
-      (bodies,s) -> case publish rules facts bodies of
-        (updated,patterns,optimized) -> case emitGenerated done s of
-          (defs,u) ->
-            let next = case bodies of
-                  [(inst,body)] -> publishResult (instanceId inst) (parameters inst) body table
-                  _ -> table
-            in groups fuel rest updated patterns next u (optimized:defs) main
+    Right results ->
+      let known = foldl publish shared (map (\(_,exported,_) -> exported) results)
+          next = collect count supply (map (\(_,_,s) -> s) results)
+          groups = concatMap (\(found,_,_) -> found) results
+      in improveWaves fuel count known next (groups:done) rest
 
-optimize fuel components =
-  let fresh = 1 + foldl max 1 (concatMap (map instanceId) components)
-  in groups fuel components emptyMap emptyMap emptyMap (initial fresh) []
+groupWaves components =
+  let place group = (group,map instanceId group,concatMap (compose mapKeys (compose sourceCalls bodyOf)) group)
+  in waves compare (map place components)
+
+optimize fuel components main =
+  let self = 1 + foldl max 1 (concatMap (map instanceId) components)
+      finish shared supply groups body = case shared of
+        Shared rules facts table -> case rewriteBody table facts [0,1,2,3] body supply of
+          (entry,s) -> case drain s of
+            (routines,u) -> case adaptAll (nextId u) (append groups (map singleton routines)) entry of
+              (defs,root,inputs) -> case renumber self defs root inputs (retained u) of
+                (functions,final,changes) -> (functions,rules,final,changes)
+  in case improveWaves fuel (length components) nothingShared (initial (self+1)) [] (groupWaves components) of
+    Left e -> Left e
+    Right (shared,supply,groups) -> case shared of
+      Shared rules _ _ -> mapRight (finish shared supply groups) (entryBody rules fuel main)
 
 -- Each task is paired with the first routine ID whose argument
 -- changes it still needs. Generated bodies already use older layouts.
@@ -90,18 +106,13 @@ visit first inputs results (Members group) supply =
         (updated,next,u) -> (Members [(inst,updated,[])],next,u)
     (members,s) -> (Members members,inputs,s)
 
-finalize [(inst,body,seeds)] =
-  let params = append (formals inst) (map fst seeds)
-  in [Optimized inst body (analyze (routineId inst) params body) seeds]
-finalize members = map (\(inst,body,seeds) -> Optimized inst body Nothing seeds) members
-
-commit base (Entry body) (inputs,results,supply,done,_) = (inputs,results,supply,done,body)
+commit base (Entry body) (inputs,results,supply,done,_) = (inputs,results,supply,done,Just body)
 commit base (Members [(inst,body,[])]) (inputs,results,supply,done,entry) =
   let known = publishResult (routineId inst) (formals inst) body results
       s = reuseProjection (reusePlan base inputs) inst supply
-  in (inputs,known,s,finalize [(inst,body,[])]:done,entry)
+  in (inputs,known,s,[(inst,body,[])]:done,entry)
 commit base (Members members) (inputs,results,supply,done,entry) =
-  (inputs,results,supply,finalize members:done,entry)
+  (inputs,results,supply,members:done,entry)
 
 -- At the limit keep completed work. Apply outstanding argument
 -- changes in order, with neither result templates nor cached targets
@@ -131,8 +142,70 @@ taskSize (Entry body) = bindings body
 taskSize (Members group) = foldl (\n (_,body,_) -> n + bindings body) 0 group
 process base state task = work (128 + min 128 (taskSize task)) base [(0,task)] state
 
-settle base groups entry =
-  let start = (emptyMap,emptyMap,initial base,[],entry)
-      step state group = process base state (Members group)
-  in case process base (foldl step start groups) (Entry entry) of
-    (inputs,_,_,done,root) -> (reverse done,root,inputChanges inputs)
+share own known (inst,_,_) = case lookupMap compare (routineId inst) own of
+  Just x -> insertMap compare (routineId inst) x known
+  Nothing -> known
+
+-- Groups in one wave start from the same layouts. The entry has no
+-- callers, so it takes part as another group.
+adaptWaves _ _ (inputs,_,_,done,root) [] = (concat (reverse done),root,inputs)
+adaptWaves base count (inputs,results,supply,done,root) (wave:rest) =
+  let run (i,task) = process base (inputs,results,branch supply i,[],Nothing) task
+      finished = map run wave
+      add (is,rs,entry) (i,r,_,groups,found) =
+        let members = concat groups
+        in (foldl (share i) is members,foldl (share r) rs members,if isJust found then found else entry)
+  in case foldl add (inputs,results,root) finished of
+    (is,rs,entry) ->
+      let next = collect count supply (map (\(_,_,s,_,_) -> s) finished)
+          groups = concatMap (\(_,_,_,found,_) -> reverse found) finished
+      in adaptWaves base count (is,rs,next,groups:done,entry) rest
+
+adaptAll base groups entry =
+  let ids = map (\(inst,_,_) -> routineId inst)
+      uses = concatMap (\(_,body,_) -> mapKeys (bodyCalls body))
+      rows = append (map (\g -> (Members g,ids g,uses g)) groups) [(Entry entry,[],mapKeys (bodyCalls entry))]
+  in case adaptWaves base (length rows) (emptyMap,emptyMap,initial base,[],Nothing) (waves compare rows) of
+    (defs,root,inputs) -> (defs,fromMaybe entry root,inputs)
+
+-- Two groups that ask for the same routine in one wave both make it. Keep
+-- the first of several that ended up with the same code. Callees come before
+-- their callers, so their final names are already known. A routine calls
+-- itself by a number that no routine has, and positions don't count.
+unify self defs =
+  let code body seeds = digest body (concatMap (\(x,n) -> [x,n]) seeds)
+      visit (kept,seen,names) group = case group of
+        [(inst,body,seeds)] ->
+          let i = routineId inst
+              final j = fromMaybe j (lookupMap compare j names)
+              key = originKey (renameOrigin final inst)
+          in if null key then (group:kept,seen,names) else
+            let row = mapCalls (\p j args -> Invoke p (if j == i then self else final j) args) body
+                same (_,other,starts) = equalBy (==) (code other starts) (code row seeds)
+                earlier = fromMaybe [] (lookupMap (compareList compare) key seen)
+            in case find same earlier of
+              Just (j,_,_) -> (kept,seen,insertMap compare i j names)
+              Nothing -> (group:kept,insertMap (compareList compare) key ((i,row,seeds):earlier) seen,names)
+        _ -> (group:kept,seen,names)
+  in case foldl visit ([],emptyMap,emptyMap) defs of
+    (kept,_,names) -> (reverse kept,names)
+
+-- Close the gaps between the ranges. The order of the numbers stays.
+renumber self defs entry inputs kept = case unify self defs of
+  (groups,names) ->
+    let made = filter (\i -> i > self) (concatMap (map (\(inst,_,_) -> routineId inst)) groups)
+        sorted = mapKeys (mapFromList compare (map (\i -> (i,())) made))
+        table = mapFromList compare (zip sorted (range self (self + length sorted)))
+        get i = if i < self then i else
+          let j = fromMaybe i (lookupMap compare i names) in fromMaybe j (lookupMap compare j table)
+        rename body = if null made then body else mapCalls (\p j args -> Invoke p (get j) args) body
+        finish recurrence (inst,body,seeds) =
+          let d = renameOrigin get inst
+              code = rename body
+              params = append (formals d) (map fst seeds)
+          in Optimized d code (if recurrence then analyze (routineId d) params code else Nothing) seeds
+        group [member] = [finish True member]
+        group members = map (finish False) members
+        pair (i,j) = (get i,get j)
+        changes = filter (\(i,_) -> not (memberMap compare i names)) (inputChanges inputs)
+    in (map group groups,rename entry,(map pair kept,map (\(i,slots) -> (get i,slots)) changes))

@@ -234,6 +234,16 @@ queryChecks run = do
   rejected <- forwarded "fst (if n < 3 then outer 2 n else bad n)"
   unless (length chain == 3 && null rejected)
     (fail ("expected shared dependencies and rollback on incompatible exits " ++ show (chain,rejected)))
+  -- Neither caller depends on the other, so both make what they need.
+  peers <- rows 18 (unlines
+    ["stats 0 = (0,1)", "stats n = let p = stats (n-1) in (fst p+1,snd p+1)",
+     "items _ [] = []", "items n (x:xs) = (n+x) : items n xs",
+     "reduce a [] = a", "reduce a (x:xs) = reduce (a+x) xs",
+     "left 0 n = fst (stats n) + reduce 0 (items n [n,2])", "left k n = left (k-1) (n+1)",
+     "right 0 n = fst (stats n) * reduce 1 (items n [n,3])", "right k n = right (k-1) (n+2)",
+     "step ((_,n),(s,_)) = (s,(left 2 n,right 3 n))"])
+  unless ([length [() | (t,_) <- peers, t == tag] | tag <- [125,128]] == [1,1])
+    (fail ("expected independent callers to share generated routines " ++ show peers))
   let argumentSlots update = do
         report <- rows 18 (unlines
           ["use 0 p q = fst p + snd q", "use k p q = use (k-1) " ++ update,

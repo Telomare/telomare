@@ -29,6 +29,29 @@ zero = Constant 0
 sameAtom (Constant a) (Constant b) = a == b
 sameAtom (Register i) (Register j) = i == j
 sameAtom _ _ = False
+
+-- Numbers for reports and for comparing code. They leave out positions.
+atomCode (Register i) = [0,i]
+atomCode (Constant n) = [1,n]
+
+primitiveCode Add = 0
+primitiveCode Sub = 1
+primitiveCode Mul = 2
+primitiveCode LtNat = 3
+primitiveCode EqNat = 4
+primitiveCode DivMod = 5
+primitiveCode Same = 6
+primitiveCode Numeral = 7
+
+operationCode (Copy a) = Just (101,atomCode a)
+operationCode (PairOf a b) = Just (102,append (atomCode a) (atomCode b))
+operationCode (Project second a) = Just (if second then 104 else 103,atomCode a)
+operationCode (Primitive Numeral a _) = Just (106,0:atomCode a)
+operationCode (Primitive Same a b) = Just (106,1:append (atomCode a) (atomCode b))
+operationCode (Primitive op a b) = Just (105,primitiveCode op:append (atomCode a) (atomCode b))
+operationCode (Invoke _ i args) = Just (106,i:concatMap atomCode args)
+operationCode (Abstract _ _) = Nothing
+
 instanceId (Instance i _ _ _ _ _) = i
 
 -- Bound every binder in the caller, including both arms and proof

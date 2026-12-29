@@ -20,16 +20,30 @@ need wanted (Register i) live = insertMapWith compare join i wanted live
 need _ _ live = live
 demand i live = fromMaybe Whole (lookupMap compare i live)
 
--- The names are unique across arms. Record all uses before changing
--- a representation, including tests and values escaping through yields.
-observe (Yield a) live = need Whole a live
-observe (Bind i (Project side a) rest) live =
-  let after = observe rest live
-      part = demand i after
-  in need (if side then Fields Absent part else Fields part Absent) a after
-observe (Bind _ op rest) live = foldr (need Whole) (observe rest live) (reads op)
-observe (Decide _ test a b rest) live =
-  need Whole test (observe a (observe b (observe rest live)))
+-- Write the demand for each binding next to its name, before changing any
+-- representation. Tests and values escaping through yields count as uses.
+-- The map only holds registers bound further out, so the parts of a
+-- decision don't depend on each other.
+observe (Yield a) = (Yield a,need Whole a emptyMap)
+observe (Bind i op rest) = case observe rest of
+  (body,live) ->
+    let part = demand i live
+        after = deleteMap compare i live
+        before = case op of
+          Project side a -> need (if side then Fields Absent part else Fields part Absent) a after
+          _ -> foldr (need Whole) after (reads op)
+    in (Bind (i,part) op body,before)
+observe (Decide i test a b rest) = case (observe rest,observe a,observe b) of
+  ((body,live),(yes,x),(no,y)) ->
+    let arms = unionMapWith compare join x y
+        before = unionMapWith compare join arms (deleteMap compare i live)
+    in (Decide (i,demand i live) test yes no body,need Whole test before)
+
+observed body = fst (observe body)
+-- Keep every value whole.
+opaque (Yield a) = Yield a
+opaque (Bind i op rest) = Bind (i,Whole) op (opaque rest)
+opaque (Decide i test a b rest) = Decide (i,Whole) test (opaque a) (opaque b) (opaque rest)
 
 -- Prefix encoding distinguishes e.g. the first field of the second
 -- child from the second field of the first child.
@@ -109,25 +123,25 @@ save i shape (Scan layouts n s _) = Scan (insertMap compare i shape layouts) n s
 binding _ _ i (Project side (Register v)) state = case state of
   Scan layouts _ _ _ -> case field side (Register v) (demand v layouts) of
     (op,shape) -> (op,save i shape state)
-binding call live i (Invoke p j args) (Scan layouts n s changed) =
-  case call j (demand i live) s of
+binding call wanted i (Invoke p j args) (Scan layouts n s changed) =
+  case call j wanted s of
     (target,shape,u) -> (Invoke p target args,save i shape (Scan layouts n u changed))
 binding _ _ _ op state = (op,state)
 
-rewrite _ _ _ _ (Yield a) state = (Yield a,state)
-rewrite call rollback live pairs (Bind i op rest) state =
-  case binding call live i op state of
-    (updated,next) -> case rewrite call rollback live (record i updated pairs) rest next of
+rewrite _ _ _ (Yield a) state = (Yield a,state)
+rewrite call rollback pairs (Bind (i,part) op rest) state =
+  case binding call part i op state of
+    (updated,next) -> case rewrite call rollback (record i updated pairs) rest next of
       (body,s) -> (Bind i updated body,s)
-rewrite call rollback live pairs (Decide i test a b rest) state =
-  let go = rewrite call rollback live pairs
+rewrite call rollback pairs (Decide (i,part) test a b rest) state =
+  let go = rewrite call rollback pairs
       finish yes no next = case go rest next of
         (body,s) -> (Decide i test yes no body,s)
   in case go a state of
     (yes,u) -> case go b u of
       (no,Scan layouts n s changed) ->
         let keep failed = finish yes no (Scan layouts n (rollback s failed) changed)
-        in case demand i live of
+        in case part of
           Fields x y ->
             let wanted = Fields x y
             in case slice call wanted pairs yes (n,s) of
@@ -238,8 +252,7 @@ variant call self params body wanted target =
     Right (result,(k,s)) ->
       let reduced = simplifyLocal result
           again = backEdge call self target wanted
-          live = observe reduced emptyMap
-      in case rewrite again discard live emptyMap reduced (Scan emptyMap k (True,s) False) of
+      in case rewrite again discard emptyMap (observed reduced) (Scan emptyMap k (True,s) False) of
         (updated,Scan _ _ (valid,u) changed) ->
           if valid && bindings updated <= 64
           then Just ((if changed then simplifyLocal updated else reduced),u)
@@ -294,9 +307,8 @@ specialize _ j _ state = (j,Whole,state)
 
 projectResults table params body supply =
   let start = 1 + foldl max (highest body) params
-      live = observe body emptyMap
       scan = Scan emptyMap start (Nothing,emptyTally,supply) False
-  in case rewrite (specialize table) restore live emptyMap body scan of
+  in case rewrite (specialize table) restore emptyMap (observed body) scan of
     (updated,Scan _ _ (_,_,s) changed) -> (if changed then simplifyLocal updated else body,s)
 
 -- Construct the requested view at the call site. Local simplification
@@ -360,8 +372,7 @@ adapted call rollback first table params body supply =
     (_,(_,False)) -> (body,supply)
     (updated,(n,True)) ->
       let prepared = simplifyLocal updated
-          live = observe prepared emptyMap
-      in case rewrite call rollback live emptyMap prepared (Scan emptyMap n supply False) of
+      in case rewrite call rollback emptyMap (observed prepared) (Scan emptyMap n supply False) of
         (result,Scan _ _ s changed) -> (if changed then simplifyLocal result else prepared,s)
 
 -- Each round exposes exactly the reads needed to construct the next
@@ -374,7 +385,7 @@ inputs fuel self params body shapes results supply =
       -- Probes do not allocate routines. The final recursive argument
       -- adapters may expose projections of earlier producers.
       probe = fst (adapted ordinary discard 0 (local True) params body ())
-      live = observe probe emptyMap
+      live = snd (observe probe)
       needed = map (\i -> fromMaybe Absent (lookupMap compare i live)) params
       next = zipWith join shapes needed
   in if not (any partial next) then Nothing
@@ -383,7 +394,7 @@ inputs fuel self params body shapes results supply =
          (prepared,s) ->
            let layouts = mapFromList compare (zip params shapes)
                start = 1 + foldl max (highest prepared) params
-           in case rewrite ordinary discard emptyMap emptyMap prepared (Scan layouts start () False) of
+           in case rewrite ordinary discard emptyMap (opaque prepared) (Scan layouts start () False) of
              (updated,_) -> Just (shapes,simplifyLocal updated,s)
      else inputs (fuel-1) self params body next results supply
 

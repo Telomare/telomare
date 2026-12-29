@@ -9,31 +9,10 @@ import Verify
 
 data Task = StatementOf (Fix Statement) | Return Atom | Header Instance | Entry
 
-atom (Register i) = [0,i]
-atom (Constant n) = [1,n]
-
-primitive Add = 0
-primitive Sub = 1
-primitive Mul = 2
-primitive LtNat = 3
-primitive EqNat = 4
-primitive DivMod = 5
-primitive Same = 6
-primitive Numeral = 7
-
 rankInfo (ChildOf i) = [1,i]
 rankInfo (SpineOf i) = [2,i]
 rankInfo Stated = [3,0]
 rankInfo (Nested i) = [4,i]
-
-operation (Copy a) = Just (101,atom a)
-operation (PairOf a b) = Just (102,append (atom a) (atom b))
-operation (Project second a) = Just (if second then 104 else 103,atom a)
-operation (Primitive Numeral a _) = Just (106,0:atom a)
-operation (Primitive Same a b) = Just (106,1:append (atom a) (atom b))
-operation (Primitive op a b) = Just (105,primitive op:append (atom a) (atom b))
-operation (Invoke _ i args) = Just (106,i:concatMap atom args)
-operation (Abstract _ _) = Nothing
 
 block (Block xs result) rest = foldr (\x todo -> StatementOf x:todo) (Return result:rest) xs
 instructions inst rest = Header inst:block (bodyOf inst) rest
@@ -45,14 +24,14 @@ stream (_:fuel) ranks (Header (Instance i key (Pos l c) args _ _):todo) acc =
       payload = i:append order (length args:append args key)
   in stream fuel ranks todo ((l,c,100,payload):acc)
 stream (_:fuel) ranks (Entry:todo) acc = stream fuel ranks todo ((0,0,109,[]):acc)
-stream (_:fuel) ranks (Return a:todo) acc = stream fuel ranks todo ((0,0,108,atom a):acc)
+stream (_:fuel) ranks (Return a:todo) acc = stream fuel ranks todo ((0,0,108,atomCode a):acc)
 stream (_:fuel) ranks (StatementOf (PackFix x):todo) acc = case x of
-  Assign i op -> case operation op of
+  Assign i op -> case operationCode op of
     Nothing -> (4,[])
     Just (k,payload) -> stream fuel ranks todo ((0,0,k,i:payload):acc)
   Choose i test yes a no b ->
     let more = block (Block yes a) (block (Block no b) todo)
-    in stream fuel ranks more ((0,0,107,i:atom test):acc)
+    in stream fuel ranks more ((0,0,107,i:atomCode test):acc)
   _ -> stream fuel ranks todo acc
 
 encode fuel certified = case inspectCertified certified of

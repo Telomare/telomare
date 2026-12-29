@@ -1,6 +1,6 @@
 -- Between certification and scheduling, a site is just the name bound
 -- by the expression. Decisions return one value to a shared suffix.
-export (Body, Yield, Bind, Decide, callsOnPath, branchingRecursion, final, reads, use, simplifyLocal, simplify, entryBody)
+export (Body, Yield, Bind, Decide, callsOnPath, branchingRecursion, sourceCalls, bodyCalls, mapCalls, digest, final, reads, use, simplifyLocal, simplify, entryBody)
 import Bundle
 import IR
 import Map
@@ -25,6 +25,40 @@ callsOnPath match (Decide _ _ a b rest) =
   max (callsOnPath match a) (callsOnPath match b) + callsOnPath match rest
 
 branchingRecursion self body = callsOnPath (\j -> j == self) body > 1
+
+-- Count the call sites for each target, in both arms of every decision.
+-- The calls in proof statements disappear before execution.
+record (Invoke _ i _) calls = insertMapWith compare (\a b -> a+b) i 1 calls
+record _ calls = calls
+before calls (PackFix stmt) = case stmt of
+  Assign _ op -> record op calls
+  Choose _ _ a _ b _ -> foldl before (foldl before calls a) b
+  _ -> calls
+sourceCalls (Block xs _) = foldl before emptyMap xs
+after calls (Yield _) = calls
+after calls (Bind _ op rest) = after (record op calls) rest
+after calls (Decide _ _ a b rest) = after (after (after calls a) b) rest
+bodyCalls = after emptyMap
+
+mapCalls f (Yield a) = Yield a
+mapCalls f (Bind i op rest) =
+  let target = case op of
+        Invoke p j args -> f p j args
+        _ -> op
+  in Bind i target (mapCalls f rest)
+mapCalls f (Decide i test a b rest) =
+  let go = mapCalls f
+  in Decide i test (go a) (go b) (go rest)
+
+-- Bodies with the same digest compute the same result.
+digest (Yield a) out = 0:append (atomCode a) out
+digest (Bind i op rest) out =
+  let row = case op of
+        Abstract xs args -> (0,length xs:append xs (concatMap atomCode args))
+        _ -> fromMaybe (0,[]) (operationCode op)
+  in 1:i:fst row:length (snd row):append (snd row) (digest rest out)
+digest (Decide i test a b rest) out =
+  2:i:append (atomCode test) (digest a (digest b (digest rest out)))
 
 -- A call whose result is returned directly needs no resume label.
 final i (Yield (Register j)) = i == j

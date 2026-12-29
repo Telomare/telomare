@@ -11,25 +11,15 @@ import Map
 import ValueFacts
 import Verify
 
-record (Invoke _ i _) calls = insertMapWith compare (\a b -> a+b) i 1 calls
-record _ calls = calls
-before calls (PackFix stmt) = case stmt of
-  Assign _ op -> record op calls
-  Choose _ _ a _ b _ -> foldl before (foldl before calls a) b
-  _ -> calls
-after calls (Yield _) = calls
-after calls (Bind _ op rest) = after (record op calls) rest
-after calls (Decide _ _ a b rest) = after (after (after calls a) b) rest
-
 reason (Just (TreeCount (c,l,r))) = [1,c,l,r]
 reason (Just (SpineCount seed stride)) = [2,seed,stride]
 reason (Just (PreservesSpine index)) = [3,index]
 reason (Just (Concatenates i j)) = [4,i,j]
 reason Nothing = [0]
 
-changes rules caller (Block xs _) body =
-  let targets = foldl before emptyMap xs
-      remaining = after emptyMap body
+changes rules caller block body =
+  let targets = sourceCalls block
+      remaining = bodyCalls body
       row (i,n) =
         let count = fromMaybe 0 (lookupMap compare i remaining)
             detail = count:reason (lookupMap compare i rules)

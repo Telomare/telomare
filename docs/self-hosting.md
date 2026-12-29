@@ -586,9 +586,11 @@ The report counts static call sites across both arms for every entry
 target and each target whose count changed inside a function. It also counts
 the helpers introduced by sharing before unreachable code is removed.
 
-[Optimize](../self-host/Optimize.tel) walks verified components in
-dependency order. Every member sees the facts established by earlier
-components. A singleton publishes a summary of its simplified result
+[Optimize](../self-host/Optimize.tel) handles verified components in
+[waves](../self-host/Waves.tel), and those in one wave run in parallel. A
+component only needs what the compiler has learned about the routines it
+calls, and they are all in earlier waves. The waves follow from the call
+graph, so the number of workers doesn't affect the result. A singleton publishes a summary of its simplified result
 before accumulator conversion, scheduling or batch selection. Mutual
 groups consume these facts without assuming anything about peers.
 Only the step starts with known boundary sizes. Function parameters
@@ -609,7 +611,8 @@ Each register needs either its whole value or a tree of selected
 fields. At this stage tests, arguments and escaping results need the whole operand.
 Joining uses across arms produces a single layout for the shared
 definition. A pair with one live child becomes that child, so a
-projection at the caller can become an alias.
+projection at the caller can become an alias. The analysis writes the demand next to the
+name of each binding, so it can follow the parts of a decision in parallel.
 
 Local simplification already handles a projection of a visible pair.
 Demand can also change both exits of a decision or generate a routine
@@ -670,9 +673,16 @@ established. It can then eliminate the work producing the second field
 inside `stats`. A whole-value use of the same register still keeps both
 fields.
 
+Both passes generate routines. Each component numbers them from a range
+of its own and adds them to a private cache in front of the shared one.
+After the wave the compiler publishes them for later waves. Two components
+in one wave can therefore make the same routine. At the end the compiler
+keeps the first of several routines with the same origin and code, redirects
+calls to the others, and closes the gaps in the numbering.
+
 New result variants may in turn use fewer input fields. The compiler
-visits each original component in dependency order with a local
-worklist. When a visit generates routines, it puts those routines ahead
+visits the components in waves again, since they now include generated
+routines, and gives each one a local worklist. When a visit generates routines, it puts those routines ahead
 of the requesting caller. Each task records the first fresh ID from
 that visit. The generated bodies and the returning caller already use
 the layouts of older targets. Applying only changes from that ID onward
