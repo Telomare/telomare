@@ -1519,11 +1519,46 @@ We also tried the following and dropped them.
 * **A global register allocator.** We did not build one. The processor we measured
   usually forwards stores to frame slots for free, and 47% of its lost
   slots wait for memory outside the frame. The collector would also need
-  registers spilled at every call. A routine that returns several values
-  without a heap cell looks like the larger opportunity.
+  registers spilled at every call.
 * **A bound on the depth of shared helpers.** The sharing pass used to discard
   its work if a chain of calls got too close to the runtime's limit of 512.
   A call now takes 32 bytes of native stack, so the rule is gone.
+* **Returning several values without a cell.** See below.
+
+A routine whose every path builds a pair could return the two fields and leave
+the cell to callers that need one. We expected this to be the next large gain,
+and measured the ceiling before building it. An analysis found the pairs that
+both the routine always builds and the caller only takes apart. The compiler
+then allocated one *extra* dead cell for each of them, which costs about what
+the optimization would save. Repeating the extra cells makes the cost visible
+above the noise. These are self-builds with one worker, in billions of cycles.
+
+| Extra cells for each avoidable cell | Cells (millions) | Cycles |
+| ---: | ---: | ---: |
+| 0 | 1514 | 56.8 |
+| 1 | 1598 | 57.0 |
+| 4 | 1852 | 61.4 |
+| 8 | 2191 | 66.8 |
+
+The avoidable cells are 5.6% of all cells and cost about 2% of the time, going
+by the larger doses. A single dose added only 0.3%, with slightly fewer
+instructions than none. We did not find out why.
+Most pairs that a routine returns are data that somebody keeps. A dead cell is
+also cheap here, about 15 cycles with its share of the collections. The best
+case we could write is a recursion that takes apart and rebuilds a pair at each
+of 300 levels. It spends about a third of its time on those cells.
+
+The change would give the plan, the emitter, the sharing pass, all the native
+forecasts and the results of forked calls a second kind of return. That is
+too much for 2%, so we dropped it. A program dominated by such a recursion
+would be a reason to look again.
+
+As a comparison, we edited only `lib/Map.tel`, whose nodes make up about 37% of
+the cells. A tree balanced by size needs no height field, and the self-build
+took 2% less time. It allocates as many cells as before, since the smaller
+nodes sit in deeper trees. Keeping the height and dropping the size saved 6.6%
+of the cells but took 8% longer, because `mapSize` had to walk the tree.
+Counting cells is a poor guide to time.
 
 Two lessons concern the language. The plan first held the arguments of
 `Enter` as `List Code`. The seed's checker accepts recursion through a nested
