@@ -15,7 +15,11 @@
   way, reduce the problem to a small example and investigate the cause
   before building a workaround into the self-hosted compiler.
 - Select suites explicitly during routine self-hosting work. Run
-  `build-test` for native lowering and forecast changes. Use
+  `self-host/check.sh native queries` for native lowering and forecast
+  changes, and `native:NAME` while iterating on one check. It tests a
+  native build of the edited compiler. Avoid running `build-test` without
+  `--compiler`, which interprets the compiler and is far slower. Run
+  `self-host/check.sh` with no arguments before a commit. Use
   `self-host/rebuild.sh` and the comparisons in `self-host/README.md`
   for major milestones.
 - Test ambitious ideas against the simplest change that might deliver the
