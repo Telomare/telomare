@@ -7,7 +7,8 @@ import Data.IORef
 import System.Directory (createDirectory)
 import System.FilePath (takeBaseName, takeDirectory, takeExtension)
 import Runtime.Value
-import Backend.X86 (findCCompiler, withTempDir)
+import Backend.X86 (linkObjects, withTempDir)
+import Backend.X86.Toolchain (compileC)
 import Backend.X86.ELF (buildElfModule)
 import qualified Data.ByteString as BS
 import Data.List (isInfixOf)
@@ -15,11 +16,12 @@ import Data.List.NonEmpty (NonEmpty(..))
 import NativeReply (decodeNative)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
-import System.Process (callProcess, readProcessWithExitCode)
+import System.IO.Unsafe (unsafePerformIO)
+import System.Process (readProcessWithExitCode)
 import SourceBundle
 import Surface.Compile (Compiled, compileFile, checkFile, cIR)
 import Surface.Interp (interp)
-import Typed (Expectation(..), typedTestsWith)
+import Typed (Expectation(..), typedCases)
 
 typedParity :: (Val -> IO Val) -> FilePath -> [String] -> IO ()
 typedParity run dir options = do
@@ -54,7 +56,7 @@ typedParity run dir options = do
             Left reason -> putStrLn ("  mismatch " ++ reason)
             Right _ -> pure ()
           modifyIORef' results ((name,label,verdict):)
-  typedTestsWith observe dir
+  typedCases observe dir
   rows <- readIORef results
   let missing = filter (\n -> notElem n [name | (name,_,_) <- rows]) names
       matched = [n | (_,_,Right n) <- rows]
@@ -91,15 +93,17 @@ compareReply file expected reply = case expected of
     accepted = not (isZero reply) && isZero (fstV reply)
     rejected = pure (Left (diagnostic reply))
 
+-- The driver includes the arena source to reach its internals.
+traceObject :: BS.ByteString
+traceObject = unsafePerformIO (compileC [] "self-host/TraceNative.c")
+{-# NOINLINE traceObject #-}
+
 -- Compare every committed successor as well as the visible output.
 traceNative :: Val -> Val -> [String] -> IO [Val]
 traceNative reply initial inputs = withTempDir $ \dir -> do
   entry :| bodies <- either fail pure (decodeNative "nl_main" reply)
-  cc <- findCCompiler >>= either fail pure
-  let obj = dir </> "module.o"
-      exe = dir </> "trace"
-  BS.writeFile obj (buildElfModule entry bodies)
-  callProcess cc ["-std=c99","-pthread","-Iruntime/c",obj,"self-host/TraceNative.c","-o",exe]
+  let exe = dir </> "trace"
+  linkObjects [] exe [buildElfModule entry bodies,traceObject] >>= either fail pure
   (status,out,err) <- readProcessWithExitCode exe (showVal initial:inputs) ""
   unless (status == ExitSuccess && null err) (fail (show (status,err)))
   let pairs (o:s:rest) = (pairV s o :) <$> pairs rest

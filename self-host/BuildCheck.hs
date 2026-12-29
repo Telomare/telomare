@@ -1,10 +1,12 @@
 -- End-to-end checks for the compiler on source bundles.
 module Main (main) where
 
-import Control.Exception (bracket)
+import Checks
 import Control.Monad (forM, forM_, unless, when, zipWithM_)
 import GraphReply (Definition(..), decodeGraph)
-import Backend.X86 (findCCompiler, linkObject)
+import Backend.X86 (linkObject, linkObjects, withTempDir)
+import Backend.X86.Runtime (arenaObject)
+import Backend.X86.Toolchain (compileC)
 import Backend.X86.ELF (ElfInput, buildElfModule, elfRelocs, elfBitmap, elfSlots, elfText)
 import Backend.X86.ELF (relSymbol)
 import qualified Data.ByteString as BS
@@ -14,13 +16,13 @@ import qualified Fixtures
 import Data.Either (isLeft)
 import Data.List (intercalate, isInfixOf, isPrefixOf, mapAccumL)
 import Numeric.Natural (Natural)
-import System.Directory (getTemporaryDirectory, removeFile)
 import System.Environment (getArgs)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>), (<.>))
 import System.Info (arch, os)
-import System.IO (hClose, hSetBuffering, BufferMode(..), openTempFile, stdout)
-import System.Process (callProcess, readProcessWithExitCode)
+import System.IO (hSetBuffering, BufferMode(..), stdout)
+import System.IO.Unsafe (unsafePerformIO)
+import System.Process (readProcessWithExitCode)
 import Runtime.Primitive (Prim(PDivmod,PEq,PLt,PMonus), allPrims, primVal)
 import Runtime.Value
 import qualified CompilerHost as Host
@@ -47,18 +49,15 @@ factorial, loop :: String
 factorial = "step ((n,_),_) = (f n,0); f n decreasing n; f 0 = 1; f n = n * f (n-1)"
 loop = "step (_, (s,i)) = (s,loop i); loop x = loop x"
 
-temporaryFile :: (FilePath -> IO a) -> IO a
-temporaryFile use = do
-  tmp <- getTemporaryDirectory
-  let reserve = do
-        (path,h) <- openTempFile tmp "telomare-build-test"
-        hClose h
-        pure path
-  bracket reserve removeFile use
+-- Only the linker may open the program for writing. If this process did,
+-- a check starting another program at that moment would pass the open
+-- descriptor to its child and the system would refuse to run the file.
+programFile :: (FilePath -> IO a) -> IO a
+programFile use = withTempDir (use . (</> "program"))
 
 linked :: ElfInput -> [ElfInput] -> (([String] -> String -> IO (ExitCode,String,String)) -> IO ()) -> IO ()
 linked entry bodies test = when (arch == "x86_64" && os == "linux") $
-  temporaryFile $ \path -> do
+  programFile $ \path -> do
     linkObject path (buildElfModule entry bodies) >>= either fail pure
     test (readProcessWithExitCode path)
 
@@ -421,7 +420,7 @@ queryChecks run = do
   graphChecks run
   putStrLn "Portable, test, interface, warning and schema requests passed"
 
-nativeChecks :: Runner -> IO ()
+nativeChecks :: Runner -> Checks ()
 nativeChecks run = do
   let source = unlines
         [ "count n decreasing n"
@@ -435,73 +434,79 @@ nativeChecks run = do
       mapped site mask = listV [zeroV, listV (map N [0,0,10,2,1]),
         listV (map N ([0,0,11,9,256+190,256^(4::Int)+site] ++ call)),
         listV (map N [0,0,12,6,1]),listV (map N [0,0,13,mask])]
-  unless (all (isLeft . decode)
-    [zeroV, bad [512] [], bad [256+195] [1,0], bad call [1,6],
-     bad call [1,0,1,0], bad (256:call) [1,0], mapped 1 0, mapped 0 512])
-    (fail "accepted malformed native code")
-  table :| _ <- either fail pure (decode (mapped 0 258))
-  unless (elfBitmap table == [2,1]) (fail "wrong slot order in native root map")
-  rejected <- run (request loop)
-  unless (fstV rejected == N 2) (fail "native build bypassed verification")
-  reply <- run (request source)
-  entry :| bodies <- either fail pure (decode reply)
-  when (null bodies) (fail "missing shared native functions")
-  linked entry bodies $ \execute -> do
-    result <- execute ["--cells","128"] "0\n5\n9\n"
-    unless (result == (ExitSuccess,"2\n(5, 6)\n(9, 10)\n",""))
-      (fail ("native calls under collection: " ++ show result))
-    (status,out,err) <- execute ["--instructions","45"] "50\n0\n"
-    unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && out == "2\n")
-      (fail ("native refusal and recovery: " ++ show (status,out,err)))
-  -- Both numeric and structural ranks are proof-only in native code.
-  unless ("nl_x86_nodes" `notElem` concatMap (map relSymbol . elfRelocs) (entry:bodies))
-    (fail "counted nodes for a numerical rank")
-  equality <- run (request "step (_, (s,i)) = (i,same i s)")
-  eq :| helpers <- either fail pure (decode equality)
-  unless ("nl_x86_nodes" `notElem` concatMap (map relSymbol . elfRelocs) (eq:helpers))
-    (fail "structural recursion still evaluates its rank")
-  linked eq helpers $ \execute -> do
-    let tree = "(((1,2),1),0)\n"
-    result <- execute ["--cells","128"] (tree ++ tree ++ "0\n0\n")
-    unless (result == (ExitSuccess,"0\n1\n0\n1\n",""))
-      (fail ("native tree equality: " ++ show result))
+  check "malformed replies" $ do
+    unless (all (isLeft . decode)
+      [zeroV, bad [512] [], bad [256+195] [1,0], bad call [1,6],
+       bad call [1,0,1,0], bad (256:call) [1,0], mapped 1 0, mapped 0 512])
+      (fail "accepted malformed native code")
+    table :| _ <- either fail pure (decode (mapped 0 258))
+    unless (elfBitmap table == [2,1]) (fail "wrong slot order in native root map")
+  check "verification before native code" $ do
+    rejected <- run (request loop)
+    unless (fstV rejected == N 2) (fail "native build bypassed verification")
+  check "calls under collection" $ do
+    reply <- run (request source)
+    entry :| bodies <- either fail pure (decode reply)
+    when (null bodies) (fail "missing shared native functions")
+    linked entry bodies $ \execute -> do
+      result <- execute ["--cells","128"] "0\n5\n9\n"
+      unless (result == (ExitSuccess,"2\n(5, 6)\n(9, 10)\n",""))
+        (fail ("native calls under collection: " ++ show result))
+      (status,out,err) <- execute ["--instructions","45"] "50\n0\n"
+      unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && out == "2\n")
+        (fail ("native refusal and recovery: " ++ show (status,out,err)))
+    -- Both numeric and structural ranks are proof-only in native code.
+    unless ("nl_x86_nodes" `notElem` concatMap (map relSymbol . elfRelocs) (entry:bodies))
+      (fail "counted nodes for a numerical rank")
+  check "tree equality" $ do
+    equality <- run (request "step (_, (s,i)) = (i,same i s)")
+    eq :| helpers <- either fail pure (decode equality)
+    unless ("nl_x86_nodes" `notElem` concatMap (map relSymbol . elfRelocs) (eq:helpers))
+      (fail "structural recursion still evaluates its rank")
+    linked eq helpers $ \execute -> do
+      let tree = "(((1,2),1),0)\n"
+      result <- execute ["--cells","128"] (tree ++ tree ++ "0\n0\n")
+      unless (result == (ExitSuccess,"0\n1\n0\n1\n",""))
+        (fail ("native tree equality: " ++ show result))
   -- The output formatter borrows the size table for i, which survives
   -- as a child of the next state. Rotate it out and reuse its address.
-  let rotateSource = "step ((s,_),(old,i)) = (treeCons i (firstTree old),(s,i))"
-  rotate <- run (nativeBundle "Root" [("Root",rotateSource)] libraryFiles)
-  rotating :| helpers <- either fail pure (decode rotate)
-  linked rotating helpers $ \execute -> do
-    let inputs = take 24 (cycle [pairV (N k) zeroV | k <- [1,19,2,2^(65::Int),7]])
-        states = scanl (\old i -> pairV i (fstV old)) zeroV inputs
-        expected = zipWith (\s i -> showVal (pairV (N (nodeCount s)) i)) states inputs
-    result <- execute ["--cells","48"] (unlines (map showVal inputs))
-    unless (result == (ExitSuccess,unlines expected,""))
-      (fail ("native retained subtree sizes: " ++ show result))
+  check "retained subtree sizes" $ do
+    let rotateSource = "step ((s,_),(old,i)) = (treeCons i (firstTree old),(s,i))"
+    rotate <- run (nativeBundle "Root" [("Root",rotateSource)] libraryFiles)
+    rotating :| helpers <- either fail pure (decode rotate)
+    linked rotating helpers $ \execute -> do
+      let inputs = take 24 (cycle [pairV (N k) zeroV | k <- [1,19,2,2^(65::Int),7]])
+          states = scanl (\old i -> pairV i (fstV old)) zeroV inputs
+          expected = zipWith (\s i -> showVal (pairV (N (nodeCount s)) i)) states inputs
+      result <- execute ["--cells","48"] (unlines (map showVal inputs))
+      unless (result == (ExitSuccess,unlines expected,""))
+        (fail ("native retained subtree sizes: " ++ show result))
   -- Retain both edges of each diamond, then promote one child to the
   -- root. Logical size grows past a machine word in a small arena.
-  let shareSource = unlines
-        [ "step ((n,_),(old,i)) = case readNat 0 i of"
-        , "  1 -> (treeCons old old,n)"
-        , "  2 -> (firstTree old,n)"
-        , "  3 -> (emptyTree,n)"
-        , "  4 -> (emptyTree,100000)"
-        , "  _ -> (i,n)" ]
-  share <- run (nativeBundle "Root" [("Root",shareSource)] libraryFiles)
-  sharing :| children <- either fail pure (decode share)
-  linked sharing children $ \execute -> do
-    let seed = showVal (listV (replicate 320 (N 1)))
-        inputs = [seed] ++ replicate 70 "1" ++ replicate 70 "2" ++ ["3"]
-        sizes = take 71 (iterate (\n -> 2*n+1) (640 :: Integer))
-        expected = map show (0 : sizes ++ reverse (init sizes))
-        twice xs = unlines (xs ++ xs)
-    result <- execute ["--cells","512"] (twice inputs)
-    unless (result == (ExitSuccess,twice expected,""))
-      (fail ("native shared commit: " ++ show result))
-    (status,out,err) <- execute ["--cells","340","--output-bytes","4"]
-      (unlines [seed,"1","4","2","3",seed,"3"])
-    unless (status /= ExitSuccess && "OutputLimit" `isInfixOf` err &&
-            out == "0\n640\n1281\n640\n0\n640\n")
-      (fail ("native shared rollback: " ++ show (status,out,err)))
+  check "shared commit and rollback" $ do
+    let shareSource = unlines
+          [ "step ((n,_),(old,i)) = case readNat 0 i of"
+          , "  1 -> (treeCons old old,n)"
+          , "  2 -> (firstTree old,n)"
+          , "  3 -> (emptyTree,n)"
+          , "  4 -> (emptyTree,100000)"
+          , "  _ -> (i,n)" ]
+    share <- run (nativeBundle "Root" [("Root",shareSource)] libraryFiles)
+    sharing :| children <- either fail pure (decode share)
+    linked sharing children $ \execute -> do
+      let seed = showVal (listV (replicate 320 (N 1)))
+          inputs = [seed] ++ replicate 70 "1" ++ replicate 70 "2" ++ ["3"]
+          sizes = take 71 (iterate (\n -> 2*n+1) (640 :: Integer))
+          expected = map show (0 : sizes ++ reverse (init sizes))
+          twice xs = unlines (xs ++ xs)
+      result <- execute ["--cells","512"] (twice inputs)
+      unless (result == (ExitSuccess,twice expected,""))
+        (fail ("native shared commit: " ++ show result))
+      (status,out,err) <- execute ["--cells","340","--output-bytes","4"]
+        (unlines [seed,"1","4","2","3",seed,"3"])
+      unless (status /= ExitSuccess && "OutputLimit" `isInfixOf` err &&
+              out == "0\n640\n1281\n640\n0\n640\n")
+        (fail ("native shared rollback: " ++ show (status,out,err)))
   -- [1] has two logical nodes but only one ordinary cell. Each
   -- duplication doubles both counts and adds one. Inherited storage
   -- includes three boundary cells and the limbs of the logical size.
@@ -515,7 +520,7 @@ nativeChecks run = do
       limbs n | n < 2^(63::Int) = 0
               | n < 2^(64::Int) = 1
               | otherwise = 2
-      sharedReport make prefix = do
+      sharedReport name make prefix = check name $ do
         reply <- run (make "Root" [("Root",diamonds)] libraryFiles)
         code :| defs <- either fail pure (decode reply)
         linked code defs $ \predict -> do
@@ -544,280 +549,304 @@ nativeChecks run = do
             (unlines (replicate 4 "0" ++ [large,"0"]))
           unless (status /= ExitSuccess && "line 5 (OutputLimit)" `isInfixOf` err &&
                   out == unlines wide) (fail ("stream rollback " ++ show (out,err)))
-  sharedReport forecastBundle "(1, 0, "
-  sharedReport spanBundle "(1, 1, 0, 0, 2, 0, "
+  sharedReport "shared reserve" forecastBundle "(1, 0, "
+  sharedReport "shared reserve by span" spanBundle "(1, 1, 0, 0, 2, 0, "
   -- Measure the actual step independently of both predictors.
-  actual <- run (nativeBundle "Root" [("Root",diamonds)] libraryFiles) >>= either fail pure . decode
-  let bounds = map shared [0..90]
-  checkDispatch actual "[1]" (replicate 91 "0")
-    (unlines ["(1, 0, " ++ show n ++ ", 2)" | n <- bounds])
+  check "measured shared reserve" $ do
+    actual <- run (nativeBundle "Root" [("Root",diamonds)] libraryFiles) >>= either fail pure . decode
+    let bounds = map shared [0..90]
+    checkDispatch actual "[1]" (replicate 91 "0")
+      (unlines ["(1, 0, " ++ show n ++ ", 2)" | n <- bounds])
   -- Replace the outer wrapper on each record. Only the duplicated
   -- child survives. The host must also fit the wide logical sizes
   -- of intermediate subtrees while preparing the next boundary.
-  let wrapped = "step ((n,_),(s,_)) = let t = firstTree s in (treeCons (treeCons t t) emptyTree,n)"
-      records = unlines (replicate 91 "0")
-      sizes = take 91 (iterate (*2) (3 :: Integer))
-      expected = unlines ["(1, 0, " ++ show (8+k+limbs n) ++ ", 3)"
-                         | (k,n) <- zip [0..] sizes]
-  pair <- run (buildBundle "Root" [("Root",wrapped)] libraryFiles)
-  (wrapper :| bodies, budget :| costs) <- either fail pure (decodeBuild pair)
-  linked budget costs $ \predict -> do
-    result <- predict ["--stream-reserve","--state","[[1]]"] records
-    unless (result == (ExitSuccess,expected,"")) (fail ("retained child " ++ show result))
-  linked wrapper bodies $ \execute -> do
-    result <- execute ["--cells","100","--state","[[1]]"] records
-    unless (result == (ExitSuccess,unlines (map show sizes),"")) (fail ("wide staging " ++ show result))
+  check "retained child" $ do
+    let wrapped = "step ((n,_),(s,_)) = let t = firstTree s in (treeCons (treeCons t t) emptyTree,n)"
+        records = unlines (replicate 91 "0")
+        sizes = take 91 (iterate (*2) (3 :: Integer))
+        expected = unlines ["(1, 0, " ++ show (8+k+limbs n) ++ ", 3)"
+                           | (k,n) <- zip [0..] sizes]
+    pair <- run (buildBundle "Root" [("Root",wrapped)] libraryFiles)
+    (wrapper :| bodies, budget :| costs) <- either fail pure (decodeBuild pair)
+    linked budget costs $ \predict -> do
+      result <- predict ["--stream-reserve","--state","[[1]]"] records
+      unless (result == (ExitSuccess,expected,"")) (fail ("retained child " ++ show result))
+    linked wrapper bodies $ \execute -> do
+      result <- execute ["--cells","100","--state","[[1]]"] records
+      unless (result == (ExitSuccess,unlines (map show sizes),"")) (fail ("wide staging " ++ show result))
   -- Both alternatives escape through the same local. A wide size
   -- annotation can become part of the payload alongside either tree.
-  let keep = unlines
-        [ "step ((n,m),(s,i)) ="
-        , "  let x = if m == 0 then treeCons (natTree n) s else treeCons (natTree m) i"
-        , "  in (treeCons x x,0)" ]
-      wideTree = "[1,18446744073709551616]"
-  kept <- run (buildBundle "Root" [("Root",keep)] libraryFiles)
-  (step, cost :| helpers) <- either fail pure (decodeBuild kept)
-  linked cost helpers $ \predict ->
-    forM_ [(wideTree,["0","0","0"]),("[1]",[wideTree,"0","0"])] $ \(seed,inputs) -> do
-      (status,out,err) <- predict ["--state",seed,"--stream-reserve"] (unlines inputs)
-      unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
-      checkDispatch step seed inputs out
-  numeral <- run (request "step (_, (_,i)) = (0,withNat 0 (\\_ -> 1) i)")
-  tag :| moreTags <- either fail pure (decode numeral)
-  unless (null moreTags) (fail "withNat emitted a traversal")
-  linked tag moreTags $ \execute -> do
-    result <- execute ["--instructions","10"]
-      "0\n3\n18446744073709551616\n(0,3)\n(0,(1,0))\n(1,2)\n"
-    unless (result == (ExitSuccess,"1\n1\n1\n1\n0\n0\n",""))
-      (fail ("native numeral tags: " ++ show result))
-  mutual <- run (request (unlines
-    [ "f 0 = 1", "f n = g (n-1)", "g 0 = 0", "g n = f (n-1)"
-    , "step ((_,n),_) = (0,(f n,g n))" ]))
-  parity :| group <- either fail pure (decode mutual)
-  -- Two entry points and one shared component.
-  unless (length group == 3) (fail ("unexpected mutual function count: " ++ show (length group)))
-  linked parity group $ \execute -> do
-    let evenAnswer = numbers 1 0
-        oddAnswer = numbers 0 1
-    result <- execute ["--cells","64"] "0\n5\n60\n"
-    unless (result == (ExitSuccess,unlines (map showVal [evenAnswer,oddAnswer,evenAnswer]),""))
-      (fail ("native mutual recursion: " ++ show result))
+  check "escaping branch local" $ do
+    let keep = unlines
+          [ "step ((n,m),(s,i)) ="
+          , "  let x = if m == 0 then treeCons (natTree n) s else treeCons (natTree m) i"
+          , "  in (treeCons x x,0)" ]
+        wideTree = "[1,18446744073709551616]"
+    kept <- run (buildBundle "Root" [("Root",keep)] libraryFiles)
+    (step, cost :| helpers) <- either fail pure (decodeBuild kept)
+    linked cost helpers $ \predict ->
+      forM_ [(wideTree,["0","0","0"]),("[1]",[wideTree,"0","0"])] $ \(seed,inputs) -> do
+        (status,out,err) <- predict ["--state",seed,"--stream-reserve"] (unlines inputs)
+        unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
+        checkDispatch step seed inputs out
+  check "numeral tags" $ do
+    numeral <- run (request "step (_, (_,i)) = (0,withNat 0 (\\_ -> 1) i)")
+    tag :| moreTags <- either fail pure (decode numeral)
+    unless (null moreTags) (fail "withNat emitted a traversal")
+    linked tag moreTags $ \execute -> do
+      result <- execute ["--instructions","10"]
+        "0\n3\n18446744073709551616\n(0,3)\n(0,(1,0))\n(1,2)\n"
+      unless (result == (ExitSuccess,"1\n1\n1\n1\n0\n0\n",""))
+        (fail ("native numeral tags: " ++ show result))
+  check "mutual recursion" $ do
+    mutual <- run (request (unlines
+      [ "f 0 = 1", "f n = g (n-1)", "g 0 = 0", "g n = f (n-1)"
+      , "step ((_,n),_) = (0,(f n,g n))" ]))
+    parity :| group <- either fail pure (decode mutual)
+    -- Two entry points and one shared component.
+    unless (length group == 3) (fail ("unexpected mutual function count: " ++ show (length group)))
+    linked parity group $ \execute -> do
+      let evenAnswer = numbers 1 0
+          oddAnswer = numbers 0 1
+      result <- execute ["--cells","64"] "0\n5\n60\n"
+      unless (result == (ExitSuccess,unlines (map showVal [evenAnswer,oddAnswer,evenAnswer]),""))
+        (fail ("native mutual recursion: " ++ show result))
   -- A huge rank and two overlapping children used to require constructing
   -- exponential fuel even on the immediate return path. The instruction
   -- budget must still stop an expensive path and preserve the prior state.
-  early <- run (request (unlines
-    [ "f n decreasing n"
-    , "f n = if n > 100 then 7 else if n < 2 then 1 else f (n-1) + f (n-2)"
-    , "step ((s,n),_) = (s+1,s + f n)" ]))
-  fast :| calls <- either fail pure (decode early)
-  linked fast calls $ \execute -> do
-    (status,out,err) <- execute ["--cells","256","--instructions","40"]
-      "18446744073709551616\n10\n0\n"
-    unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && out == "7\n2\n")
-      (fail ("native early return and rollback: " ++ show (status,out,err)))
-  let nested = unlines
-        [ "grid 0 0 m x = x"
-        , "grid n 0 m x = grid (n-1) m m (x+1)"
-        , "grid n j m x = grid n (j-1) m (x+1)"
-        , "step ((n,m),(s,_)) = (s,grid n n m 0)" ]
-  grid :| gridBodies <- run (request nested) >>= either fail pure . decode
-  linked grid gridBodies $ \execute -> do
-    result <- execute ["--state","3","--cells","128"] "0\n5\n11\n"
-    unless (result == (ExitSuccess,"6\n21\n39\n",""))
-      (fail ("native nested descent: " ++ show result))
+  check "early return and rollback" $ do
+    early <- run (request (unlines
+      [ "f n decreasing n"
+      , "f n = if n > 100 then 7 else if n < 2 then 1 else f (n-1) + f (n-2)"
+      , "step ((s,n),_) = (s+1,s + f n)" ]))
+    fast :| calls <- either fail pure (decode early)
+    linked fast calls $ \execute -> do
+      (status,out,err) <- execute ["--cells","256","--instructions","40"]
+        "18446744073709551616\n10\n0\n"
+      unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && out == "7\n2\n")
+        (fail ("native early return and rollback: " ++ show (status,out,err)))
+  check "nested descent" $ do
+    let nested = unlines
+          [ "grid 0 0 m x = x"
+          , "grid n 0 m x = grid (n-1) m m (x+1)"
+          , "grid n j m x = grid n (j-1) m (x+1)"
+          , "step ((n,m),(s,_)) = (s,grid n n m 0)" ]
+    grid :| gridBodies <- run (request nested) >>= either fail pure . decode
+    linked grid gridBodies $ \execute -> do
+      result <- execute ["--state","3","--cells","128"] "0\n5\n11\n"
+      unless (result == (ExitSuccess,"6\n21\n39\n",""))
+        (fail ("native nested descent: " ++ show result))
   -- The reset and countdown are valid. The extra path that keeps
   -- both ranks unchanged must survive the retry with nested orders.
-  reject run 90 (unlines
-    [ "grid 0 0 m = 0"
-    , "grid n 0 m = grid (n-1) m m"
-    , "grid n j m = if j == 1 then grid n j m else grid n (j-1) m"
-    , "step ((n,m),_) = (0,grid n n m)" ])
+  check "unchanged nested ranks" $ do
+    reject run 90 (unlines
+      [ "grid 0 0 m = 0"
+      , "grid n 0 m = grid (n-1) m m"
+      , "grid n j m = if j == 1 then grid n j m else grid n (j-1) m"
+      , "step ((n,m),_) = (0,grid n n m)" ])
   -- One arm projects from a known pair. Its sibling still needs the
   -- whole pair, so the backward pass must keep the original definition.
-  let escape = "step ((s,n),_) = let p = (s,n) in if n > 2 then (s,p) else (s,(snd p,fst p))"
-  pair :| pairBodies <- run (request escape) >>= either fail pure . decode
-  linked pair pairBodies $ \execute -> do
-    result <- execute ["--state","9"] "1\n3\n4\n2\n"
-    unless (result == (ExitSuccess,"(1, 9)\n(9, 3)\n(9, 4)\n(2, 9)\n",""))
-      (fail ("escaping pair across branches: " ++ show result))
+  check "escaping pair across branches" $ do
+    let escape = "step ((s,n),_) = let p = (s,n) in if n > 2 then (s,p) else (s,(snd p,fst p))"
+    pair :| pairBodies <- run (request escape) >>= either fail pure . decode
+    linked pair pairBodies $ \execute -> do
+      result <- execute ["--state","9"] "1\n3\n4\n2\n"
+      unless (result == (ExitSuccess,"(1, 9)\n(9, 3)\n(9, 4)\n(2, 9)\n",""))
+        (fail ("escaping pair across branches: " ++ show result))
   -- At the second call only the head of the first list remains live.
   -- Keeping the caller's whole frame rooted requires 131 cells here.
-  let lists = ["make 0 xs = xs","make n xs = make (n-1) (n:xs)",
-               "peek [] = 0","peek (x:_) = x"]
-      release = unlines (lists ++
-        ["step ((s,n),_) =", "  let x = make n []", "      a = peek x",
-         "      y = make (n+1) []", "  in (s,(a,peek y))"])
-  first :| maker <- run (request release) >>= either fail pure . decode
-  linked first maker $ \execute -> do
-    result <- execute ["--cells","65"] "64\n"
-    unless (result == (ExitSuccess,"(1, 1)\n","")) (fail ("dead caller roots: " ++ show result))
+  check "dead caller roots" $ do
+    let lists = ["make 0 xs = xs","make n xs = make (n-1) (n:xs)",
+                 "peek [] = 0","peek (x:_) = x"]
+        release = unlines (lists ++
+          ["step ((s,n),_) =", "  let x = make n []", "      a = peek x",
+           "      y = make (n+1) []", "  in (s,(a,peek y))"])
+    first :| maker <- run (request release) >>= either fail pure . decode
+    linked first maker $ \execute -> do
+      result <- execute ["--cells","65"] "64\n"
+      unless (result == (ExitSuccess,"(1, 1)\n","")) (fail ("dead caller roots: " ++ show result))
   -- The first list must survive the second call. Only the first arm
   -- needs it after the predicate. The other arm can build a third list.
-  let arms = unlines
-        [ "make 0 x xs = xs", "make n x xs = make (n-1) x (x:xs)"
-        , "peek [] = 0", "peek (x:_) = x", "step ((s,n),_) ="
-        , "  let xs = make n 7 []", "      ys = make (n+1) 8 []"
-        , "      answer = if n < 50 then (peek ys,peek xs) else (peek ys,peek (make n 9 []))"
-        , "  in (s,answer)" ]
-  branch :| builders <- run (request arms) >>= either fail pure . decode
-  linked branch builders $ \execute -> do
-    result <- execute ["--cells","132"] "45\n64\n45\n"
-    unless (result == (ExitSuccess,"(8, 7)\n(8, 9)\n(8, 7)\n",""))
-      (fail ("branch-specific roots: " ++ show result))
+  check "branch-specific roots" $ do
+    let arms = unlines
+          [ "make 0 x xs = xs", "make n x xs = make (n-1) x (x:xs)"
+          , "peek [] = 0", "peek (x:_) = x", "step ((s,n),_) ="
+          , "  let xs = make n 7 []", "      ys = make (n+1) 8 []"
+          , "      answer = if n < 50 then (peek ys,peek xs) else (peek ys,peek (make n 9 []))"
+          , "  in (s,answer)" ]
+    branch :| builders <- run (request arms) >>= either fail pure . decode
+    linked branch builders $ \execute -> do
+      result <- execute ["--cells","132"] "45\n64\n45\n"
+      unless (result == (ExitSuccess,"(8, 7)\n(8, 9)\n(8, 7)\n",""))
+        (fail ("branch-specific roots: " ++ show result))
   -- A long chain of single-use locals needs a single home above the
   -- four boundary slots, plus one scratch slot for helper results.
-  let chain = unlines (["step ((s,n),_) =", "  let x0 = n+1"] ++
-        ["      x" ++ show i ++ " = x" ++ show (i-1) ++ " * 2" | i <- [1..16::Int]] ++
-        ["  in (s,x16)"])
-  linear :| extra <- run (request chain) >>= either fail pure . decode
-  unless (elfSlots linear <= 6) (fail ("unreused locals: " ++ show (elfSlots linear)))
-  linked linear extra $ \execute -> do
-    result <- execute [] "2\n"
-    unless (result == (ExitSuccess,"196608\n","")) (fail ("slot reuse: " ++ show result))
+  check "slot reuse" $ do
+    let chain = unlines (["step ((s,n),_) =", "  let x0 = n+1"] ++
+          ["      x" ++ show i ++ " = x" ++ show (i-1) ++ " * 2" | i <- [1..16::Int]] ++
+          ["  in (s,x16)"])
+    linear :| extra <- run (request chain) >>= either fail pure . decode
+    unless (elfSlots linear <= 6) (fail ("unreused locals: " ++ show (elfSlots linear)))
+    linked linear extra $ \execute -> do
+      result <- execute [] "2\n"
+      unless (result == (ExitSuccess,"196608\n","")) (fail ("slot reuse: " ++ show result))
   -- The total forces all 72 values before the smaller sums can
   -- release their operands. The wide input forces collection with
   -- gaps on both sides of slot 64 and sums in reused slots.
-  let indices = [0..71] :: [Natural]
-      kept = filter (`notElem` [2,4,5,66,68,69]) indices
-      name i = "x" ++ show i
-      gaps = unlines (["step ((s,n),_) ="] ++
-        [indent ++ name i ++ " = n+" ++ show (i+1)
-        | (i,indent) <- zip indices ("  let ":repeat "      ")] ++
-        ["      total = " ++ intercalate "+" (map name indices),
-         "      a = x5+x66", "      b = x4+x69", "      c = x2+x68",
-         "  in (s,[total,a,b,c," ++ intercalate "," (map name kept) ++ "])"])
-      answers n = let value i = n+i+1
-                      sums = [sum (map value indices),2*n+73,2*n+75,2*n+72]
-                  in showVal (listV (map N (sums ++ map value kept)))
-  wideFrame :| helpersWide <- run (request gaps) >>= either fail pure . decode
-  unless (elfSlots wideFrame <= 81) (fail ("wide slot reuse: " ++ show (elfSlots wideFrame)))
-  linked wideFrame helpersWide $ \execute -> do
-    let inputs = [0,2^(64::Int),0]
-    result <- execute ["--cells","212"] (unlines (map show inputs))
-    unless (result == (ExitSuccess,unlines (map answers inputs),""))
-      (fail ("wide frame roots: " ++ show result))
-  forecastChecks run
-  orderedFoldChecks run
-  parallelChecks run
-  let emit label body = do
+  check "wide frame roots" $ do
+    let indices = [0..71] :: [Natural]
+        kept = filter (`notElem` [2,4,5,66,68,69]) indices
+        name i = "x" ++ show i
+        gaps = unlines (["step ((s,n),_) ="] ++
+          [indent ++ name i ++ " = n+" ++ show (i+1)
+          | (i,indent) <- zip indices ("  let ":repeat "      ")] ++
+          ["      total = " ++ intercalate "+" (map name indices),
+           "      a = x5+x66", "      b = x4+x69", "      c = x2+x68",
+           "  in (s,[total,a,b,c," ++ intercalate "," (map name kept) ++ "])"])
+        answers n = let value i = n+i+1
+                        sums = [sum (map value indices),2*n+73,2*n+75,2*n+72]
+                    in showVal (listV (map N (sums ++ map value kept)))
+    wideFrame :| helpersWide <- run (request gaps) >>= either fail pure . decode
+    unless (elfSlots wideFrame <= 81) (fail ("wide slot reuse: " ++ show (elfSlots wideFrame)))
+    linked wideFrame helpersWide $ \execute -> do
+      let inputs = [0,2^(64::Int),0]
+      result <- execute ["--cells","212"] (unlines (map show inputs))
+      unless (result == (ExitSuccess,unlines (map answers inputs),""))
+        (fail ("wide frame roots: " ++ show result))
+
+-- Hand-written plans reach encodings that lowering avoids. Loading the
+-- emitter through the reference compiler makes these the slowest checks.
+emitterChecks :: Checks ()
+emitterChecks = do
+  let decode = decodeNative "nl_main"
+      emit label body = do
         program <- loadClient "self-host/X86.tel"
           (["import MachineCode", "import X86", "step _ ="] ++ body)
         runBoth program label zeroV >>= either fail pure . decode
   -- List matches must test the value directly. Scanning the spine of
   -- each successive tail makes a linear traversal quadratic. Exercise
   -- a saved operand, a computed operand and both encodings of zero.
-  tests :| testBodies <- emit "native zero comparisons"
-    [ "  let input = sn Second"
-    , "      eq a b = Seq (Fan a b) (Use 4)"
-    , "      positive = Seq (Fan nil (ReadSlot 0)) (Use 3)"
-    , "      answers = fields [eq (ReadSlot 0) nil,eq (literal 0) input,positive]"
-    , "  in (0,emitPlan (NativePlan [] (Straight (LetSlot input (Fan nil answers)))))" ]
-  when ("nl_x86_prim2" `elem` concatMap (map relSymbol . elfRelocs) (tests:testBodies))
-    (fail "zero comparison emitted a general arithmetic call")
-  linked tests testBodies $ \execute -> do
-    let inputs = [zeroV,N 256,N (2^(64::Int)),pairV zeroV (pairV (N 1) zeroV),listV [N 3,N 4]]
-        answer v = if isZero v then listV [N 1,N 1,zeroV] else listV [zeroV,zeroV,N 1]
-    result <- execute [] (unlines (map showVal inputs))
-    unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
-      (fail ("native zero comparisons: " ++ show result))
+  check "zero comparisons" $ do
+    tests :| testBodies <- emit "native zero comparisons"
+      [ "  let input = sn Second"
+      , "      eq a b = Seq (Fan a b) (Use 4)"
+      , "      positive = Seq (Fan nil (ReadSlot 0)) (Use 3)"
+      , "      answers = fields [eq (ReadSlot 0) nil,eq (literal 0) input,positive]"
+      , "  in (0,emitPlan (NativePlan [] (Straight (LetSlot input (Fan nil answers)))))" ]
+    when ("nl_x86_prim2" `elem` concatMap (map relSymbol . elfRelocs) (tests:testBodies))
+      (fail "zero comparison emitted a general arithmetic call")
+    linked tests testBodies $ \execute -> do
+      let inputs = [zeroV,N 256,N (2^(64::Int)),pairV zeroV (pairV (N 1) zeroV),listV [N 3,N 4]]
+          answer v = if isZero v then listV [N 1,N 1,zeroV] else listV [zeroV,zeroV,N 1]
+      result <- execute [] (unlines (map showVal inputs))
+      unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
+        (fail ("native zero comparisons: " ++ show result))
   -- Both arguments are computed. A tagged operand on either side must
   -- preserve the general tree semantics, including monus returning a tail.
-  trees :| treeBodies <- emit "native tree arithmetic"
-    [ "  let op i = Seq (Fan First Second) (Use i)"
-    , "      root = Seq (sn Second) (Fan nil (fields (map op (indices 5))))"
-    , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
-  linked trees treeBodies $ \execute -> do
-    let values = [zeroV,N 1,N 3,listV [N 7,N 8,N 9],pairV zeroV (numbers 1 8)]
-        inputs = [pairV x y | x <- values, y <- values]
-        answer v = listV [primVal p v | p <- take 5 allPrims]
-    result <- execute [] (unlines (map showVal inputs))
-    unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
-      (fail ("native tree arithmetic: " ++ show result))
+  check "tree arithmetic" $ do
+    trees :| treeBodies <- emit "native tree arithmetic"
+      [ "  let op i = Seq (Fan First Second) (Use i)"
+      , "      root = Seq (sn Second) (Fan nil (fields (map op (indices 5))))"
+      , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
+    linked trees treeBodies $ \execute -> do
+      let values = [zeroV,N 1,N 3,listV [N 7,N 8,N 9],pairV zeroV (numbers 1 8)]
+          inputs = [pairV x y | x <- values, y <- values]
+          answer v = listV [primVal p v | p <- take 5 allPrims]
+      result <- execute [] (unlines (map showVal inputs))
+      unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
+        (fail ("native tree arithmetic: " ++ show result))
   -- Comparisons stop at the end of the shorter spine. Cover ties and
   -- near ties between numerals, ordinary prefixes and wide suffixes
   -- through both helpers. Monus walks the same prefixes, and its count
   -- can outgrow a tagged value when it reaches a wide suffix.
-  orders :| orderBodies <- emit "native spine order"
-    [ "  let split i = Seq (Fan First Second) (Use i)"
-    , "      root = Seq (sn Second) (Fan nil (fields [split 1,split 3,split 4,Use 1,Use 3,Use 4]))"
-    , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
-  linked orders orderBodies $ \execute -> do
-    let limit = 2^(63::Int)
-        ordinary n = pairV (N 5) (N n)
-        values = [zeroV,N 1,N 2,N 3,listV [N 7,N 8],listV [zeroV,N 8],listV [N 7,N 8,N 9],
-                  N (limit-1),N limit,N (limit+1),N (2*limit),N (limit*limit),
-                  ordinary (limit-2),ordinary (limit-1),ordinary limit,ordinary (2*limit-1),
-                  pairV (N 6) (ordinary (limit-1))]
-        inputs = [pairV x y | x <- values, y <- values]
-        answer v = let rs = [primVal p v | p <- [PMonus,PLt,PEq]] in listV (rs ++ rs)
-    result <- execute [] (unlines (map showVal inputs))
-    unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
-      (fail ("native spine order: " ++ show result))
+  check "spine order" $ do
+    orders :| orderBodies <- emit "native spine order"
+      [ "  let split i = Seq (Fan First Second) (Use i)"
+      , "      root = Seq (sn Second) (Fan nil (fields [split 1,split 3,split 4,Use 1,Use 3,Use 4]))"
+      , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
+    linked orders orderBodies $ \execute -> do
+      let limit = 2^(63::Int)
+          ordinary n = pairV (N 5) (N n)
+          values = [zeroV,N 1,N 2,N 3,listV [N 7,N 8],listV [zeroV,N 8],listV [N 7,N 8,N 9],
+                    N (limit-1),N limit,N (limit+1),N (2*limit),N (limit*limit),
+                    ordinary (limit-2),ordinary (limit-1),ordinary limit,ordinary (2*limit-1),
+                    pairV (N 6) (ordinary (limit-1))]
+          inputs = [pairV x y | x <- values, y <- values]
+          answer v = let rs = [primVal p v | p <- [PMonus,PLt,PEq]] in listV (rs ++ rs)
+      result <- execute [] (unlines (map showVal inputs))
+      unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
+        (fail ("native spine order: " ++ show result))
   -- Raw division is total even though source divisors must be positive.
   -- A remainder can retain the actual subtree, including its left fields.
-  parts :| partBodies <- emit "native division"
-    [ "  let part side = DivPart side First Second"
-    , "      both = Seq (Fan First Second) (Use 5)"
-    , "      results = fields [part False,part True,both]"
-    , "  in (0,emitPlan (NativePlan [] (Straight (Seq (sn Second) (Fan nil results)))))" ]
-  linked parts partBodies $ \execute -> do
-    let values = [zeroV,N 1,N 2,N 7,listV [N 7,N 8,N 9],N (2^(63::Int)),N (2^(129::Int)+1)]
-        inputs = [pairV x y | x <- values, y <- values]
-        answer v = let p = primVal PDivmod v in listV [fstV p,sndV p,p]
-    result <- execute [] (unlines (map showVal inputs))
-    unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
-      (fail ("native division: " ++ show result))
+  check "division" $ do
+    parts :| partBodies <- emit "native division"
+      [ "  let part side = DivPart side First Second"
+      , "      both = Seq (Fan First Second) (Use 5)"
+      , "      results = fields [part False,part True,both]"
+      , "  in (0,emitPlan (NativePlan [] (Straight (Seq (sn Second) (Fan nil results)))))" ]
+    linked parts partBodies $ \execute -> do
+      let values = [zeroV,N 1,N 2,N 7,listV [N 7,N 8,N 9],N (2^(63::Int)),N (2^(129::Int)+1)]
+          inputs = [pairV x y | x <- values, y <- values]
+          answer v = let p = primVal PDivmod v in listV [fstV p,sndV p,p]
+      result <- execute [] (unlines (map showVal inputs))
+      unless (result == (ExitSuccess,unlines (map (showVal . answer) inputs),""))
+        (fail ("native division: " ++ show result))
   -- Seventy shared levels need a wide count. Both reads must count
   -- each occurrence, including after collection and reuse of cells.
-  counted :| defs <- emit "native node count"
-    [ "  let double _ acc = Seq (Fan Pass Pass) acc"
-    , "      grow = Seq (Skip 2) (foldr double Pass (indices 70))"
-    , "      root = Fan nil (Seq grow (Fan (Account CountNodes) (Account CountNodes)))"
-    , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
-  linked counted defs $ \execute -> do
-    let answer k = let n = N ((k+1)*2^(70::Int)-1) in showVal (pairV n n)
-    result <- execute ["--cells","150"] "0\n3\n0\n"
-    unless (result == (ExitSuccess,unlines (map answer [0,3,0]),""))
-      (fail ("native shared size: " ++ show result))
-    (status,out,err) <- execute ["--cells","150"] "18446744073709551616\n0\n"
-    unless (status /= ExitSuccess && "Exhausted" `isInfixOf` err && out == answer 0 ++ "\n")
-      (fail ("native node count rollback: " ++ show (status,out,err)))
+  check "node count" $ do
+    counted :| defs <- emit "native node count"
+      [ "  let double _ acc = Seq (Fan Pass Pass) acc"
+      , "      grow = Seq (Skip 2) (foldr double Pass (indices 70))"
+      , "      root = Fan nil (Seq grow (Fan (Account CountNodes) (Account CountNodes)))"
+      , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
+    linked counted defs $ \execute -> do
+      let answer k = let n = N ((k+1)*2^(70::Int)-1) in showVal (pairV n n)
+      result <- execute ["--cells","150"] "0\n3\n0\n"
+      unless (result == (ExitSuccess,unlines (map answer [0,3,0]),""))
+        (fail ("native shared size: " ++ show result))
+      (status,out,err) <- execute ["--cells","150"] "18446744073709551616\n0\n"
+      unless (status /= ExitSuccess && "Exhausted" `isInfixOf` err && out == answer 0 ++ "\n")
+        (fail ("native node count rollback: " ++ show (status,out,err)))
   -- The result pair is the only cons. Neither the two bindings nor
   -- the argument to addition should need an arena cell.
-  local :| rest <- emit "native locals"
-    [ "  let add = plus (ReadSlot 1) (ReadSlot 0)"
-    , "      code = LetSlot (Skip 2) (LetSlot (literal 2) (Fan nil add))"
-    , "  in (0,emitPlan (NativePlan [] (Straight code)))" ]
-  let symbols = map relSymbol (elfRelocs local)
-  unless (length (filter (== "nl_x86_cons") symbols) == 1 &&
-          "nl_x86_prim2" `elem` symbols) (fail "materialized a local or primitive operand pair")
-  linked local rest $ \execute -> do
-    result <- execute [] "0\n5\n18446744073709551616\n"
-    unless (result == (ExitSuccess,"2\n7\n18446744073709551618\n",""))
-      (fail ("native local arithmetic: " ++ show result))
-    (status,out,err) <- execute ["--instructions","2"] "5\n"
-    unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && null out)
-      (fail ("missing projection charge: " ++ show (status,out,err)))
-  tooFar <- loadClient "self-host/X86.tel"
-    [ "import MachineCode", "import X86"
-    , "step _ = (0,emitPlan (NativePlan [] (Straight (Skip 2147483648))))" ]
-  refused <- runBoth tooFar "unencodable projection charge" zeroV
-  unless (refused == pairV (N 4) zeroV) (fail "accepted a negative projection charge")
+  check "locals" $ do
+    local :| rest <- emit "native locals"
+      [ "  let add = plus (ReadSlot 1) (ReadSlot 0)"
+      , "      code = LetSlot (Skip 2) (LetSlot (literal 2) (Fan nil add))"
+      , "  in (0,emitPlan (NativePlan [] (Straight code)))" ]
+    let symbols = map relSymbol (elfRelocs local)
+    unless (length (filter (== "nl_x86_cons") symbols) == 1 &&
+            "nl_x86_prim2" `elem` symbols) (fail "materialized a local or primitive operand pair")
+    linked local rest $ \execute -> do
+      result <- execute [] "0\n5\n18446744073709551616\n"
+      unless (result == (ExitSuccess,"2\n7\n18446744073709551618\n",""))
+        (fail ("native local arithmetic: " ++ show result))
+      (status,out,err) <- execute ["--instructions","2"] "5\n"
+      unless (status /= ExitSuccess && "InstructionLimit" `isInfixOf` err && null out)
+        (fail ("missing projection charge: " ++ show (status,out,err)))
+  check "unencodable projection charge" $ do
+    tooFar <- loadClient "self-host/X86.tel"
+      [ "import MachineCode", "import X86"
+      , "step _ = (0,emitPlan (NativePlan [] (Straight (Skip 2147483648))))" ]
+    refused <- runBoth tooFar "unencodable projection charge" zeroV
+    unless (refused == pairV (N 4) zeroV) (fail "accepted a negative projection charge")
   -- Only a saved environment needs to rebuild the list of locals.
   -- Test reads spanning the frame and the underlying input, including
   -- a temporary between bindings, plus reconstruction in both branches.
-  saved :| more <- emit "escaping native locals"
-    [ "  let inside = fields [ReadSlot 0,ReadSlot 1,ReadSlot 3,First,Second,Pass]"
-    , "      branch = LetSlot (literal 18446744073709551617) inside"
-    , "      code = LetSlot (ReadSlot 0) (Fan nil (Test Second branch First))"
-    , "  in (0,emitPlan (NativePlan [] (Straight (Seq (Skip 2) code))))" ]
-  linked saved more $ \execute -> do
-    let big = N (2^(64::Int)+1)
-        env = listV [N 7,N 7,N 8]
-        full = pairV big env
-        expected = listV [big,N 7,N 8,full,N 3,pairV full (N 3)]
-    result <- execute [] "([7,8],3)\n([7,8],0)\n"
-    unless (result == (ExitSuccess,unlines (map showVal [expected,env]),""))
-      (fail ("native environment: " ++ show result))
+  check "saved environment" $ do
+    saved :| more <- emit "escaping native locals"
+      [ "  let inside = fields [ReadSlot 0,ReadSlot 1,ReadSlot 3,First,Second,Pass]"
+      , "      branch = LetSlot (literal 18446744073709551617) inside"
+      , "      code = LetSlot (ReadSlot 0) (Fan nil (Test Second branch First))"
+      , "  in (0,emitPlan (NativePlan [] (Straight (Seq (Skip 2) code))))" ]
+    linked saved more $ \execute -> do
+      let big = N (2^(64::Int)+1)
+          env = listV [N 7,N 7,N 8]
+          full = pairV big env
+          expected = listV [big,N 7,N 8,full,N 3,pairV full (N 3)]
+      result <- execute [] "([7,8],3)\n([7,8],0)\n"
+      unless (result == (ExitSuccess,unlines (map showVal [expected,env]),""))
+        (fail ("native environment: " ++ show result))
 
 -- A two-node command selects a subtree of unknown size. The other
 -- records exercise both traversal orders and stack compression.
@@ -838,13 +867,13 @@ sharingProgram other fallback =
 
 -- The forecast visits the serial path. Check the trace independently
 -- against a linked step with different schedules and refusal thresholds.
-parallelChecks :: Runner -> IO ()
+parallelChecks :: Runner -> Checks ()
 parallelChecks run = do
   let compile make source = run (make "Root" [("Root",source)] [("Prelude","")])
         >>= either fail pure . decodeNative "nl_main"
-      profile = profileWithin "100000000"
-      profileWithin = profileAt "7"
-      profileAt seed limit program inputs expected = do
+      profile name = profileWithin name "100000000"
+      profileWithin name = profileAt name "7"
+      profileAt name seed limit program inputs expected = check name $ do
         root :| defs <- compile spanBundle program
         linked root defs $ \execute -> do
           result <- execute ["--state",seed,"--jobs","4","--cells","2000000",
@@ -876,7 +905,7 @@ parallelChecks run = do
   -- These budgets fit the local suffix or lane with its siblings
   -- pending. The previous geometric loans forced a full retry even
   -- when no worker stole an offer. Withdrawals can throttle the next batch.
-  let credits label rows budget debit expected = do
+  let credits label rows budget debit expected = check label $ do
         let source = unlines (["f 0 x = x","f n x = f (n-1) (x+1)"] ++ rows ++
               ["step ((s,n),_) = (s+1,work n [1,2,3,4,5,6,7,8])"])
         code :| defs <- compile nativeBundle source
@@ -896,51 +925,54 @@ parallelChecks run = do
     1600000 800035 "800036"
   credits "map lanes" ["work k [] = []","work k (x:xs) = f k x : work k xs"]
     800038 800038 "[100001, 100002, 100003, 100004, 100005, 100006, 100007, 100008]"
-  profile (unlines (sharingProgram "+1" "n")) "1\n5\n11\n"
+  profile "shared decision" (unlines (sharingProgram "+1" "n")) "1\n5\n11\n"
     (unlines (replicate 3 "(2, 2, 0, 0, 3, 0, 6, 3)"))
-  profile (mapping "k") "0\n3\n4\n8\n9\n" (unlines
+  profile "ordered map trace" (mapping "k") "0\n3\n4\n8\n9\n" (unlines
     ["(6, 6, 0, 0, 2, 0, 5, 2)", "(30, 30, 0, 0, 23, 6, 26, 23)",
      "(38, 26, 3, 3, 538, 8, 33, 30)", "(89, 50, 6, 3, 566, 16, 61, 58)",
      "(105, 66, 6, 3, 573, 18, 68, 65)"])
-  ordered :| kernels <- compile nativeBundle (mapping "k")
-  linked ordered kernels $ \execute -> do
-    let inputs = "0\n3\n4\n8\n9\n"
-        answers = unlines ["0","[11, 10, 1]","[13, 12, 11, 1]",
-          "[18, 17, 16, 15, 14, 13, 12, 1]","[20, 19, 18, 17, 16, 15, 14, 13, 1]"]
-    forM_ ["1","2","4"] $ \jobs -> do
-      let attempt limit = execute ["--state","7","--jobs",jobs,"--instructions",limit]
-      result <- attempt "105" inputs
-      unless (result == (ExitSuccess,answers,"")) (fail ("ordered map: " ++ show result))
-      (status,out,err) <- attempt "104" "9\n3\n"
-      unless (status /= ExitSuccess && out == "[10, 9, 1]\n" && "InstructionLimit" `isInfixOf` err)
-        (fail ("map rollback: " ++ show (status,out,err)))
-    (status,out,err) <- execute ["--state","7","--jobs","4","--parallel-stats"] "4\n"
-    unless (status == ExitSuccess && out == "[11, 10, 9, 1]\n" && "batch_offers=3" `elem` words err)
-      (fail ("missing map offers: " ++ show (status,out,err)))
+  check "ordered map" $ do
+    ordered :| kernels <- compile nativeBundle (mapping "k")
+    linked ordered kernels $ \execute -> do
+      let inputs = "0\n3\n4\n8\n9\n"
+          answers = unlines ["0","[11, 10, 1]","[13, 12, 11, 1]",
+            "[18, 17, 16, 15, 14, 13, 12, 1]","[20, 19, 18, 17, 16, 15, 14, 13, 1]"]
+      forM_ ["1","2","4"] $ \jobs -> do
+        let attempt limit = execute ["--state","7","--jobs",jobs,"--instructions",limit]
+        result <- attempt "105" inputs
+        unless (result == (ExitSuccess,answers,"")) (fail ("ordered map: " ++ show result))
+        (status,out,err) <- attempt "104" "9\n3\n"
+        unless (status /= ExitSuccess && out == "[10, 9, 1]\n" && "InstructionLimit" `isInfixOf` err)
+          (fail ("map rollback: " ++ show (status,out,err)))
+      (status,out,err) <- execute ["--state","7","--jobs","4","--parallel-stats"] "4\n"
+      unless (status == ExitSuccess && out == "[11, 10, 9, 1]\n" && "batch_offers=3" `elem` words err)
+        (fail ("missing map offers: " ++ show (status,out,err)))
   -- An evolving argument disqualifies the loop even if the calls
   -- within an iteration can still be scheduled as an independent pair.
-  carry :| more <- compile nativeBundle (mapping "(k+1)")
-  linked carry more $ \execute -> do
-    (status,out,err) <- execute ["--state","7","--jobs","4","--parallel-stats"] "4\n"
-    unless (status == ExitSuccess && out == "[11, 11, 11, 1]\n" && "batch_offers=0" `elem` words err)
-      (fail ("loop-carried argument: " ++ show (status,out,err)))
+  check "loop-carried argument" $ do
+    carry :| more <- compile nativeBundle (mapping "(k+1)")
+    linked carry more $ \execute -> do
+      (status,out,err) <- execute ["--state","7","--jobs","4","--parallel-stats"] "4\n"
+      unless (status == ExitSuccess && out == "[11, 11, 11, 1]\n" && "batch_offers=0" `elem` words err)
+        (fail ("loop-carried argument: " ++ show (status,out,err)))
   -- Short pairs and several collections must leave the later map eligible.
   -- Check offers, since an actual steal depends on worker wakeup time.
-  prefix :| rest <- compile nativeBundle (unlines
-    [ "f 0 x = x", "f n x = f (n-1) (x+1)"
-    , "g 0 x = x", "g k x = g (k-1) (f 80 x + f 81 x)"
-    , "work k [] = []", "work k (x:xs) = f k x : work k xs"
-    , "step ((s,n),_) ="
-    , "  let a = g 100 (18446744073709551616+s)"
-    , "  in (s+1,if a < 1 then [] else work n [1,2,3,4])" ])
-  linked prefix rest $ \execute -> do
-    (status,out,err) <- execute ["--state","7","--jobs","4","--cells","13000",
-                                "--parallel-stats"] "50000\n"
-    unless (status == ExitSuccess && out == "[50001, 50002, 50003, 50004]\n" &&
-            "batch_offers=3" `elem` words err && "collections=0" `notElem` words err)
-      (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
-  profile dependent "8\n" "(15, 15, 0, 0, 3, 0, 6, 3)\n"
-  profile independent "0\n8\n" "(6, 4, 1, 1, 260, 0, 9, 6)\n(22, 12, 1, 1, 260, 0, 9, 6)\n"
+  check "scheduling after cheap calls" $ do
+    prefix :| rest <- compile nativeBundle (unlines
+      [ "f 0 x = x", "f n x = f (n-1) (x+1)"
+      , "g 0 x = x", "g k x = g (k-1) (f 80 x + f 81 x)"
+      , "work k [] = []", "work k (x:xs) = f k x : work k xs"
+      , "step ((s,n),_) ="
+      , "  let a = g 100 (18446744073709551616+s)"
+      , "  in (s+1,if a < 1 then [] else work n [1,2,3,4])" ])
+    linked prefix rest $ \execute -> do
+      (status,out,err) <- execute ["--state","7","--jobs","4","--cells","13000",
+                                  "--parallel-stats"] "50000\n"
+      unless (status == ExitSuccess && out == "[50001, 50002, 50003, 50004]\n" &&
+              "batch_offers=3" `elem` words err && "collections=0" `notElem` words err)
+        (fail ("scheduling after cheap calls: " ++ show (status,out,err)))
+  profile "dependent calls trace" dependent "8\n" "(15, 15, 0, 0, 3, 0, 6, 3)\n"
+  profile "independent calls trace" independent "0\n8\n" "(6, 4, 1, 1, 260, 0, 9, 6)\n(22, 12, 1, 1, 260, 0, 9, 6)\n"
   -- The accumulated sum becomes the next record's countdown. Taking the
   -- left child instead reaches zero in one visit on a numeric input.
   let savedCount child = unlines
@@ -948,47 +980,47 @@ parallelChecks run = do
         , "spin 0 x = x", "spin n x = spin (n-1) (x+1)"
         , "step ((s,_),(_,i)) = (go i,spin s 0)" ]
       spines = "1000000000000\n[7]\n0\n"
-  profileWithin "350" (savedCount "(PackFix xs)") spines
+  profileWithin "saved spine count" "350" (savedCount "(PackFix xs)") spines
     (unlines ["(1000000000012, 1000000000003, 1, 1, 257, 0, 6, 3)",
               "(5000000000013, 5000000000010, 1, 1, 257, 0, 7, 3)",
               "(17, 15, 1, 1, 256, 0, 5, 2)"])
-  profile (savedCount "x") spines
+  profile "saved left count" (savedCount "x") spines
     (unlines ["(14, 10, 1, 1, 257, 1, 6, 3)", "(21, 15, 1, 1, 257, 1, 7, 3)", "(22, 20, 1, 1, 256, 0, 5, 2)"])
   -- Either parameter can count down. The first sum fits below
   -- 2^128 and the second crosses it. A wide countdown also allocates
   -- for every decrement whose result is at least 2^63.
   let stride result = unlines
         [ "go x 0 = x", "go x n = go (5+x) (n-1)", "step ((s,n),_) = " ++ result ]
-  profileAt "340282366920938463463374607431768211448" "160" (stride "(s,go s n)") "0\n1\n2\n20\n"
+  profileAt "stride across two limbs" "340282366920938463463374607431768211448" "160" (stride "(s,go s n)") "0\n1\n2\n20\n"
     (unlines ["(3, 3, 0, 0, 2, 0, 9, 2)", "(4, 4, 0, 0, 5, 0, 12, 5)",
               "(5, 5, 0, 0, 8, 0, 15, 8)", "(23, 23, 0, 0, 62, 0, 69, 62)"])
-  profileWithin "160" (stride "(s,go s n)") "9223372036854775810\n"
+  profileWithin "stride with a wide countdown" "160" (stride "(s,go s n)") "9223372036854775810\n"
     "(9223372036854775813, 9223372036854775813, 0, 0, 12912720851596686144, 0, 12912720851596686149, 12912720851596686144)\n"
-  profileAt "1000000000000" "160" (stride "let r = go n s in (r,r)") "5\n0\n"
+  profileAt "stride with a wide start" "1000000000000" "160" (stride "let r = go n s in (r,r)") "5\n0\n"
     "(1000000000003, 1000000000003, 0, 0, 3, 0, 6, 3)\n(5000000000008, 5000000000008, 0, 0, 3, 0, 6, 3)\n"
   -- Adding to the counter instead of the accumulator leaves state 2.
-  profile (unlines ["go 0 x = x","go n x = go (n-1) (n+1)",
+  profile "changing counter" (unlines ["go 0 x = x","go n x = go (n-1) (n+1)",
                     "step ((s,n),_) = let r = go s n in (r,r)"]) "2\n0\n"
     "(10, 10, 0, 0, 3, 0, 6, 3)\n(5, 5, 0, 0, 2, 0, 5, 2)\n"
-  profile fib "0\n1\n8\n"
+  profile "fibonacci trace" fib "0\n1\n8\n"
     "(3, 3, 0, 0, 2, 0, 5, 2)\n(3, 3, 0, 0, 3, 0, 6, 3)\n(135, 17, 33, 7, 511, 14, 6, 3)\n"
   -- Reversing the two calls changes which root frame compresses.
   -- The first result becomes the next record's state and hence its rank.
-  profileWithin "500" (binary "n" "f (n-2) + f (n-1)" "(f n,f s)") "2\n3\n5\n0\n"
+  profileWithin "reversed calls" "500" (binary "n" "f (n-2) + f (n-1)" "(f n,f s)") "2\n3\n5\n0\n"
     (unlines ["(89, 15, 22, 7, 511, 12, 6, 3)", "(13, 7, 3, 3, 511, 4, 6, 3)",
               "(37, 11, 9, 5, 511, 8, 6, 3)", "(33, 11, 8, 5, 509, 8, 4, 1)"])
   -- Both children skip two ranks. At rank two three links compress.
-  profileWithin "500" (binary "0" "f (n-2) + f (n-2)" "(s,f n)") "2\n3\n8\n"
+  profileWithin "equal ranks" "500" (binary "0" "f (n-2) + f (n-2)" "(s,f n)") "2\n3\n8\n"
     (unlines ["(7, 5, 1, 1, 256, 2, 5, 2)", "(7, 5, 1, 1, 256, 2, 5, 2)",
               "(63, 11, 15, 4, 510, 8, 5, 2)"])
   -- Rank 64 produces a one-limb sum. Rank 65 pays twice for that
   -- subtree and once for a two-limb sum.
-  profileWithin "500" (binary "n" "f (n-1) + f (n-1)" "(s,f n)") "64\n65\n"
+  profileWithin "wide equal ranks" "500" (binary "n" "f (n-1) + f (n-1)" "(s,f n)") "64\n65\n"
     (unlines
       [ "(36893488147419103231, 129, 9223372036854775807, 63, 511, 126, 6, 3)"
       , "(73786976294838206463, 131, 18446744073709551615, 64, 514, 128, 9, 6)" ])
   -- Identical visit counts, different saved results. Use the full trace.
-  profile (binary "n" "f (n-2) * f (n-1)" "(s,f n)") "8\n"
+  profile "product of calls" (binary "n" "f (n-2) * f (n-1)" "(s,f n)") "8\n"
     "(135, 17, 33, 7, 510, 14, 5, 2)\n"
   -- The two associations have the same increment and schedule. Only
   -- the first has two additions whose widths depend on the accumulator.
@@ -1008,110 +1040,117 @@ parallelChecks run = do
         in "(" ++ intercalate ", " (map show
              [3+29*trips,3+9*trips,7*trips,4,cells+508,6,cells+3,cells]) ++ ")\n"
   forM_ [(chain,[2,5]),("x + (f 3 + f 4)",[5])] $ \(update,offsets) ->
-    profileWithin "1500" (loopWith update stable) (show trips ++ "\n") (expectedLoop offsets)
+    profileWithin ("loop with " ++ update) "1500" (loopWith update stable) (show trips ++ "\n") (expectedLoop offsets)
   -- The second iteration crosses the immediate boundary between its
   -- two additions. A constant charge per trip misses that split.
-  profileAt "9223372036854775800" "1000" (loopWith chain stable) "2\n3\n"
+  profileAt "loop splitting an immediate" "9223372036854775800" "1000" (loopWith chain stable) "2\n3\n"
     "(61, 21, 14, 4, 516, 6, 11, 8)\n(90, 30, 21, 4, 520, 6, 15, 12)\n"
-  profileAt "18446744073709551608" "1000" (loopWith "x + f 0 + f 0" stable) "10\n"
+  profileAt "loop splitting a limb" "18446744073709551608" "1000" (loopWith "x + f 0 + f 0" stable) "10\n"
     "(53, 33, 10, 1, 531, 0, 28, 23)\n"
   -- A surrounding fork uses the loop result as the next record's
   -- state. Duplicating x invalidates the additive shortcut.
   let stream = "(go n s,f (s % 7))"
-  profileWithin "1000" (loopWith chain stream) "2\n0\n"
+  profileWithin "loop result as state" "1000" (loopWith chain stream) "2\n0\n"
     "(63, 21, 15, 5, 515, 6, 10, 7)\n(13, 7, 3, 3, 512, 4, 7, 4)\n"
-  profile (loopWith "x + x + f 4" stream) "2\n0\n"
+  profile "duplicated accumulator" (loopWith "x + x + f 4" stream) "2\n0\n"
     "(43, 21, 9, 4, 513, 6, 8, 5)\n(9, 5, 2, 2, 385, 2, 7, 4)\n"
   -- Same node count and height can hide different compression. Check
   -- both visit orders, including the single-node case and a numeric
   -- subtree entered with an ordinary continuation already pending.
   let countTree = unlines . selectedTree
       trees = "0\n1\n3\n(0,(1,0))\n(1,1)\n[7]\n"
-  profileWithin "200" (countTree "1 + walk x + walk (PackFix xs)") trees
+  profileWithin "tree in head order" "200" (countTree "1 + walk x + walk (PackFix xs)") trees
     (unlines ["(31, 17, 7, 7, 510, 3, 5, 2)", "(7, 5, 1, 1, 256, 1, 5, 2)",
               "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
               "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
-  profileWithin "200" (countTree "walk (PackFix xs) + walk x + 1") trees
+  profileWithin "tree in tail order" "200" (countTree "walk (PackFix xs) + walk x + 1") trees
     (unlines ["(31, 17, 7, 7, 510, 3, 5, 2)", "(7, 5, 1, 1, 256, 1, 5, 2)",
               "(15, 9, 3, 3, 510, 3, 5, 2)", "(15, 9, 3, 3, 510, 3, 7, 2)",
               "(15, 7, 3, 2, 510, 3, 6, 2)", "(35, 19, 8, 8, 510, 4, 6, 2)"])
-  noFork :| noDefs <- compile nativeBundle dependent
-  when ("nl_x86_fork" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
-    (fail "fork across a transitive data dependency")
-  pair :| helpers <- compile nativeBundle independent
-  linked pair helpers $ \execute -> do
-    (status,out,err) <- execute ["--state","7","--jobs","2","--parallel-stats"] "100000\n100001\n"
-    unless (status == ExitSuccess && out == "(100010, 100015)\n(100012, 100018)\n" &&
-            map (elem "offers=1" . words) (lines err) == [True,True] &&
-            "debits=200006 " `isInfixOf` err && "debits=200008 " `isInfixOf` err)
-      (fail ("independent calls: " ++ show (status,out,err)))
-    -- Both children allocate wide results. The second record reads
-    -- committed state after either a direct join or a serial finish.
-    forM_ ["1024","50000"] $ \cells -> do
-      actual <- execute ["--state","18446744073709551616","--jobs","4",
-                         "--cells",cells] "1000\n1001\n"
-      let answers = unlines ["(18446744073709552619, 36893488147419104233)",
-                             "(18446744073709552621, 36893488147419104236)"]
-      unless (actual == (ExitSuccess,answers,"")) (fail ("wide join: " ++ show actual))
-  root :| defs <- compile nativeBundle wideFib
-  linked root defs $ \execute -> do
-    let attempt jobs cells budget = execute ["--state","7","--jobs",jobs,
-          "--cells",cells,"--instructions",budget] "20\n5\n"
-        answer s f g = showVal (pairV (N s) (N (f+g*2^(64::Int)))) ++ "\n"
-        first = answer 7 6765 10946
-        expected = (ExitSuccess,first ++ answer 8 5 8,"")
-    forM_ ["1","2","4"] $ \jobs -> do
+  check "no fork across a dependency" $ do
+    noFork :| noDefs <- compile nativeBundle dependent
+    when ("nl_x86_fork" `elem` concatMap (map relSymbol . elfRelocs) (noFork:noDefs))
+      (fail "fork across a transitive data dependency")
+  check "independent calls" $ do
+    pair :| helpers <- compile nativeBundle independent
+    linked pair helpers $ \execute -> do
+      (status,out,err) <- execute ["--state","7","--jobs","2","--parallel-stats"] "100000\n100001\n"
+      unless (status == ExitSuccess && out == "(100010, 100015)\n(100012, 100018)\n" &&
+              map (elem "offers=1" . words) (lines err) == [True,True] &&
+              "debits=200006 " `isInfixOf` err && "debits=200008 " `isInfixOf` err)
+        (fail ("independent calls: " ++ show (status,out,err)))
+      -- Both children allocate wide results. The second record reads
+      -- committed state after either a direct join or a serial finish.
       forM_ ["1024","50000"] $ \cells -> do
-        result <- attempt jobs cells "43783"
-        unless (result == expected) (fail ("parallel recovery: " ++ show result))
-      (status,out,err) <- attempt jobs "50000" "43782"
-      unless (status /= ExitSuccess && out == answer 7 5 8 && "InstructionLimit" `isInfixOf` err)
-        (fail ("parallel rollback: " ++ show (status,out,err)))
-    (status,out,err) <- execute ["--state","7","--jobs","4","--cells","1024","--parallel-stats"] "20\n"
-    unless (status == ExitSuccess && out == first &&
-            "retries=0 debits=43783 " `isInfixOf` err && "serial_finishes=1" `elem` words err)
-      (fail ("parallel allocation fallback: " ++ show (status,out,err)))
-    -- No worker needs a deeper stack than the serial run. Nineteen
-    -- frames of two words are pending at the deepest call. A steal can
-    -- split that path, so only the serial run must refuse a lower limit.
-    forM_ (replicate 20 "4" ++ ["1"]) $ \jobs -> do
-      let deep words' = execute ["--state","7","--jobs",jobs,"--cells","500000",
-                                   "--stack",words',"--parallel-stats"] "20\n"
-      (done,value,stats) <- deep "38"
-      unless (done == ExitSuccess && value == first &&
-              all (`isInfixOf` stats) ["retries=0","serial_finishes=0"])
-        (fail ("worker stack: " ++ show (jobs,done,value,stats)))
-      when (jobs == "1") $ do
-        (refused,none,why) <- deep "37"
-        unless (refused /= ExitSuccess && null none && "StackExhausted" `isInfixOf` why)
-          (fail ("stack limit: " ++ show (refused,none,why)))
+        actual <- execute ["--state","18446744073709551616","--jobs","4",
+                           "--cells",cells] "1000\n1001\n"
+        let answers = unlines ["(18446744073709552619, 36893488147419104233)",
+                               "(18446744073709552621, 36893488147419104236)"]
+        unless (actual == (ExitSuccess,answers,"")) (fail ("wide join: " ++ show actual))
+  check "recovery, rollback and stack limits" $ do
+    root :| defs <- compile nativeBundle wideFib
+    linked root defs $ \execute -> do
+      let attempt jobs cells budget = execute ["--state","7","--jobs",jobs,
+            "--cells",cells,"--instructions",budget] "20\n5\n"
+          answer s f g = showVal (pairV (N s) (N (f+g*2^(64::Int)))) ++ "\n"
+          first = answer 7 6765 10946
+          expected = (ExitSuccess,first ++ answer 8 5 8,"")
+      forM_ ["1","2","4"] $ \jobs -> do
+        forM_ ["1024","50000"] $ \cells -> do
+          result <- attempt jobs cells "43783"
+          unless (result == expected) (fail ("parallel recovery: " ++ show result))
+        (status,out,err) <- attempt jobs "50000" "43782"
+        unless (status /= ExitSuccess && out == answer 7 5 8 && "InstructionLimit" `isInfixOf` err)
+          (fail ("parallel rollback: " ++ show (status,out,err)))
+      (status,out,err) <- execute ["--state","7","--jobs","4","--cells","1024","--parallel-stats"] "20\n"
+      unless (status == ExitSuccess && out == first &&
+              "retries=0 debits=43783 " `isInfixOf` err && "serial_finishes=1" `elem` words err)
+        (fail ("parallel allocation fallback: " ++ show (status,out,err)))
+      -- No worker needs a deeper stack than the serial run. Nineteen
+      -- frames of two words are pending at the deepest call. A steal can
+      -- split that path, so only the serial run must refuse a lower limit.
+      forM_ (replicate 20 "4" ++ ["1"]) $ \jobs -> do
+        let deep words' = execute ["--state","7","--jobs",jobs,"--cells","500000",
+                                     "--stack",words',"--parallel-stats"] "20\n"
+        (done,value,stats) <- deep "38"
+        unless (done == ExitSuccess && value == first &&
+                all (`isInfixOf` stats) ["retries=0","serial_finishes=0"])
+          (fail ("worker stack: " ++ show (jobs,done,value,stats)))
+        when (jobs == "1") $ do
+          (refused,none,why) <- deep "37"
+          unless (refused /= ExitSuccess && null none && "StackExhausted" `isInfixOf` why)
+            (fail ("stack limit: " ++ show (refused,none,why)))
   -- Each batch fits individually. The stream allocates almost ten
   -- arenas per record, retaining a wide accumulator across collections.
-  batch :| calls <- compile nativeBundle batches
-  linked batch calls $ \execute -> do
-    let attempt limit = execute ["--jobs","4","--cells","13000",
-                                 "--instructions",limit,"--parallel-stats"]
-        answers = unlines ["79228162514264346187773507631","79228162514264346192068474927"]
-        reclaimed line = "retries=0 debits=64195 " `isInfixOf` line &&
-          "serial_finishes=0" `elem` words line && "collections=0" `notElem` words line
-    (status,out,err) <- attempt "64195" "32\n32\n"
-    unless (status == ExitSuccess && out == answers && map reclaimed (lines err) == [True,True])
-      (fail ("parallel collection: " ++ show (status,out,err)))
-    -- A late refusal needs the original boundary even after collection.
-    (failure,next,report) <- attempt "64194" "32\n2\n"
-    unless (failure /= ExitSuccess && next == "73786976294838212467\n" &&
-            "InstructionLimit" `isInfixOf` report && "retries=1" `elem` words report)
-      (fail ("rollback after collection: " ++ show (failure,next,report)))
+  check "collection and late refusal" $ do
+    batch :| calls <- compile nativeBundle batches
+    linked batch calls $ \execute -> do
+      let attempt limit = execute ["--jobs","4","--cells","13000",
+                                   "--instructions",limit,"--parallel-stats"]
+          answers = unlines ["79228162514264346187773507631","79228162514264346192068474927"]
+          reclaimed line = "retries=0 debits=64195 " `isInfixOf` line &&
+            "serial_finishes=0" `elem` words line && "collections=0" `notElem` words line
+      (status,out,err) <- attempt "64195" "32\n32\n"
+      unless (status == ExitSuccess && out == answers && map reclaimed (lines err) == [True,True])
+        (fail ("parallel collection: " ++ show (status,out,err)))
+      -- A late refusal needs the original boundary even after collection.
+      (failure,next,report) <- attempt "64194" "32\n2\n"
+      unless (failure /= ExitSuccess && next == "73786976294838212467\n" &&
+              "InstructionLimit" `isInfixOf` report && "retries=1" `elem` words report)
+        (fail ("rollback after collection: " ++ show (failure,next,report)))
+
+-- Every measurement links the same driver. Compile it once per run.
+measureObject :: BS.ByteString
+measureObject = unsafePerformIO (compileC ["-O2"] "self-host/MeasureNative.c")
+{-# NOINLINE measureObject #-}
 
 -- Read the runtime counters independently of the generated forecast.
 -- The measured stack is the least --stack that completes the step.
 checkDispatch :: NonEmpty ElfInput -> String -> [String] -> String -> IO ()
 checkDispatch (entry :| bodies) initial inputs reports =
-  temporaryFile $ \obj -> temporaryFile $ \exe -> do
-    cc <- findCCompiler >>= either fail pure
-    BS.writeFile obj (buildElfModule entry bodies)
-    callProcess cc ["-std=c99", "-pthread","-O2","-Iruntime/c",obj,"runtime/c/newlang_arena.c",
-                    "self-host/MeasureNative.c","-Wl,--wrap=nl_x86_prim2","-o",exe]
+  programFile $ \exe -> do
+    linkObjects ["-Wl,--wrap=nl_x86_prim2"] exe [buildElfModule entry bodies,arenaObject,measureObject]
+      >>= either fail pure
     (status,actual,err) <- readProcessWithExitCode exe (initial:inputs) ""
     unless (status == ExitSuccess && null err && length (lines actual) == length inputs
             && length (lines reports) == length inputs) (fail (show (status,actual,err,reports)))
@@ -1155,7 +1194,7 @@ orderedFoldChecks run = do
 
 -- The independent forecast stream must advance the original state. Check
 -- each prediction at the exact instruction threshold and one debit below.
-forecastChecks :: Runner -> IO ()
+forecastChecks :: Runner -> Checks ()
 forecastChecks run = do
   let src = unlines
         [ "spread n decreasing n"
@@ -1163,11 +1202,12 @@ forecastChecks run = do
         , "step ((s,n),_) = (s+1,spread (n+s))" ]
       compile make source = run (make "Root" [("Root",source)] [("Prelude","")])
       decode = either fail pure . decodeNative "nl_main"
-  rejected <- compile forecastBundle loop
-  unless (fstV rejected == N 2) (fail "forecast bypassed verification")
+  check "verification before forecasts" $ do
+    rejected <- compile forecastBundle loop
+    unless (fstV rejected == N 2) (fail "forecast bypassed verification")
   -- A meter debit alone cannot distinguish a size lookup from a whole
   -- traversal in a runtime helper. Check the emitted calls as well.
-  let treeClock expr recount expected = do
+  let treeClock expr recount expected = check ("clock " ++ expr) $ do
         let source = unlines
               [ "walk (PackFix []) = 0"
               , "walk (PackFix (x:xs)) = walk x + walk (PackFix xs) + 1"
@@ -1187,31 +1227,33 @@ forecastChecks run = do
   treeClock "walk (PackFix [i,if n == 0 then s else i])" True "75"
   -- Replacing both calls before pairing must remove the fork too.
   -- Two list links and two references to the old state contribute 2+2*n.
-  let weighted = unlines
-        [ "walk (PackFix []) = 0"
-        , "walk (PackFix (x:xs)) = walk (PackFix xs) + walk x + 3"
-        , "step (_, (s,i)) = (PackFix [s,s],(walk s,walk i))" ]
-  weightedRoot :| weightDefs <- compile nativeBundle weighted >>= decode
-  unless (null weightDefs && all (\r -> relSymbol r `notElem` ["nl_x86_nodes","nl_x86_offer","nl_x86_fork"])
-                              (elfRelocs weightedRoot))
-    (fail "boundary fold still traverses or offers work")
-  linked weightedRoot weightDefs $ \execute -> do
-    let big = 2^(65::Int) :: Integer
-        records = unlines ["[7]",show big,"3"]
-        expected = unlines ["(24, 24)","(54, " ++ show (3*big) ++ ")","(114, 9)"]
-    result <- execute ["--state","[1,2,2]","--instructions","1","--jobs","4"] records
-    unless (result == (ExitSuccess,expected,"")) (fail ("weighted fold " ++ show result))
+  check "weighted fold" $ do
+    let weighted = unlines
+          [ "walk (PackFix []) = 0"
+          , "walk (PackFix (x:xs)) = walk (PackFix xs) + walk x + 3"
+          , "step (_, (s,i)) = (PackFix [s,s],(walk s,walk i))" ]
+    weightedRoot :| weightDefs <- compile nativeBundle weighted >>= decode
+    unless (null weightDefs && all (\r -> relSymbol r `notElem` ["nl_x86_nodes","nl_x86_offer","nl_x86_fork"])
+                                (elfRelocs weightedRoot))
+      (fail "boundary fold still traverses or offers work")
+    linked weightedRoot weightDefs $ \execute -> do
+      let big = 2^(65::Int) :: Integer
+          records = unlines ["[7]",show big,"3"]
+          expected = unlines ["(24, 24)","(54, " ++ show (3*big) ++ ")","(114, 9)"]
+      result <- execute ["--state","[1,2,2]","--instructions","1","--jobs","4"] records
+      unless (result == (ExitSuccess,expected,"")) (fail ("weighted fold " ++ show result))
   -- Branching recursion with an invariant inner loop. Every non-base
   -- visit pays for two calls, two resumes and a seven-debit helper.
-  let nested = unlines
-        [ "spin 0 x = x", "spin k x = spin (k-1) (x+1)"
-        , "f k decreasing k", "f k = if k < 2 then k else spin 5 (f (k-1) + f (k-2))"
-        , "step ((s,n),_) = (s,f n)" ]
-  nestedRoot :| nestedBodies <- compile timeBundle nested >>= decode
-  linked nestedRoot nestedBodies $ \predict -> do
-    result <- predict ["--instructions","23"] "0\n1\n2\n10\n20\n"
-    unless (result == (ExitSuccess,"3\n3\n14\n971\n120398\n",""))
-      (fail ("nested visit count " ++ show result))
+  check "nested visit count" $ do
+    let nested = unlines
+          [ "spin 0 x = x", "spin k x = spin (k-1) (x+1)"
+          , "f k decreasing k", "f k = if k < 2 then k else spin 5 (f (k-1) + f (k-2))"
+          , "step ((s,n),_) = (s,f n)" ]
+    nestedRoot :| nestedBodies <- compile timeBundle nested >>= decode
+    linked nestedRoot nestedBodies $ \predict -> do
+      result <- predict ["--instructions","23"] "0\n1\n2\n10\n20\n"
+      unless (result == (ExitSuccess,"3\n3\n14\n971\n120398\n",""))
+        (fail ("nested visit count " ++ show result))
   -- Reverse the children, change the leaf and take the rank directly
   -- from the size header. The no-GC host measures occupied space,
   -- including garbage, so compare it to the cumulative reserve. Test
@@ -1219,63 +1261,67 @@ forecastChecks run = do
   let additive = ["g n decreasing n","g n = if n < 2 then 1 else g (n-2) + g (n-1)"]
       counted = unlines (additive ++ ["step ((_,n),(s,_)) = (s,g n)"])
       ranks = ["0","1","2","6","12","18"]
-  additiveStep@(sumRoot :| sumBodies) <- compile nativeBundle counted >>= decode
-  sumCost :| sumHelpers <- compile forecastBundle counted >>= decode
-  linked sumCost sumHelpers $ \predict -> do
-    let report jobs = predict ["--state","42","--jobs",jobs,"--instructions","64"] (unlines ranks)
-    serial <- report "1"
-    let expected = ["(3, 0, 4, 1)","(3, 0, 5, 2)","(7, 2, 5, 2)","(51, 10, 5, 2)",
-                    "(931, 22, 5, 2)","(16723, 34, 5, 2)"]
-    unless (serial == (ExitSuccess,unlines expected,"")) (fail (show serial))
-    (status,out,err) <- report "2"
-    unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
-    checkDispatch additiveStep "42" ranks out
-  linked sumRoot sumBodies $ \execute -> do
-    result <- execute ["--state","42","--jobs","1","--cells","39"] (unlines ranks)
-    unless (result == (ExitSuccess,"1\n1\n2\n13\n233\n4181\n","")) (fail (show result))
+  check "additive recursion" $ do
+    additiveStep@(sumRoot :| sumBodies) <- compile nativeBundle counted >>= decode
+    sumCost :| sumHelpers <- compile forecastBundle counted >>= decode
+    linked sumCost sumHelpers $ \predict -> do
+      let report jobs = predict ["--state","42","--jobs",jobs,"--instructions","64"] (unlines ranks)
+      serial <- report "1"
+      let expected = ["(3, 0, 4, 1)","(3, 0, 5, 2)","(7, 2, 5, 2)","(51, 10, 5, 2)",
+                      "(931, 22, 5, 2)","(16723, 34, 5, 2)"]
+      unless (serial == (ExitSuccess,unlines expected,"")) (fail (show serial))
+      (status,out,err) <- report "2"
+      unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
+      checkDispatch additiveStep "42" ranks out
+    linked sumRoot sumBodies $ \execute -> do
+      result <- execute ["--state","42","--jobs","1","--cells","39"] (unlines ranks)
+      unless (result == (ExitSuccess,"1\n1\n2\n13\n233\n4181\n","")) (fail (show result))
   -- Both calls have the same lag. Resetting state compresses the next
   -- boundary. At rank 64 the sum and the compressed output need a limb.
-  let repeated = unlines
-        ["g n decreasing n","g n = if n < 2 then 1 else g (n-1) + g (n-1)",
-         "step ((_,n),_) = (0,g n)"]
-  resetRoot :| resetHelpers <- compile forecastBundle repeated >>= decode
-  linked resetRoot resetHelpers $ \predict -> do
-    result <- predict ["--state","42","--instructions","96"] "6\n6\n64\n"
-    let expected = ["(127, 10, 4, 1)","(127, 10, 2, 1)",
-                    "(36893488147419103231, 126, 69, 9223372036854775809)"]
-    unless (result == (ExitSuccess,unlines expected,"")) (fail (show result))
+  check "compressed boundary" $ do
+    let repeated = unlines
+          ["g n decreasing n","g n = if n < 2 then 1 else g (n-1) + g (n-1)",
+           "step ((_,n),_) = (0,g n)"]
+    resetRoot :| resetHelpers <- compile forecastBundle repeated >>= decode
+    linked resetRoot resetHelpers $ \predict -> do
+      result <- predict ["--state","42","--instructions","96"] "6\n6\n64\n"
+      let expected = ["(127, 10, 4, 1)","(127, 10, 2, 1)",
+                      "(36893488147419103231, 126, 69, 9223372036854775809)"]
+      unless (result == (ExitSuccess,unlines expected,"")) (fail (show result))
   -- At state zero, the size header and the payload both compress.
   -- Cross the immediate threshold and two limb boundaries. The reserve
   -- includes operands hidden by compression and stays logarithmic.
-  wide :| wideBodies <- compile forecastBundle "step (_,(_,i)) = (0,i)" >>= decode
-  linked wide wideBodies $ \predict -> do
-    let values = [0,1,2^(63::Int),2^(64::Int),2^(128::Int)+1] :: [Natural]
-        -- The final zero of (1,1,0) prints as a list terminator.
-        expected = ["[1, 0, 1]","[1, 0, 1]","(1, 0, 8, 3)","(1, 0, 15, 6)","(1, 0, 22, 9)"]
-    result <- predict [] (unlines (map show values))
-    unless (result == (ExitSuccess,unlines expected,"")) (fail ("wide forecast: " ++ show result))
+  check "wide boundary" $ do
+    wide :| wideBodies <- compile forecastBundle "step (_,(_,i)) = (0,i)" >>= decode
+    linked wide wideBodies $ \predict -> do
+      let values = [0,1,2^(63::Int),2^(64::Int),2^(128::Int)+1] :: [Natural]
+          -- The final zero of (1,1,0) prints as a list terminator.
+          expected = ["[1, 0, 1]","[1, 0, 1]","(1, 0, 8, 3)","(1, 0, 15, 6)","(1, 0, 22, 9)"]
+      result <- predict [] (unlines (map show values))
+      unless (result == (ExitSuccess,unlines expected,"")) (fail ("wide forecast: " ++ show result))
   -- The two loop parameters move through registers. There is no argument
   -- spine or state pair to construct at each back edge.
-  let count = unlines
-        [ "count 0 a = a", "count n a = count (n-1) (a+1)"
-        , "step ((s,n),_) = (s,count n s)" ]
-  counter :| loops <- compile nativeBundle count >>= decode
-  when (null loops || any ((== "nl_x86_cons") . relSymbol) (concatMap elfRelocs loops))
-    (fail "allocated a tail-call environment")
-  linked counter loops $ \execute -> do
-    result <- execute ["--state","2","--cells","6","--instructions","1003"] "0\n1\n1000\n"
-    unless (result == (ExitSuccess,"2\n3\n1002\n","")) (fail ("fixed loop: " ++ show result))
-  meter :| meterBodies <- compile forecastBundle count >>= decode
-  linked meter meterBodies $ \predict -> do
-    let inputs = ["0","4","120"]
-    (status,out,err) <- predict ["--state","2"] (unlines inputs)
-    unless (status == ExitSuccess && null err && lines out == ["(3, 0, 6, 3)","(7, 0, 6, 3)","(123, 0, 6, 3)"])
-      (fail ("tail transfer incurred allocation: " ++ show (status,out,err)))
-    checkDispatch (counter :| loops) "2" inputs out
+  check "fixed loop" $ do
+    let count = unlines
+          [ "count 0 a = a", "count n a = count (n-1) (a+1)"
+          , "step ((s,n),_) = (s,count n s)" ]
+    counter :| loops <- compile nativeBundle count >>= decode
+    when (null loops || any ((== "nl_x86_cons") . relSymbol) (concatMap elfRelocs loops))
+      (fail "allocated a tail-call environment")
+    linked counter loops $ \execute -> do
+      result <- execute ["--state","2","--cells","6","--instructions","1003"] "0\n1\n1000\n"
+      unless (result == (ExitSuccess,"2\n3\n1002\n","")) (fail ("fixed loop: " ++ show result))
+    meter :| meterBodies <- compile forecastBundle count >>= decode
+    linked meter meterBodies $ \predict -> do
+      let inputs = ["0","4","120"]
+      (status,out,err) <- predict ["--state","2"] (unlines inputs)
+      unless (status == ExitSuccess && null err && lines out == ["(3, 0, 6, 3)","(7, 0, 6, 3)","(123, 0, 6, 3)"])
+        (fail ("tail transfer incurred allocation: " ++ show (status,out,err)))
+      checkDispatch (counter :| loops) "2" inputs out
   -- Compare results, meter debits and cell bounds across suspensions.
   -- The measured run has ample space. The ordinary run must also work
   -- under the tighter limit, including collections while popping frames.
-  let suspended name program cells samples reports = do
+  let suspended name program cells samples reports = check name $ do
         let inputs = map fst samples
             expected = unlines (map snd samples)
             source = unlines program
@@ -1299,7 +1345,7 @@ forecastChecks run = do
               (fail (name ++ " instruction forecast " ++ show (result,ticks)))
   -- Same size, different literal. Same code, three inputs. Neither
   -- should introduce a helper. The shared version charges one call.
-  forM_ [("+1","n",1),("+2","n",0),("+1","s",0)] $ \(term,arm,countBodies) -> do
+  forM_ [("+1","n",1),("+2","n",0),("+1","s",0)] $ \(term,arm,countBodies) -> check ("sharing " ++ term ++ " " ++ arm) $ do
     _ :| bodies <- compile nativeBundle (unlines (sharingProgram term arm)) >>= decode
     unless (length bodies == countBodies) (fail ("unexpected sharing for " ++ show (term,arm)))
   suspended "shared decision" (sharingProgram "+1" "n") "3"
@@ -1333,7 +1379,7 @@ forecastChecks run = do
   -- makes an incorrect result visible in the next instruction count.
   -- Run under exactly the forecast's limits for cells and stack.
   let composed name program = measured compile name (unlines (additive ++ program))
-      measured build name source initial budget samples = do
+      measured build name source initial budget samples = check name $ do
         let (inputs,values,reports) = unzip3 samples
             args = ["--state",initial]
         rows <- mapM (either fail pure . parseVal) reports
@@ -2357,7 +2403,7 @@ forecastChecks run = do
   let countDivides bytes = case BS.breakSubstring (BS.pack [0x49,0xf7,0xf0]) bytes of
         (_,rest) | BS.null rest -> 0 :: Int
                  | otherwise -> 1 + countDivides (BS.drop 3 rest)
-      checkDivides expected source = do
+      checkDivides expected source = check ("DIV count for " ++ unwords (lines source)) $ do
         code :| defs <- compile nativeBundle source >>= decode
         let actual = sum (map (countDivides . elfText) (code:defs))
         unless (actual == expected) (fail ("DIV count " ++ show actual ++ " for " ++ source))
@@ -2386,77 +2432,83 @@ forecastChecks run = do
     "3" [("11","(3, 2)"),("2","3")] (Just ["(1, 0, 5, 2)","(1, 0, 4, 1)"])
   -- Collect while saving a second two-limb product. At three cells
   -- both products cannot survive, and refusal must roll back the state.
-  products :| productBodies <- compile nativeBundle "step ((s,n),_) = (s+1,(s*n,n*n))" >>= decode
-  linked products productBodies $ \execute -> do
-    let attempt cells = execute ["--cells",cells,"--state",show half] (show half ++ "\n1\n")
-    ok <- attempt "6"
-    unless (ok == (ExitSuccess,"(18446744073709551616, 18446744073709551616)\n(4294967297, 1)\n",""))
-      (fail ("overflow under collection: " ++ show ok))
-    (status,out,err) <- attempt "3"
-    unless (status /= ExitSuccess && "Exhausted" `isInfixOf` err && out == "(4294967296, 1)\n")
-      (fail ("overflow rollback: " ++ show (status,out,err)))
+  check "overflow under collection" $ do
+    products :| productBodies <- compile nativeBundle "step ((s,n),_) = (s+1,(s*n,n*n))" >>= decode
+    linked products productBodies $ \execute -> do
+      let attempt cells = execute ["--cells",cells,"--state",show half] (show half ++ "\n1\n")
+      ok <- attempt "6"
+      unless (ok == (ExitSuccess,"(18446744073709551616, 18446744073709551616)\n(4294967297, 1)\n",""))
+        (fail ("overflow under collection: " ++ show ok))
+      (status,out,err) <- attempt "3"
+      unless (status /= ExitSuccess && "Exhausted" `isInfixOf` err && out == "(4294967296, 1)\n")
+        (fail ("overflow rollback: " ++ show (status,out,err)))
   -- Four simultaneous assignments use the volatile registers. Five
   -- require scratch slots. Both must preserve a cycle and duplicates.
-  let rotate = unlines
-        [ "turn 0 x y z = (x,(y,z))", "turn n x y z = turn (n-1) y z x"
-        , "step ((s,n),_) = (s,turn n s 3 5)" ]
-  rot :| rotBodies <- compile nativeBundle rotate >>= decode
-  linked rot rotBodies $ \execute -> do
-    result <- execute ["--state","2"] "0\n1\n2\n3\n"
-    unless (result == (ExitSuccess,"(2, 3, 5)\n(3, 5, 2)\n(5, 2, 3)\n(2, 3, 5)\n",""))
-      (fail ("parallel copy: " ++ show result))
-  let many = unlines
-        [ "turn 0 x y z w = (x,(y,(z,w)))", "turn n x y z w = turn (n-1) y z x x"
-        , "step ((s,n),_) = (s,turn n s 3 5 7)" ]
-  shuffle :| shuffleBodies <- compile nativeBundle many >>= decode
-  linked shuffle shuffleBodies $ \execute -> do
-    result <- execute ["--state","2"] "0\n1\n2\n"
-    unless (result == (ExitSuccess,"(2, 3, 5, 7)\n(3, 5, 2, 2)\n(5, 2, 3, 3)\n",""))
-      (fail ("parallel copy with scratch slots: " ++ show result))
+  check "parallel copy" $ do
+    let rotate = unlines
+          [ "turn 0 x y z = (x,(y,z))", "turn n x y z = turn (n-1) y z x"
+          , "step ((s,n),_) = (s,turn n s 3 5)" ]
+    rot :| rotBodies <- compile nativeBundle rotate >>= decode
+    linked rot rotBodies $ \execute -> do
+      result <- execute ["--state","2"] "0\n1\n2\n3\n"
+      unless (result == (ExitSuccess,"(2, 3, 5)\n(3, 5, 2)\n(5, 2, 3)\n(2, 3, 5)\n",""))
+        (fail ("parallel copy: " ++ show result))
+  check "parallel copy with scratch slots" $ do
+    let many = unlines
+          [ "turn 0 x y z w = (x,(y,(z,w)))", "turn n x y z w = turn (n-1) y z x x"
+          , "step ((s,n),_) = (s,turn n s 3 5 7)" ]
+    shuffle :| shuffleBodies <- compile nativeBundle many >>= decode
+    linked shuffle shuffleBodies $ \execute -> do
+      result <- execute ["--state","2"] "0\n1\n2\n"
+      unless (result == (ExitSuccess,"(2, 3, 5, 7)\n(3, 5, 2, 2)\n(5, 2, 3, 3)\n",""))
+        (fail ("parallel copy with scratch slots: " ++ show result))
   -- A wide literal can collect while earlier operands are staged.
-  let spill = unlines
-        [ "f 0 x y = (x,y)", "f n x y = f (n-1) y 18446744073709551617"
-        , "step ((s,n),_) = (s,f n s s)" ]
-  move :| moveBodies <- compile nativeBundle spill >>= decode
-  linked move moveBodies $ \execute -> do
-    result <- execute ["--state","2","--cells","24"] "1\n40\n"
-    unless (result == (ExitSuccess,"(2, 18446744073709551617)\n(18446744073709551617, 18446744073709551617)\n",""))
-      (fail ("collecting parallel copy: " ++ show result))
-  let arithmetic = "step ((s,n),_) = (n,(n*s,(n/(s+1),(n%(s+1),(n-s,n+s)))))"
-  arithmeticStep <- compile nativeBundle arithmetic >>= decode
-  cost :| costBodies <- compile forecastBundle arithmetic >>= decode
-  linked cost costBodies $ \predict -> do
-    let inputs = map show ([2^(63::Int),2^(64::Int),2^(128::Int)+1,0] :: [Natural])
-    (status,out,err) <- predict ["--state","2"] (unlines inputs)
-    unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
-    checkDispatch arithmeticStep "2" inputs out
-  entry :| bodies <- compile nativeBundle src >>= decode
-  clock :| helpers <- compile forecastBundle src >>= decode
-  linked clock helpers $ \predict -> linked entry bodies $ \execute -> do
-    let inputs = [0,2,7,0] :: [Natural]
-    (status,out,err) <- predict ["--cells","20000"] (unlines (map show inputs))
-    unless (status == ExitSuccess && null err && length (lines out) == length inputs)
-      (fail ("forecast failed: " ++ show (status,out,err)))
-    checkDispatch (entry :| bodies) "0" (map show inputs) out
-    forM_ (zip3 [0..] inputs (lines out)) $ \(s,n,line) -> do
-      report <- either fail pure (parseVal line)
-      let ticks = spineLen (fstV report)
-          stack = spineLen (fstV (sndV report))
-          cells = spineLen (fstV (sndV (sndV report)))
-          fresh = spineLen (sndV (sndV (sndV report)))
-          checkWith k words = execute ["--instructions",show k,"--state",show s,"--cells",show cells,
-                                       "--stack",show (max 1 words)] (show n ++ "\n")
-          checkAt k = checkWith k stack
-      unless (ticks > 0 && cells >= fresh && fresh > 0) (fail ("invalid native report " ++ line))
-      ok <- checkAt ticks
-      when (stack > 1) $ do
-        (status',_,why) <- checkWith ticks (stack-1)
-        unless (status' /= ExitSuccess && "StackExhausted" `isInfixOf` why)
-          (fail ("loose stack forecast: " ++ show (s,n,report,status',why)))
-      unless (ok == (ExitSuccess,show (n+s) ++ "\n","")) (fail (show (s,n,report,ok)))
-      (bad,refused,why) <- checkAt (ticks-1)
-      unless (bad /= ExitSuccess && null refused && "InstructionLimit" `isInfixOf` why)
-        (fail ("inexact forecast: " ++ show (s,n,report,bad,refused,why)))
+  check "collecting parallel copy" $ do
+    let spill = unlines
+          [ "f 0 x y = (x,y)", "f n x y = f (n-1) y 18446744073709551617"
+          , "step ((s,n),_) = (s,f n s s)" ]
+    move :| moveBodies <- compile nativeBundle spill >>= decode
+    linked move moveBodies $ \execute -> do
+      result <- execute ["--state","2","--cells","24"] "1\n40\n"
+      unless (result == (ExitSuccess,"(2, 18446744073709551617)\n(18446744073709551617, 18446744073709551617)\n",""))
+        (fail ("collecting parallel copy: " ++ show result))
+  check "arithmetic" $ do
+    let arithmetic = "step ((s,n),_) = (n,(n*s,(n/(s+1),(n%(s+1),(n-s,n+s)))))"
+    arithmeticStep <- compile nativeBundle arithmetic >>= decode
+    cost :| costBodies <- compile forecastBundle arithmetic >>= decode
+    linked cost costBodies $ \predict -> do
+      let inputs = map show ([2^(63::Int),2^(64::Int),2^(128::Int)+1,0] :: [Natural])
+      (status,out,err) <- predict ["--state","2"] (unlines inputs)
+      unless (status == ExitSuccess && null err) (fail (show (status,out,err)))
+      checkDispatch arithmeticStep "2" inputs out
+  check "exact thresholds" $ do
+    entry :| bodies <- compile nativeBundle src >>= decode
+    clock :| helpers <- compile forecastBundle src >>= decode
+    linked clock helpers $ \predict -> linked entry bodies $ \execute -> do
+      let inputs = [0,2,7,0] :: [Natural]
+      (status,out,err) <- predict ["--cells","20000"] (unlines (map show inputs))
+      unless (status == ExitSuccess && null err && length (lines out) == length inputs)
+        (fail ("forecast failed: " ++ show (status,out,err)))
+      checkDispatch (entry :| bodies) "0" (map show inputs) out
+      forM_ (zip3 [0..] inputs (lines out)) $ \(s,n,line) -> do
+        report <- either fail pure (parseVal line)
+        let ticks = spineLen (fstV report)
+            stack = spineLen (fstV (sndV report))
+            cells = spineLen (fstV (sndV (sndV report)))
+            fresh = spineLen (sndV (sndV (sndV report)))
+            checkWith k words = execute ["--instructions",show k,"--state",show s,"--cells",show cells,
+                                         "--stack",show (max 1 words)] (show n ++ "\n")
+            checkAt k = checkWith k stack
+        unless (ticks > 0 && cells >= fresh && fresh > 0) (fail ("invalid native report " ++ line))
+        ok <- checkAt ticks
+        when (stack > 1) $ do
+          (status',_,why) <- checkWith ticks (stack-1)
+          unless (status' /= ExitSuccess && "StackExhausted" `isInfixOf` why)
+            (fail ("loose stack forecast: " ++ show (s,n,report,status',why)))
+        unless (ok == (ExitSuccess,show (n+s) ++ "\n","")) (fail (show (s,n,report,ok)))
+        (bad,refused,why) <- checkAt (ticks-1)
+        unless (bad /= ExitSuccess && null refused && "InstructionLimit" `isInfixOf` why)
+          (fail ("inexact forecast: " ++ show (s,n,report,bad,refused,why)))
 
 forExamples :: [String] -> (String -> [(String,String)] -> (Val -> Val) -> IO ()) -> IO ()
 forExamples names test = do
@@ -2526,21 +2578,23 @@ cases run names = do
   putStrLn ("Matched " ++ show (length counts) ++ " programs on " ++ show (sum counts) ++
             " steps, " ++ show (length [() | Rejected <- results]) ++ " rejections")
 
-pairedChecks :: Runner -> IO ()
+pairedChecks :: Runner -> Checks ()
 pairedChecks run = do
   let request mode = mode "Root" [("Root",factorial)] [("Prelude","")]
-  reply <- run (request buildBundle)
-  (step,cost) <- either fail pure (decodeBuild reply)
-  let compareOne mode expected = do
-        actual <- run (request mode) >>= either fail pure . decodeNative "nl_main"
-        unless (actual == expected) (fail "paired and standalone code differ")
-  compareOne nativeBundle step
-  compareOne forecastBundle cost
-  unless (isLeft (decodeBuild (pairV zeroV (sndV (sndV reply)))) &&
-          isLeft (decodeBuild (listV (init (fromListV reply))))) (fail "accepted an incomplete build")
-  reject run 90 loop
-  library <- run (checkBundle "Root" [("Root","id x = x")] [("Prelude","")])
-  unless (library == pairV zeroV zeroV) (fail "library check failed")
+  check "matches separate builds" $ do
+    reply <- run (request buildBundle)
+    (step,cost) <- either fail pure (decodeBuild reply)
+    let compareOne mode expected = do
+          actual <- run (request mode) >>= either fail pure . decodeNative "nl_main"
+          unless (actual == expected) (fail "paired and standalone code differ")
+    compareOne nativeBundle step
+    compareOne forecastBundle cost
+    unless (isLeft (decodeBuild (pairV zeroV (sndV (sndV reply)))) &&
+            isLeft (decodeBuild (listV (init (fromListV reply))))) (fail "accepted an incomplete build")
+  check "verification" (reject run 90 loop)
+  check "library without a step" $ do
+    library <- run (checkBundle "Root" [("Root","id x = x")] [("Prelude","")])
+    unless (library == pairV zeroV zeroV) (fail "library check failed")
 
 main :: IO ()
 main = do
@@ -2548,12 +2602,20 @@ main = do
   args <- getArgs
   let withCompiler Nothing f = f (Host.fromStep (runImage compilerImage))
       withCompiler (Just path) f = Host.load (Host.Selection path Nothing) >>= f
-      options path [] = withCompiler path (\run -> queryChecks run >> pairedChecks run >> nativeChecks run)
-      options path ["--native"] = withCompiler path (\run -> pairedChecks run >> nativeChecks run)
+      native names run = runChecks names $ do
+        -- Start the slowest checks first so that none is left running alone.
+        section "emitter" emitterChecks
+        section "paired" (pairedChecks run)
+        section "native" (nativeChecks run)
+        section "forecast" (forecastChecks run)
+        section "parallel" (parallelChecks run)
+        check "ordered fold" (orderedFoldChecks run)
+      options path [] = withCompiler path (\run -> queryChecks run >> native [] run)
+      options path ("--native":names) = withCompiler path (native names)
       options path ["--queries"] = withCompiler path queryChecks
       options path ("--cases":names) = withCompiler path (\run -> cases run names)
       options path ("--typed":dir:names) = withCompiler path (\run -> typedParity run dir names)
-      options _ _ = fail "expected --native, --queries, --cases [NAME ...] or --typed DIR [--rejects] [NAME ...]"
+      options _ _ = fail "expected --native [NAME ...], --queries, --cases [NAME ...] or --typed DIR [--rejects] [NAME ...]"
   case args of
     "--compiler":path:rest -> options (Just path) rest
     "--native-examples":exe:names -> nativeExamples exe names

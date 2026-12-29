@@ -1,22 +1,16 @@
 {-# LANGUAGE TemplateHaskell #-}
--- | Embedded C99 arena runtime and standalone host driver for AOT x86-64 linking.
-module Backend.X86.Runtime
-  ( arenaHeaderSource
-  , arenaRuntimeSource
-  , hostDriverSource
-  ) where
+-- | The arena runtime and standalone host driver, compiled with the CLI.
+-- They are the same for every program, so a build only has to link them.
+module Backend.X86.Runtime (arenaObject, hostObject) where
 
-import Language.Haskell.TH (runIO, stringE)
-import Language.Haskell.TH.Syntax (addDependentFile)
+import Data.ByteString (ByteString)
+import Language.Haskell.TH.Syntax (addDependentFile, lift, runIO)
 
-arenaHeaderSource :: String
-arenaHeaderSource =
-  $(addDependentFile "runtime/c/newlang_arena.h" >> runIO (readFile "runtime/c/newlang_arena.h") >>= stringE)
+import Backend.X86.Toolchain (compileC)
 
-arenaRuntimeSource :: String
-arenaRuntimeSource =
-  $(addDependentFile "runtime/c/newlang_arena.c" >> runIO (readFile "runtime/c/newlang_arena.c") >>= stringE)
-
-hostDriverSource :: String
-hostDriverSource =
-  $(addDependentFile "runtime/c/newlang_host.c" >> runIO (readFile "runtime/c/newlang_host.c") >>= stringE)
+arenaObject, hostObject :: ByteString
+(arenaObject,hostObject) = $(do
+  mapM_ (addDependentFile . ("runtime/c/" ++)) ["newlang_arena.h","newlang_arena.c","newlang_host.c"]
+  let object name = compileC ["-O2"] ("runtime/c/" ++ name)
+  objects <- runIO ((,) <$> object "newlang_arena.c" <*> object "newlang_host.c")
+  lift objects)

@@ -1,36 +1,21 @@
--- End-to-end checks. Use only the installed executable and source files.
-module Typed (typedTests, typedTestsWith, Expectation(..)) where
+-- Programs with their expected outcome. The caller checks each one while
+-- this module queries the installed CLI about public interfaces.
+module Typed (typedCases, Expectation(..)) where
 
 import Control.Monad (forM_, replicateM, unless)
 import qualified Data.Graph as Graph
 import Data.List (intercalate, isInfixOf, sort, subsequences)
 import System.Directory (copyFile)
 import System.Exit (ExitCode(..))
-import System.FilePath ((</>),(<.>),takeBaseName)
+import System.FilePath ((</>),(<.>))
 import System.Process (readProcessWithExitCode)
 
 data Expectation = Accept | Reject Int String | Stream String String
 
-typedTests :: FilePath -> IO ()
-typedTests = typedTestsWith run
-  where
-    run file (Stream input expected) = do
-      (code,out,err) <- readProcessWithExitCode "telomare" ["stream",file] input
-      unless (code == ExitSuccess && out == expected) (fail (show (file,out,err,expected)))
-    run file Accept = do
-      (code,out,err) <- readProcessWithExitCode "telomare" ["check",file] ""
-      unless (code == ExitSuccess && out == "ok\n") (fail (show (file,code,out,err)))
-    run file (Reject tag message) = do
-      (code,_,err) <- readProcessWithExitCode "telomare" ["check",file] ""
-      let diagnostic = "(" ++ show tag ++ ")"
-          name = takeBaseName file
-      unless (code == ExitFailure 1 && (name ++ ":") `isInfixOf` err && diagnostic `isInfixOf` err)
-        (fail (name ++ " expected rejection " ++ diagnostic ++ " for " ++ message ++ ", got " ++ show (code,err)))
-
 -- Observe each source while its sibling files are still in scope.
 -- Some cases reuse a file name with different definitions.
-typedTestsWith :: (FilePath -> Expectation -> IO ()) -> FilePath -> IO ()
-typedTestsWith observe dir = do
+typedCases :: (FilePath -> Expectation -> IO ()) -> FilePath -> IO ()
+typedCases observe dir = do
   let example name = "examples/surface" </> name <.> "tel"
       scratch name = dir </> name <.> "tel"
       call args stdin = readProcessWithExitCode "telomare" args stdin

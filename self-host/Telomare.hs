@@ -14,6 +14,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.ByteString.Lazy as L
 import qualified Data.ByteString.Char8 as B
 import System.Directory (doesFileExist)
+import System.Environment (lookupEnv)
 import System.FilePath (takeBaseName, takeDirectory, takeExtension)
 
 import Data.List.NonEmpty (NonEmpty)
@@ -22,7 +23,7 @@ import Bindgen.Schema (Schema(..))
 import NativeReply (decodeNative)
 import BundledCompiler (compilerImage)
 import CompilerCache (CacheStats(..), emptyStats, Session(..), compilerKey, prepare, cached)
-import CompilerHost (Compiler, fromStep)
+import CompilerHost (Compiler, Selection(..), fromStep, load)
 import FrontReply (decodeProgram)
 import GraphReply (Definition(..), decodeGraph)
 import QueryReply (decodeTypes, decodeSchema)
@@ -35,8 +36,15 @@ import Surface.IR (ppProgram)
 type Compiled = Image
 type Files = [(String,String)]
 
+-- Interpreting the embedded image is slow. TELOMARE_COMPILER substitutes
+-- a trusted native build of the same compiler for every uncached request.
 bundled :: Compiler
-bundled = fromStep (runImage compilerImage)
+bundled input = lookupEnv "TELOMARE_COMPILER" >>= \selected -> case selected of
+  Just path | not (null path) -> load (Selection path Nothing) >>= ($ input)
+  _ -> embedded input
+
+embedded :: Compiler
+embedded = fromStep (runImage compilerImage)
 
 checkedReply :: Val -> Either String Val
 checkedReply reply

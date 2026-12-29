@@ -4,6 +4,29 @@
 diagnostic. [FrontMain](FrontMain.tel) exposes the verified first-order
 program for tests. See the [implementation guide](../docs/self-hosting.md).
 
+## Checking an edit
+
+```sh
+sh self-host/native.sh --bootstrap      # once per checkout, over ten minutes
+sh self-host/check.sh native queries    # selected suites
+sh self-host/check.sh native:forecast   # matching native checks
+sh self-host/check.sh                   # every suite
+```
+
+[check.sh](check.sh) runs suites at once against a native build of the
+edited compiler. [native.sh](native.sh) makes that build with an accepted
+base compiler, which takes about a minute. The embedded compiler runs in an
+interpreter and is roughly 20 times slower. After a
+[rebuild](rebuild.sh), replace the base with
+`sh self-host/native.sh --accept "$work/stages/three"`. Only accept a
+compiler that passed its checks, since every later edit trusts it. Do this
+when the compiler sources start using a feature the base lacks.
+
+These checks do not establish the three-stage fixed point. Setting
+`TELOMARE_COMPILER` to a trusted native compiler makes the CLI and Haskell
+library use it wherever they would interpret the embedded image. Requests
+with `--store` ignore it and an explicit `--compiler` takes precedence.
+
 ## Continuous integration
 
 The [Bootstrap workflow](../.github/workflows/bootstrap.yml) runs two
@@ -78,8 +101,17 @@ suites compare diagnostics, output and committed state against the Haskell refer
 while the relevant siblings are in scope. Append fixture names without
 extensions to `--cases` for a subset. The example suite runs application
 streams with a resumed state. See [BuildCheck](BuildCheck.hs) and
-[TypedParity](TypedParity.hs). Running `cabal test build-test` exercises
-the queries and native emission through the portable evaluator directly.
+[TypedParity](TypedParity.hs). The CLI suite has one program for each
+kind of outcome and leaves the language cases to the typed suite.
+
+The native suite consists of independent [named checks](Checks.hs), run on
+every core. It prints the time each one took and lists every failure at
+the end. Append any part of a name to select checks, as in
+`--native "filtered pair"`, or pass `+RTS -N1` to run them in order. A
+check builds its own programs so that it can run alone.
+
+Running `cabal test build-test` exercises the queries and native emission
+through the portable evaluator directly.
 
 Both runners use [Fixtures](../test/Fixtures.hs) to read `test/cases`.
 Start case names with a lowercase letter and imported module names with

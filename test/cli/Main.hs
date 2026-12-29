@@ -3,16 +3,15 @@ module Main (main) where
 import Control.Exception (bracket)
 import Control.Monad (forM_, replicateM, unless, when)
 import Data.List (intercalate, isInfixOf, isPrefixOf, sort)
-import System.Environment (getArgs)
+import System.Environment (getArgs, setEnv)
 import System.Directory
 import System.Exit
-import System.FilePath ((</>))
+import System.FilePath ((</>), getSearchPath, searchPathSeparator)
 import System.IO
 import System.Info (arch, os)
 import System.Process (CreateProcess(..), StdStream(CreatePipe), proc,
                        readProcessWithExitCode, waitForProcess, withCreateProcess)
 import System.Timeout (timeout)
-import Typed (typedTests)
 
 withScratch :: (FilePath -> IO a) -> IO a
 withScratch = bracket make removeDirectoryRecursive
@@ -770,6 +769,29 @@ compilerTests dir = do
   forM_ ["--backend","--model","--seed","--proof-opt","--checked"] $ \flag ->
     bad ["stream",source,flag] ("unknown option " ++ flag)
 
+-- One program for each way the CLI can answer. build-test --typed checks
+-- the language itself against the reference compiler.
+sourceTests :: FilePath -> IO ()
+sourceTests dir = do
+  let file = dir </> "Client.tel"
+      library = dir </> "Shared.tel"
+      failed = ExitFailure 1
+  writeFile library "export (scale)\nscale :: Nat -> Nat\nscale n requires n > 1\nscale n = n * 3\n"
+  check ["check",library] "" ExitSuccess "ok\n" []
+  writeFile file "import Shared\nstep ((s,n),_) = (s+1,if n > 1 then scale n + s else n)\n"
+  check ["check",file] "" ExitSuccess "ok\n" []
+  check ["stream",file] "0\n4\n5\n" ExitSuccess "0\n13\n17\n" []
+  -- Name the module, position and diagnostic for each kind of rejection.
+  -- An unproved precondition points at the callee's definition, so leave
+  -- its position open here.
+  forM_ [ ("step ((s,n),_) = (s,scale n","3:1","(9)")
+        , ("step ((s,n),_) = (s,missing n)","2:21","(14)")
+        , ("step ((s,n),_) = (s,n + True)","2:25","(60)")
+        , ("step ((s,n),_) = (s,scale n)","","(97)") ] $ \(body,position,tag) -> do
+    writeFile file ("import Shared\n" ++ body ++ "\n")
+    forM_ ["check","stream"] $ \command ->
+      check [command,file] "0\n" failed "" ["Client:" ++ position,tag]
+
 nativeTests :: FilePath -> IO ()
 nativeTests dir = do
   let success args = do
@@ -799,6 +821,10 @@ nativeTests dir = do
 
 main :: IO ()
 main = do
+  -- Cabal can put the executable on PATH as a relative directory, which
+  -- stops working once a check changes to its scratch directory.
+  path <- getSearchPath >>= mapM makeAbsolute
+  setEnv "PATH" (intercalate [searchPathSeparator] path)
   args <- getArgs
   case args of
     ["--content-store"] -> storeTests
@@ -827,5 +853,5 @@ allTests = do
   preludeExamples
   when (arch == "x86_64" && os == "linux") $ do
     withScratch proofStore
-    withScratch typedTests
+    withScratch sourceTests
     withScratch nativeTests
