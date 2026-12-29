@@ -121,7 +121,7 @@ bindingWaves fuel ds =
   let row (d,n,ns) = ((d,n,ns),n,ns)
       node (_,n,_) = n
       strip (Acyclic (d,_,_)) = Acyclic d
-      strip (Cyclic ds) = Cyclic (map (\(d,_,_) -> d) ds)
+      strip (Cyclic members) = Cyclic (map (\(d,_,_) -> d) members)
       place c = (strip c,map node (flattenComponent c),concatMap (\(_,_,ns) -> ns) (flattenComponent c))
       arrange rows = let cs = stronglyConnected nameOrder (map row rows)
                      in (map strip cs,waves nameOrder (map place cs))
