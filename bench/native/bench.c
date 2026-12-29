@@ -221,7 +221,7 @@ int main(void) {
         CASE(Fib, 7, 610)
     };
 #ifdef PROFILE
-    puts("case,call,cons,tail,add,monus,mul,lt,eq,divmod,quot,rem");
+    puts("case,cons,tail,add,monus,mul,lt,eq,divmod,quot,rem");
 #else
     puts("case             native_ns helpers_ns  direct_ns native/C   cells C_cells  debits");
 #endif

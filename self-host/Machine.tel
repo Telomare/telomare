@@ -40,7 +40,7 @@ opcode _ = 0
 
 effect env op =
   let arg = get env
-      apply j args = Seq (fields (map arg args)) (Use (entryKey j))
+      apply j args = Enter (entryKey j) (fields (map arg args))
   in case op of
     Copy a -> arg a
     Project side a -> Seq (arg a) (if side then Second else First)
@@ -94,7 +94,7 @@ begin (Spawn j args local) group env (body,labels) =
 begin _ _ _ result = result
 end Sync body = signal Joined body
 end _ body = body
-request Sync (Seq args callee) = Seq args (Test Ready Taken callee)
+request Sync call = Test Ready Taken call
 request _ body = body
 receive Sync child = ChooseTail Ready (Return Taken) child
 receive _ child = child
@@ -209,8 +209,8 @@ regular key numbered (Labels count blocks) initial =
       run = select frame blocks
       wrap (i,d) =
         let args = map ReadSlot (indices (arity d))
-            start = fields (entry frame (tag count i) args)
-        in (entryKey (routineId d),Framed (Arguments (arity d) []) (Finish (Seq start (Use key))))
+            start = Enter key (fields (entry frame (tag count i) args))
+        in (entryKey (routineId d),Framed (Arguments (arity d) []) (Finish start))
   in case numbered of
     [(_,d)] ->
       let label = if stacked then append (replicate (width-slots d) 0) [count-1] else []

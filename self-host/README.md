@@ -179,29 +179,45 @@ request 6 forecasts work and span, and request 7 forecasts just the
 instruction debit. Rebuild older copies of BuildMain and use the same
 compiler and source bundle for the step and its forecasts.
 The success header is
-`(0,0,10,[4,functionCount])`. Version 4 targets System V x86-64.
+`(0,0,10,[5,functionCount])`. Version 5 targets System V x86-64.
 Each function has three rows, `(0,0,11,slots:chunks)`,
 `(0,0,12,[offset,helper,...])` and `(0,0,13,[mask,...])`.
 A chunk packs up to seven bytes in
 little-endian order with an extra high byte of 1 to preserve zeros.
 Offsets count bytes from the start of
 the function to the four-byte displacement following a call opcode.
-Helpers 0 through 5 denote `nl_x86_tail`, `nl_x86_cons`,
-`nl_x86_prim1`, `nl_x86_call`, `nl_x86_prim2` and `nl_x86_nodes`.
-The host still accepts helper 5 from older compilers. Helper 7
-names `nl_x86_claim`, which joins a fork that became a task. Helpers 8, 9
-and 10 name `nl_x86_cells`, `nl_x86_state_cells` and
-`nl_x86_record_reserve`. They measure input and state separately and
+A helper above 16 is a direct call of function `helper - 16`, which must
+have a higher number than the caller. The others are entry points of the
+[runtime](../runtime/c/newlang_arena.c) whose names start with `nl_x64_`.
+
+| Helper | Entry point | Purpose |
+| ---: | --- | --- |
+| 0, 1 | `tail`, `cons` | Second projection, construction |
+| 2, 4 | `prim1`, `prim2` | Unary and binary primitives |
+| 5 | `nodes` | Logical size |
+| 7 | `claim` | Join a fork that became a task |
+| 8, 9, 10 | `cells`, `state_cells`, `record_reserve` | Forecast storage |
+| 12 | `meter` | The debit counter ran out |
+| 13 | `exhausted` | The continuation stack is full |
+
+The forecast helpers measure input and state separately and
 stage a successor payload bound for [stream forecasts](../docs/execution.md#forecasting-a-native-step).
 An embedding can opt in with `nl_session_set_stream_reserve(s, true)`
 before starting a matching stream. Committing a directly marshalled
 input with `nl_session_step_val` disables counting distinct pairs until
 the next successful `nl_session_seed_str`. The carried bound still applies.
-Older hosts reject these new
-relocations. Rebuild the CLI before using a compiler that emits them. Link new
-objects with the matching runtime and `-pthread`. The direct
+Link new objects with the matching runtime and `-pthread`. The direct
 backend erases structural ranks. Function zero is the step. Each
 shared function has a higher number than every caller.
+
+All functions share one register convention. RBX holds the session, RBP
+the function's frame, R12 and R14 the arrays of first and second fields
+and R15 the tag of a wide limb. R13 holds the next free cell with the tag
+of an ordinary pair. Every other register is volatile. A function finds its
+arguments in the first slots of its frame, or a single value in RAX, and
+returns its result in RAX. It has no prologue. The entry points take the
+site in ESI and operands in RCX, RDX and R8. If one refuses it drops the
+whole native stack and returns the status to the host.
 
 Forks need no helper. The code writes a 160-byte record at the address
 held at session byte 112 if it is below the limit at 120. The record holds
@@ -209,21 +225,33 @@ zero, the fork's level, a word for the target, the frame pointer and up to
 16 arguments. The low 26 bits of that word are the function number. Bits 26
 through 30 hold the argument count and bit 31 marks a detached internal
 transfer. When a debit exhausts the counter at byte 32, the code calls
-through the pointer at 128 with RAX in RSI. The call returns that value in
-RAX and a status in EDX.
+helper 12, which preserves RAX.
 
-Each call has a `MOV ESI,site` immediately before the call opcode.
 The site is a zero-based index into the function's masks. Bit `i` marks
 physical slot `i` as a root during collection. The host writes each mask
 low byte first, padded to `ceil(slots/8)` bytes. A function without calls
-has an empty mask list. The runtime descriptor is unchanged.
+has an empty mask list. Helpers 12 and 13 have no site. Before any other
+helper the code has a `MOV ESI,site`. A direct call pushes a
+[record](../proofs/native-recursion.md#records-of-pending-calls) that ends in
+`PUSH site`. In both cases the 32-bit immediate comes right before the call
+opcode. The host checks it and adds the number of sites in all earlier
+functions, so a site alone identifies a function and a mask.
 
-The CLI still accepts version 1 replies from pinned compilers. These
-omit row 13 and use the site number as the length of a rooted prefix.
-Replies of versions 2 and 3 use the same rows. Their code announces every
-fork, so the host links helpers 6 and 7 to stubs and the program runs on
-one worker.
-Rebuild older CLIs before pointing `--compiler` at a version 4 compiler.
+The descriptor of such a function has the number of its first site at
+byte 8 and the address of its code at byte 24. Its `dispatch` is
+`nl_x64_dispatch`, which takes the usual C arguments and sets up the
+registers. Call a step through its descriptor. The `_dispatch` symbol of a
+version 5 object denotes the generated code, which C cannot call.
+
+The CLI still accepts replies of versions 1 to 4 from pinned compilers, and
+the runtime still links their objects. There the
+helpers 0 through 10 are C functions whose names start with `nl_x86_`,
+helper 3 calls another function, each function has its own prologue
+and the counter at byte 32 rings through a pointer at 128. Version 1
+omits row 13 and uses the site number as the length of a rooted prefix.
+Code of versions 1 to 3 announces every fork, so the host links helpers 6
+and 7 to stubs and the program runs on one worker.
+Rebuild older CLIs before pointing `--compiler` at a version 5 compiler.
 
 Request 8 builds the native step and cost forecast from one shared plan.
 After status zero the first row is `(0,0,14,[n])`. The next `n` rows

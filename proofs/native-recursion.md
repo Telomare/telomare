@@ -704,11 +704,9 @@ branch early.
 The helper is a single return inserted before its first caller. All
 its callees precede that caller in the original plan, and none of its
 code contains a recursive transfer. Thus the dependency order remains
-acyclic. The pass discards the rewrite if the longest chain of named
-bodies exceeds 480, reserving 32 of the runtime's 512 calls for the
-low-numbered support routines. Execution and both resource forecasts
-consume the same final plan, including argument construction and the
-additional entry debit.
+acyclic. A longer chain only takes [native stack](#records-of-pending-calls)
+in proportion to the number of routines. Execution and both resource
+forecasts consume the same final plan, including the additional entry debit.
 
 ### Fixed frames and parallel assignment
 
@@ -737,11 +735,16 @@ count. Popping fields in order places them in reverse order above the
 result, exactly the order used to translate the suffix. The pop never
 tests a field for emptiness.
 
-At entry to a group the incoming argument list has length
-equal to the arity. Any compressed suffix is therefore an immediate.
-Unpacking it into consecutive frame slots needs no fresh cells.
-Every member shares enough slots for the largest arity and a resumed
-result. Each transfer clears unused payload slots, so a narrower member
+A caller evaluates each argument straight into the slot where the callee
+reads it. The callee's frame starts above every slot the caller still
+needs, and its first slots are the arguments, so evaluating the next
+argument leaves the earlier ones alone. They stay roots of the caller
+until the call. No list of arguments ever exists. Only the recurrence of
+a forecast passes one, because a guarded summary must take the place of
+the routine it replaces. That list has length equal to the arity. Any
+compressed suffix is therefore an immediate, and unpacking it needs no
+fresh cells. Every member shares enough slots for the largest arity and a
+resumed result. Each transfer clears unused payload slots, so a narrower member
 cannot retain old arguments even if the next header demands every slot.
 The stack slot holds an address below `2^63`, which the collector reads
 as a numeral. No call or collection can happen during a push or a pop,
@@ -821,16 +824,44 @@ selecting the arm. The full parameter vector suffices at a recursive
 back edge, including unchanged parameters. A restart passes its state
 in RAX.
 These boundary conditions avoid iterating to a fixed point. The emitter
-requires the live set at function entry to be empty.
+requires the live set at function entry to hold at most the arguments,
+which the caller has written.
 
-A successful helper writes its result to slot `d`. Refusal exits the
-function. In either case the old contents of `d` need no protection
-for the suffix. The other slots live across the call form its root map.
-Operand loads precede the call and count as reads. During the call the
-helper protects any operands it still needs through collection. For a
-nested dispatch, the callee takes over the argument and `nl_x86_call`
-saves the caller's map index. The [collector](../runtime/c/newlang_arena.c)
-uses the saved indices to trace all suspended callers.
+The same walk removes a write to a slot outside the live set. An
+expression has no effect besides its value, except that a helper can
+refuse. The emitter keeps every helper call and drops only the store.
+
+A helper returns its value in RAX. Refusal leaves every generated routine
+at once. The slots live after the call form its root map. Operand loads
+precede the call and count as reads. During the call the helper protects
+any operands it still needs through collection. A call of another routine
+hands over the arguments. They belong to the callee's frame, so the
+caller's map omits them.
+
+#### Records of pending calls
+
+A call from one routine to another pushes a record of four words, the
+return address, the number of the call site, an unused word and the
+caller's frame pointer. A routine pushes nothing else. At a helper call
+the records of all suspended routines therefore lie next to each other,
+innermost first, up to the word -1 that the host pushed below the first
+routine. The [collector](../runtime/c/newlang_arena.c) walks them. Sites are
+numbered across the module, so the site alone finds the routine and its
+root map by binary search. An in-place task starts a new run of records
+and links it to the previous one.
+
+Each target has a higher number than its caller, and the host rejects any
+other relocation. A chain of calls therefore visits each routine at most
+once. A task continues the serial chain at the point of its fork, so this
+also holds across tasks that run in place inside each other. The records
+of a thread take at most 32 bytes per routine. The runtime refuses a module
+with `2^16` routines or more, which keeps them under 2 MiB.
+
+A refusal restores the native stack pointer that the innermost dispatch
+saved and returns the status to C. This skips no work, since generated
+routines own nothing but their records and frames.
+
+#### Choosing slots
 
 The fixed header keeps its original indices. A local binding begins
 with the store after its right-hand side. At that point every live
@@ -934,7 +965,8 @@ The fresh-cell rules follow the [arena representation](../runtime/c/newlang_aren
   an ordinary tree allocates one pair per element of the right operand's
   spine. Full division can allocate the quotient, remainder and outer
   pair. A single-result division pays only the selected result's limbs.
-  A call with an actual argument tuple also pays to construct that tuple.
+* A call pays only for computing its arguments, which go straight to the
+  callee's slots.
 
 After verification, the [native translator](../self-host/Machine.tel)
 can replace a division and the adjacent projection of its result with
@@ -969,7 +1001,7 @@ constants. Resolve the second binding with the first result in scope.
 Equal source indices alone would be unsound because introducing a local
 shifts the indices. These operand reads have zero allocation and debit.
 The fast path stores one result from RAX or RDX and leaves the other in
-RAX for the next store. No call intervenes. On the fallback path, the
+RAX for its consumer. No call intervenes. On the fallback path, the
 second call reloads the operands, making them live at the first call.
 The first result occupies a local distinct from the second call's output
 slot and stays rooted across that call if the suffix needs it. Thus the
@@ -1406,9 +1438,8 @@ There are `A+1` leaves, so every result is at most `A+1`. Let `L` be the
 limb count of `A+2`, zero for an immediate numeral. This covers each
 addition and the possible increment when pairing the result with
 state zero. For a nonzero state the output costs one ordinary cell.
-Let `E` include this output charge, one argument link for a nonzero
-argument, and the limb counts of the two boundary pairs for splitting
-compressed wide values. Let `I` be the inherited bound above.
+Let `E` include this output charge and the limb counts of the two
+boundary pairs for splitting compressed wide values. Let `I` be the inherited bound above.
 
 Each of the two suspensions pushes its label and one word per live
 register. Let `M` be the larger of the two frame sizes and `D` the
@@ -1448,7 +1479,7 @@ a stack height `S`, a cumulative allocation bound `F`, a retained bound
 may substitute a value with the same output charge. The binding needs
 at most `R + P` new live cells, of
 which at most `R` can survive its return. For the binary call above,
-excluding entry and argument costs, these are
+excluding entry costs, these are
 
 ```text
 debits = 2 + 4*A
@@ -1460,10 +1491,8 @@ P      = (D + 2)*L
 
 The returned numeral is the only new value that can escape. During the
 call its allowance contributes the third limb budget in the peak proof.
-For ordinary primitive operations, take `R = F` and `P = 0`. The argument
-spine has one ordinary link per position through the last nonzero
-argument. The remaining suffix compresses into its length. Charge the
-spine exactly once on either path.
+For ordinary primitive operations, take `R = F` and `P = 0`. Passing
+arguments costs nothing beyond computing them.
 
 Add debits, `F` and `R` across successive bindings. Take the maximum
 of their stack heights and of their temporary allowances. The step
@@ -1484,11 +1513,8 @@ the cumulative allocation in place of `R + P`.
 ### Summaries inside the recurrence
 
 Give every routine in the peak predictor the same report layout.
-The caller charges argument construction once, before entering the
-callee. At the step boundary and in a repeated sum it can count the
-links directly. Inside the recurrence it prices the actual tuple
-expression, including any allocations from evaluating its operands.
-Charging the tuple again in a summary would double-count these links.
+The caller charges any allocations from evaluating the arguments once,
+before entering the callee. A summary must not charge them again.
 
 Process definitions in dependency order. For an exact summary,
 give the translated recurrence a private key and install the guarded
@@ -1557,7 +1583,7 @@ For a list of right-spine length `n`, both versions of length use
 the [constant increment rule](#constant-increments) with seed zero
 and stride one. Adding on return costs `2 + 2*n` debits. Carrying
 an accumulator costs `2 + n`. For immediate `n` both allocate zero
-cells inside the call. The caller pays for arguments and output.
+cells inside the call. The caller pays for the output.
 
 #### Tree height and live frames
 
@@ -1614,7 +1640,7 @@ height `H` and the peak stack height. The result is `N`. The
 [closed event](#summarizing-a-complete-fork-tree) is
 `(2 + 4*N, 2 + 2*H, N, H)` since each node contributes two transfers
 and two resumes, and each path takes one of each per level. The
-caller charges its own tuple and the step entry as usual.
+caller charges the step entry as usual.
 
 ### Constant increments
 
@@ -1637,7 +1663,7 @@ order. Check its input and destination according to the schedule.
   addition on trees can build pairs.
 * **Initialized** uses the carried schedule with one external parameter
   and an immediate local seed. The [conversion](#executable-transformations)
-  establishes the numeral invariant and preserves the argument tuple.
+  establishes the numeral invariant and preserves the arguments.
 * **On return** has one parameter and an immediate base literal `x`.
   The recursive arm takes the unit step, calls itself, adds `c` to
   that result and returns the sum. Its only suspension saves no
@@ -1646,8 +1672,7 @@ order. Check its input and destination according to the schedule.
 After `i` additions the value is `x+i*c`. Both schedules give exactly
 `x+k*c`, including when it supplies a later call or state. Work and
 span are both `2+k` with a tail transfer or `2+2*k` with a resume per
-link. There are no forks. The caller pays for the argument tuple.
-The comparison and immediate literals allocate nothing. At zero trips
+link. There are no forks. The comparison and immediate literals allocate nothing. At zero trips
 the original seed escapes with no new cells.
 
 For each threshold `L = 2^63, 2^64, 2^128, 2^192, ...`, count one cell
@@ -1787,8 +1812,8 @@ continuing. If all pass, induction over the locals gives immediate
 numeric operands and results throughout the body. The next counter
 is one smaller and the next accumulator is at most `C`, restoring both
 bounds. By induction over the countdown, every iteration allocates
-zero arena cells. The call costs `2+n` debits and the caller pays for
-its argument spine as usual. Failed guards use the full recurrence.
+zero arena cells. The call costs `2+n` debits. Failed guards use the full
+recurrence.
 
 To omit the result, walk backwards from the step's final pair.
 Demand the exact state and only the representation of the output.
@@ -1956,8 +1981,7 @@ Use the [binary sum check](#serial-peak-space) with three additional
 requirements. The rank must be an immediate numeral, the two calls
 must form a scheduled pair, and each suspension must save just one
 field. The first saves the second argument and the second saves the
-first result. The ordinary recurrence handles every other case and
-always charges the caller's argument tuple.
+first result. The ordinary recurrence handles every other case.
 
 Let `a,b` be the decrements in execution order, each one or two. For
 rank `n`, the rolling window gives the value `V(n)` and internal visit
@@ -1992,8 +2016,7 @@ trip and all guard failures.
 
 Run the private recurrence on `(1,x)`. It uses the actual order and
 pairing chosen by the scheduler, even when the callees have unequal
-spans. The caller already pays for the original argument tuple. The
-sample supplies a result `x + S` and a trace that reduces to work
+spans. The sample supplies a result `x + S` and a trace that reduces to work
 `W`, span `P`, fork count `F` and depth `D`. Entry and the first visit
 contribute two serial debits. The remaining work and span include
 the tail transfer. Each iteration closes every fork before that
@@ -2006,8 +2029,7 @@ and a single event
 
 Only the outer report applies the worker allowance to cumulative
 allocation. The sample's entry, guard, decrement, tail transfer and
-base return allocate no cells. Every call and its argument tuple cost
-the same on every trip. Each addition either combines invariant terms
+base return allocate no cells. Every call costs the same on every trip. Each addition either combines invariant terms
 or contains the accumulator exactly once. In a trip starting at `y`,
 every sum of the second kind lies between `y` and `y + S`.
 

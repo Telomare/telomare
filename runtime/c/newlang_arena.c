@@ -1,9 +1,15 @@
 /* C99 arena and host services for native programs. */
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE /* madvise */
+#endif
 #include "newlang_arena.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 /* Where an allocation happens. A native call site is nonnegative. Hosts
    use a negative kind and never collect during an allocation. The extra
@@ -48,6 +54,7 @@ typedef struct nl_caller {
   const nl_native_program *program;
   nl_val *frame;
   int32_t site;
+  const nl_val *inner; /* the native stack of code from version 5 compilers */
 } nl_caller;
 
 /* A fork that has not joined yet, written by generated code. The debit
@@ -150,6 +157,11 @@ struct nl_session {
   const nl_native_program *module, *active;
   const nl_caller *caller;
   unsigned call_depth;
+  /* Code from version 5 compilers numbers its sites across the module. Its
+     routines leave their call records on the native stack. Inner is the
+     innermost one at a helper call, and outer where dispatch resumes. */
+  bool direct;
+  const nl_val *inner, *outer;
 
   nl_limits limits;
 
@@ -747,6 +759,28 @@ static void trace_frame(nl_session *s, int32_t *top, const nl_native_program *p,
 
 static void task_roots(nl_session *s, int32_t *top);
 
+/* Find the routine that a site belongs to, and its number there. Routines
+   without sites share the first site of the next one. */
+static const nl_native_program *site_owner(const nl_session *s, int32_t *site) {
+  if (!s->direct) return s->active;
+  int32_t low = 0, high = s->module->body_count;
+  while (low < high) {
+    int32_t middle = low + (high - low + 1) / 2;
+    if (s->module[middle].first_site <= *site) low = middle; else high = middle - 1;
+  }
+  *site -= s->module[low].first_site;
+  return s->module + low;
+}
+
+/* A record is a return address, the site, a spare word and the frame. */
+static void trace_calls(nl_session *s, int32_t *top, const nl_val *inner) {
+  for (const nl_val *r = inner; r && (int64_t)r[1] >= 0; r += 4) {
+    int32_t site = (int32_t)r[1];
+    const nl_native_program *p = site_owner(s, &site);
+    trace_frame(s, top, p, (const nl_val *)(uintptr_t)r[3], site);
+  }
+}
+
 /* The first marked cell from a on, or last + 1. */
 static int32_t next_mark(const nl_session *s, int32_t a, int32_t last) {
   uint64_t word;
@@ -762,11 +796,15 @@ static void session_roots(nl_session *s, int32_t *top, int32_t site) {
   gc_push(s, top, s->state);
   gc_push(s, top, s->state_size);
   if (site >= 0) {
-    trace_frame(s, top, s->active, s->vm.frame, site);
-    for (const nl_val *p = s->frames; p < s->frames_top; p++) gc_push(s, top, *p);
+    const nl_native_program *p = site_owner(s, &site);
+    trace_frame(s, top, p, s->vm.frame, site);
+    trace_calls(s, top, s->inner);
+    for (const nl_val *v = s->frames; v < s->frames_top; v++) gc_push(s, top, *v);
   }
-  for (const nl_caller *c = s->caller; c; c = c->parent)
+  for (const nl_caller *c = s->caller; c; c = c->parent) {
     trace_frame(s, top, c->program, c->frame, c->site);
+    trace_calls(s, top, c->inner);
+  }
   if (s->outstanding) task_roots(s, top);
 }
 
@@ -1424,6 +1462,10 @@ static inline nl_ctx x86_ctx(uint64_t site) {
   return make_ctx((int32_t)site);
 }
 
+/* Bound the system stack independently of the arena and per-step budget. A
+   call between version 5 routines takes only four words. */
+enum { CALL_DEPTH = 512, DIRECT_BODIES = 1 << 16 };
+
 /* Targets strictly increase along a call chain. Each frame therefore fits
    in the sum of the module's slot counts, including on error paths. */
 nl_status nl_x86_call(nl_session *s, uint64_t site, uint32_t target,
@@ -1433,9 +1475,8 @@ nl_status nl_x86_call(nl_session *s, uint64_t site, uint32_t target,
   if (!p || target > (uint32_t)s->module->body_count || s->module + target <= p ||
       ctx.site < 0 || ctx.site >= p->sites)
     return NL_ERR_INVALID_ARG;
-  /* Bound the system stack independently of the arena and per-step budget. */
-  if (s->call_depth >= 512) return NL_ERR_EXHAUSTED;
-  nl_caller caller = {s->caller, p, s->vm.frame, ctx.site};
+  if (s->call_depth >= CALL_DEPTH) return NL_ERR_EXHAUSTED;
+  nl_caller caller = {s->caller, p, s->vm.frame, ctx.site, NULL};
   s->caller = &caller;
   s->call_depth++;
   s->active = s->module + target;
@@ -1881,8 +1922,10 @@ static bool begin_turn(nl_session *s, int64_t start) {
 static unsigned fork_args(const nl_fork *f) { return (f->word >> 26) & 31; }
 static bool fork_internal(const nl_fork *f) { return (f->word >> 31) & 1; }
 
-/* The clock can ring in a call below the one that forked. */
+/* The clock can ring in a call below the one that forked. Only code from
+   older compilers limits the depth. */
 static unsigned fork_depth(const nl_session *s, const nl_fork *f) {
+  if (s->direct) return 0;
   unsigned depth = s->call_depth;
   const nl_val *frame = s->vm.frame;
   for (const nl_caller *c = s->caller; c && frame != f->frame; c = c->parent) {
@@ -2113,7 +2156,9 @@ static void finish_serially(nl_session *s) {
 /* Run a task on this thread. It keeps its own turn, so its tasks are the
    ones it would make on any other thread. */
 static nl_status run_here(nl_session *s, uint64_t site, const nl_task *t, nl_val *out) {
-  nl_caller caller = {s->caller, s->active, s->vm.frame, x86_ctx(site).site};
+  int32_t local = x86_ctx(site).site;
+  const nl_native_program *active = s->active, *owner = site_owner(s, &local);
+  nl_caller caller = {s->caller, owner, s->vm.frame, local, s->inner};
   nl_turn turn = s->turn;
   nl_val *base = s->frames_top;
   uint64_t level = s->level, offered = s->offered;
@@ -2141,7 +2186,8 @@ static nl_status run_here(nl_session *s, uint64_t site, const nl_task *t, nl_val
   s->offered = offered;
   s->call_depth = call_depth;
   s->frames_top = base;
-  s->active = caller.program;
+  s->active = active;
+  s->inner = caller.inner;
   s->vm.frame = caller.frame;
   s->caller = caller.parent;
   return st;
@@ -2317,6 +2363,7 @@ nl_status nl_session_set_jobs(nl_session *s, unsigned jobs) {
     child->vm.first = s->vm.first;
     child->vm.second = s->vm.second;
     child->vm.cap = s->vm.cap;
+    child->direct = s->direct;
     child->marks = s->marks;
     child->blocks = s->blocks;
     child->stack = calloc((size_t)s->vm.cap + 1, sizeof(nl_val));
@@ -2427,13 +2474,32 @@ static void close_blocks(nl_blocks *b) {
   free(b);
 }
 
+/* Zeroed storage with an element per cell. Programs follow pointers all over
+   it, so ask for huge pages if it is large enough to need many entries of
+   the translation buffer. Small ones would only take longer to touch. */
+enum { HUGE_PAGE = 1 << 21, HUGE_ARRAY = 1 << 26 };
+static void *cell_array(size_t count, size_t size) {
+  char *p = calloc(count, size);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+  if (p && count * size >= HUGE_ARRAY) {
+    size_t skip = -(uintptr_t)p % HUGE_PAGE;
+    (void)madvise(p + skip, (count * size - skip) / HUGE_PAGE * HUGE_PAGE, MADV_HUGEPAGE);
+  }
+#endif
+  return p;
+}
+
 nl_status nl_session_open_native(const nl_native_program *module, const nl_limits *limits, nl_session **out) {
   if (!module || module->body_count < 0) return NL_ERR_INVALID_ARG;
-  int32_t slots = 0;
+  bool direct = module->entry != 0;
+  if (direct && module->body_count >= DIRECT_BODIES) return NL_ERR_EXHAUSTED;
+  int32_t slots = 0, sites = 0;
   for (int64_t i = 0; i <= module->body_count; i++) {
     const nl_native_program *p = module + i;
-    if (!p->dispatch || p->slots <= 0 || p->sites < 0 || p->reserved || p->reserved_ptr ||
-        (p->sites && !p->bitmap)) return NL_ERR_INVALID_ARG;
+    if (!p->dispatch || p->slots <= 0 || p->sites < 0 || (p->entry != 0) != direct ||
+        p->first_site != sites || (p->sites && !p->bitmap)) return NL_ERR_INVALID_ARG;
+    if (direct && p->sites > INT32_MAX - sites) return NL_ERR_INVALID_CAPACITY;
+    if (direct) sites += p->sites;
     if (p->slots > INT32_MAX - 7 - slots) return NL_ERR_INVALID_CAPACITY;
     slots += p->slots;
   }
@@ -2456,6 +2522,7 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
   s->limits = lim;
   s->vm.instructions = lim.instructions;
   s->vm.cap = lim.cells;
+  s->direct = direct;
   s->bank_cap = 2 * lim.bank_words;
 
   size_t ncells = (size_t)lim.cells + 1U;
@@ -2463,8 +2530,8 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
     free(s);
     return NL_ERR_OOM;
   }
-  s->vm.first = (nl_val *)calloc(ncells, sizeof(nl_val));
-  s->vm.second = (nl_val *)calloc(ncells, sizeof(nl_val));
+  s->vm.first = cell_array(ncells, sizeof(nl_val));
+  s->vm.second = cell_array(ncells, sizeof(nl_val));
   s->marks = (uint8_t *)calloc(ncells, sizeof(uint8_t));
   s->stack = (nl_val *)calloc(ncells, sizeof(nl_val));
   s->memo = (nl_val *)calloc(ncells, sizeof(nl_val));
@@ -3379,3 +3446,169 @@ nl_status nl_session_step_str(nl_session *s, const char *utf8, size_t len,
   nl_session_commit(s);
   return NL_OK;
 }
+
+/* --- Entry points for code from version 5 compilers --- */
+
+/* Generated routines call each other directly and have no prologue. RBX
+   holds the session, RBP the routine's frame, R12 and R14 the two halves of
+   the arena, R15 the limb tag and R13 the next free cell with the tag of an
+   ordinary pair. Every other register is volatile. A routine takes a value
+   in RAX or finds its arguments at the start of its frame, and returns one
+   in RAX.
+
+   These stubs take the call site in ESI and other operands in RCX, RDX and
+   R8, and return a value in RAX. Sites are numbered across the module. A
+   refusal drops the whole native stack and returns the status to C, so
+   generated code has no test after a call.
+
+   A call between routines leaves a record above its return address: the
+   site, a spare word and the caller's frame. The collector walks these from
+   the innermost routine to the -1 that dispatch pushes. */
+#if defined(__x86_64__) && defined(__GNUC__) && defined(__ELF__)
+
+#define NL_ENTRY(name) \
+  ".globl " #name "\n.type " #name ",@function\n.p2align 4\n" #name ":\n"
+
+/* Give the allocator's state back to the session. Preserves RAX. */
+#define NL_SYNC \
+  "  movl %%r13d, %%ecx\n" \
+  "  subl %c[next](%%rbx), %%ecx\n" \
+  "  addl %%ecx, %c[used](%%rbx)\n" \
+  "  movl %%r13d, %c[next](%%rbx)\n"
+
+/* Take it again. Preserves RAX. */
+#define NL_RELOAD \
+  "  movslq %c[next](%%rbx), %%r13\n" \
+  "  btsq $63, %%r13\n" \
+  "  movslq %c[upper](%%rbx), %%rcx\n" \
+  "  btsq $63, %%rcx\n" \
+  "  movq %%rcx, %c[last](%%rbx)\n"
+
+/* OUT is the argument register for the pointer to the helper's result.
+   RCX and RDX still hold the operands on entry. */
+#define NL_CALL(helper, out) \
+  "  movl %%r13d, %%eax\n" \
+  "  subl %c[next](%%rbx), %%eax\n" \
+  "  addl %%eax, %c[used](%%rbx)\n" \
+  "  movl %%r13d, %c[next](%%rbx)\n" \
+  "  movq %%rbp, %c[frame](%%rbx)\n" \
+  "  leaq 8(%%rsp), %%rax\n" \
+  "  movq %%rax, %c[inner](%%rbx)\n" \
+  "  movq %%rbx, %%rdi\n" \
+  "  subq $16, %%rsp\n" \
+  "  movq %%rsp, %%" #out "\n" \
+  "  call " #helper "\n" \
+  "  testl %%eax, %%eax\n" \
+  "  jne nl_x64_refuse\n" \
+  NL_RELOAD \
+  "  popq %%rax\n" \
+  "  addq $8, %%rsp\n" \
+  "  ret\n"
+
+/* Extended assembly can name the offsets of the session, but only inside a
+   function. This one is never called. */
+__attribute__((used, noinline)) static void native_entries(void) {
+  __asm__ volatile(
+    ".pushsection .text\n"
+    /* A program's dispatch function. Run the active routine. */
+    NL_ENTRY(nl_x64_dispatch)
+    "  pushq %%rbx\n"
+    "  pushq %%rbp\n"
+    "  pushq %%r12\n"
+    "  pushq %%r13\n"
+    "  pushq %%r14\n"
+    "  pushq %%r15\n"
+    "  pushq %%rdx\n"
+    "  movq %%rdi, %%rbx\n"
+    "  pushq %c[outer](%%rbx)\n"
+    "  pushq %c[inner](%%rbx)\n"
+    "  movq %c[frame](%%rbx), %%rbp\n"
+    "  pushq %%rbp\n"
+    "  pushq $-1\n"
+    "  movq %%rsp, %c[outer](%%rbx)\n"
+    "  movq %c[first](%%rbx), %%r12\n"
+    "  movq %c[second](%%rbx), %%r14\n"
+    "  movabsq %[limb], %%r15\n"
+    NL_RELOAD
+    "  movq %%rsi, %%rax\n"
+    "  movq %c[active](%%rbx), %%rcx\n"
+    "  call *%c[entry](%%rcx)\n"
+    NL_SYNC
+    "  movq 32(%%rsp), %%rcx\n"
+    "  movq %%rax, (%%rcx)\n"
+    "  xorl %%eax, %%eax\n"
+    "1: popq %%rcx\n"
+    "  popq %c[frame](%%rbx)\n"
+    "  popq %c[inner](%%rbx)\n"
+    "  popq %c[outer](%%rbx)\n"
+    "  popq %%rcx\n"
+    "  popq %%r15\n"
+    "  popq %%r14\n"
+    "  popq %%r13\n"
+    "  popq %%r12\n"
+    "  popq %%rbp\n"
+    "  popq %%rbx\n"
+    "  ret\n"
+    /* The continuation stack is full. */
+    NL_ENTRY(nl_x64_exhausted)
+    "  movl %[full], %%eax\n"
+    "nl_x64_stop:\n"
+    NL_SYNC
+    "nl_x64_refuse:\n"
+    "  movq %c[outer](%%rbx), %%rsp\n"
+    "  jmp 1b\n"
+    /* RDX is the first field and RCX the second. A zero above an immediate
+       numeral is its successor. A wide numeral or an empty run takes the
+       full helper. */
+    NL_ENTRY(nl_x64_cons)
+    "  testq %%rdx, %%rdx\n"
+    "  je 3f\n"
+    "2: cmpq %c[last](%%rbx), %%r13\n"
+    "  ja 5f\n"
+    "  movq %%rdx, (%%r12,%%r13,8)\n"
+    "  movq %%rcx, (%%r14,%%r13,8)\n"
+    "  movq %%r13, %%rax\n"
+    "  incq %%r13\n"
+    "  ret\n"
+    "3: leaq 1(%%rcx), %%rax\n"
+    "  testq %%rax, %%rax\n"
+    "  js 4f\n"
+    "  ret\n"
+    "4: cmpq %%r15, %%rcx\n"
+    "  jl 2b\n"
+    "5:\n"
+    NL_CALL(nl_x86_cons, r8)
+    NL_ENTRY(nl_x64_tail) NL_CALL(nl_x86_tail, rcx)
+    NL_ENTRY(nl_x64_prim1) NL_CALL(nl_x86_prim1, r8)
+    NL_ENTRY(nl_x64_prim2) NL_CALL(nl_x86_prim2, r9)
+    NL_ENTRY(nl_x64_claim) NL_CALL(nl_x86_claim, rdx)
+    NL_ENTRY(nl_x64_nodes) NL_CALL(nl_x86_nodes, rcx)
+    NL_ENTRY(nl_x64_cells) NL_CALL(nl_x86_cells, rcx)
+    NL_ENTRY(nl_x64_state_cells) NL_CALL(nl_x86_state_cells, rcx)
+    NL_ENTRY(nl_x64_record_reserve) NL_CALL(nl_x86_record_reserve, rcx)
+    /* The instruction meter ran out. RAX passes through unless it refuses. */
+    NL_ENTRY(nl_x64_meter)
+    "  movq %%rax, %%rsi\n"
+    "  movq %%rbx, %%rdi\n"
+    "  call *%c[meter](%%rbx)\n"
+    "  testl %%edx, %%edx\n"
+    "  jne 6f\n"
+    "  ret\n"
+    "6: movl %%edx, %%eax\n"
+    "  jmp nl_x64_stop\n"
+    ".popsection\n"
+    :: [first] "i"(offsetof(struct nl_session, vm.first)),
+       [second] "i"(offsetof(struct nl_session, vm.second)),
+       [frame] "i"(offsetof(struct nl_session, vm.frame)),
+       [last] "i"(offsetof(struct nl_session, vm.last)),
+       [next] "i"(offsetof(struct nl_session, vm.next_free)),
+       [upper] "i"(offsetof(struct nl_session, vm.upper)),
+       [used] "i"(offsetof(struct nl_session, vm.in_use)),
+       [meter] "i"(offsetof(struct nl_session, meter)),
+       [active] "i"(offsetof(struct nl_session, active)),
+       [inner] "i"(offsetof(struct nl_session, inner)),
+       [outer] "i"(offsetof(struct nl_session, outer)),
+       [entry] "i"(offsetof(nl_native_program, entry)),
+       [limb] "i"(NL_LIMB_TAG), [full] "i"(NL_ERR_STACK_EXHAUSTED));
+}
+#endif

@@ -36,11 +36,10 @@ binaryTrace table lags zeroLeaf size =
       summary = event work path forks depth
       result = Fan (fs row) (Fan summary (Fan (times depth (literal size)) digits))
       leaf = Fan (fs row) (Fan (literal 2) nil)
-      count = Test n (Seq (fields [sn n]) (Use table)) (Fan (literal zeroLeaf) nil)
+      count = Test n (Enter table (fields [sn n])) (Fan (literal zeroLeaf) nil)
   in LetSlot count (Test forks result leaf)
 
--- Run the translated loop with one trip. The caller already paid for
--- the real argument tuple. The probe's tuple belongs to the predictor.
+-- Run the translated loop with one trip.
 once slow x = Seq (fields [unit,x]) (Use slow)
 allocation row = sn (sn (sn row))
 stackWords row = fs (sn (sn row))
@@ -89,8 +88,8 @@ repeatTrace slow groups =
       row = ReadSlot 3
       count = ReadSlot 4
       uniform = times count (allocation row)
-      rest = fields [sn count,fs row,stride,literal wide]
-      split = plus (allocation row) (Seq rest (Use groups))
+      rest = [sn count,fs row,stride,literal wide]
+      split = plus (allocation row) (Enter groups (fields rest))
       cells = Test (Seq value IsWide) (Test stride split uniform) uniform
       result = Fan value (Fan (repeated count (ReadSlot 0)) (Fan (stackWords row) cells))
       run = LetSlot probe (LetSlot delta (LetSlot final (LetSlot stats result)))

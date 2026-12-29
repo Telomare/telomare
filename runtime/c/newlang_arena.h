@@ -63,7 +63,7 @@ typedef struct {
   nl_val *first;        /* offset  0 */
   nl_val *second;       /* offset  8 */
   nl_val *frame;        /* offset 16 */
-  uint64_t reserved;        /* offset 24 */
+  uint64_t last;        /* offset 24, upper with a pair tag, in version 5 code */
   int64_t instructions; /* offset 32 */
   int32_t next_free;    /* offset 40, start of the free run being filled */
   int32_t upper;        /* offset 44, its last cell */
@@ -76,12 +76,16 @@ typedef nl_status (*nl_native_dispatch_fn)(nl_session *s, nl_val boundary, nl_va
 typedef struct {
   int32_t slots;
   int32_t sites;
-  int32_t reserved;
+  /* The number of its first call site in the module, for code from version 5
+     compilers. Zero for older code. */
+  int32_t first_site;
   /* Number of additional descriptors following the entry in this object.
      Occupies the old zero padding. Keep the entire object live per session. */
   int32_t body_count;
   const uint8_t *bitmap;
-  uint64_t reserved_ptr;
+  /* Its code, which nl_x64_dispatch runs. Zero for older code, where
+     dispatch is the code itself. */
+  uintptr_t entry;
   nl_native_dispatch_fn dispatch;
 } nl_native_program;
 

@@ -33,6 +33,7 @@ matchCode d (Seq a x) (Seq b y) inputs =
 matchCode d (DivPart s a x) (DivPart t b y) inputs =
   if (if s then t else not t) then matchCode d x y (matchCode d a b inputs) else Reject
 matchCode d (Fan a x) (Fan b y) inputs = matchCode d x y (matchCode d a b inputs)
+matchCode d (Enter i a) (Enter j b) inputs = if i == j then matchCode d a b inputs else Reject
 matchCode d (LetSlot a x) (LetSlot b y) inputs = matchCode (d+1) x y (matchCode d a b inputs)
 matchCode d (Test p a x) (Test q b y) inputs =
   matchCode d x y (matchCode d a b (matchCode d p q inputs))
@@ -46,6 +47,7 @@ closeOver first d code =
     ReadSlot i -> if i < d then code else ReadSlot (if i == d+first then d else d+1)
     LetSlot x y -> LetSlot (go x) (closeOver first (d+1) y)
     Fan x y -> Fan (go x) (go y)
+    Enter i x -> Enter i (go x)
     DivPart s x y -> DivPart s (go x) (go y)
     Seq x y -> Seq (go x) y
     Test p x y -> Test (go p) (go x) (go y)
@@ -122,7 +124,7 @@ data Edits = Edits Nat (List Edit) (List (Nat,Routine))
 replace x (Edit _ end key args new) rest defs =
   let body = closeOver (fromMaybe 0 (atMay 0 args)) 0 x
       routine = Framed (Arguments (length args) []) (Finish body)
-  in (Seq (fields (map ReadSlot args)) (Use key),Edits end rest (if new then (key,routine):defs else defs))
+  in (Enter key (fields (map ReadSlot args)),Edits end rest (if new then (key,routine):defs else defs))
 
 rewrite x state = case state of
   Edits _ [] _ -> (x,state)
@@ -203,14 +205,4 @@ share routines =
     Search _ _ _ cuts ->
       let base = 1+foldl (\k entry -> max k (fst entry)) 31 routines
           edits = number base (disjoint cuts)
-          shared = concat (mapGroups apply (divide found edits))
-      in if null edits || fits (take (length shared - 1) shared) then shared else mapGroups measured routines
-
--- A native call increments the runtime's depth counter. Keep room for
--- every reserved cost/span helper (keys below 32). In dependency order
--- every callee already has a bound when its caller is processed.
-fits defs =
-  let add depths (i,uses,_) =
-        let longest j _ n = max n (fromMaybe 0 (lookupMap compare j depths))
-        in insertMap compare i (1+foldMapEntries longest 0 (callees uses)) depths
-  in length defs <= 480 || all (\d -> d <= 480) (mapValues (foldl add emptyMap defs))
+      in concat (mapGroups apply (divide found edits))

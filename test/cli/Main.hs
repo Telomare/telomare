@@ -458,10 +458,10 @@ nativeTimeTests compile = do
           ["--state","42","--jobs","4","--instructions",limit] (unlines inputs)
         unless (result == (ExitSuccess,unlines expected,"")) (fail (show (name,result)))
   checkSpan "Tree" "3000" [balanced,"1023"]
-    ["(4095, 23, 1023, 10, 16384, 19, 516, 2)","(4095, 2049, 1023, 1023, 16384, 3, 5, 2)"]
+    ["(4095, 23, 1023, 10, 16383, 19, 515, 1)","(4095, 2049, 1023, 1023, 16383, 3, 4, 1)"]
   checkSpan "Tree" "500" ["1000000000000","(1,1000000000000)"]
-    [ "(4000000000003, 2000000000003, 1000000000000, 1000000000000, 8191000008193, 3, 5, 2)"
-    , "(4000000000011, 2000000000005, 1000000000002, 1000000000001, 8191000008193, 5, 6, 2)" ]
+    [ "(4000000000003, 2000000000003, 1000000000000, 1000000000000, 8191000008192, 3, 4, 1)"
+    , "(4000000000011, 2000000000005, 1000000000002, 1000000000001, 8191000008192, 5, 5, 1)" ]
   -- Both calls descend, but neither visits the right child.
   compareTime "Overlap"
     [ "f (PackFix []) = 0", "f (PackFix (x:_)) = 1 + f x + f x"
@@ -490,7 +490,7 @@ nativeTimeTests compile = do
       lengths name source stack ticks = do
         compileSpine name source
         let inputs = ["0","8","[7]","[1,2,2]","1000000000000","(1,1000000000000)"]
-            rows = zip3 ticks ["4","5","6","8","5","6"] ["1","2","2","2","2","2"]
+            rows = zip3 ticks ["4","4","5","7","4","5"] (repeat "1")
         forecast name "300" "42" "1" inputs
           ["(" ++ intercalate ", " [t,k,r,f] ++ ")" | ((t,r,f),k) <- zip rows ("0":repeat stack)]
         checkSpan name "300" inputs
@@ -504,13 +504,13 @@ nativeTimeTests compile = do
   -- projection shares the wide suffix, so it adds no decrement charge.
   let wideLists = ["9223372036854775811","(1,9223372036854775811)"]
   forecast "Length" "40" "42" "1" wideLists
-    ["(9223372036854775814, 0, 11, 9)","(9223372036854775815, 0, 12, 10)"]
+    ["(9223372036854775814, 0, 10, 8)","(9223372036854775815, 0, 11, 9)"]
   checkSpan "Length" "300" wideLists
-    ["(9223372036854775814, 9223372036854775814, 0, 0, 9, 0, 14, 9)",
-     "(9223372036854775815, 9223372036854775815, 0, 0, 10, 0, 16, 10)"]
+    ["(9223372036854775814, 9223372036854775814, 0, 0, 8, 0, 13, 8)",
+     "(9223372036854775815, 9223372036854775815, 0, 0, 9, 0, 15, 9)"]
   checkSpan "TailLength" "300" wideLists
-    ["(9223372036854775814, 9223372036854775814, 0, 0, 9, 0, 14, 9)",
-     "(9223372036854775815, 9223372036854775815, 0, 0, 10, 0, 16, 10)"]
+    ["(9223372036854775814, 9223372036854775814, 0, 0, 8, 0, 13, 8)",
+     "(9223372036854775815, 9223372036854775815, 0, 0, 9, 0, 15, 9)"]
   -- Retain the length as the next record's countdown.
   compareTime "SavedLength" (spinLoop ++
     ["step ((s,_),(_,i)) = (length (forest i),spin s 0)"]) "2"
@@ -521,17 +521,17 @@ nativeTimeTests compile = do
   let sums = ["1000000000000","(7,1000000000000)","[9223372036854775807,1,0,1]",
               "(9223372036854775808,1000000000000)","9223372036854775811"]
   forecast "SumList" "60" "42" "1" sums
-    ["(1000000000003, 0, 5, 2)","(1000000000004, 0, 6, 2)","(7, 0, 12, 5)",
-     "(1000000000004, 0, 10, 1000000000003)","(9223372036854775814, 0, 9, 5)"]
+    ["(1000000000003, 0, 4, 1)","(1000000000004, 0, 5, 1)","(7, 0, 11, 4)",
+     "(1000000000004, 0, 9, 1000000000002)","(9223372036854775814, 0, 8, 4)"]
   checkSpan "SumList" "300" sums
-    ["(1000000000003, 1000000000003, 0, 0, 2, 0, 5, 2)",
-     "(1000000000004, 1000000000004, 0, 0, 2, 0, 6, 2)",
-     "(7, 7, 0, 0, 5, 0, 13, 5)",
-     "(1000000000004, 1000000000004, 0, 0, 1000000000003, 0, 1000000000009, 1000000000003)",
-     "(9223372036854775814, 9223372036854775814, 0, 0, 5, 0, 10, 5)"]
+    ["(1000000000003, 1000000000003, 0, 0, 1, 0, 4, 1)",
+     "(1000000000004, 1000000000004, 0, 0, 1, 0, 5, 1)",
+     "(7, 7, 0, 0, 4, 0, 12, 4)",
+     "(1000000000004, 1000000000004, 0, 0, 1000000000002, 0, 1000000000008, 1000000000002)",
+     "(9223372036854775814, 9223372036854775814, 0, 0, 4, 0, 9, 4)"]
   let ones = "[" ++ concat (replicate 999 "1,") ++ "1]"
-  forecast "SumList" "3500" "42" "4" [ones] ["(1003, 0, 1005, 2)"]
-  checkSpan "SumList" "3500" [ones] ["(1003, 1003, 0, 0, 2, 0, 1005, 2)"]
+  forecast "SumList" "3500" "42" "4" [ones] ["(1003, 0, 1004, 1)"]
+  checkSpan "SumList" "3500" [ones] ["(1003, 1003, 0, 0, 1, 0, 1004, 1)"]
   -- With the cursor second, retain the exact sum for the next record.
   compareTime "SavedSum" (spinLoop ++
     ["total a [] = a","total a (x:xs) = total (extendTree a x) xs",
@@ -543,67 +543,67 @@ nativeTimeTests compile = do
                            "step (_, (s,i)) = (s,total (forest i))"]
   let runs = ["1000000000000","(7,1000000000000)","4611686018427387904"]
   forecast "RightSum" "40" "42" "1" runs
-    ["(2000000000003, 1, 5, 2)","(2000000000005, 3, 6, 2)",
-     "(9223372036854775811, 1, 5, 2)"]
+    ["(2000000000003, 1, 4, 1)","(2000000000005, 3, 5, 1)",
+     "(9223372036854775811, 1, 4, 1)"]
   checkSpan "RightSum" "300" runs
-    ["(2000000000003, 2000000000003, 0, 0, 2, 1, 5, 2)",
-     "(2000000000005, 2000000000005, 0, 0, 2, 3, 6, 2)",
-     "(9223372036854775811, 9223372036854775811, 0, 0, 2, 1, 5, 2)"]
+    ["(2000000000003, 2000000000003, 0, 0, 1, 1, 4, 1)",
+     "(2000000000005, 2000000000005, 0, 0, 1, 3, 5, 1)",
+     "(9223372036854775811, 9223372036854775811, 0, 0, 1, 1, 4, 1)"]
   -- One word counts even a run whose length needs a limb.
   forecast "RightSum" "40" "42" "1" wideLists
-    ["(18446744073709551625, 1, 9, 5)",
-     "(18446744073709551627, 3, 10, 5)"]
+    ["(18446744073709551625, 1, 8, 4)",
+     "(18446744073709551627, 3, 9, 4)"]
   let foldSum = "foldr (flip extendTree) emptyTree (forest i)"
   compileSpine "FoldSum" ["step (_, (s,i)) = (s," ++ foldSum ++ ")"]
   forecast "FoldSum" "40" "42" "1" runs
-    ["(2000000000003, 1, 6, 3)","(2000000000005, 3, 7, 3)",
-     "(9223372036854775811, 1, 6, 3)"]
+    ["(2000000000003, 1, 4, 1)","(2000000000005, 3, 5, 1)",
+     "(9223372036854775811, 1, 4, 1)"]
   checkSpan "FoldSum" "300" runs
-    ["(2000000000003, 2000000000003, 0, 0, 3, 1, 6, 3)",
-     "(2000000000005, 2000000000005, 0, 0, 3, 3, 7, 3)",
-     "(9223372036854775811, 9223372036854775811, 0, 0, 3, 1, 6, 3)"]
+    ["(2000000000003, 2000000000003, 0, 0, 1, 1, 4, 1)",
+     "(2000000000005, 2000000000005, 0, 0, 1, 3, 5, 1)",
+     "(9223372036854775811, 9223372036854775811, 0, 0, 1, 1, 4, 1)"]
   compareTime "SavedFold" (spinLoop ++ ["step ((s,_),(_,i)) = (" ++ foldSum ++ ",spin s 0)"]) "16"
   cheap "SavedFold" "16" "(7,1000000000000)\n[[1,2,3],7]\n0" "2000000000007\n16\n15"
-  -- Either argument can be the counter. With the accumulator first,
-  -- a zero seed still needs two argument links for a positive rank.
+  -- Either argument can be the counter. Arguments travel in slots, so the
+  -- rank does not change the reserve.
   compile ["compile","Count.tel","--emit","native-cost"]
   forecast "Count" "32" "42" "1" ["0","1000","1000000000000"]
-    ["(3, 0, 5, 2)","(1003, 0, 6, 3)","(1000000000003, 0, 6, 3)"]
+    ["(3, 0, 4, 1)","(1003, 0, 4, 1)","(1000000000003, 0, 4, 1)"]
   forecast "Count" "32" "0" "4" ["0","1000000000000"]
-    ["[3, 0, 1]","(1000000000003, 0, 3, 2)"]
-  forecast "Count" "500" "9223372036854775808" "1" ["1"] ["(4, 0, 12, 7)"]
+    ["[3, 0, 1]","[1000000000003, 0, 1]"]
+  forecast "Count" "500" "9223372036854775808" "1" ["1"] ["(4, 0, 10, 5)"]
   -- The first call supplies a predicate and one arm's output. Only
   -- the call inside the other arm may skip the actual recurrence.
   writeFile "Modular.tel" (unlines
     [ "go 0 x = x", "go k x = go (k-1) ((x * x + k) % 11)"
     , "step ((s,n),_) = let r = go 1 s in (s,if r == 5 then go n r else r)" ])
   compile ["compile","Modular.tel","--emit","native-cost"]
-  forecast "Modular" "100" "2" "1" ["1000000000000"] ["(1000000000006, 0, 8, 5)"]
-  forecast "Modular" "100" "0" "1" ["1"] ["(4, 0, 2, 1)"]
+  forecast "Modular" "100" "2" "1" ["1000000000000"] ["(1000000000006, 0, 4, 1)"]
+  forecast "Modular" "100" "0" "1" ["1"] ["[4, 0, 1]"]
   checkCost "42" "1" ["0","1","2","[7]","12","24","100"]
-    ["(3, 0, 4, 1)","(3, 0, 5, 2)","(7, 2, 5, 2)","(3, 0, 5, 1)","(931, 22, 5, 2)",
-     "(300099, 46, 5, 2)","(2292591376055268336403, 198, 209, 1146295688027634168202)"]
-  checkCost "0" "1" ["0","24"] ["[3, 0, 1]","(300099, 46, 2, 1)"]
-  checkCost "42" "4" ["24"] ["(300099, 46, 5, 2)"]
+    ["(3, 0, 4, 1)","(3, 0, 4, 1)","(7, 2, 4, 1)","(3, 0, 5, 1)","(931, 22, 4, 1)",
+     "(300099, 46, 4, 1)","(2292591376055268336403, 198, 208, 1146295688027634168201)"]
+  checkCost "0" "1" ["0","24"] ["[3, 0, 1]","[300099, 46, 1]"]
+  checkCost "42" "4" ["24"] ["(300099, 46, 4, 1)"]
   -- The map loop and its outlined element routine both use the ordinary
   -- recurrence. Each Fibonacci call releases its stack between lanes.
   fibStep "MapFib" "(s,map f [n,n+1,n+2,n+3])" "128"
   compile ["compile","MapFib.tel","--emit","native-cost"]
   forecast "MapFib" "900" "42" "1" ["0","18","24"]
-    ["(35, 9, 19, 16)","(158419, 46, 21, 18)","(2842595, 58, 21, 18)"]
-  forecast "MapFib" "900" "42" "4" ["24"] ["(2842595, 58, 21, 18)"]
+    ["(35, 9, 12, 9)","(158419, 46, 12, 9)","(2842595, 58, 12, 9)"]
+  forecast "MapFib" "900" "42" "4" ["24"] ["(2842595, 58, 12, 9)"]
   -- Each lane contributes its own span and depth inside the map forks.
   -- Even the largest forecast must fit without expanding those call trees.
   compile ["compile","MapFib.tel","--emit","native-span"]
   parallel <- readProcessWithExitCode "./MapFib.native-span"
     ["--state","42","--jobs","4","--instructions","2100"] "0\n18\n24\n"
   let reports = unlines
-        [ "(35, 16, 7, 6, 16, 9, 19, 16)"
-        , "(158419, 52, 39603, 24, 327658, 46, 21, 18)"
-        , "(2842595, 64, 710647, 30, 5823819, 58, 21, 18)" ]
+        [ "(35, 16, 7, 6, 9, 9, 12, 9)"
+        , "(158419, 52, 39603, 24, 327649, 46, 12, 9)"
+        , "(2842595, 64, 710647, 30, 5823810, 58, 12, 9)" ]
   unless (parallel == (ExitSuccess,reports,"")) (fail (show parallel))
   mapped <- readProcessWithExitCode "./MapFib"
-    ["--state","42","--jobs","1","--instructions","2842595","--cells","21","--stack","58"] "24\n"
+    ["--state","42","--jobs","1","--instructions","2842595","--cells","12","--stack","58"] "24\n"
   unless (mapped == (ExitSuccess,"[46368, 75025, 121393, 196418]\n","")) (fail (show mapped))
   -- Eight lanes run side by side. A larger countdown changes each lane's
   -- serial work, leaving the fork schedule and immediate allocation fixed.
@@ -613,13 +613,13 @@ nativeTimeTests compile = do
   compile ["compile","MapCalls.tel","--emit","native-span"]
   let counts = ["0","1000","1000000000000"]
   forecast "MapCalls" "4000" "42" "4" counts
-    ["(43, 24, 46, 43)","(8043, 24, 54, 51)","(8000000000043, 24, 54, 51)"]
+    ["(43, 24, 20, 17)","(8043, 24, 20, 17)","(8000000000043, 24, 20, 17)"]
   lanes <- readProcessWithExitCode "./MapCalls.native-span"
     ["--state","42","--jobs","4","--instructions","4000"] (unlines counts)
   let laneReports = unlines
-        [ "(43, 20, 8, 8, 43, 24, 46, 43)"
-        , "(8043, 1020, 8, 8, 24624, 24, 54, 51)"
-        , "(8000000000043, 1000000000020, 8, 8, 73770, 24, 54, 51)" ]
+        [ "(43, 20, 8, 8, 17, 24, 20, 17)"
+        , "(8043, 1020, 8, 8, 24590, 24, 20, 17)"
+        , "(8000000000043, 1000000000020, 8, 8, 73736, 24, 20, 17)" ]
   unless (lanes == (ExitSuccess,laneReports,"")) (fail (show lanes))
   -- The next countdown observes the exact result, even for native-time.
   writeFile "Advance.tel" (unlines
@@ -631,8 +631,8 @@ nativeTimeTests compile = do
     ["--state","1000000000000","--instructions","2"] "5\n0\n"
   unless (advanced == (ExitSuccess,"1000000000003\n5000000000008\n","")) (fail (show advanced))
   forecast "Advance" "32" "1000000000000" "1" ["5","0"]
-    ["(1000000000003, 0, 6, 3)","(5000000000008, 0, 6, 3)"]
-  forM_ [("42","5"),("0","2")] $ \(state,cells) -> do
+    ["(1000000000003, 0, 4, 1)","(5000000000008, 0, 4, 1)"]
+  forM_ [("42","4"),("0","1")] $ \(state,cells) -> do
     result <- readProcessWithExitCode "./Two"
       ["--state",state,"--jobs","1","--cells",cells,"--stack","46","--instructions","300099"] "24\n"
     unless (result == (ExitSuccess,"46368\n","")) (fail (show result))
@@ -645,15 +645,15 @@ nativeTimeTests compile = do
   cheap "Both" "28" "12" "2437"
   -- Keep the first result while computing the second. Reusing one
   -- result in a pair costs a link but no extra call.
-  forM_ [("Wrapped",("34","5"),"2585","(16723, 34, 5, 2)"),
-         ("Shared",("34","6"),"(2584, 2584)","(16723, 34, 6, 3)"),
-         ("Both",("36","6"),"6765","(43781, 36, 6, 3)")] $ \(name,(stack,cells),value,report) -> do
+  forM_ [("Wrapped",("34","4"),"2585","(16723, 34, 4, 1)"),
+         ("Shared",("34","5"),"(2584, 2584)","(16723, 34, 5, 2)"),
+         ("Both",("36","4"),"6765","(43781, 36, 4, 1)")] $ \(name,(stack,cells),value,report) -> do
     compile ["compile",name ++ ".tel","--emit","native-cost"]
     forecast name "80" "42" "1" ["18"] [report]
     result <- readProcessWithExitCode ("./" ++ name)
       ["--state","42","--jobs","1","--cells",cells,"--stack",stack] "18\n"
     unless (result == (ExitSuccess,value ++ "\n","")) (fail (show (name,result)))
-  forecast "Both" "80" "42" "4" ["18"] ["(43781, 36, 6, 3)"]
+  forecast "Both" "80" "42" "4" ["18"] ["(43781, 36, 4, 1)"]
   -- Inside a loop the two calls have the same invariant price.
   -- Evaluate it once, count it twice, and skip it for zero iterations.
   compareTime "Batches" (fib ++
@@ -664,20 +664,20 @@ nativeTimeTests compile = do
   compile ["compile","Batches.tel","--emit","native-cost"]
   forecast "Batches" "30" "42" "1" ["0"] ["(3, 0, 4, 1)"]
   forecast "Batches" "60" "42" "1" ["1","48","1000000000000"]
-    ["(33448, 34, 7, 4)","(1605363, 34, 7, 98)","(33445000000000003, 34, 7, 2000000000002)"]
-  forecast "Batches" "60" "42" "4" ["48"] ["(1605363, 34, 101, 98)"]
+    ["(33448, 34, 4, 1)","(1605363, 34, 4, 1)","(33445000000000003, 34, 4, 1)"]
+  forecast "Batches" "60" "42" "4" ["48"] ["(1605363, 34, 4, 1)"]
   -- Repeating a closed pair adds to span and keeps its nesting depth.
   compile ["compile","Batches.tel","--emit","native-span"]
   repeated <- readProcessWithExitCode "./Batches.native-span"
     ["--state","42","--jobs","4","--instructions","1000"] "0\n1\n48\n1000000000000\n"
   let batches = unlines
         [ "(3, 3, 0, 0, 1, 0, 4, 1)"
-        , "(33448, 40, 8361, 18, 73723, 34, 7, 4)"
-        , "(1605363, 1779, 401328, 18, 3292880, 34, 101, 98)"
-        , "(33445000000000003, 37000000000003, 8361000000000000, 18, 68488998750008193, 34, 2000000000005, 2000000000002)" ]
+        , "(33448, 40, 8361, 18, 73720, 34, 4, 1)"
+        , "(1605363, 1779, 401328, 18, 3292783, 34, 4, 1)"
+        , "(33445000000000003, 37000000000003, 8361000000000000, 18, 68486998750008192, 34, 4, 1)" ]
   unless (repeated == (ExitSuccess,batches,"")) (fail (show repeated))
   batch <- readProcessWithExitCode "./Batches"
-    ["--state","42","--jobs","1","--cells","7","--stack","34","--instructions","1605363"] "48\n"
+    ["--state","42","--jobs","1","--cells","4","--stack","34","--instructions","1605363"] "48\n"
   unless (batch == (ExitSuccess,"248064\n","")) (fail (show batch))
   -- The extra parameter is invariant within a call but changes between
   -- records. Its demand must propagate through both enclosing loops.
@@ -707,8 +707,8 @@ nativeTimeTests compile = do
   -- arm. The worker count changes the reserve, not the path.
   compile ["compile","Branch.tel","--emit","native-cost"]
   forecast "Branch" "80" "42" "1" ["1","18","24"]
-    ["(5, 0, 6, 3)","(27069, 36, 6, 3)","(485589, 48, 6, 3)"]
-  forecast "Branch" "80" "42" "4" ["18"] ["(27069, 36, 6, 3)"]
+    ["(5, 0, 4, 1)","(27069, 36, 4, 1)","(485589, 48, 4, 1)"]
+  forecast "Branch" "80" "42" "4" ["18"] ["(27069, 36, 4, 1)"]
   let branchCost name body = do
         let file = name ++ ".tel"
         writeFile file (unlines (fib ++ spinLoop ++
@@ -716,12 +716,12 @@ nativeTimeTests compile = do
         compile ["compile",file,"--emit","native-cost"]
   branchCost "Guarded" "(s,if n < 2 then 0 else f n)"
   forecast "Guarded" "48" "42" "1" ["0","18","24"]
-    ["(1, 0, 4, 1)","(16723, 34, 5, 2)","(300099, 46, 5, 2)"]
+    ["(1, 0, 4, 1)","(16723, 34, 4, 1)","(300099, 46, 4, 1)"]
   branchCost "Skipped" "(s,if n < 2 then f 24 else spin 1000000 n)"
-  forecast "Skipped" "48" "42" "1" ["0"] ["(300099, 46, 5, 2)"]
+  forecast "Skipped" "48" "42" "1" ["0"] ["(300099, 46, 4, 1)"]
   branchCost "Selected" "let a = if n < 2 then 1 else if n < 6 then f n else f (n-1) in (s,f a + a)"
   forecast "Selected" "60" "42" "1" ["0","4","7"]
-    ["(3, 0, 5, 2)","(29, 6, 6, 3)","(185, 14, 6, 3)"]
+    ["(3, 0, 4, 1)","(29, 6, 4, 1)","(185, 14, 4, 1)"]
   fibStep "Live" "let k = f (readNat 0 s % 5) in (k+n,f (n+k))" "2000"
   -- A solved call only needs its rank. Its accumulator still costs a
   -- Fibonacci call, but forcing the Fibonacci value would hit the limit.

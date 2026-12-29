@@ -145,6 +145,13 @@ padding bytes. Existing single-function objects still work. Handwritten
 C initializers should use designated fields and set `body_count` to zero
 for a single function.
 
+Objects from the current compiler use a
+[register convention](self-hosting.md#a-register-convention-for-generated-code)
+of their own and need the entry points in the matching runtime. An older
+runtime fails to link with them, while the current one still runs older
+objects. Always go through the descriptor. C can't call `<name>_dispatch`
+itself.
+
 ### Automatic parallelism within a record
 
 The self-hosted native compiler identifies independent calls. Run the
@@ -174,7 +181,8 @@ printf '25\n' | "$work/span" --jobs 4 --instructions 500
 ```
 
 The step prints `75025`. The forecast for the same input prints
-`(485571, 51, 121392, 24, 999303, 48, 2, 1)`.
+`[485571, 51, 121392, 24, 999302, 48, 1]`. The last field is zero, so it
+prints [as a list](#forecasting-a-native-step).
 All participants share the configured cell arena. Each has its own
 thread stack, native frames and arithmetic banks outside that limit, and
 its own continuation stack of up to `--stack` words. Memory for that
@@ -332,11 +340,11 @@ source=examples/surface/SumList.tel
 telomare compile "$source" -o "$work/sum"
 telomare compile "$source" --emit native-cost -o "$work/cost"
 printf '[1,2,3]\n' | "$work/cost"
-printf '[1,2,3]\n' | "$work/sum" --instructions 6 --cells 6
+printf '[1,2,3]\n' | "$work/sum" --instructions 6 --cells 5
 ```
 
-The forecast prints `(6, 0, 6, 1)` and the step prints `6`. The four
-fields describe a successful dispatch of the **step**.
+The forecast prints `[6, 0, 5]`, which means `(6, 0, 5, 0)`, and the step
+prints `6`. The four fields describe a successful dispatch of the **step**.
 
 * The first is the exact debit to the arena instruction meter. It counts
   neither individual CPU instructions nor time spent inside helpers.
@@ -398,10 +406,10 @@ calls along the deepest path. Try running the step within those limits.
 telomare compile bench/native/Fib.tel -o "$work/fib"
 telomare compile bench/native/Fib.tel --emit native-cost -o "$work/fib-cost"
 echo 24 | "$work/fib-cost" --state 42 --jobs 1 --instructions 64
-echo 24 | "$work/fib" --state 42 --jobs 1 --instructions 300099 --cells 5 --stack 46
+echo 24 | "$work/fib" --state 42 --jobs 1 --instructions 300099 --cells 4 --stack 46
 ```
 
-The forecast prints `(300099, 46, 5, 2)`. The step prints `46368`. With
+The forecast prints `(300099, 46, 4, 1)`. The step prints `46368`. With
 `--stack 45` it is refused with `StackExhausted`. Fibonacci's sums here
 need no cells, so the forecast is the same for several workers. In
 general the two branches of a fork can overlap, so with several workers
@@ -414,8 +422,8 @@ computes the value alongside the cost. The step can use that value in
 arithmetic, in a pair, as another call's argument or as the next state.
 Binding a result and reading it twice incurs one call. Two successive
 calls keep both results but can reuse the stack. At input 18 and state
-42, replacing `fib n` with `1 + fib n` keeps the forecast at 34 words and 5
-cells. Computing `fib n + fib (n+1)` needs 36 words and 6 cells.
+42, replacing `fib n` with `1 + fib n` keeps the forecast at 34 words and 4
+cells. Computing `fib n + fib (n+1)` needs 36 words and 4 cells.
 
 The same shortcut works [inside another function](../proofs/native-recursion.md#summaries-inside-the-recurrence).
 For example, [MapFib](../bench/native/MapFib.tel) maps Fibonacci over
@@ -426,10 +434,10 @@ uses a separate Fibonacci calculation for each element.
 telomare compile bench/native/MapFib.tel -o "$work/map"
 telomare compile bench/native/MapFib.tel --emit native-cost -o "$work/map-cost"
 echo 24 | "$work/map-cost" --state 42 --jobs 1 --instructions 900
-echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842595 --cells 21 --stack 58
+echo 24 | "$work/map" --state 42 --jobs 1 --instructions 2842595 --cells 12 --stack 58
 ```
 
-The forecast prints `(2842595, 58, 21, 18)`. The step prints
+The forecast prints `(2842595, 58, 12, 9)`. The step prints
 `[46368, 75025, 121393, 196418]`. The loop keeps a few stack words per
 element until it reaches the end of the list, and then runs the last
 element first. The peak is at the deepest call plus the frames still
@@ -449,8 +457,8 @@ for mode in native-cost native-span; do
 done
 ```
 
-The cost forecast prints `(8000000000043, 24, 54, 51)`. The span forecast
-prints `(8000000000043, 1000000000020, 8, 8, 73770, 24, 54, 51)`. All eight
+The cost forecast prints `(8000000000043, 24, 20, 17)`. The span forecast
+prints `(8000000000043, 1000000000020, 8, 8, 73736, 24, 20, 17)`. All eight
 lanes can run at once, so the span is that of a single lane. For [constant increments](../proofs/native-recursion.md#constant-increments)
 the predictor counts how many arithmetic results need each extra
 64-bit limb. Here every result fits in an immediate numeral.
@@ -465,7 +473,7 @@ telomare compile bench/native/FibBatches.tel --emit native-cost -o "$work/batch-
 printf '1\n48\n' | "$work/batch-cost" --state 42 --jobs 1 --instructions 60
 ```
 
-This prints `(33448, 34, 7, 4)` and `(1605363, 34, 7, 98)`. Both
+This prints `(33448, 34, 4, 1)` and `(1605363, 34, 4, 1)`. Both
 accumulators fit in immediate numerals. Wider sums can increase the
 reserve. The [loop rule](../proofs/native-recursion.md#additive-tail-loops)
 requires constant call arguments and one use of each contribution.
@@ -479,11 +487,10 @@ telomare compile bench/native/Mix.tel --emit native-cost -o "$work/mix-cost"
 echo 1000000000000 | "$work/mix-cost" --state 42 --jobs 1 --instructions 100
 ```
 
-This prints `(1000000000003, 0, 6, 3)`. A [range check](../proofs/native-recursion.md#bounded-arithmetic-loops)
+This prints `(1000000000003, 0, 4, 1)`. A [range check](../proofs/native-recursion.md#bounded-arithmetic-loops)
 proves the product, sum and remainder all fit in immediate numerals.
-The predictor still charges for passing arguments and packaging the
-result. With a large enough seed the product can allocate before the
-remainder shrinks it. The predictor then follows the loop, which may
+The predictor still charges for packaging the result. With a large enough
+seed the product can allocate before the remainder shrinks it. The predictor then follows the loop, which may
 require a larger prediction budget. It also follows the loop if the
 result supplies state, a predicate or further arithmetic.
 
@@ -491,7 +498,7 @@ For a [conditional](../proofs/native-recursion.md#conditional-reports),
 the predictor evaluates the predicate once and prices only the selected
 arm. The other arm can contain a call that needs the full recurrence.
 For example, changing the output to `if n < 2 then 0 else fib n` keeps
-the forecast at 34 words and 5 cells for input 18. At input zero the step pays just
+the forecast at 34 words and 4 cells for input 18. At input zero the step pays just
 one instruction debit.
 
 The predictor also recognizes [list length and tree counts](../proofs/native-recursion.md#space-for-structural-counts).
@@ -561,14 +568,14 @@ for src in examples/surface/Length.tel bench/native/TailLength.tel; do
 done
 ```
 
-Both print `(1000000000003, 1000000000003, 0, 0, 2, 0, 5, 2)`.
+Both print `(1000000000003, 1000000000003, 0, 0, 1, 0, 4, 1)`.
 The compiler moves the increment into a tail loop in the first program.
 The second already carries its accumulator explicitly.
 
 [SumList](../bench/native/README.md#predicting-list-sums) also makes
 one tail call per link. For `(7,1000000000000)` it adds seven once
 and zero a trillion times. With the same settings, its span forecast
-prints `(1000000000004, 1000000000004, 0, 0, 2, 0, 6, 2)`. The predictor
+prints `(1000000000004, 1000000000004, 0, 0, 1, 0, 5, 1)`. The predictor
 skips the run of zeros even when the sum needs wide arithmetic.
 
 With a [right fold](../bench/native/README.md#predicting-right-folds),

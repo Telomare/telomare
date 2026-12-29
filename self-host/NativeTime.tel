@@ -25,8 +25,9 @@ bind (Charged x) (Charged y) =
   in Charged (LetSlot x (Seq (Fan (sn (ReadSlot 0)) y) merge))
 
 -- Absolute levels identify live slots across bindings. A read adds
--- its producer to the backwards slice. Primitive operands, predicates
--- and argument tuples in Machine.straight contain no nested calls.
+-- its producer to the backwards slice, so a form this walk does not know
+-- is an error rather than one that reads nothing. A solved cost can call a
+-- helper. Operands, predicates and arguments of the program itself cannot.
 operand d packed code live =
   let go = operand d packed
       both make x y = case go y live of
@@ -41,7 +42,11 @@ operand d packed code live =
     DivPart side x y -> both (DivPart side) x y
     Seq x y -> case go x live of
       (a,m) -> (Seq a y,m)
-    _ -> (code,live)
+    Enter key x -> case go x live of
+      (a,m) -> (Enter key a,m)
+    NatCode _ -> (code,live)
+    Use _ -> (code,live)
+    _ -> (BadCode,live)
 
 -- A call can supply just its debit, or both value and debit. In the
 -- former case the equation selects its required arguments. The ordinary
@@ -84,13 +89,13 @@ slice known d packed want code live =
           in if not (needed || paid) then (bind (Free nil) suffix,rest)
              else case slice known d packed demand x rest of
                (binding,n) -> (bind binding suffix,n)
+    -- Follow the serial edge of a worker result check.
+    Test Ready _ child -> go child live
     Test p x y -> case go x live of
       (a,m) -> case go y m of
         (b,n) -> case operand d packed p n of
           (test,k) -> (choice test a b,k)
-    Seq args target -> case callee target of
-      Just key -> call known d packed want args key live
-      Nothing -> plain code
+    Enter key args -> call known d packed want args key live
     Fan state _ -> case want of
       StateOnly -> case operand d packed state live of
         (x,m) -> (Free x,m)

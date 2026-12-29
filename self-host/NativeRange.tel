@@ -88,7 +88,7 @@ sumHeads resume limbs result =
 
 foldSummary key limbs (SumHeads mode) result =
   let build arity cursor seed safe resume =
-        let run = Seq (fields [ReadSlot cursor,seed]) (Use key)
+        let run = Enter key (fields [ReadSlot cursor,seed])
         in (arity,(Nothing,safe,run),sumHeads resume limbs result)
       parameter i = build 2 (1-i) (ReadSlot i) (Seq (ReadSlot i) IsNumeral)
   in case mode of
@@ -120,8 +120,8 @@ countFrom key walk stride result arity rank resume seed =
       final = ReadSlot 0
       count = ReadSlot 1
       cursor = Test (Seq count IsWide) (ReadSlot (rank+2)) nil
-      args = fields [count,seed 1,final,literal wide,cursor]
-      cells = Test (Seq final IsWide) (Seq args (Use key)) nil
+      args = [count,seed 1,final,literal wide,cursor]
+      cells = Test (Seq final IsWide) (Enter key (fields args)) nil
       row = ReadSlot 0
       trips = ReadSlot 2
       ticks = plus (literal 2) (if resume then times (literal 2) trips else trips)

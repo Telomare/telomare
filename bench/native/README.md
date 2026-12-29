@@ -45,7 +45,9 @@ session, including parsing, sizing, result formatting, commit and collection.
 It alternates native and direct C for 15 measured rounds after warmup.
 These three steps preserve state. Process startup and external I/O are
 excluded. The final call counts use a [separate instrumented link](calls.c)
-to count calls from generated code into the runtime.
+to count how often generated code calls the runtime's constructor, tail and
+arithmetic entry points. Direct calls between generated functions don't
+go through the runtime and are not counted.
 
 ## Reusing tree folds across stream steps
 
@@ -125,8 +127,10 @@ factoring common coefficients as a separate optimization.
 
 ## Reference run
 
-These results predate [inline arithmetic](#inline-arithmetic) and boundary size reuse. The
-benchmark-only wrapper now affects only calls that reach the helper.
+These results predate [inline arithmetic](#inline-arithmetic), boundary size
+reuse and the [register convention](#a-register-convention). So do the cell
+counts in all other sections. Calls no longer build a list of arguments, so
+current builds allocate fewer cells.
 
 Backend revision `b46725a`, Ryzen 9 9950X, logical CPU 4, GCC 16.2.0
 with `-O3` for the harness and references and the usual `-O2` for the C
@@ -164,10 +168,11 @@ for text streams. Embedded applications can have a different balance.
 ## What explains the gaps?
 
 1. **Arithmetic helpers.** Native SumList, Gcd and Mix took only 4–12%
-   longer than C using the same arithmetic helpers. A [benchmark-only
-   wrapper](words.c) handles immediate addition, monus, multiplication
+   longer than C using the same arithmetic helpers. A benchmark-only
+   wrapper handled immediate addition, monus, multiplication
    and comparisons, falling back to the runtime on overflow or other
-   operands. It keeps the generated calls, debits and allocation counts.
+   operands. It kept the generated calls, debits and allocation counts.
+   The emitter now does the same inline, so we removed the wrapper.
    Native SumList dropped from 7.46 to 2.06 µs and TailLength from
    7.27 to 1.71 µs. Gcd stayed near 544 ns because it uses division.
 2. **Result representation.** Gcd issued 19 divMod calls, Mix issued
@@ -1762,6 +1767,52 @@ either one can run out in some runs and finish on one worker.
 compiler's own entry, 130,216 build pairs of constants, and only 5,551 of
 those pairs are distinct. Every pass has to walk all of them. In the optimizer
 the entry takes about 40 of the remaining 137 million debits on the chain.
+
+## A register convention
+
+We compared the compiler at `4a3e152` with the
+[new code generator](../../docs/self-hosting.md#a-register-convention-for-generated-code)
+on a Ryzen 7 7840HS. Both executables come from the **same** BuildMain sources,
+those of `4a3e152`, so only the generated code and the runtime differ. Each
+compiled the same serialized self-build request, and their replies were
+identical. Times are medians of three alternating runs, which agreed within 1%.
+
+| Self-build request | Before | After | Ratio |
+| --- | ---: | ---: | ---: |
+| One worker (s) | 26.8 | 13.3 | 2.01× |
+| Eight workers (s) | 12.4 | 7.1 | 1.75× |
+| Instructions (billions) | 316 | 141 | 2.23× |
+| Cycles (billions) | 114.8 | 59.2 | 1.94× |
+| Instruction cache misses (millions) | 207 | 25 | 8.3× |
+| Data cache misses (millions) | 1,334 | 1,130 | 1.18× |
+| Branch misses (millions) | 205 | 114 | 1.80× |
+| Executable (MB) | 37.4 | 15.1 | 2.48× |
+
+The debits went from 1,011,298,558 to 1,011,298,566. The remaining time is mostly spent
+waiting for memory, so faster arithmetic would gain little here.
+
+The dispatch benchmarks give medians in nanoseconds, pinned to one CPU. Fresh
+cells fell to one for every step, the pair that holds the result.
+
+| Step | Before | After | Speedup | After / direct C |
+| --- | ---: | ---: | ---: | ---: |
+| CheckedCounter | 10.5 | 7.0 | 1.49× | 2.38× |
+| SumList | 2,343 | 1,474 | 1.59× | 1.03× |
+| Length | 1,957 | 1,269 | 1.54× | 1.18× |
+| TailLength | 1,904 | 1,259 | 1.51× | 1.18× |
+| Mix | 3,267 | 3,201 | 1.02× | 1.01× |
+| Split | 3,405 | 3,745 | 0.91× | 1.12× |
+| Fib | 9,495 | 5,601 | 1.70× | 10.51× |
+
+Gcd varied between 40 and 63 ns from run to run in the new version and 54 and
+64 ns in the old one, and Tree takes under 10 ns in both, so we draw no conclusion
+from either. **Split got about 10% slower** in every run. Its loop has fewer
+instructions than before and the same chain of dependencies through one
+64-bit division. Moving the code by 16, 32 or 48 bytes changed nothing. The difference
+is about two cycles per iteration, and we have not found its cause.
+
+Full text records gained less, since parsing and printing dominate. SumList went
+from 18.4 to 17.1 µs, Length from 17.5 to 16.8 µs and Gcd stayed at 0.20 µs.
 
 ## Parallel records
 

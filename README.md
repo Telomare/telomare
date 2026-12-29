@@ -52,8 +52,8 @@ printf '1\n' | "$work/CheckedCounter.cost" --state 2
 printf '1\n' | "$work/CheckedCounter.step" --state 2
 ```
 
-The forecast prints `(1, 4, 1)` and the step prints `3`. The [forecast
-guide](docs/execution.md#forecasting-a-native-step) explains all three
+The forecast prints `(1, 0, 4, 1)` and the step prints `3`. The [forecast
+guide](docs/execution.md#forecasting-a-native-step) explains all four
 fields and what to do if a record fails. Use `compile` for a standalone
 step, object file, time forecast or parallelism forecast.
 

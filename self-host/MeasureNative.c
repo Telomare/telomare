@@ -12,20 +12,29 @@ extern const nl_native_program nl_main_native_prog[];
    an operand is tagged, a result is wide, or division needs the full
    pair or has a zero divisor.
    Use a division bound to check multiplication independently of IMUL. */
-nl_status __real_nl_x86_prim2(nl_session *, uint64_t, uint32_t, nl_val, nl_val, nl_val *);
-nl_status __wrap_nl_x86_prim2(nl_session *s, uint64_t site, uint32_t op,
-                             nl_val a, nl_val b, nl_val *out) {
-  if (op != NL_X86_PRIM_DIVMOD && a < NL_PAIR_TAG && b < NL_PAIR_TAG) {
-    bool zero_divisor = (op == NL_X86_PRIM_QUOT || op == NL_X86_PRIM_REM) && !b;
-    bool wide_sum = op == NL_X86_PRIM_ADD && a + b >= NL_PAIR_TAG;
-    bool wide_product = op == NL_X86_PRIM_MUL && b && a > (NL_PAIR_TAG - 1) / b;
-    if (!wide_sum && !wide_product && !zero_divisor) {
-      fprintf(stderr, "unexpected arithmetic helper %u(%" PRIu64 ", %" PRIu64 ")\n", op, a, b);
-      return NL_ERR_INVALID_ARG;
-    }
-  }
-  return __real_nl_x86_prim2(s, site, op, a, b, out);
+void check_prim2(uint32_t op, nl_val a, nl_val b);
+void check_prim2(uint32_t op, nl_val a, nl_val b) {
+  if (op == NL_X86_PRIM_DIVMOD || a >= NL_PAIR_TAG || b >= NL_PAIR_TAG) return;
+  bool zero_divisor = (op == NL_X86_PRIM_QUOT || op == NL_X86_PRIM_REM) && !b;
+  bool wide_sum = op == NL_X86_PRIM_ADD && a + b >= NL_PAIR_TAG;
+  bool wide_product = op == NL_X86_PRIM_MUL && b && a > (NL_PAIR_TAG - 1) / b;
+  if (wide_sum || wide_product || zero_divisor) return;
+  fprintf(stderr, "unexpected arithmetic helper %u(%" PRIu64 ", %" PRIu64 ")\n", op, a, b);
+  exit(1);
 }
+/* The stub takes the site in ESI, the operation in EDX and the operands
+   in RCX and R8. A stub starts with an aligned stack, and four pushes keep
+   it so. */
+__asm__(
+  ".pushsection .text\n"
+  ".globl __wrap_nl_x64_prim2\n"
+  "__wrap_nl_x64_prim2:\n"
+  "  pushq %rsi\n  pushq %rdx\n  pushq %rcx\n  pushq %r8\n"
+  "  movl %edx, %edi\n  movq %rcx, %rsi\n  movq %r8, %rdx\n"
+  "  call check_prim2\n"
+  "  popq %r8\n  popq %rcx\n  popq %rdx\n  popq %rsi\n"
+  "  jmp __real_nl_x64_prim2\n"
+  ".popsection\n");
 
 /* Rerun the step with other limits to find the least stack it needs.
    The ABI keeps the stack top at offset 72 and its end at 80. */

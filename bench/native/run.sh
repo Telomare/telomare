@@ -44,14 +44,11 @@ references() {
 references
 echo 'Baseline'
 RECORDS=1 run
-echo 'Immediate arithmetic fast path'
-compile "$dir/words.c" -o "$tmp/words.obj"
-run "$tmp/words.obj" -Wl,--wrap=nl_x86_prim2
 echo 'C controls (remainder only, restricted recursion optimizations)'
 references -DCONTROL -fno-optimize-sibling-calls
 run
-echo 'Generated calls per dispatch'
+echo 'Generated helper calls per dispatch'
 compile "$dir/calls.c" -o "$tmp/calls.o"
 compile -DPROFILE "$dir/bench.c" -o "$tmp/bench.o"
-for helper in call cons tail prim2; do set -- "$@" "-Wl,--wrap=nl_x86_$helper"; done
+for helper in cons tail prim2; do set -- "$@" "-Wl,--wrap=nl_x64_$helper"; done
 run "$@"

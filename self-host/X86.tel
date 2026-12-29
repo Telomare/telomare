@@ -1,213 +1,326 @@
--- System V x86-64. A function maps RAX to RAX. The next scratch
--- slot and the set of roots at a call are independent.
+-- System V x86-64 in four passes. Compile each routine to a tree of
+-- fragments that names slots and branches but has no sizes. Walk it
+-- backwards for the live slots, dropping writes that nothing reads.
+-- Assign homes from the top, which fixes the size of every instruction.
+-- Finally write the bytes from the right.
 export (emitMeasured, emitPlan)
 import MachineCode
 import Map
 
--- Keep a measured tree until branch distances are known. Each byte
--- and external relocation is written once in the final traversal. Arms
--- keep their sizes, so that large ones can be assembled independently.
-data Part = Bytes Nat Nat | External Nat Nat | Together Part Part
-          | ReadAt Nat | WriteAt Nat | EitherArm Nat Nat Part Part | BackEdge Nat
-          | LocalScope Nat Nat Part | Address Nat | Detour Part Part
-data Fragment = Fragment Nat Part | Invalid
+-- Demand reads a run of slots without an instruction. AddressOf takes the
+-- address of a slot. Filled ends the demand for the first slots, which the
+-- caller has written.
+-- Boolean writes the flags to a slot as zero or one and keeps them.
+-- Condition codes are those of Jcc and SETcc. Flipping the low bit
+-- negates one. Either runs the first part if the condition holds. Both
+-- parts continue after it, while neither does after Split. Escape leaves
+-- the body of the innermost Rescue for its rare part, which is laid out
+-- after the usual code of the whole routine and then rejoins it.
+data Part = Bytes Nat Nat | Together Part Part | Broken
+          | ReadAt Nat Nat | WriteAt Nat Nat | SetAt Nat Nat | AddressOf Nat Nat | Demand Nat Nat | Filled Nat
+          | Boolean Nat Nat
+          | Collecting Nat | Meter | Refuse
+          | Either Nat Part Part | Split Nat Part Part | Rescue Part Part | Escape Nat
+          | Again Nat | LocalScope Nat Nat Part
 
-size (Fragment n _) = n
-size Invalid = 0
 -- Pack up to seven little-endian bytes per numeral. A leading one
 -- beyond the last byte preserves trailing zeros.
-bytes xs = let n = length xs in Fragment n (Bytes n (foldr (\x p -> x+256*p) 1 xs))
-join (Fragment a x) (Fragment b y) = Fragment (a+b) (Together x y)
-join _ _ = Invalid
-arms (Fragment a x) (Fragment b y) = Fragment (a+b) (EitherArm a b x y)
-arms _ _ = Invalid
--- Lay out a rare case after code that never falls through, then JMP
--- back to the start of that code.
-detour (Fragment a x) rare = case join rare (back [233] (a+size rare+5)) of
-  Fragment b y -> Fragment (a+b) (Detour x y)
-  Invalid -> Invalid
-detour Invalid _ = Invalid
-block = foldr join (bytes [])
+pack = foldr (\x p -> x+256*p) 1
+bytes xs = Bytes (length xs) (pack xs)
+nothing = Bytes 0 1
+join (Bytes 0 _) y = y
+join x (Bytes 0 _) = x
+join x y = Together x y
+block = foldr join nothing
 
 wordLimit = 65536 * 65536
-word n = Fragment 4 (Bytes 4 (wordLimit+n))
+word n = Bytes 4 (wordLimit+n)
 immediate prefix n = join (bytes prefix) (word n)
-back prefix n = immediate prefix (wordLimit-n)
-slotWith part prefix d = join (bytes prefix) (Fragment 4 (part d))
-slot = slotWith ReadAt
-write = slotWith WriteAt
--- Taking the address of a result slot does not read its old contents.
-output = slotWith Address
-edge n = Fragment 0 (BackEdge n)
+negative prefix n = immediate prefix (wordLimit-n)
 
--- Save RBX (session), R12 (frame), R13 (result pointer). Three
--- pushes align RSP for calls. Return the status in EAX on every exit.
-enter = block [bytes [83,65,84,65,85,72,137],bytes [251,76,139,99,16,73,137],
-               bytes [213,72,137,240]]
-leave = bytes [65,93,65,92,91,195]
-success = join (bytes [73,137,69,0,49,192]) leave
+equal = 4
+unequal = 5
+below = 2
+above = 7
+sign = 8
+greaterEqual = 13
+opposite cc = if even cc then cc+1 else cc-1
 
--- sub qword [rbx+32],n / jnc ok / ask the session for more credits
--- Both immediate forms sign-extend. Reject an unencodable count. The
--- call takes RAX in RSI and returns it in RAX, with a status in EDX.
--- MOV RSI,RAX / MOV RDI,RBX / CALL [RBX+128] / TEST EDX,EDX / JZ ok
+-- Registers have their hardware numbers. RBX holds the session, RBP the
+-- frame, R12 and R14 the two halves of the arena and R15 the limb tag. The
+-- runtime allocates from R13. All others are volatile. A slot instruction is one numeral,
+-- with the REX prefix, the opcode and the register field of ModRM.
+rax = 0
+rcx = 1
+rdx = 2
+rbp = 5
+r8 = 8
+onSlot op reg =
+  let rex = if reg < 8 then 72 else 76
+  in rex + 256*op + 65536*(8*(reg%8)+5)
+readTo reg = ReadAt (onSlot 139 reg)
+writeFrom reg = WriteAt (onSlot 137 reg)
+save = writeFrom rax
+load = readTo rax
+
+-- A routine takes a value or its arguments and returns its result in RAX.
+-- It pushes nothing except the records of its calls.
+return = bytes [195]
+
+-- A leaf already in a frame slot or encoded by an immediate can be
+-- loaded straight into its register after evaluating its sibling.
+data Operand = Accumulator | InFrame Nat | Immediate Nat
+move reg operand =
+  let low = reg%8
+  in case operand of
+    Accumulator -> if reg == 0 then nothing else bytes [if reg < 8 then 72 else 73,137,192+low]
+    InFrame i -> readTo reg i
+    Immediate n ->
+      if n == 0 then bytes (if reg < 8 then [49,192+9*low] else [69,49,192+9*low])
+      else immediate (if reg < 8 then [184+low] else [65,184+low]) n
+
+-- MOV ESI,site / CALL. The stub returns its value in RAX and unwinds the
+-- whole native stack if it refuses.
+invoke symbol args = join args (Collecting symbol)
+
+-- SUB qword [RBX+32],n. A borrow asks the session for more credits, which
+-- passes RAX through. Both immediate forms sign-extend, so reject a count
+-- that they cannot encode.
 debit n =
   let sub = if n < 128 then bytes [72,131,107,32,n]
-            else if n < 2147483648 then immediate [72,129,107,32] n else Invalid
-      refuse = join (bytes [137,208]) leave
-      ask = block [bytes [72,137,198,72,137,223],immediate [255,147] 128,
-                   bytes [133,210,116,size refuse],refuse]
-  in block [sub,bytes [115,size ask],ask]
+            else if n < 2147483648 then immediate [72,129,107,32] n else Broken
+  in Rescue (join sub (Escape below)) Meter
 charge = debit 1
-save d = write [73,137,132,36] d
-load d = slot [73,139,132,36] d
-exchange d = block [bytes [72,137,193],load d,write [73,137,140,36] d]
+exchange d = block [bytes [72,137,193],load d,writeFrom rcx d]
 
--- Only an ordinary pair (top bits 10) can have a nonzero first child.
--- Clear bit 63 and index the first array through the session ABI.
-project address fallback =
-  let read = block [bytes [72,15,186,240,63],address,bytes [72,139,4,193,235,size fallback]]
-  in block [bytes [72,137,193,72,193,233,62],bytes [131,249,2,117,size read],read,fallback]
-left = project (bytes [72,139,11]) (bytes [49,192])
+-- Only an ordinary pair has the top bits 10. As signed words these are
+-- the values less than the limb tag. The scaled address drops the top three
+-- bits of a tagged index, so there is no need to clear them.
+belowTag = bytes [76,57,248]
+unlessPair = join belowTag (Escape greaterEqual)
+left = Rescue (join unlessPair (bytes [73,139,4,196])) (bytes [49,192])
+-- A numeral stays below bit 63. SUB borrows only at zero and ADC restores
+-- it. Only the predecessor of a wide numeral needs the runtime.
+wideTail = invoke 0 (bytes [72,137,194])
+predecessor = join (bytes [72,131,232,1]) (bytes [72,131,208,0])
+numeralTail = join (bytes [72,133,192]) (Either sign wideTail predecessor)
+right = Rescue (join unlessPair (bytes [73,139,4,198]))
+          numeralTail
 
--- RDI = session. Resolve the ESI site number during the backwards walk.
--- The call writes slot d on success and exits immediately on refusal.
-invoke d symbol args =
-  block [args,bytes [72,137,223,190],Fragment 9 (External symbol d),
-         bytes [133,192,116,size leave],leave,load d]
+cons a b = invoke 1 (join (move rdx a) (move rcx b))
+-- A literal zero above an immediate numeral is its successor. INC turns
+-- the largest immediate and every tagged value negative.
+pair (Immediate 0) b =
+  let rare = invoke 1 (bytes [72,141,72,255,49,210])
+  in Rescue (block [move rax b,bytes [72,255,192],Escape sign]) rare
+pair a b = cons a b
+-- Leave a call record on the stack: this frame, a spare word that aligns
+-- the stack, and the site, below them the return address. The callee's frame
+-- starts above every live slot of this one, at its arguments if it takes any.
+-- PUSH RBP twice / LEA RBP,[slot d] / PUSH site / CALL / ADD RSP,16 / POP RBP
+enter target d n =
+  let frame = block [Demand d n,bytes [85,85],AddressOf (onSlot 141 rbp) d]
+  in block [frame,Collecting (16+target),bytes [72,131,196,16,93]]
+unary symbol = invoke symbol (bytes [72,137,194])
 counterSymbol CountNodes = 5
 counterSymbol CountCells = 8
 counterSymbol StateCells = 9
 counterSymbol RecordReserve = 10
 
-unary d symbol = invoke d symbol (output [72,137,194,73,141,140,36] d)
--- A nonnegative word is a numeral. SUB borrows only at zero and ADC
--- restores it. Otherwise bit 62 separates limbs from ordinary pairs.
--- Only the predecessor of a wide numeral needs the runtime.
-right d =
-  let wideTail = unary d 0
-      read = block [bytes [72,15,186,240,63],bytes [72,139,75,8],
-                    bytes [72,139,4,193,235,size wideTail]]
-      linked = block [bytes [72,15,186,224,62,114,size read],read,wideTail]
-      small = block [bytes [72,131,232,1],bytes [72,131,208,0],bytes [235,size linked]]
-  in block [bytes [72,133,192,120,size small],small,linked]
-
--- Canonical zero spines have immediate or limb tags. Shifting leaves
--- only the tag in AL, so SETNE writes the entire result.
-tagTest tag op = block [bytes [72,193,232,62,131,248,tag],bytes [15,op,192]]
-
--- A leaf already in a frame slot or encoded by an immediate can be
--- loaded straight into its argument register after evaluating its sibling.
-data Operand = Accumulator | InFrame Nat | Immediate Nat
-
-move fromAcc fromFrame fromImm operand = case operand of
-  Accumulator -> bytes fromAcc
-  InFrame i -> slot fromFrame i
-  Immediate n -> immediate fromImm n
-rax = move [] [73,139,132,36] [184]
-rdx = move [72,137,194] [73,139,148,36] [186]
-rcx = move [72,137,193] [73,139,140,36] [185]
-r8 = move [73,137,192] [77,139,132,36] [65,184]
-cons d a b = invoke d 1 (block [rdx a,rcx b,output [77,141,132,36] d])
--- A literal zero above an immediate numeral is its successor. The
--- largest immediate becomes negative and takes the call. RCX survives.
--- LEA RAX,[RCX+1] / TEST RAX,RAX / JNS done
-pair d (Immediate 0) b =
-  let slow = invoke d 1 (block [rdx (Immediate 0),output [77,141,132,36] d])
-  in block [rcx b,bytes [72,141,65,1],bytes [72,133,192,121,size slow],slow]
-pair d a b = cons d a b
-consFrom d i = pair d (InFrame i) Accumulator
-apply d symbol i = invoke d symbol (join (immediate [186] i) (output [72,137,193,77,141,132,36] d))
+-- An expression leaves its value in RAX, or zero or one in the flags.
+-- Convert the flags only for a consumer that needs the number.
+data Result = Value Part | Flags Nat Part
+-- SETcc AL / MOVZX EAX,AL
+numeral cc = pack [15,144+cc,192,15,182,192]
+value (Value p) = p
+value (Flags cc p) = join p (Bytes 6 (numeral cc))
+tested (Flags cc p) = (cc,p)
+tested (Value p) = (unequal,join p (bytes [72,133,192]))
+within f (Value p) = Value (f p)
+within f (Flags cc p) = Flags cc (f p)
+after p = within (join p)
 
 -- Keep the original operands in RCX and R8 until the result is known
--- to fit. A tagged operand or overflow enters the same collecting call.
-binary d i = invoke d 4 (join (immediate [186] i) (output [77,141,140,36] d))
+-- to fit. A tagged operand or overflow enters the collecting helper.
+general i = invoke 4 (immediate [186] i)
+operandsTo a b = join (move rcx a) (move r8 b)
+-- What is known of a value. Small is an immediate numeral, and Bit is zero
+-- or one. Neither can hold a tag, so only other operands need a test.
+data Kind = Any | Small | Bit
+small Any = False
+small _ = True
+isBit Bit = True
+isBit _ = False
+tags k l =
+  if small l then bytes [72,133,201] else if small k then bytes [77,133,192] else bytes [72,137,200,76,9,192]
+guarded fast slow k l a b =
+  let test = if small k && small l then nothing else join (tags k l) (Escape sign)
+  in Rescue (block [operandsTo a b,test,fast]) slow
+-- These operations never escape on small operands.
+total fast slow k l a b =
+  if small k && small l then join (operandsTo a b) fast else guarded fast slow k l a b
 
--- A literal operand fits in 32 bits. Otherwise test the sign of x | y.
-tags (Immediate _) _ = bytes [77,133,192]
-tags _ (Immediate _) = bytes [72,133,201]
-tags _ _ = bytes [72,137,200,76,9,192]
+-- The helper's Boolean must set the same flags as the comparison.
+-- NEG sets the carry if it is one, and CMP EAX,1 the zero flag.
+restore cc = if cc == below then bytes [72,247,216]
+             else if cc == equal then bytes [131,248,1] else bytes [72,133,192]
+compareWith cc i k l a b = Flags cc (total (bytes [76,57,193]) (join (general i) (restore cc)) k l a b)
 
--- ADD can reach 2^64-2. JNS accepts exactly the low 63 bits.
+-- With a small literal N the accumulator holds the other operand. The
+-- sign of X+N covers a tagged X as well as overflow.
+literalLimit = 2147483648
+arithmetic op n = if n < 128 then bytes [72,131,op+187,n] else immediate [72,op] n
+swapped flip x n = if flip then join (move rcx (Immediate n)) (bytes [73,137,192])
+                   else join (bytes [72,137,193]) (move r8 (Immediate n))
+testRax = bytes [72,133,192]
+unlessTagged k x fast rare =
+  if small k then join (move rax x) fast else Rescue (block [move rax x,testRax,Escape sign,fast]) rare
+addLiteral flip x n =
+  let undo = block [negative [72,141,128] n,swapped flip x n,general 0]
+  in Value (Rescue (block [move rax x,arithmetic 5 n,Escape sign]) undo)
+dropLiteral k x n =
+  let subtract = if n == 1 then predecessor
+                 else block [bytes [49,201],arithmetic 45 n,bytes [72,15,66,193]]
+      rare = join (swapped False x n) (general 1)
+  in Value (unlessTagged k x subtract rare)
+compareLiteral flip i k x n =
+  let cc = if i == 4 then equal else if flip then above else below
+      rare = block [swapped flip x n,general i,restore cc]
+  in Flags cc (unlessTagged k x (arithmetic 61 n) rare)
+
+withLiteral flip i k x n =
+  if n == 0 && i < 2 then (if flip then Nothing else Just (Value (move rax x))) else
+  if n >= literalLimit then Nothing
+  else if i == 0 then Just (addLiteral flip x n)
+  else if i == 1 && not flip then Just (dropLiteral k x n)
+  else if i == 4 && n == 1 && isBit k then Just (Flags unequal (join (move rax x) testRax))
+  else if i == 3 || i == 4 then Just (compareLiteral flip i k x n)
+  else Nothing
+-- ADD can reach 2^64-2. The sign accepts exactly the low 63 bits.
 -- Signed IMUL sets OF precisely when the nonnegative product exceeds
 -- 2^63-1, including products whose low word looks like an immediate.
-small 0 done = join (bytes [72,137,200,76,1,192]) (bytes [121,done])
-small 2 done = join (bytes [72,137,200,73,15,175,192]) (bytes [113,done])
--- XOR EDX,EDX / MOV RAX,RCX / SUB RAX,R8 / CMOVB RAX,RDX
-small 1 done = block [bytes [49,210,72,137,200],bytes [76,41,192,72,15,66,194],bytes [235,done]]
--- XOR EAX,EAX / CMP RCX,R8 / SETB or SETE AL
-small i done = join (bytes [49,192,76,57,193]) (bytes [15,if i == 3 then 146 else 148,192,235,done])
+-- The product of two bits is their conjunction. AND sets the zero flag.
+conjunction Accumulator b = conjoin b
+conjunction a Accumulator = conjoin a
+conjunction a b = join (move rax a) (conjoin b)
+conjoin (InFrame i) = ReadAt (onSlot 35 rax) i
+conjoin x = join (move rcx x) (bytes [72,33,200])
+binary i k l a b =
+  if i == 2 && isBit k && isBit l then Flags unequal (conjunction a b)
+  else if i == 0 then Value (guarded (join (bytes [72,137,200,76,1,192]) (Escape sign)) (general 0) k l a b)
+  else if i == 1 then
+    -- XOR EDX,EDX / MOV RAX,RCX / SUB RAX,R8 / CMOVB RAX,RDX
+    Value (total (join (bytes [49,210,72,137,200]) (bytes [76,41,192,72,15,66,194])) (general 1) k l a b)
+  else if i == 2 then
+    Value (guarded (join (bytes [72,137,200,73,15,175,192]) (Escape 0)) (general 2) k l a b)
+  else if i == 3 then compareWith below 3 k l a b
+  else if i == 4 then compareWith equal 4 k l a b
+  else Value (join (operandsTo a b) (general i))
+primitive i k l a b =
+  let direct = case b of
+        Immediate n -> withLiteral False i k a n
+        _ -> case a of
+          Immediate n -> withLiteral True i l b n
+          _ -> Nothing
+  in case direct of
+    Just result -> result
+    Nothing -> binary i k l a b
+withNumber i n = value (primitive i Any Small Accumulator (Immediate n))
 
 -- DIV R8 takes RDX:RAX and leaves quotient in RAX, remainder in RDX.
 -- A zero high word precludes quotient overflow. Preserve the helper's
 -- total semantics for zero divisors, including in raw machine plans.
 remainder = bytes [72,137,208]
-divide result done =
-  let run = block [bytes [49,210,72,137,200],bytes [73,247,240],result,bytes [235,done]]
-  in join (bytes [77,133,192,116,size run]) run
-
-guarded slow fast a b =
-  let direct = fast (size slow)
-  in block [rcx a,r8 b,tags a b,bytes [120,size direct],arms direct slow]
+divide b finish =
+  let check = case b of
+        Immediate _ -> nothing
+        _ -> join (bytes [77,133,192]) (Escape equal)
+  in block [check,bytes [49,210,72,137,200],bytes [73,247,240],finish]
 divOp side = if side then 7 else 6
-single d side = guarded (binary d (divOp side)) (divide (if side then remainder else bytes []))
-
--- A spine has length zero precisely when the whole value is zero.
--- TEST RCX,RCX / SETcc AL / MOVZX EAX,AL
-testZero op arg = join (rcx arg) (block [bytes [72,133,201,15,op,192],bytes [15,182,192]])
-primitive _ 4 a (Immediate 0) = testZero 148 a
-primitive _ 4 (Immediate 0) b = testZero 148 b
-primitive _ 3 (Immediate 0) b = testZero 149 b
-primitive d 5 a b = block [rcx a,r8 b,binary d 5]
-primitive d i a b = guarded (binary d i) (small i) a b
-withNumber d i n = primitive d i Accumulator (Immediate n)
+single side _ _ a (Immediate 0) = Value (join (operandsTo a (Immediate 0)) (general (divOp side)))
+single side k l a b =
+  let attempt = case b of
+        Immediate _ -> total
+        _ -> guarded
+  in Value (attempt (divide b (if side then remainder else nothing)) (general (divOp side)) k l a b)
 
 -- Monus drops a prefix even on non-numerals. Charge the same number
 -- of ticks as the original counted projection loop.
-skip _ 0 = bytes []
-skip d 1 = right d
-skip d n = join (debit (skipDebit n)) (withNumber d 1 n)
+skip 0 = nothing
+skip 1 = right
+skip n = join (debit (skipDebit n)) (withNumber 1 n)
 
--- An immediate write to EAX zero-extends. Larger naturals keep their
--- logarithmic representation and use the ordinary wide arithmetic ABI.
-constant d n =
-  if n < wordLimit then immediate [184] n
-  else block [constant d (n/2),withNumber d 2 2,if even n then bytes [] else withNumber d 0 1]
-
-choose test yes no =
-  block [test,immediate [15,132] (size yes+5),
-         arms (join yes (immediate [233] (size no))) no]
+-- A write to EAX zero-extends. MOV RAX,imm64 covers the other immediate
+-- numerals. Wide ones use the ordinary arithmetic ABI.
+constant n =
+  if n < wordLimit then move rax (Immediate n)
+  else if n < wide then block [bytes [72,184],word (n%wordLimit),word (n/wordLimit)]
+  else block [constant (n/2),withNumber 2 2,if even n then nothing else withNumber 0 1]
 
 applyName env d i =
-  if i < 6 then apply d 2 i
+  if i < 6 then invoke 2 (join (immediate [186] i) (bytes [72,137,193]))
   else if i == 17 then bytes [49,192]
   else case lookupMap compare i env of
-    Just j -> apply d 3 j
-    Nothing -> Invalid
+    Just j -> enter j d 0
+    Nothing -> Broken
 
 -- Open scopes can observe the state in RAX. Fixed scopes name every
--- value by slot, so RAX is always available as a temporary.
-data Scope = Open (List Nat) | Fixed Nat (List Nat)
+-- value by slot, so RAX is always available as a temporary. Such a scope
+-- also knows if RAX still holds the slot that was written last, or if the
+-- flags tell whether it is zero or one. The next instruction can use either.
+data Held = Elsewhere | Holds Nat | Settled Nat Nat
+data Slot = Slot Nat Kind
+data Scope = Open (List Nat) | Fixed Nat (List Slot) Held
+slotOf (Slot i _) = i
+kind (Slot _ k) = k
+plain i = Slot i Any
 noLocals = Open []
+forget (Fixed n xs _) = Fixed n xs Elsewhere
+forget open = open
 lookupSlot (Open xs) i = fmapMaybe InFrame (atMay i xs)
-lookupSlot (Fixed _ xs) i = fmapMaybe InFrame (atMay i xs)
-readSlot d scope i = case lookupSlot scope i of
-  Just x -> rax x
+lookupSlot (Fixed _ xs _) i = fmapMaybe (compose InFrame slotOf) (atMay i xs)
+inPlace (Fixed _ _ (Holds i)) (InFrame j) = if i == j then Accumulator else InFrame j
+inPlace _ x = x
+readSlot scope i = case lookupSlot scope i of
+  Just x -> move rax (inPlace scope x)
   Nothing -> case scope of
-    Fixed _ _ -> Invalid
-    Open xs -> block [left,skip d (i-length xs),left]
+    Fixed _ _ _ -> Broken
+    Open xs -> block [left,skip (i-length xs),left]
 
-environment d (Open xs) = foldr (\i rest -> join rest (consFrom d i)) left xs
-environment _ _ = Invalid
-state _ (Open []) = bytes []
-state d scope = block [save d,environment (d+1) scope,exchange d,right (d+1),consFrom d d]
+consFrom i = pair (InFrame i) Accumulator
+environment (Open xs) = foldr (\i rest -> join rest (consFrom i)) left xs
+environment _ = Broken
+state _ (Open []) = nothing
+state d scope = block [save d,environment scope,exchange d,right,consFrom d]
 
-binding (Open xs) d make = (Open (d:xs),block [save d,make (d+1),exchange d],bytes [])
-binding (Fixed n xs) d make = (Fixed n (d:xs),make d,save d)
-scope (Fixed n _) d (Fragment sizeValue parts) = Fragment sizeValue (LocalScope n d parts)
+-- Only facts that need no search. An operand of an operation has the same
+-- kind in every scope that extends its own.
+kindOf locals code = case code of
+  ReadSlot i -> case locals of
+    Fixed _ slots _ -> maybe Any kind (atMay i slots)
+    _ -> Any
+  NatCode n -> if n < 2 then Bit else if n < wide then Small else Any
+  Use i -> if i == 17 then Bit else Any
+  Seq _ IsNumeral -> Bit
+  Seq _ IsWide -> Bit
+  Seq (Fan a b) (Use k) ->
+    if k == 3 || k == 4 then Bit
+    else if k == 2 && isBit (kindOf locals a) && isBit (kindOf locals b) then Bit
+    else if k == 1 then kindOf locals a else Any
+  DivPart _ a _ -> kindOf locals a
+  _ -> Any
+
+rhsDepth (Open _) d = d+1
+rhsDepth _ d = d
+binding (Open xs) d _ make = (Open (d:xs),block [save d,value (make (d+1)),exchange d],nothing)
+binding (Fixed n xs _) d k make = case make d of
+  Flags cc p -> (Fixed n (Slot d Bit:xs) (Settled d cc),p,Boolean cc d)
+  Value p -> (Fixed n (Slot d k:xs) (Holds d),p,save d)
+scope (Fixed n _ _) d body = LocalScope n d body
 scope _ _ body = body
-predicate (Open _) d make = block [save d,make (d+1),bytes [72,133,192],load d]
-predicate (Fixed _ _) d make = join (make d) (bytes [72,133,192])
+predicate (Open _) d make = case tested (make (d+1)) of
+  (cc,p) -> (cc,block [save d,p,load d])
+predicate _ d make = tested (make d)
 
 resident _ (Use 17) = Just (Immediate 0)
 resident _ (NatCode n) = if n < wordLimit then Just (Immediate n) else Nothing
@@ -222,29 +335,30 @@ resident _ _ = Nothing
 recordSize = 160
 enterFork = block [bytes [72,131,67,96,1],bytes [72,139,83,112],bytes [72,59,83,120]]
 record i kind args =
-  let field (k,x) = join (rax x) (immediate [72,137,130] (32+8*k))
+  let field (k,x) = join (move rax x) (immediate [72,137,130] (32+8*k))
       n = length args
   in block [bytes [72,139,67,96],bytes [72,137,66,8],bytes [72,137,67,104],
             immediate [72,199,2] 0,immediate [184] (i+67108864*(n+32*kind)),
-            bytes [72,137,66,16],bytes [76,137,98,24],
+            bytes [72,137,66,16],bytes [72,137,106,24],
             block (map field (zip (indices n) args)),
             immediate [72,129,194] recordSize,bytes [72,137,83,112]]
 -- Leave the fork. A record made at this level matches [RBX+104]. Drop it
 -- and restore the level of the one below, unless it became a task.
 matched = block [bytes [72,139,75,96],bytes [72,131,107,96,1],bytes [72,59,75,104]]
 untouched = block [bytes [72,139,83,112],immediate [72,129,234] recordSize,bytes [72,131,58,0]]
-dropRecord = block [bytes [72,137,83,112],back [72,139,138] (recordSize-8),
+dropRecord = block [bytes [72,137,83,112],negative [72,139,138] (recordSize-8),
                     bytes [72,137,75,104],bytes [49,192]]
-joinFork d =
-  let claim = invoke d 7 (output [73,141,148,36] d)
-  in choose matched (bytes [49,192]) (choose untouched claim dropRecord)
+joinFork = Rescue (block [matched,Escape equal,bytes [49,192]])
+             (join untouched (Either unequal (Collecting 7) dropRecord))
 offer env locals target kind args =
   case (lookupMap compare target env,traverseMaybe (resident locals) args) of
-    (Just i,Just xs) -> if length xs <= 16 && i < 67108864 then record i kind xs else bytes []
-    _ -> bytes []
-notice env locals (Offer target internal args _) =
-  Just (offer env locals target (if internal then 1 else 0) args)
-notice _ _ Joined = Nothing
+    (Just i,Just xs) -> if length xs <= 16 && i < 67108864 then record i kind xs else nothing
+    _ -> nothing
+notice env locals event = case event of
+  Offer target internal args _ -> case offer env locals target (if internal then 1 else 0) args of
+    Bytes _ _ -> enterFork
+    work -> Rescue (join enterFork (Escape below)) work
+  Joined -> nothing
 
 -- Compare the two sources in their own environments. The second
 -- binding sees one extra slot. Only resident operands can be reloaded
@@ -253,167 +367,253 @@ matches (InFrame i) (Just (InFrame j)) = i == j
 matches (Immediate i) (Just (Immediate j)) = i == j
 matches _ _ = False
 
--- Store the first result in d and leave the second in RAX. On the
--- slow arm the first helper already writes d. Reload both arguments
--- after the call so liveness keeps them rooted across it.
-shared d side a b =
-  let result = if side then writeMove 2 d else join (save d) remainder
-      slow = block [binary d (divOp side),rcx a,r8 b,binary (d+1) (divOp (not side))]
-  in guarded slow (divide result) a b
+-- Store the first result in d and leave the second in RAX. The rare
+-- path reloads both arguments after its first call, so that liveness
+-- keeps them rooted across it.
+shared scope d side k l a b =
+  let result = if side then writeFrom rdx d else join (save d) remainder
+      slow = block [general (divOp side),save d,operandsTo a b,general (divOp (not side))]
+  in guarded (divide b result) slow k l (inPlace scope a) (inPlace scope b)
 
-adjacent (Fixed n slots) d (DivPart side a b) (DivPart other x y) =
-  let before = Fixed n slots
-      after = Fixed n (d:slots)
+-- Both fields of one pair take a single test of its tag.
+-- MOV RCX,[first or second] / MOV RAX,[the other]
+both d side =
+  let part right reg = bytes [73,139,4+8*reg,if right then 198 else 196]
+      rare = if side then block [numeralTail,save d,bytes [49,192]] else join (SetAt d 0) numeralTail
+  in Rescue (block [unlessPair,part side rcx,part (not side) rax,writeFrom rcx d]) rare
+projections (Fixed n slots held) d i side = case readSource (Fixed n slots held) i of
+  Just x -> Just (Fixed n (plain (d+1):plain d:slots) (Holds (d+1)),join (move rax x) (both d side))
+  Nothing -> Nothing
+projections _ _ _ _ = Nothing
+readSource scope i = fmapMaybe (inPlace scope) (lookupSlot scope i)
+
+adjacent (Fixed n slots held) d (DivPart side a b) (DivPart other x y) =
+  let before = Fixed n slots held
+      after = Fixed n (plain d:slots) Elsewhere
       opposite = if side then not other else other
+      ka = kindOf before a
+      kb = kindOf before b
+      k = if small ka && small kb then Small else Any
   in case (resident before a,resident before b) of
+    (Just _,Just (Immediate 0)) -> Nothing
     (Just l,Just r) ->
       if opposite && matches l (resident after x) && matches r (resident after y)
-      then Just (Fixed n ((d+1):d:slots),shared d side l r)
+      then Just (Fixed n (Slot (d+1) k:Slot d k:slots) (Holds (d+1)),shared before d side ka kb l r)
       else Nothing
     _ -> Nothing
+adjacent (Fixed n slots held) d (Seq (ReadSlot i) First) (Seq (ReadSlot j) Second) =
+  if j == i+1 then projections (Fixed n slots held) d i False else Nothing
+adjacent (Fixed n slots held) d (Seq (ReadSlot i) Second) (Seq (ReadSlot j) First) =
+  if j == i+1 then projections (Fixed n slots held) d i True else Nothing
 adjacent _ _ _ _ = Nothing
 
 twoSlots next d arg rest =
   scope next d (join arg (scope next (d+1) (join (save (d+1)) rest)))
 
--- Spill the first result only if both operands need the accumulator.
+-- Spill the first result only if both operands need the accumulator. Give
+-- the depth of each operand and the scope that the second one sees.
+data Loads = Loads Nat Nat Scope Operand Operand
 inputs locals d a b = case (resident locals a,resident locals b) of
-  (Just x,Just y) -> (d,x,y)
-  (Just x,Nothing) -> (d,x,Accumulator)
-  (Nothing,Just y) -> (d,Accumulator,y)
-  (Nothing,Nothing) -> (d+1,InFrame d,Accumulator)
-operands d (j,x,y) a b finish =
-  if d < j then block [save d,a,exchange d,b,finish x y]
+  (Just x,Just y) -> Loads d d locals (inPlace locals x) (inPlace locals y)
+  (Just x,Nothing) -> Loads d d locals x Accumulator
+  (Nothing,Just y) -> Loads d d locals Accumulator y
+  (Nothing,Nothing) -> case locals of
+    Open _ -> Loads (d+1) (d+1) locals (InFrame d) Accumulator
+    _ -> Loads d (d+1) (forget locals) (InFrame d) Accumulator
+operands d (Loads first second locals x y) a b finish =
+  if d < second
+  then (if d < first then after (block [save d,value a,exchange d,value b]) (finish x y)
+        else after (block [value a,save d,value b]) (finish x y))
   else case (x,y) of
-    (Accumulator,_) -> join a (finish x y)
-    (_,Accumulator) -> join b (finish x y)
+    (Accumulator,_) -> after (value a) (finish x y)
+    (_,Accumulator) -> after (value b) (finish x y)
     _ -> finish x y
 
 -- The session holds the address of the next free stack word at offset 72
 -- and the limit at 80. Every operand of a push is resident, so no call
 -- can intervene.
 stackTop = bytes [72,139,75,72]
-exhausted = join (bytes [184,13,0,0,0]) leave
--- Skip the refusal unless its condition holds. OP is the jump around it.
-unless op = join (bytes [op,size exhausted]) exhausted
--- LEA RDX,[RCX+8*n] / CMP RDX,[RBX+80] / JBE / MOV [RBX+72],RDX
+refuseIf cc = Rescue (Escape cc) Refuse
+-- Address the word at a multiple of eight above RCX.
+atWord op reg i =
+  if i < 16 then bytes [72,op,65+8*reg,8*i] else immediate [72,op,129+8*reg] (8*i)
+-- LEA RDX,[RCX+8*n] / CMP RDX,[RBX+80] / JA / MOV [RBX+72],RDX
 store n xs =
-  let field (i,x) = join (rax x) (immediate [72,137,129] (8*i))
-      check = block [immediate [72,141,145] (8*n),bytes [72,59,83,80],unless 118]
+  let field (i,x) = case x of
+        Immediate k -> if k < literalLimit then join (atWord 199 rax i) (word k)
+                       else join (move rax x) (atWord 137 rax i)
+        _ -> join (move rax x) (atWord 137 rax i)
+      check = block [atWord 141 rdx n,bytes [72,59,83,80],refuseIf above]
   in block [check,block (map field (zip (indices n) xs)),bytes [72,137,83,72]]
 -- Extend the run on top of this component's part of the stack. The test
--- of the count (JNS) keeps the word an immediate value for the collector.
+-- of the count keeps the word an immediate value for the collector.
 zeroFrame base label =
-  let extend = block [immediate [72,129,194] runUnit,unless 121,bytes [72,137,81,248]]
-      fresh = store 1 [Immediate (runUnit+label)]
-      other op rest = join (bytes [op,size rest]) rest
-      again = other 114 (join extend (bytes [235,size fresh]))
+  let extend = block [immediate [72,129,194] runUnit,refuseIf sign,bytes [72,137,81,248]]
       same = block [bytes [72,139,81,248,15,183,194],immediate [61] label]
-      test = join (immediate [72,129,250] runUnit) again
-  in block [slot [73,59,140,36] base,other 116 (block [same,other 117 test]),fresh]
-anyField [] = bytes []
+      test = block [ReadAt (onSlot 59 rcx) base,Escape equal,same,Escape unequal,
+                    immediate [72,129,250] runUnit,Escape below]
+  in Rescue (join test extend) (store 1 [Immediate (runUnit+label)])
+anyField [] = nothing
 anyField (x:xs) = case xs of
-  [] -> join (rax x) (bytes [72,133,192])
-  _ -> block (rax x:map (move [] [73,11,132,36] [72,13]) xs)
-nonzero (Immediate n) = n > 0
-nonzero _ = False
--- Rarely test op usual rare jumps to the rare case when OP holds. It
--- goes after the rest of the block, to which both cases continue.
-data Access = Always Fragment | Rarely Fragment Nat Fragment Fragment
-access (Always x) offset rest = join x (rest (offset+size x))
-access (Rarely test op usual rare) offset rest =
-  let body = rest (offset+size test+6+size usual)
-  in block [test,immediate [15,op] (size usual+size body),usual,detour body rare]
+  [] -> join (move rax x) (bytes [72,133,192])
+  _ -> join (move rax x) (block (map orSlot xs))
+orSlot (InFrame i) = ReadAt (onSlot 11 rax) i
+orSlot _ = Broken
+isZero (Immediate n) = n == 0
+isZero _ = False
+literalField (Immediate n) = n > 0
+literalField _ = False
 pushFrame base label xs =
-  let n = length xs
-      zeros = zeroFrame base label
-      ordinary = store (n+1) (append xs [Immediate label])
-  in if label >= runUnit then Always Invalid
-     else if n == 0 then Always (join stackTop zeros)
-     else if any nonzero xs then Always (join stackTop ordinary)
-     else Rarely (join stackTop (anyField xs)) 132 ordinary zeros
+  let zeros = zeroFrame base label
+      ordinary = store (length xs+1) (append xs [Immediate label])
+      varying = filter (compose not isZero) xs
+  in if label >= runUnit then Broken
+     else if null varying then join stackTop zeros
+     else if any literalField xs then join stackTop ordinary
+     else Rescue (block [stackTop,anyField varying,Escape equal,ordinary]) zeros
 -- Leave RCX at the first field, which is the new top. A frame inside a
 -- run has no fields in memory, so write its zeros above the top. The
 -- runtime leaves room there for one frame. The words stay readable
 -- through RCX until the next push.
 -- SUB RDX / MOV [RCX-8],RDX / LEA RAX,[RCX-8] / CMP RDX / CMOVB RCX,RAX
 dropFrame n =
-  let zero i = immediate [72,137,129] (8*i)
-      shorten = block [bytes [72,139,81,248],immediate [72,129,234] runUnit,
+  let shorten = block [bytes [72,139,81,248],immediate [72,129,234] runUnit,
                        bytes [72,137,81,248],bytes [72,141,65,248],
                        immediate [72,129,250] runUnit,bytes [72,15,66,200]]
-      run = block (shorten:bytes [49,192]:map zero (indices n))
+      run = block (shorten:bytes [49,192]:map (atWord 137 rax) (indices n))
       test = block [stackTop,bytes [72,129,121,248],word runUnit]
-  in if n == 0 then Always (join stackTop shorten)
-     else Rarely test 131 (immediate [72,129,233] (8*(n+1))) run
-popField i = immediate [72,139,129] (8*i)
+  in if n == 0 then join stackTop shorten
+     else Rescue (block [test,Escape 3,immediate [72,129,233] (8*(n+1))]) run
+
+-- Comparing with zero only takes the zero flag. A value of a comparison is
+-- in the flags already.
+isNil (Use 17) = True
+isNil (NatCode n) = n == 0
+isNil _ = False
+whether negated result = case tested result of
+  (cc,p) -> Flags (if negated then opposite cc else cc) p
+
+-- In a fixed scope a comparison goes straight to the branch that tests
+-- it. Each arm knows the number. Its slot is only written if read later.
+arm locals d n body = scope locals d (join (SetAt d n) body)
 
 compile env locals d code = case code of
-  Before event body ->
-    let rest = compile env locals d body
-    in case notice env locals event of
-      Nothing -> rest
-      Just work -> block [enterFork,immediate [15,131] (size work),arms work (bytes []),rest]
-  Ready -> joinFork d
-  Taken -> bytes [72,139,67,64]
-  Workers -> bytes [139,67,60]
-  Pass -> state d locals
-  First -> environment d locals
-  Second -> right d
-  Account kind -> join (state d locals) (unary d (counterSymbol kind))
-  IsNumeral -> join (state d locals) (tagTest 2 149)
-  IsWide -> join (state d locals) (tagTest 3 148)
-  Skip 0 -> state d locals
-  Skip n -> skip d n
-  NatCode n -> constant d n
-  ReadSlot i -> readSlot d locals i
+  Before event body -> after (notice env locals event) (compile env (forget locals) d body)
+  Ready -> Value joinFork
+  Taken -> Value (bytes [72,139,67,64])
+  Workers -> Value (bytes [139,67,60])
+  Pass -> Value (state d locals)
+  First -> Value (environment locals)
+  Second -> Value right
+  Account kind -> Value (join (state d locals) (unary (counterSymbol kind)))
+  IsNumeral -> Flags greaterEqual (join (state d locals) belowTag)
+  IsWide -> Flags 3 (join (state d locals) belowTag)
+  Skip 0 -> Value (state d locals)
+  Skip n -> Value (skip n)
+  NatCode n -> Value (constant n)
+  ReadSlot i -> case locals of
+    Fixed _ slots (Settled home cc) ->
+      if maybe False (\s -> slotOf s == home) (atMay i slots) then Flags cc nothing else Value (readSlot locals i)
+    _ -> Value (readSlot locals i)
   LetSlot x y ->
-    let one _ = case binding locals d (\j -> compile env locals j x) of
-          (next,arg,store) -> join arg (scope next d (join store (compile env next (d+1) y)))
+    let result = compile env locals (rhsDepth locals d) x
+        one _ = case binding locals d (kindOf locals x) (const result) of
+          (next,arg,store) ->
+            after arg (within (compose (scope next d) (join store)) (compile env next (d+1) y))
     in case y of
       LetSlot z body -> case adjacent locals d x z of
-        Just (next,arg) -> twoSlots next d arg (compile env next (d+2) body)
+        Just (next,arg) -> within (twoSlots next d arg) (compile env next (d+2) body)
         Nothing -> one ()
+      Test (ReadSlot 0) a b -> case (locals,result) of
+        (Fixed n slots _,Flags cc p) ->
+          let next = Fixed n (Slot d Bit:slots) Elsewhere
+              select k body = arm next d k (value (compile env next (d+1) body))
+          in Value (join p (Either cc (select 1 a) (select 0 b)))
+        _ -> one ()
       _ -> one ()
-  Use 17 -> bytes [49,192]
-  Use i -> join (state d locals) (applyName env d i)
+  Use 17 -> Value (bytes [49,192])
+  Use i -> Value (join (state d locals) (applyName env d i))
+  Enter i args -> case (locals,lookupMap compare i env) of
+    (Fixed _ _ _,Just target) ->
+      Value (block [held locals d args,arguments env locals d args,enter target d (spine args)])
+    _ -> Value Broken
   Fan a b -> case inputs locals d a b of
-    (j,x,y) -> operands d (j,x,y) (compile env locals j a) (compile env locals j b) (pair d)
+    Loads i j next x y ->
+      operands d (Loads i j next x y) (compile env locals i a) (compile env next j b)
+        (\l r -> Value (pair l r))
   DivPart side a b -> case inputs locals d a b of
-    (j,x,y) -> operands d (j,x,y) (compile env locals j a) (compile env locals j b) (single d side)
-  Seq (Fan a b) (Use i) -> case inputs locals d a b of
-    (j,x,y) ->
-      let finish l r = if i < 6 then primitive d i l r else join (pair d l r) (applyName env d i)
-      in operands d (j,x,y) (compile env locals j a) (compile env locals j b) finish
-  Seq a b -> join (compile env locals d a) (compile env noLocals d b)
-  Test p a b -> choose (predicate locals d (\j -> compile env locals j p))
-                        (compile env locals d a) (compile env locals d b)
-  BadCode -> Invalid
+    Loads i j next x y ->
+      operands d (Loads i j next x y) (compile env locals i a) (compile env next j b) (single side (kindOf locals a) (kindOf locals b))
+  Seq (Fan a b) (Use k) ->
+    if k == 4 && isNil b then whether True (compile env locals d a)
+    else if k == 4 && isNil a then whether True (compile env locals d b)
+    else if k == 3 && isNil a then whether False (compile env locals d b)
+    else case inputs locals d a b of
+      Loads i j next x y ->
+        let finish l r = if k < 6 then primitive k (kindOf locals a) (kindOf locals b) l r else Value (join (pair l r) (applyName env d k))
+        in operands d (Loads i j next x y) (compile env locals i a) (compile env next j b) finish
+  Seq a b -> after (value (compile env locals d a)) (compile env noLocals d b)
+  Test p a b -> case predicate locals d (\j -> compile env locals j p) of
+    (cc,test) -> Value (join test (Either cc (value (compile env (forget locals) d a))
+                                             (value (compile env (forget locals) d b))))
+  BadCode -> Value Broken
 
--- Walk the measured tree backwards before assigning homes. Each arm
--- starts with the same continuation. Only the test sees their union.
-data Plan = Chunk Nat Nat | Offset Nat | Helper Nat (Map Nat ())
-          | Series Plan Plan | Arms Nat Nat Plan Plan | Region Nat Nat (Map Nat ()) Plan
+-- Write each argument straight to the slot that the callee reads. RAX can
+-- hold one of them already, so write that one before the others need RAX.
+spine (Fan _ xs) = 1+spine xs
+spine _ = 0
+source locals x = fmapMaybe (inPlace locals) (resident locals x)
+held locals i (Fan x xs) = case source locals x of
+  Just Accumulator -> join (save i) (held locals (i+1) xs)
+  _ -> held locals (i+1) xs
+held _ _ _ = nothing
+arguments env locals i (Fan x xs) =
+  let write = case source locals x of
+        Just Accumulator -> nothing
+        Just (Immediate n) -> if n < literalLimit then SetAt i n else join (move rax (Immediate n)) (save i)
+        Just slot -> join (move rax slot) (save i)
+        Nothing -> join (value (compile env (forget locals) i x)) (save i)
+  in join write (arguments env locals (i+1) xs)
+arguments _ _ _ _ = nothing
+
+-- Walk the tree backwards before assigning homes. Each arm starts with
+-- the same continuation. Only the test sees their union. A write to a
+-- slot that nothing reads later disappears.
+data Plan = Chunk Nat Nat | OnSlot Nat Nat | Constant Nat Nat | Helper Nat (Map Nat ()) | Plain Nat
+          | Series Plan Plan | Choice Bool Nat Plan Plan | Leap Nat | Rare Plan Plan | Back
+          | Region Nat Nat (Map Nat ()) Plan | Bad
 need i live = insertMap compare i () live
-analyse (Bytes n x) live = (live,Chunk n x)
-analyse (ReadAt i) live = (need i live,Offset i)
-analyse (WriteAt i) live = (deleteMap compare i live,Offset i)
-analyse (Address i) live = (live,Offset i)
-analyse (BackEdge n) live = (foldr need live (indices n),Chunk 0 1)
-analyse (External symbol d) live =
-  let roots = deleteMap compare d live
-  in (roots,Helper symbol roots)
-analyse (Together a b) live = case analyse b live of
-  (mid,y) -> case analyse a mid of
-    (before,x) -> (before,Series x y)
-analyse (EitherArm m n a b) live = case analyse b live of
-  (rightLive,y) -> case analyse a live of
-    (leftLive,x) -> (unionMap compare leftLive rightLive,Arms m n x y)
-analyse (Detour a b) live = case analyse a live of
-  (before,x) -> case analyse b before of
-    (rareLive,y) -> (unionMap compare before rareLive,Series x y)
-analyse (LocalScope n d body) live = case analyse body live of
-  (before,plan) -> (before,Region n d before plan)
+series (Chunk 0 _) y = y
+series x (Chunk 0 _) = x
+series x y = Series x y
+analyse part rescue live = case part of
+  Bytes n x -> (live,Chunk n x)
+  Broken -> (live,Bad)
+  ReadAt op i -> (need i live,OnSlot op i)
+  WriteAt op i -> if memberMap compare i live then (deleteMap compare i live,OnSlot op i) else (live,Chunk 0 1)
+  SetAt i n -> if memberMap compare i live then (deleteMap compare i live,Constant i n) else (live,Chunk 0 1)
+  AddressOf op i -> (live,OnSlot op i)
+  Boolean cc i -> if memberMap compare i live then (deleteMap compare i live,series (Chunk 6 (numeral cc)) (OnSlot (onSlot 137 rax) i))
+                  else (live,Chunk 0 1)
+  Demand i n -> (foldr (\k -> need (i+k)) live (indices n),Chunk 0 1)
+  Filled n -> (foldr (\i -> deleteMap compare i) live (indices n),Chunk 0 1)
+  Collecting symbol -> (live,Helper symbol live)
+  Meter -> (live,Plain 12)
+  Refuse -> (live,Plain 13)
+  Escape cc -> (unionMap compare rescue live,Leap cc)
+  Again n -> (foldr need emptyMap (indices n),Back)
+  Together a b -> case analyse b rescue live of
+    (mid,y) -> case analyse a rescue mid of
+      (before,x) -> (before,series x y)
+  Either cc a b -> case (analyse a rescue live,analyse b rescue live) of
+    ((leftLive,x),(rightLive,y)) -> (unionMap compare leftLive rightLive,Choice True cc x y)
+  Split cc a b -> case (analyse a rescue live,analyse b rescue live) of
+    ((leftLive,x),(rightLive,y)) -> (unionMap compare leftLive rightLive,Choice False cc x y)
+  Rescue body rare -> case analyse rare rescue live of
+    (rareLive,y) -> case analyse body rareLive live of
+      (before,x) -> (before,Rare x y)
+  LocalScope n d body -> case analyse body rescue live of
+    (before,plan) -> (before,Region n d before plan)
 
 -- Header slots never move. Scratch slots starting at logical base are
 -- consecutive above the live locals, starting at physical top.
@@ -430,205 +630,265 @@ vacant lo 0 _ = lo
 vacant lo k xs =
   let half = 1+(k-1)/2
       mid = lo+half
-      below i = i < mid
-      lower = filter below xs
+      under i = i < mid
+      lower = filter under xs
   in if length lower < half then vacant lo (half-1) lower
-     else vacant mid (k-half) (filter (\i -> not (below i)) xs)
+     else vacant mid (k-half) (filter (\i -> not (under i)) xs)
 
 -- Enter a binding after its RHS. Keep every surviving home, including
 -- any spilled operands. A packed frame can append the new local directly.
 extend layout n d live =
   let saved = mapWithKey (\i _ -> home layout i) live
       occupied _ = foldMapEntries (\i x xs -> if i < n then xs else x:xs) [] saved
-      place i x (top,count) = if i < n then (top,count) else (max x top,count+1)
-  in case foldMapEntries place (n,0) saved of
+      track i x (top,count) = if i < n then (top,count) else (max x top,count+1)
+  in case foldMapEntries track (n,0) saved of
     (highest,count) ->
       -- Homes are usually packed. List them only when there is a gap.
       let index = if highest < n+count then n+count else vacant n count (occupied ())
       in Layout n (d+1) (1+max index highest) (insertMap compare d index saved)
 
--- Intern physical root sets per function. A call protects the operands
--- in its ABI, so the bitmap describes only the caller's continuation.
+-- With homes known every instruction has its final size. Keep the bytes
+-- of the usual code, those of the rare code and the frame width with
+-- each tree. The first sixteen slots fit a one-byte displacement.
+data Tree = Text Nat Nat | Site Nat Nat | Ask Nat | Both Tree Tree | Jump Nat | Loop
+          | Arms Bool Nat Size Size Tree Tree | Away Size Tree Tree
+data Size = Size Nat Nat
+data Sized = Sized Nat Nat Nat Tree
+
+-- More than any routine may hold, so that a bad part refuses its routine.
+tooLarge = 4294967296
+slotText op h =
+  if h < 16 then Sized 4 0 (h+1) (Text 4 (op+4194304+134217728*h+wordLimit))
+  else Sized 7 0 (h+1) (Text 7 (op+8388608+134217728*h+wordLimit*16777216))
+over n = if n < 128 then 2 else 5
+past n = if n < 128 then 2 else 6
+
+place layout plan = case plan of
+  Chunk n x -> Sized n 0 0 (Text n x)
+  OnSlot op i -> slotText op (home layout i)
+  Constant i n -> case slotText (onSlot 199 rax) (home layout i) of
+    Sized k _ w tree -> Sized (k+4) 0 w (Both tree (Text 4 (wordLimit+n)))
+  Helper symbol roots ->
+    let bits = foldMapEntries (\i _ acc -> power 2 (home layout i) + acc) 0 roots
+    in Sized 10 0 0 (Site symbol bits)
+  Plain symbol -> Sized 5 0 0 (Ask symbol)
+  Leap cc -> Sized 6 0 0 (Jump cc)
+  Back -> Sized 5 0 0 Loop
+  Bad -> Sized tooLarge 0 0 (Text 0 1)
+  Series a b -> case place layout a of
+    Sized h c w x -> case place layout b of
+      Sized i d v y -> Sized (h+i) (c+d) (max w v) (Both x y)
+  Rare a b -> case place layout a of
+    Sized h c w x -> case place layout b of
+      Sized i d v y -> Sized h (c+i+5+d) (max w v) (Away (Size i d) x y)
+  Choice joins cc a b -> case (place layout a,place layout b) of
+    (Sized h c w x,Sized i d v y) ->
+      let skipped = if joins && i > 0 then over i else 0
+          total = past (h+skipped) + h + skipped + i
+      in Sized total (c+d) (max w v) (Arms joins cc (Size h c) (Size i d) x y)
+  Region n d live body -> place (extend layout n d live) body
+
+-- Intern physical root sets per function. A stub protects the operands
+-- it takes, so the bitmap describes only the caller's continuation.
 -- The first field of the table is added to a number in the text.
 data Sites = Sites Nat (Map Nat Nat) (List Nat)
-data Assembly = Assembly Nat Nat (List Nat) (List Nat) Sites
 number bits (Sites tag ids masks) =
   let n = mapSize ids
   in case lookupMap compare bits ids of
     Just i -> (i,Sites tag ids masks)
     Nothing -> (n,Sites tag (insertMap compare bits n ids) (bits:masks))
-intern layout live (Sites tag ids masks) =
-  let bits = foldMapEntries (\i _ acc -> power 2 (home layout i) + acc) 0 live
-  in case number bits (Sites tag ids masks) of
-    (i,next) -> (tag+i,next)
+intern bits (Sites tag ids masks) = case number bits (Sites tag ids masks) of
+  (i,next) -> (tag+i,next)
 
-flatten (Chunk 0 _) _ a = a
-flatten (Chunk n x) _ (Assembly end slots text rels sites) =
-  Assembly (end-n) slots (x:text) rels sites
-flatten (Offset i) layout (Assembly end slots text rels sites) =
-  let d = home layout i
-  in Assembly (end-4) (max (d+1) slots) ((wordLimit+8*d):text) rels sites
-flatten (Helper symbol roots) layout (Assembly end slots text rels sites) =
-  case intern layout roots sites of
-    (site,next) -> Assembly (end-9) slots (site:(wordLimit*256+232):text)
-                            ((end-4):symbol:rels) next
-flatten (Series a b) layout out = flatten a layout (flatten b layout out)
-flatten (Arms _ _ a b) layout out = flatten a layout (flatten b layout out)
-flatten (Region n d live body) layout out = flatten body (extend layout n d live) out
+-- Write from the right. A stream holds the offset of its first byte, its
+-- text and its relocations. The rare code follows all of the usual code.
+data Stream = Stream Nat (List Nat) (List Nat)
+data Assembly = Assembly Stream Stream Sites
+put n x (Stream end text rels) = Stream (end-n) (x:text) rels
+start (Stream end _ _) = end
+callText = wordLimit*256+232
+linkTo symbol (Stream end text rels) = Stream (end-5) (callText:text) ((end-4):symbol:rels)
+jumpOver n stream = if n < 128 then put 2 (65536+235+256*n) stream else put 5 (wordLimit*256+233+256*n) stream
+wideBranch cc n = put 6 (wordLimit*65536+15+256*(128+cc)+65536*n)
+branchOver cc n stream = if n < 128 then put 2 (65536+112+cc+256*n) stream else wideBranch cc n stream
 
--- Arms share only the end offset, which their sizes decide, and the numbers
+-- Escapes and back edges have targets outside the tree. Header is the
+-- offset of the loop, and exit that of the innermost rare part.
+flatten tree header exit (Assembly hot cold sites) = case tree of
+  Text n x -> if n == 0 then Assembly hot cold sites else Assembly (put n x hot) cold sites
+  Site symbol bits -> case intern bits sites of
+    (site,next) -> Assembly (put 1 (if symbol < 16 then 446 else 360) (put 4 site (linkTo symbol hot))) cold next
+  Ask symbol -> Assembly (linkTo symbol hot) cold sites
+  Both a b -> flatten a header exit (flatten b header exit (Assembly hot cold sites))
+  Jump cc -> Assembly (wideBranch cc (exit-start hot) hot) cold sites
+  Loop -> Assembly (put 5 (wordLimit*256+233+256*(wordLimit-(start hot-header))) hot) cold sites
+  Arms joins cc (Size m _) (Size n _) a b ->
+    let skipped = if joins && n > 0 then over n else 0
+    in case flatten b header exit (Assembly hot cold sites) of
+      Assembly x y s ->
+        case flatten a header exit (Assembly (if skipped > 0 then jumpOver n x else x) y s) of
+          Assembly u v t -> Assembly (branchOver (opposite cc) (m+skipped) u) v t
+  Away (Size _ c) a b -> case cold of
+    Stream end text rels ->
+      let rejoin = wordLimit-((end-c)-start hot)
+          begin = put 5 (wordLimit*256+233+256*rejoin) (Stream (end-c) [] [])
+      in case flatten b header exit (Assembly begin (Stream end text rels) sites) of
+        Assembly (Stream first ts rs) (Stream _ us qs) s ->
+          flatten a header first (Assembly hot (Stream first (append ts us) (append rs qs)) s)
+
+-- Arms share only the end offsets, which their sizes decide, and the numbers
 -- of the root sets. Assemble large arms at once. The left one starts a new
 -- piece, which numbers its own sets. Tag those numbers with a value that no
 -- word of text reaches. The last piece already has the final numbers.
 data Pieces = Pieces Assembly (List Assembly)
-pieceSize = 262144
+pieceSize = 131072
 ownSites = 144115188075855872
-begin tag end = Pieces (Assembly end 1 [] [] (Sites tag emptyMap [])) []
-beside n (Pieces (Assembly end _ _ _ _) _) = begin ownSites (end-n)
-assemble (Series a b) layout out = assemble a layout (assemble b layout out)
-assemble (Region n d live body) layout out = assemble body (extend layout n d live) out
-assemble (Arms m n a b) layout (Pieces piece rest) =
-  let out = Pieces piece rest
-  in if m+n < pieceSize then Pieces (flatten a layout (flatten b layout piece)) rest
-     else if m < pieceSize || n < pieceSize then assemble a layout (assemble b layout out)
-     else case (assemble a layout (beside n out),assemble b layout out) of
-       (Pieces x xs,Pieces y ys) -> Pieces x (append xs (y:ys))
-assemble plan layout (Pieces piece rest) = Pieces (flatten plan layout piece) rest
+begin tag hot cold = Pieces (Assembly (Stream hot [] []) (Stream cold [] []) (Sites tag emptyMap [])) []
+onUsual f (Pieces (Assembly hot cold sites) rest) = Pieces (Assembly (f hot) cold sites) rest
+assemble (Both a b) header out = assemble a header (assemble b header out)
+assemble (Arms joins cc (Size m c) (Size n d) a b) header (Pieces piece rest) =
+  let skipped = if joins && n > 0 then over n else 0
+      hop = if skipped > 0 then onUsual (jumpOver n) else id
+      finish = onUsual (branchOver (opposite cc) (m+skipped))
+      out = Pieces piece rest
+  in if m+n < pieceSize then Pieces (flatten (Arms joins cc (Size m c) (Size n d) a b) header 0 piece) rest
+     else if m < pieceSize || n < pieceSize
+     then finish (assemble a header (hop (assemble b header out)))
+     else case piece of
+       Assembly hot cold _ ->
+         case (assemble a header (hop (begin ownSites (start hot-n) (start cold-d))),
+               assemble b header out) of
+           (Pieces x xs,Pieces y ys) -> finish (Pieces x (append xs (y:ys)))
+assemble tree header (Pieces piece rest) = Pieces (flatten tree header 0 piece) rest
 
 -- Joining from the right numbers every set as one walk would have.
 splice _ [] after = after
 splice names (x:xs) after =
   (if x < ownSites then x else wordLimit + fromMaybe 0 (lookupMap compare (x-ownSites) names)) : splice names xs after
-attach (Assembly end slots text rels (Sites _ _ masks)) (Assembly _ most after calls sites) =
+attach (Assembly hot cold (Sites _ _ masks)) (Assembly later rest sites) =
   let rename (ids,table) bits = case number bits table of
         (i,next) -> (i:ids,next)
   in case foldl rename ([],sites) (reverse masks) of
     (ids,next) ->
       let names = mapFromList compare (zip (indices (length masks)) (reverse ids))
-      in Assembly end (max slots most) (splice names text after) (append rels calls) next
+          joined (Stream end text rels) (Stream _ more links) =
+            Stream end (splice names text more) (append rels links)
+      in Assembly (joined hot later) (joined cold rest) next
 glue piece [] = piece
 glue piece (next:rest) = attach piece (glue next rest)
 
 -- A parallel assignment reads all sources before overwriting any home.
--- Omit identities and allocate volatile registers to the remaining moves.
--- No register-only value can cross a helper call or a collection.
+-- Omit identities and give each remaining source a volatile register,
+-- unless RAX already holds it. Literals can wait for the writes. No
+-- register-only value can cross a helper call or a collection.
 unchanged (i,InFrame j) = i == j
 unchanged _ = False
-readMove 0 = rax
-readMove 1 = rcx
-readMove 2 = rdx
-readMove _ = r8
-writeMove 0 = save
-writeMove 1 = write [73,137,140,36]
-writeMove 2 = write [73,137,148,36]
-writeMove _ = write [77,137,132,36]
+smallLiteral (_,Immediate n) = n < literalLimit
+smallLiteral _ = False
+assign (i,Immediate n) = SetAt i n
+assign _ = Broken
+transferRegisters = [1,2,8,9,10,11,6,7]
+moveAll scope moves =
+  let held (_,x) = case inPlace scope x of
+        Accumulator -> True
+        _ -> False
+      others = filter (compose not held) moves
+      pairs = zip others transferRegisters
+      fetch ((_,x),reg) = move reg x
+      put ((i,_),reg) = writeFrom reg i
+  in if length others > length transferRegisters then Nothing
+     else Just (block [block (map fetch pairs),block (map put pairs),
+                       block (map (compose save fst) (filter held moves))])
 
 -- Larger copies and wide literals can use rooted scratch slots. Every
 -- completed value stays live until the final copies read it.
-staged env scope d ids args =
-  let stage i x = join (compile env scope (d+i) x) (save (d+i))
-      commit i = join (load (d+i)) (save i)
-  in block (append (zipWith stage ids args) (map commit ids))
+staged env scope d moves =
+  let k = length moves
+      stage i (_,x) = join (value (compile env (forget scope) (d+i) x)) (save (d+i))
+      commit i (home,_) = join (load (d+i)) (save home)
+  in block (append (zipWith stage (indices k) moves) (zipWith commit (indices k) moves))
 
-parallel _ (Open _) _ _ = Invalid
-parallel env (Fixed n slots) d args =
-  let scope = Fixed n slots
+parallel _ (Open _) _ _ = Broken
+parallel env (Fixed n slots held) d args =
+  let here = Fixed n slots held
       ids = indices n
-      spill = staged env scope d ids
-  in if n /= length args then Invalid else case traverseMaybe (resident scope) args of
-    Nothing -> spill args
+      spill _ = staged env here d (zip ids args)
+  in if n /= length args then Broken else case traverseMaybe (resident here) args of
+    Nothing -> spill ()
     Just xs ->
       let moves = filter (compose not unchanged) (zip ids xs)
-          regs = indices (length moves)
-      in if length moves > 4 then spill args else
-         block (append (zipWith readMove regs (map snd moves))
-                       (zipWith writeMove regs (map fst moves)))
+      in case moveAll here (filter (compose not smallLiteral) moves) of
+        Just copies -> join copies (block (map assign (filter smallLiteral moves)))
+        Nothing -> spill ()
 
--- Offset is relative to the component header, just before its debit.
 -- Every arm ends in a return or a jump. Only the next state is live at
 -- the header, either in RAX or in the fixed parameter slots.
-transfer env locals d offset (Finish x) = join (compile env locals d x) success
-transfer env locals d offset (Notify event body) =
-  let rest start = transfer env locals d start body
-  in case notice env locals event of
-    Nothing -> rest offset
-    Just work -> access (Rarely enterFork 130 (bytes []) work) offset rest
-transfer env locals d offset (Restart x) =
-  let arg = compile env locals d x
-  in join arg (back [233] (offset+size arg+5))
-transfer env locals d offset (Recur args) =
-  let arg = parallel env locals d args
-  in block [arg,back [233] (offset+size arg+5),edge (length args)]
-transfer env locals d offset (Change x y) =
-  let arg = compile env locals d x
-  in join arg (transfer env noLocals 0 (offset+size arg) y)
-transfer env locals d offset (Local x y) =
-  let one _ = case binding locals d (\j -> compile env locals j x) of
-        (next,arg,store) ->
-          let rest = transfer env next (d+1) (offset+size arg+size store) y
-          in join arg (scope next d (join store rest))
-  in case y of
-    Local z body -> case adjacent locals d x z of
-      Just (next,arg) ->
-        let start = offset+size arg+size (save (d+1))
-        in twoSlots next d arg (transfer env next (d+2) start body)
-      Nothing -> one ()
-    _ -> one ()
-transfer env (Open _) _ _ (Store _ _ _) = Invalid
-transfer env (Fixed n slots) d offset (Store i x y) = case atMay i slots of
-  Nothing -> Invalid
-  Just home ->
-    let scope = Fixed n slots
-        arg = join (compile env scope d x) (save home)
-    in join arg (transfer env scope d (offset+size arg) y)
-transfer env locals d offset (Push i label xs y) =
-  case (lookupSlot locals i,traverseMaybe (resident locals) xs) of
-    (Just (InFrame base),Just ys) ->
-      access (pushFrame base label ys) offset (\start -> transfer env locals d start y)
-    _ -> Invalid
-transfer _ (Open _) _ _ (Pop _ _ _) = Invalid
-transfer env (Fixed n slots) d offset (Pop _ k y) =
-  let ids = map (\i -> d+i) (indices k)
-      begin = bytes [72,137,75,72]
-      skipped = size begin+k*size (join (popField 0) (save d))
-      bind i rest = block [popField i,scope (Fixed n slots) (d+i) (join (save (d+i)) rest)]
-      body start = transfer env (Fixed n (append (reverse ids) slots)) (d+k) (start+skipped) y
-  in access (dropFrame k) offset (\start -> join begin (foldr bind (body start) (indices k)))
-transfer _ (Open _) _ _ (Pending _ _ _) = Invalid
--- The label is the low half-word of the top. MOVZX EAX,[RCX-8]
-transfer env (Fixed n slots) d offset (Pending i a b) = case atMay i slots of
-  Just base ->
-    let locals = Fixed n slots
-        test = join stackTop (slot [73,59,140,36] base)
-        label = join (bytes [15,183,65,248]) (save d)
-        start = offset+size test+6
-        yes = scope locals d (join label (transfer env (Fixed n (d:slots)) (d+1) (start+size label) a))
-        no = transfer env locals d (start+size yes) b
-    in block [test,immediate [15,132] (size yes),arms yes no]
-  _ -> Invalid
-transfer env locals d offset (Branch p a b) =
-  let test = predicate locals d (\j -> compile env locals j p)
-      start = offset+size test+6
-      yes = transfer env locals d start a
-      no = transfer env locals d (start+size yes) b
-  in block [test,immediate [15,132] (size yes),arms yes no]
+transfer env locals d flow = case flow of
+  Finish x -> join (value (compile env locals d x)) return
+  Notify event body -> join (notice env locals event) (transfer env (forget locals) d body)
+  Restart x -> join (value (compile env locals d x)) (Again 0)
+  Recur args -> join (parallel env locals d args) (Again (length args))
+  Change x y -> join (value (compile env locals d x)) (transfer env noLocals 0 y)
+  Local x y ->
+    let result = compile env locals (rhsDepth locals d) x
+        one _ = case binding locals d (kindOf locals x) (const result) of
+          (next,arg,store) -> join arg (scope next d (join store (transfer env next (d+1) y)))
+    in case y of
+      Local z body -> case adjacent locals d x z of
+        Just (next,arg) -> twoSlots next d arg (transfer env next (d+2) body)
+        Nothing -> one ()
+      Branch (ReadSlot 0) a b -> case (locals,result) of
+        (Fixed n slots _,Flags cc p) ->
+          let next = Fixed n (Slot d Bit:slots) Elsewhere
+              select k body = arm next d k (transfer env next (d+1) body)
+          in join p (Split cc (select 1 a) (select 0 b))
+        _ -> one ()
+      _ -> one ()
+  Branch p a b -> case predicate locals d (\j -> compile env locals j p) of
+    (cc,test) -> join test (Split cc (transfer env (forget locals) d a) (transfer env (forget locals) d b))
+  _ -> case locals of
+    Open _ -> Broken
+    Fixed n slots _ ->
+      let next = Fixed n slots Elsewhere
+      in case flow of
+        Store i x y -> case fmapMaybe slotOf (atMay i slots) of
+          Nothing -> Broken
+          Just home -> block [value (compile env locals d x),save home,
+                              transfer env (Fixed n slots (Holds home)) d y]
+        Push i label xs y -> case (lookupSlot locals i,traverseMaybe (resident locals) xs) of
+          (Just (InFrame base),Just ys) -> join (pushFrame base label ys) (transfer env next d y)
+          _ -> Broken
+        Pop _ k y ->
+          let fields = reverse (map (\i -> d+i) (indices k))
+          in popped n d k (indices k) (transfer env (Fixed n (append (map plain fields) slots) Elsewhere) (d+k) y)
+        -- The label is the low half-word of the top. MOVZX EAX,[RCX-8]
+        Pending i a b -> case fmapMaybe slotOf (atMay i slots) of
+          Just base ->
+            let test = join stackTop (ReadAt (onSlot 59 rcx) base)
+                inside = Fixed n (Slot d Small:slots) (Holds d)
+            in join test (Split unequal (join (bytes [15,183,65,248]) (LocalScope n d (join (save d) (transfer env inside (d+1) a))))
+                                   (transfer env next d b))
+          _ -> Broken
+        _ -> Broken
 
--- The incoming argument spine has exactly n links. If compressed it
--- is an immediate numeral, so splitting it cannot allocate limbs.
-unpack _ 0 = bytes []
+popped n d k ids rest =
+  let bind i more = join (atWord 139 rax i) (LocalScope n (d+i) (join (save (d+i)) more))
+  in block [dropFrame k,bytes [72,137,75,72],foldr bind rest ids]
+
+-- The spine of a tuple has exactly n links. If compressed it is
+-- an immediate numeral, so splitting it cannot allocate limbs.
+unpack _ 0 = nothing
 unpack d 1 = join left (save d)
-unpack d n = block [save d,left,exchange d,right (d+1),unpack (d+1) (n-1)]
+unpack d n = block [save d,left,exchange d,right,unpack (d+1) (n-1)]
 
-initialize n extra =
-  let initSlot i x = if x < wordLimit then join (rax (Immediate x)) (save (n+i)) else Invalid
+initialize receive n extra =
+  let initSlot i x = if x < literalLimit then SetAt (n+i) x
+                     else if x < wordLimit then join (move rax (Immediate x)) (save (n+i)) else Broken
       start = block (zipWith initSlot (indices (length extra)) extra)
-      loadArgs = unpack 0 n
-      -- The reserved word -1 enters with n arguments already in the
-      -- worker frame. No arena value has this address.
-      skipArgs = block [bytes [72,131,248,255],immediate [15,132] (size loadArgs)]
-  in (indices (n+length extra),block [skipArgs,loadArgs,start])
-prepare _ (Arguments n extra) = initialize n extra
-prepare _ (Stacked n extra) = case initialize n extra of
+  in (indices (n+length extra),join receive start)
+prepare _ (Arguments n extra) = initialize (Filled n) n extra
+prepare _ (Listed n extra) = initialize (unpack 0 n) n extra
+prepare _ (Stacked n extra) = case initialize (Filled n) n extra of
   (slots,start) ->
     let base = length slots
         after = block [start,bytes [72,139,67,72],save base]
@@ -636,33 +896,48 @@ prepare _ (Stacked n extra) = case initialize n extra of
 prepare env Boundary =
   let n = length boundaryFields
       slots = append (map (\i -> i+1) (indices (n-1))) [0]
-      read i x = block [load 0,compile env noLocals (i+1) x,save (if i+1 == n then 0 else i+1)]
+      read i x = block [load 0,value (compile env noLocals (i+1) x),save (if i+1 == n then 0 else i+1)]
   in (slots,join (save 0) (block (zipWith read (indices n) boundaryFields)))
 
-routine env (Straight x) = join (compile env noLocals 0 x) success
+-- The code before the loop header and the code from there on.
+routine env (Straight x) = (nothing,join (value (compile env noLocals 0 x)) return)
 routine env (Recursive start body) =
-  block [compile env noLocals 0 start,charge,transfer env noLocals 0 (size charge) body]
+  (value (compile env noLocals 0 start),join charge (transfer env noLocals 0 body))
 routine env (Framed input body) = case prepare env input of
   (slots,start) ->
     let n = length slots
         header = case body of
-          Finish _ -> bytes []
+          Finish _ -> nothing
           _ -> charge
-    in block [start,header,transfer env (Fixed n slots) n (size header) body]
+    in (start,join header (transfer env (Fixed n (map plain slots) Elsewhere) n body))
+
+-- Even an unused argument takes a slot, and a callee's frame lies above it.
+parameters (Framed (Arguments n extra) _) = n+length extra
+parameters (Framed (Listed n extra) _) = n+length extra
+parameters (Framed (Stacked n extra) _) = n+length extra+1
+parameters (Framed Boundary _) = length boundaryFields
+parameters _ = 0
 
 -- Each routine is assembled against only the symbols it reads. Keep
 -- numbering of the routine itself outside this call so rows can move.
 assembleRoutine code env ((key,value):rest) =
   assembleRoutine code (insertMap compare key value env) rest
-assembleRoutine code env [] = case block [enter,charge,routine env code] of
-  Invalid -> Nothing
-  Fragment n parts -> case analyse parts emptyMap of
-    (live,plan) -> case assemble plan (Layout 0 0 0 emptyMap) (begin wordLimit n) of
-      Pieces piece rest -> case glue piece rest of
-        Assembly end slots text rels (Sites _ _ masks) ->
-          if end == 0 && mapSize live == 0
-          then Just [(0,0,11,slots:text),(0,0,12,rels),(0,0,13,reverse masks)]
-          else Nothing
+assembleRoutine code env [] = case routine env code of
+  (before,body) -> case analyse body emptyMap emptyMap of
+    (inside,loop) -> case analyse (join charge before) emptyMap inside of
+      (live,entry) -> case (place (Layout 0 0 0 emptyMap) entry,place (Layout 0 0 0 emptyMap) loop) of
+        (Sized header c w first,Sized h d v rest) ->
+          let width = max (parameters code) (max w v)
+              end = header+h
+              out = assemble rest header (begin wordLimit end (end+c+d))
+          in if end+c+d >= literalLimit || mapSize live > 0 then Nothing else
+             case assemble first header out of
+               Pieces piece more -> case glue piece more of
+                 Assembly (Stream zero text rels) (Stream middle others links) (Sites _ _ masks) ->
+                   if zero == 0 && middle == end
+                   then Just [(0,0,11,max 1 width:append text others),
+                              (0,0,12,append rels links),(0,0,13,reverse masks)]
+                   else Nothing
 
 -- Definitions only refer to earlier definitions. Visit them backwards
 -- starting at the entry, skipping components outside its dependency set.
@@ -692,5 +967,5 @@ emitMeasured rows = case reverse rows of
         ordered = concat (mapValues bySize)
     in case sequenceMaybe (map (assembleOne env) ordered) of
       Nothing -> (4,[])
-      Just results -> (0,(0,0,10,[4,length tasks]):concat (mapValues (mapFromList compare results)))
+      Just results -> (0,(0,0,10,[5,length tasks]):concat (mapValues (mapFromList compare results)))
 emitPlan plan = emitMeasured (measure plan)

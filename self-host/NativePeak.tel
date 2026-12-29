@@ -17,7 +17,7 @@ retain price x = Seq x (Seq (Fan Pass price) (report First nil nil Second Second
 -- one further increment covers compression at the output boundary.
 binary table lags zeroLeaf size =
   let n = ReadSlot 0
-      count = Test n (Seq (fields [sn n]) (Use table)) (Fan (literal zeroLeaf) nil)
+      count = Test n (Enter table (fields [sn n])) (Fan (literal zeroLeaf) nil)
       width = Seq (plus (sn (ReadSlot 0)) (literal 2)) limbs
       digits = ReadSlot 0
       visits = sn (ReadSlot 1)
@@ -29,15 +29,9 @@ binary table lags zeroLeaf size =
       safe = Test (Seq n IsNumeral) (Test (Seq n IsWide) nil unit) nil
   in (Nothing,safe,LetSlot count (LetSlot width result))
 
--- A suffix of zero arguments compresses into its length. The last
--- nonzero argument and all links preceding it are ordinary cells.
-withArgs args body =
-  let link n (x,i) = Test x (literal (1+i)) n
-      cells = foldl link nil (zip args (indices (length args)))
-  in thenReport (charge cells) body
--- Callers always pay for the tuple. A guarded callee can therefore
--- replace the original routine at its key, even inside a recurrence.
-call key args = withArgs args (Seq (fields args) (Use key))
+-- Only the predictor passes a tuple. A guarded callee takes the same one,
+-- so it can replace the original routine at its key, even inside a recurrence.
+call key args = Seq (fields args) (Use key)
 
 -- Cache identical invariant calls, preserving their multiplicity.
 -- The sum here is predictor arithmetic. The target additions are
@@ -139,11 +133,10 @@ operand d packed (Seq x IsNumeral) = fmapMaybe (\a -> Seq a IsNumeral) (operand 
 operand d packed (Seq x First) = fmapMaybe fs (operand d packed x)
 operand _ _ _ = Nothing
 
-argsOf _ (Use 17) = Just []
 argsOf get (Fan x xs) = case get x of
   Just a -> fmapMaybe (Cons a) (argsOf get xs)
   Nothing -> Nothing
-argsOf _ _ = Nothing
+argsOf _ _ = Just []
 binding known d packed output x =
   let get = operand d packed
       both a b make = case (get a,get b) of
@@ -151,23 +144,17 @@ binding known d packed output x =
         _ -> Nothing
   in case x of
     Fan a b -> both a b (\l r -> retain root (Fan l r))
-    Seq (Fan a b) (Use i) -> if i < 6
-      then both a b (\l r -> Seq (Fan l r) (peakPrimitive i))
-      else invoke known output get i (Fan a b)
+    Seq (Fan a b) (Use i) -> both a b (\l r -> Seq (Fan l r) (peakPrimitive i))
     DivPart side a b -> both a b (\l r -> retain limbs (DivPart side l r))
     Seq a Second -> fmapMaybe (\v -> Paid (Seq v tailReport)) (get a)
-    Seq args target -> case callee target of
-      Just key -> invoke known output get key args
-      Nothing -> fmapMaybe PlainValue (get x)
+    Enter key args -> fmapMaybe (invoke known output key) (argsOf get args)
     _ -> fmapMaybe PlainValue (get x)
 
-invoke known output get key args = if key < 32 then Nothing else case argsOf get args of
-  Just xs ->
-    let target = case lookupMap compare key known of
-          Just (OutputOnly name) -> if output then name else key
-          _ -> key
-    in Just (Paid (call target xs))
-  Nothing -> Nothing
+invoke known output key args =
+  let target = case lookupMap compare key known of
+        Just (OutputOnly name) -> if output then name else key
+        _ -> key
+  in Paid (call target args)
 
 -- Rebuild the ordinary predictor's slot vector only for an unsupported
 -- expression, such as an operation with a wide literal. Its siblings
@@ -185,11 +172,14 @@ data Entry = BindingOf Entry Entry | Decision Code Code Entry Entry | ResultOf B
 require d (ReadSlot i) live = insertMap compare (d-i) () live
 require d (Fan x y) live = require d x (require d y live)
 require d (DivPart _ x y) live = require d x (require d y live)
+require d (Enter _ x) live = require d x live
 require d (Seq x _) live = require d x live
 require _ _ live = live
 
 slice d want code live = case code of
   Before _ x -> slice d want x live
+  -- Follow the serial edge of a worker result check.
+  Test Ready _ child -> slice d want child live
   LetSlot x y ->
     let level = d+1
     in case slice level want y live of

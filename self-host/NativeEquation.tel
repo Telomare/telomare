@@ -277,7 +277,7 @@ visits (Stride k d) n =
   in if d == 1 then top else DivPart False top (literal d)
 visits (Table k key) n =
   let steps = minus (times unit n) (k-1)
-  in Seq (fields [steps]) (Use key)
+  in Enter key (fields [steps])
 
 windowSum start offset lags = foldl plus start (map (\i -> ReadSlot (offset+i)) lags)
 window lags width =
@@ -317,17 +317,18 @@ forkDepth (a,b) rank = if min a b == 1 then sn rank else DivPart False rank (lit
 
 -- Bind a structural measure once for both the guard and the report.
 -- With an unconditional proof, leave the fallback unreachable so
--- the emitter drops it. Otherwise preserve the original arguments.
+-- the emitter drops it. Otherwise preserve the original arguments. Both
+-- this routine and the fallback take a tuple, as every translated one does.
 guarded key arity (measure,safe,fast) =
   let offset = if isJust measure then 1 else 0
       args = map (\i -> ReadSlot (i+offset)) (indices arity)
       body = case safe of
         NatCode 1 -> fast
         _ -> Test safe fast (Seq (fields args) (Use key))
-  in Framed (Arguments arity []) (Finish (maybe body (\n -> LetSlot n body) measure))
+  in Framed (Listed arity []) (Finish (maybe body (\n -> LetSlot n body) measure))
 
 solve (Basic trips fixed) n _ = plus (literal 2) (times (literal fixed) (visits trips n))
-solve (Helper key) n args = Seq (fields (n:args)) (Use key)
+solve (Helper key) n args = Enter key (fields (n:args))
 
 -- A term includes a single external function entry. Group equal uses
 -- by callee and demanded operands, preserving their charge multiplicity.
@@ -397,8 +398,8 @@ composed outlined fixed trips sumKey slots terms =
       rate = foldl plus nil (map (charge slots 1) stable)
       uniform = if null stable then nil else times count rate
       arity = 1+length slots
-      args = fields (map ReadSlot (range 1 (arity+1)))
-      extra = if null varying then uniform else plus uniform (Seq args (Use sumKey))
+      args = map ReadSlot (range 1 (arity+1))
+      extra = if null varying then uniform else plus uniform (Enter sumKey (fields args))
       cost = plus overhead (Test count extra nil)
       body = LetSlot (visits trips (ReadSlot 0)) cost
       helpers = if null varying then [] else [(sumKey,summation slots varying)]

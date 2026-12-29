@@ -1087,8 +1087,9 @@ backward liveness pass. This lets it drop the boundary tuple when
 `step` immediately destructures it. A pair that escapes still gets built.
 
 The step and all recursive groups keep their parameters in fixed frame
-slots. A call from another function still passes an argument list, which
-the callee unpacks once. A transfer within the group updates the slots in
+slots. The plan writes a call from another function as `Enter key args`.
+The emitter evaluates each argument straight into the slot where the
+callee expects it. A transfer within the group updates the slots in
 parallel. The emitter skips unchanged slots and assigns up to four
 remaining moves to RAX, RCX, RDX and R8. All reads precede all writes,
 so argument permutations require no special handling. Larger transfers
@@ -1122,21 +1123,33 @@ definitions backwards from the entry discards unreachable code and
 gives every caller a smaller index than its callees. Two references to
 one recursive group therefore share its loop.
 
-The [emitter](../self-host/X86.tel) uses RAX for expression results.
-It records frame reads, writes, helper calls and control flow in a tree
-of fragments with known byte lengths. A second liveness pass walks this
-tree backwards. It computes which slots the caller still needs when a
-helper can collect. The two arms of a branch have separate root sets.
-Their union determines what must survive the predicate.
+The [emitter](../self-host/X86.tel) works in four passes over one
+function.
 
-When flattening the tree, the emitter keeps the group parameters in
+1. Compile the plan to a tree of fragments. They name slots and the
+   targets of branches but have no sizes. An expression leaves its value in
+   RAX, or in the flags if it is a comparison.
+2. Walk the tree backwards for liveness. This finds which slots the code still
+   needs when a helper can collect, and drops each write to a slot that
+   nothing reads later. The two arms of a branch have separate root sets.
+   Their union determines what must survive the predicate.
+3. Walk forwards and assign physical slots, which fixes the size of every
+   instruction. The first 16 slots of a frame take a one-byte offset.
+4. Write the bytes from right to left, when the end of every branch is known.
+
+The third pass keeps the group parameters in
 place and reuses dead local slots. A local takes its slot after its
 right-hand side finishes, so the last use of the previous value can
 occur in that expression. Temporary operands go above the surviving
 values. The same layout determines frame offsets and bits in the
 collector's root maps. Calls with identical maps in one function share
-a site number. All offsets and site numbers have fixed widths, so this
-pass preserves the branch distances computed earlier.
+a site number.
+
+Code that rarely runs, such as the slow path of an addition, does not sit
+next to the code that usually does. Any fragment can escape to its rare
+part, which the last pass places after the usual code of the whole function
+and which jumps back when it is done. The common case thus
+falls through without taking a branch.
 
 Two arms that each take at least 256 KB are assembled at the same time. The
 sizes already fix where each one ends. The left arm numbers its root maps
@@ -1157,8 +1170,9 @@ The [host adapter](../self-host/NativeReply.hs) decodes the
 [reply](../self-host/README.md#bundle-protocol), expands each mask to
 the frame width and uses the same ELF writer and C runtime as the built-in
 backend. The emitter places simple operands directly in argument
-registers. Allocation is local to an operation or a transfer. There is
-no global register allocator.
+registers. Within straight code it remembers whether RAX or the flags still
+hold the value it stored last. There is
+[no global register allocator](#a-register-convention-for-generated-code).
 
 [NativeCost](../self-host/NativeCost.tel) translates that same plan
 into an executable recurrence for the [native meter and cell bounds](execution.md#forecasting-a-native-step).
@@ -1241,9 +1255,11 @@ An [exact summary](../proofs/native-recursion.md#summaries-inside-the-recurrence
 replaces its callee at the original routine key. The ordinary
 recurrence for that routine gets a private key for guard failures.
 This lets a recursive caller or a map callback use the summary
-without requiring a formula for the caller itself. The caller pays
-for the argument tuple on both paths. The recurrence combines
-retained and temporary bounds just as the step entry does.
+without requiring a formula for the caller itself. The recurrence
+combines retained and temporary bounds just as the step entry does. Both
+routines keep a list as their argument, since the predictor's own calls
+pass one. The plan marks such inputs `Listed` where the program's
+routines have `Arguments`.
 
 [NativeSpan](../self-host/NativeSpan.tel) shares the binary sum check
 and rolling window with NativePeak. For a scheduled
@@ -1406,8 +1422,10 @@ original operands. A subtraction that borrows returns zero. The
 and instruction meter stay unchanged for these operations.
 
 For `x == 0`, `0 == x` and `0 < x` with a literal zero, the native
-emitter tests the entire value with `TEST`, then produces a Boolean
-with `SETcc` and `MOVZX`. Only zero has an empty right spine. An
+emitter tests the entire value with `TEST`. A comparison leaves its answer
+in the flags, and the branch that consumes it uses them directly. It
+only becomes a number, with `SETcc` and `MOVZX`, if something else reads
+it. Only zero has an empty right spine. An
 ordinary pair and a wide numeral always have nonzero representations.
 This keeps a list match constant time even when the program tests each
 successive tail. Comparing the lengths of every suffix would take
@@ -1417,9 +1435,16 @@ The second projection of an immediate numeral is its predecessor, so
 `SUB` and `ADC` compute it in place. Only a wide numeral calls the
 runtime. A pair whose first field is a literal zero and whose second is
 an immediate numeral is the successor, computed with `LEA`. Every other pair
-calls `nl_x86_cons`, whose common path takes a cell without building any
-collector state. We kept that call out of line since the compiler
-contains many construction sites.
+calls `nl_x64_cons`. Its common path is 11 instructions that take the next
+cell of a free run, whose address stays in R13. We kept that call out of
+line since the compiler contains many construction sites.
+
+The emitter tracks two facts about a value. It can be a small numeral or
+even a single bit. The result of a comparison is a bit. Subtracting from a
+value or dividing it keeps these facts. Such an operand needs no test of its
+tag, and the product of two bits is an `AND`. The facts hold for a slot from
+its binding on and need no analysis. When both fields of one pair are read
+together, they share a single test of its tag.
 
 For `/` and `%`, the verifier still checks the positive divisor and
 sees the full division followed by a projection. When the projection
@@ -1448,6 +1473,66 @@ suffix in one nested pattern inside the recursive translator failed to
 finish a self-build in four minutes. With the smaller match the same
 compiler built the next stage in about 40 seconds.
 
+### A register convention for generated code
+
+Generated routines used to follow the C calling convention. Every call went
+through `nl_x86_call`, every routine saved registers and tested the status
+of each call, every helper wrote its result to memory and every argument
+list was a chain of heap cells. The profile of the compiler compiling itself
+was flat. The cost was in the volume of instructions, which missed the
+instruction cache, and not in any one helper.
+
+The code now has a [convention of its own](../self-host/README.md#bundle-protocol).
+Calls between routines are direct and take no prologue, helpers return in
+RAX, and refusals [drop the native stack](../proofs/native-recursion.md#records-of-pending-calls).
+A routine needs no test after a call. The runtime's entry points hold the
+bridge to C in one place. It also made each later step a local change to the emitter.
+
+These are successive versions of the code generator, all compiling the same
+sources of BuildMain. The [benchmark notes](../bench/native/README.md#a-register-convention)
+give the method and the final comparison.
+
+| Change | Self-build, one worker (s) |
+| --- | ---: |
+| Baseline | 26.8 |
+| Four passes, rare code apart, dead writes dropped | 20.0 |
+| Arguments evaluated into the callee's slots | 18.1 |
+| Direct calls and fixed registers | 16.0 |
+| One tag test per pair, comparisons left in the flags | 15.3 |
+| Small numerals and bits need no tag test | 15.3 |
+| Huge pages for the two halves of a large arena | 13.3 |
+
+The sixth step removed 6% of the instructions but no time. We kept it because
+it takes few lines and makes the code smaller. The last one is in the
+runtime. It asks for huge pages when a field array takes at least 64 MB, as
+the collector and the program both follow pointers across all of it.
+
+We also tried the following and dropped them.
+
+* **Interleaving the two fields of a cell.** This cut data cache misses by
+  13% but the self-build took 4% longer. Walks along the second fields are
+  common, and they lost their dense stream of memory.
+* **A smaller arena.** Collections cost more than the better locality
+  gained, at every size we tried.
+* **Huge pages for the collector's own arrays.** They gained 1.5% and took 18%
+  more memory.
+* **A global register allocator.** We did not build one. The processor we measured
+  usually forwards stores to frame slots for free, and 47% of its lost
+  slots wait for memory outside the frame. The collector would also need
+  registers spilled at every call. A routine that returns several values
+  without a heap cell looks like the larger opportunity.
+* **A bound on the depth of shared helpers.** The sharing pass used to discard
+  its work if a chain of calls got too close to the runtime's limit of 512.
+  A call now takes 32 bytes of native stack, so the rule is gone.
+
+Two lessons concern the language. The plan first held the arguments of
+`Enter` as `List Code`. The seed's checker accepts recursion through a nested
+list only if the fold is written in place, so the constructor holds a spine
+of `Fan` instead. And NativeTime's walk over the plan ended in a wildcard
+that treated unknown forms as reading nothing. When `Enter` arrived, the walk
+dropped the argument of a solved Fibonacci call and the forecast was 3 for
+every input. The walk now lists its leaves, and anything else is an error.
+
 ### Scheduling independent calls
 
 For [ordered list reductions](../bench/native/README.md#what-the-compiler-chooses),
@@ -1475,10 +1560,10 @@ so the pass schedules all three at once.
 
 [Machine](../self-host/Machine.tel) emits a fork before the first
 call, a choice between a joined result and the ordinary second call,
-and a marker at the common continuation. The parent still builds the
-second argument tuple or saves the second continuation. In a worker,
-the reserved entry word `UINT64_MAX` selects arguments copied directly
-to fixed slots. A detached recursive call starts with an empty stack.
+and a marker at the common continuation. The parent still evaluates the
+second call's arguments or saves its continuation. In a worker the host
+copies the arguments to the first slots of the frame, exactly where a
+direct call puts them. A detached recursive call starts with an empty stack.
 This keeps both continuations and the observable state on the parent.
 
 A fork only records whether its second call is a detached transfer to
@@ -1498,7 +1583,7 @@ level of the top record. Bytes 112 and 120 delimit the free records.
 
 **The debit clock.** The credit counter at byte 32 holds only the credits
 left until the next beat. The check that every loop already makes then
-calls the runtime through the pointer at 128, which refills the counter.
+calls the runtime, which refills the counter.
 A beat turns the oldest record of the current task into a new task. Only
 the oldest 16,384 forks of a task are recorded. Each task counts its own
 debits, whether it runs on a stolen thread or in place at its join, so the

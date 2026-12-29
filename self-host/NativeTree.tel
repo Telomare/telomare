@@ -51,7 +51,7 @@ treeShape rightFirst =
 
 -- Both forecasts require immediate counts.
 treeSummary key result =
-  let measure = Seq (fields [ReadSlot 0]) (Use key)
+  let measure = Enter key (fields [ReadSlot 0])
       row = ReadSlot 0
       n = fs row
       small = Test (Seq n IsWide) nil unit

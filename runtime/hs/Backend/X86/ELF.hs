@@ -11,6 +11,8 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Int (Int32, Int64)
 import Data.List (mapAccumL, nub)
 import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe, isJust)
+import qualified Data.Set as S
 import Data.Word (Word8, Word16, Word32, Word64)
 
 data Reloc = Reloc
@@ -26,6 +28,9 @@ data ElfInput = ElfInput
   , elfSlots     :: !Int32
   , elfSites     :: !Int32
   , elfBitmap    :: ![Word8]
+    -- The number of its first site in the module, for code that enters
+    -- through nl_x64_dispatch.
+  , elfFirstSite :: !(Maybe Int32)
   } deriving (Eq, Show)
 
 data SymEntry = SymEntry
@@ -111,8 +116,8 @@ buildElfObject :: ElfInput -> BS.ByteString
 buildElfObject inp = buildElfModule inp []
 
 -- One object, one exported entry, one contiguous array of descriptors.
--- Body-local branches are already resolved. Rebase only external calls
--- and the two pointers in each descriptor.
+-- Body-local branches are already resolved. Rebase only the calls and the
+-- pointers in each descriptor. A call can name another body.
 buildElfModule :: ElfInput -> [ElfInput] -> BS.ByteString
 buildElfModule inp bodies =
   let pfx = elfPrefix inp
@@ -126,11 +131,14 @@ buildElfModule inp bodies =
             end = ro + BS.length bitmap
             table = B.byteString bitmap
             descriptor = B.int32LE (elfSlots f) <> B.int32LE (elfSites f)
-                      <> B.int32LE 0
+                      <> B.int32LE (fromMaybe 0 (elfFirstSite f))
                       <> B.int32LE (if i == 0 then fromIntegral (length bodies) else 0)
                       <> B.word64LE 0 <> B.word64LE 0 <> B.word64LE 0
+            ptr :: Word64 -> Word32 -> Int -> RelaEntry
             ptr off sym add = RelaEntry (40*i + off) sym 1 (fromIntegral add)
-            pointers = [ptr 16 2 ro, ptr 32 1 pc]
+            pointers = ptr 16 2 ro : case elfFirstSite f of
+              Nothing -> [ptr 32 1 pc]
+              Just _ -> [ptr 24 1 pc, ptr 32 (symIdx M.! trampoline) 0]
             calls = [r { relOffset = relOffset r + fromIntegral pc } | r <- elfRelocs f]
         in ((pc + BS.length (elfText f), end), (table,descriptor,pointers,calls))
       functions = inp : bodies
@@ -139,7 +147,9 @@ buildElfModule inp bodies =
       rodataBs = BL.toStrict (B.toLazyByteString (foldMap (\(r,_,_,_) -> r) parts))
       dataRelRoBs = BL.toStrict (B.toLazyByteString (foldMap (\(_,d,_,_) -> d) parts))
       relocs = concat [rs | (_,_,_,rs) <- parts]
-      extSyms = nub (map relSymbol relocs)
+      trampoline = "nl_x64_dispatch"
+      local = S.fromList bodyNames
+      extSyms = nub ([trampoline | any (isJust . elfFirstSite) functions] ++ filter (`S.notMember` local) (map relSymbol relocs))
 
       -- String tables.
       (strtabBs, strOff) = buildStrTab (dispatchSym : progSym : extSyms ++ bodyNames)
@@ -154,7 +164,7 @@ buildElfModule inp bodies =
       -- 5: .rela.data.rel.ro, 6: .note.GNU-stack, 7: .symtab, 8: .strtab, 9: .shstrtab
       -- The four fixed local symbols and private functions precede globals.
       firstGlobal = 4 + fromIntegral (length bodies)
-      extSymIdx = M.fromList (zip extSyms [firstGlobal + 2 ..])
+      symIdx = M.fromList (zip bodyNames [4 ..] ++ zip extSyms [firstGlobal + 2 ..])
       syms =
         [ SymEntry 0 0 0 0 0 0
         , SymEntry 0 0 3 1 0 0 -- STT_SECTION .text
@@ -172,7 +182,7 @@ buildElfModule inp bodies =
 
       -- .rela.text: R_X86_64_PLT32 (4)
       relaText =
-        [ RelaEntry (relOffset r) (extSymIdx M.! relSymbol r) 4 (fromIntegral (relAddend r))
+        [ RelaEntry (relOffset r) (symIdx M.! relSymbol r) 4 (fromIntegral (relAddend r))
         | r <- relocs
         ]
       relaTextBs = BL.toStrict (B.toLazyByteString (foldMap putRela relaText))
