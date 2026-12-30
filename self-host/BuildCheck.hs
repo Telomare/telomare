@@ -606,6 +606,17 @@ nativeChecks run = do
                   out == unlines wide) (fail ("stream rollback " ++ show (out,err)))
   sharedReport "shared reserve" forecastBundle "(1, 0, "
   sharedReport "shared reserve by span" spanBundle "(1, 1, 0, 0, 2, 0, "
+  -- The input selects the output, but only the duplicated state can
+  -- survive. The eight list cells count on this dispatch alone.
+  forM_ [("peak",forecastBundle,"(1, 0, "),("span",spanBundle,"(1, 1, 0, 0, 2, 0, ")] $
+    \(name,make,prefix) -> check ("predicate reserve " ++ name) $ do
+      let src = "step (_, (s,i)) = (treeCons s s, if null (forest i) then 0 else 1)"
+          inputs = "0\n[1,2,3,4,5,6,7,8]\n0\n0\n"
+          reports = unlines [prefix ++ show n ++ ", 2)" | n <- [6,15,8,9 :: Int]]
+      code :| defs <- run (make "Root" [("Root",src)] libraryFiles) >>= either fail pure . decode
+      linked code defs $ \predict -> do
+        result <- predict ["--stream-reserve","--state","[1]"] inputs
+        unless (result == (ExitSuccess,reports,"")) (fail (name ++ " predicate reserve " ++ show result))
   -- Measure the actual step independently of both predictors.
   check "measured shared reserve" $ do
     actual <- run (nativeBundle "Root" [("Root",diamonds)] libraryFiles) >>= either fail pure . decode
@@ -2457,6 +2468,26 @@ forecastChecks run = do
   composed "modular state"
     (modular "(x * x + k) % 11" "let r = go s n in (r,r)") "2" "600"
     [("1","10","(5, 0, 4, 1)"),("3","6","(13, 0, 4, 1)"),("0","6","(9, 0, 4, 1)")]
+  -- A predicate needs the exact result even when both arms only
+  -- forward it to output. The next countdown exposes a wrong choice.
+  suspended "predicate overrides output shortcut"
+    (modular "(x * x + k) % 11" "let r = go s n in if r == 10 then (1,r) else (3,r)")
+    "10" [("1","10"),("2","5"),("2","6")]
+    (Just ["(5, 0, 4, 1)","(4, 0, 4, 1)","(6, 0, 4, 1)"])
+  -- The first arm only needs the representation. A use in the
+  -- second arm still forces the shared producer to return its value.
+  suspended "state demand from one arm"
+    (modular "(x * x + k) % 11" "let r = go s n in if n == 0 then (1,r) else (r,r)")
+    "10" [("1","10"),("0","6"),("2","5")]
+    (Just ["(5, 0, 4, 1)","(13, 0, 4, 1)","(4, 0, 4, 1)"])
+  -- Neither arm affects state or debits. Keep the call's equation,
+  -- but computing its exact result would exhaust the predictor.
+  check "omit output predicate from time" $ do
+    let program = modular "(x * x + k) % 11" "(s,if go n s == 0 then 5 else 6)"
+    clock :| helpers <- compile timeBundle (unlines program) >>= decode
+    linked clock helpers $ \predict -> do
+      result <- predict ["--state","2","--instructions","1"] "0\n1000\n"
+      unless (result == (ExitSuccess,"3\n1003\n","")) (fail ("output predicate: " ++ show result))
   -- A repeated child invalidates the schedule. Changing the increment
   -- preserves the schedule but invalidates the result equation.
   suspended "overlapping children" (countBody "1 + walk x + walk x") "4"

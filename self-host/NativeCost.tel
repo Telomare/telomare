@@ -4,8 +4,8 @@
 export (forecast, profile, meter, meterDefinitions, reserve, liveCells, limbs, root,
         peakHelpers, peakRoutine, peakPrice, peakPrimitive, tailReport,
         report, time, words, fresh, held, temp, combine)
+import ForecastDemand
 import MachineCode
-import Map
 import NativeSpan
 
 -- Time and span use (value,time,words,fresh). Words is the most stack
@@ -240,42 +240,19 @@ peakRoutine = routine True
 peakPrice = price True
 peakPrimitive = primitive True
 
--- Which boundary fields can supply cells to the successor? Walk the
--- straight entry backwards. A predicate selects an arm but contributes
--- no cells. Calls can retain any argument. Only the outer result pair
--- separates the state from the output.
-sources d result code live =
-  let go = sources d result
-      value = sources d False
-  in case code of
-    ReadSlot i -> insertMap compare (d-i) () live
-    Before _ x -> go x live
-    Test _ a b -> go a (go b live)
-    LetSlot x y ->
-      let level = d+1
-          used = sources level result y live
-      in if memberMap compare level used then value x (deleteMap compare level used) else used
-    Fan x y -> value x (if result then live else value y live)
-    DivPart _ x y -> value x (value y live)
-    Enter _ x -> value x live
-    Seq x _ -> value x live
-    -- The serial call beside a worker result has the same arguments.
-    Taken -> live
-    NatCode _ -> live
-    Use 17 -> live
-    _ -> foldl (\m i -> insertMap compare i () m) live [1,2,3,4]
+inherited (Framed Boundary (Finish x)) = Just (snd (resources x))
+inherited _ = Nothing
 
 -- Partition the inherited charges once. Boundary wrappers cannot be
 -- read from a framed entry. Keep every charge for an opaque entry.
-reserve entry =
+reserve sources =
   let wrappers = plus unit (plus (Seq First root) (Seq Second root))
       charges = [Seq (fs First) limbs,Seq (sn First) limbs,
                  Seq (fs Second) (Account StateCells),Seq (sn Second) (Account CountCells)]
-  in case entry of
-    Framed Boundary (Finish x) ->
-      let used = sources (length boundaryFields) True x emptyMap
-          add (keep,drop) (level,cost) =
-            if memberMap compare level used then (plus keep cost,drop) else (keep,plus drop cost)
+  in case sources of
+    Just used ->
+      let add (keep,drop) (level,cost) =
+            if survives level used then (plus keep cost,drop) else (keep,plus drop cost)
       in case foldl add (nil,wrappers) (zip [4,3,2,1] charges) of
         (keep,drop) -> Fan keep drop
     _ -> Fan (foldl plus wrappers charges) nil
@@ -310,6 +287,6 @@ describe mode facts (NativePlan defs entry) =
       finish = Fan (fs (fs First)) report
       output = case mode of
         Debits -> Seq described (Fan (fs First) (fs Second))
-        _ -> Seq (Fan described (reserve entry)) finish
+        _ -> Seq (Fan described (reserve (inherited entry))) finish
   in NativePlan (definitions tracing facts defs)
        (Straight output)

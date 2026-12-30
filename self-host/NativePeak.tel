@@ -1,6 +1,7 @@
 -- Keep the value as well as its resource bounds whenever the step
 -- needs it. For the final output only its representation matters.
 export (predictPeak)
+import ForecastDemand
 import MachineCode
 import Map
 import NativeCost
@@ -113,19 +114,9 @@ prepare defs facts =
           _ -> skip
   in foldl add (emptyMap,[]) defs
 
--- One predictor slot per original binding. Only paid bindings need
--- a projection. Absolute levels keep earlier slots stable across lets.
-data Binding = PlainValue Code | Paid Code
-described (PlainValue x) = report x nil nil nil nil nil
-described (Paid x) = x
-prefix x (PlainValue y) = PlainValue (LetSlot x y)
-prefix x (Paid y) = Paid (LetSlot x y)
-choice p (PlainValue x) (PlainValue y) = PlainValue (Test p x y)
-choice p x y = Paid (Test p (described x) (described y))
+described (Free x) = report x nil nil nil nil nil
+described (Charged x) = x
 
-slot d packed i =
-  let x = ReadSlot i
-  in if memberMap compare (d-i) packed then fs x else x
 operand d packed (ReadSlot i) =
   Just (slot d packed i)
 operand _ _ (NatCode n) = if n < wide then Just (literal n) else Nothing
@@ -140,79 +131,38 @@ argsOf _ _ = Just []
 binding known d packed output x =
   let get = operand d packed
       both a b make = case (get a,get b) of
-        (Just l,Just r) -> Just (Paid (make l r))
+        (Just l,Just r) -> Just (Charged (make l r))
         _ -> Nothing
   in case x of
     Fan a b -> both a b (\l r -> retain root (Fan l r))
     Seq (Fan a b) (Use i) -> both a b (\l r -> Seq (Fan l r) (peakPrimitive i))
     DivPart side a b -> both a b (\l r -> retain limbs (DivPart side l r))
-    Seq a Second -> fmapMaybe (\v -> Paid (Seq v tailReport)) (get a)
+    Seq a Second -> fmapMaybe (\v -> Charged (Seq v tailReport)) (get a)
     Enter key args -> fmapMaybe (invoke known output key) (argsOf get args)
-    _ -> fmapMaybe PlainValue (get x)
+    _ -> fmapMaybe Free (get x)
 
 invoke known output key args =
   let target = case lookupMap compare key known of
         Just (OutputOnly name) -> if output then name else key
         _ -> key
-  in Paid (call target args)
+  in Charged (call target args)
 
 -- Rebuild the ordinary predictor's slot vector only for an unsupported
 -- expression, such as an operation with a wide literal. Its siblings
 -- keep their summaries. Slot reads must unwrap any outer reports.
 localPrice d packed code =
   let slots = fields (map (slot d packed) (indices d))
-  in Paid (Seq (Fan slots nil) (peakPrice d code))
+  in Charged (Seq (Fan slots nil) (peakPrice d code))
 
--- Walk backwards before assigning report slots. Only a direct read
--- in the output position can omit the exact value. A second read in
--- either arm, even as a predicate or call argument, overrides it.
-data Demand = StepResult | Value | Representation
-data Entry = BindingOf Entry Entry | Decision Code Code Entry Entry | ResultOf Bool Code
-
-require d (ReadSlot i) live = insertMap compare (d-i) () live
-require d (Fan x y) live = require d x (require d y live)
-require d (DivPart _ x y) live = require d x (require d y live)
-require d (Enter _ x) live = require d x live
-require d (Seq x _) live = require d x live
-require _ _ live = live
-
-slice d want code live = case code of
-  Before _ x -> slice d want x live
-  -- Follow the serial edge of a worker result check.
-  Test Ready _ child -> slice d want child live
-  LetSlot x y ->
-    let level = d+1
-    in case slice level want y live of
-      (suffix,m) ->
-        let need = if memberMap compare level m then Value else Representation
-        in case slice d need x (deleteMap compare level m) of
-          (rhs,n) -> (BindingOf rhs suffix,n)
-  Test p x y -> case slice d want x live of
-    (a,m) -> case slice d want y m of
-      (b,n) -> (Decision code p a b,require d p n)
-  _ -> case (want,code) of
-    (StepResult,Fan state (ReadSlot _)) -> (ResultOf False code,require d state live)
-    (Representation,ReadSlot _) -> (ResultOf True code,live)
-    (Representation,_) -> (ResultOf True code,require d code live)
-    _ -> (ResultOf False code,require d code live)
-
--- The predicate is an atom. Both arms start in the same frame. A
--- mixed decision wraps only the free arm in a zero-cost report.
-entry known d packed tree =
-  let go = entry known d packed
-  in case tree of
-    BindingOf x y -> case go x of
-      PlainValue a -> prefix a (entry known (d+1) packed y)
-      Paid a ->
-        let slots = insertMap compare (d+1) () packed
-            rest = entry known (d+1) slots y
-        in Paid (LetSlot a (thenReport (ReadSlot 0) (described rest)))
-    Decision code p x y -> case operand d packed p of
-      Just test -> choice test (go x) (go y)
-      Nothing -> localPrice d packed code
-    ResultOf output code -> case binding known d packed output code of
-      Just value -> value
-      Nothing -> localPrice d packed code
+-- Preserve the ordinary recurrence for an unsupported predicate or
+-- binding. The original decision still includes its scheduler events.
+bind a rest = Charged (LetSlot a (thenReport (ReadSlot 0) (described rest)))
+decide d packed code p a b = case operand d packed p of
+  Just test -> choice described test a b
+  Nothing -> localPrice d packed code
+price known d packed output code = case binding known d packed output code of
+  Just value -> value
+  Nothing -> localPrice d packed code
 
 -- Split and inherited charges operate on the original boundary.
 finish inherited =
@@ -232,11 +182,11 @@ predictPeak [] plan = forecast plan
 predictPeak facts (NativePlan defs original) = case original of
   Framed Boundary (Finish x) -> case prepare defs facts of
     (known,helpers) ->
-      let d = length boundaryFields
-          tree = fst (slice d StepResult x emptyMap)
-          result = described (entry known d emptyMap tree)
-          merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
-      in if mapSize known == 0 then forecast (NativePlan defs original) else
-        NativePlan (append peakHelpers (append merge (reverse helpers)))
-          (Framed Boundary (Finish (finish (reserve original) result)))
+      if mapSize known == 0 then forecast (NativePlan defs original) else
+      case resources x of
+        (tree,live) ->
+          let result = described (render bind decide (price known) tree)
+              merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
+          in NativePlan (append peakHelpers (append merge (reverse helpers)))
+               (Framed Boundary (Finish (finish (reserve (Just live)) result)))
   _ -> forecast (NativePlan defs original)

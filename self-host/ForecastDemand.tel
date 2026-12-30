@@ -1,0 +1,107 @@
+-- Backwards demand for a framed step, followed by forward placement of
+-- report slots. Pricing an operation is specific to the forecast.
+export (Need, Charges, ExactValue, Escapes, StepResult, Entry, analyze, resources, survives,
+        Result, Free, Charged, render, choice, slot)
+import MachineCode
+import Map
+
+-- A slot can need just its charges, its exact value, or a value whose
+-- cells may survive in the successor. Only the outer result is split.
+-- The map contains exact reads, with a flag for possible retention.
+data Need = Charges | ExactValue | Escapes | StepResult
+survives level live = fromMaybe False (lookupMap compare level live)
+needed level live = case lookupMap compare level live of
+  Nothing -> Charges
+  Just True -> Escapes
+  Just False -> ExactValue
+
+-- Seq changes environments. Only its first operand reads this frame.
+-- A representation-only read can forward a shortcut through an alias.
+-- Computing a new value, even just for output, needs exact operands.
+require d want code live =
+  let retain = case want of
+        StepResult -> True
+        Escapes -> True
+        _ -> False
+      mark level = insertMapWith compare (\a b -> a || b) level retain
+      use = require d (if retain then Escapes else ExactValue)
+      both x y = use x (use y live)
+  in case code of
+    ReadSlot i -> case want of
+      Charges -> live
+      _ -> mark (d-i) live
+    Fan x y -> case want of
+      StepResult -> use x (require d Charges y live)
+      _ -> both x y
+    DivPart _ x y -> both x y
+    Seq x _ -> use x live
+    Enter _ x -> use x live
+    NatCode _ -> live
+    Use 17 -> live
+    Taken -> live
+    -- An opaque expression could read any slot, including a local.
+    _ -> foldr mark live (range 1 (d+1))
+
+-- The leaf policy selects the expression whose operands the forecast
+-- will actually read. Omitted is a proof that neither a value nor a
+-- charge is needed. Only then may we also drop the controlling test.
+data Entry a = Omitted | BindingOf (Entry a) (Entry a)
+             | Decision Code Code (Entry a) (Entry a) | ResultOf a Code
+
+slice leaf d want code live =
+  let go = slice leaf d want
+  in case code of
+    Before _ x -> go x live
+    Test Ready _ child -> go child live
+    LetSlot x y ->
+      let level = d+1
+      in case slice leaf level want y live of
+        (suffix,m) -> case slice leaf d (needed level m) x (deleteMap compare level m) of
+          (rhs,n) -> case (rhs,suffix) of
+            (Omitted,Omitted) -> (Omitted,n)
+            _ -> (BindingOf rhs suffix,n)
+    Test p x y -> case go x live of
+      (a,m) -> case go y m of
+        (b,n) -> case (a,b) of
+          (Omitted,Omitted) -> (Omitted,n)
+          _ -> (Decision code p a b,require d ExactValue p n)
+    _ -> case leaf d want code of
+      Nothing -> (Omitted,live)
+      Just (tag,need,x) -> (ResultOf tag x,require d need x live)
+
+analyze leaf code = slice leaf (length boundaryFields) StepResult code emptyMap
+
+-- Space and span charge every operation. A direct output may use a
+-- representation-only summary, but its inputs still have to be exact.
+resource _ want code =
+  let output = case want of
+        Charges -> True
+        _ -> False
+  in Just (output,want,code)
+resources = analyze resource
+
+-- One slot per source binding. A paid binding stores its report once,
+-- so all reads must project its value. Absolute levels are stable across
+-- nested lets. Each arm starts in the same frame.
+data Result = Free Code | Charged Code
+slot d packed i =
+  let x = ReadSlot i
+  in if memberMap compare (d-i) packed then fs x else x
+
+choice _ p (Free a) (Free b) = Free (Test p a b)
+choice report p a b = Charged (Test p (report a) (report b))
+
+lower bind decide price d packed tree =
+  let go = lower bind decide price d packed
+      suffix slots = lower bind decide price (d+1) slots
+  in case tree of
+    Omitted -> Free nil
+    BindingOf x y -> case go x of
+      Free a -> case suffix packed y of
+        Free b -> Free (LetSlot a b)
+        Charged b -> Charged (LetSlot a b)
+      Charged a -> bind a (suffix (insertMap compare (d+1) () packed) y)
+    Decision code p a b -> decide d packed code p (go a) (go b)
+    ResultOf tag x -> price d packed tag x
+
+render bind decide price = lower bind decide price (length boundaryFields) emptyMap

@@ -1,106 +1,65 @@
 -- Keep only the values needed by the successor state and the step's
 -- instruction debit. Calls can use equations or the full recurrence.
 export (predictTime)
+import ForecastDemand
 import MachineCode
-import Map
 import NativeCost
 import NativeEquation
 
--- A frame expression either produces a plain value for free, or returns
--- (value,debits). Only the latter needs a projection at a later read.
--- Keep slot numbers stable even when a value is dead.
-data Result = Free Code | Charged Code
 report (Free x) = Fan x nil
 report (Charged x) = x
-prefix f (Free x) = Free (f x)
-prefix f (Charged x) = Charged (f x)
-choice p (Free a) (Free b) = Free (Test p a b)
-choice p a b = Charged (Test p (report a) (report b))
 
 -- Charge the binding once, however many times the suffix reads it.
-bind (Free x) y = prefix (LetSlot x) y
-bind (Charged x) (Free y) = Charged (LetSlot x (Fan y (sn (ReadSlot 0))))
-bind (Charged x) (Charged y) =
+bind x (Free y) = Charged (LetSlot x (Fan y (sn (ReadSlot 0))))
+bind x (Charged y) =
   let merge = Fan (fs Second) (plus First (sn Second))
   in Charged (LetSlot x (Seq (Fan (sn (ReadSlot 0)) y) merge))
 
--- Absolute levels identify live slots across bindings. A read adds
--- its producer to the backwards slice, so a form this walk does not know
--- is an error rather than one that reads nothing. A solved cost can call a
--- helper. Operands, predicates and arguments of the program itself cannot.
-operand d packed code live =
+-- A call can use just the operands of its equation when its result
+-- is discarded. Retain the selected formula itself for emission.
+data Price = Operand | Equation | Call Need Nat
+value Charges _ = nil
+value StepResult (Fan state _) = state
+value StepResult x = fs x
+value _ x = x
+
+price known d want code =
+  let keep tag x = Just (tag,ExactValue,x)
+  in case code of
+    Enter key args ->
+      let shortcut = case want of
+            Charges -> estimate known d key args
+            _ -> Nothing
+      in case shortcut of
+        Just cost -> keep Equation cost
+        Nothing -> keep (Call want key) args
+    _ -> case want of
+      Charges -> Nothing
+      _ -> keep Operand (value want code)
+
+-- Solved equations may themselves call a helper. Seq's second
+-- expression reads the new environment, never an outer report.
+operand d packed code =
   let go = operand d packed
-      both make x y = case go y live of
-        (b,m) -> case go x m of
-          (a,n) -> (make a b,n)
   in case code of
-    ReadSlot i ->
-      let level = d-i
-          x = if memberMap compare level packed then fs code else code
-      in (x,insertMap compare level () live)
-    Fan x y -> both Fan x y
-    DivPart side x y -> both (DivPart side) x y
-    Seq x y -> case go x live of
-      (a,m) -> (Seq a y,m)
-    Enter key x -> case go x live of
-      (a,m) -> (Enter key a,m)
-    NatCode _ -> (code,live)
-    Use _ -> (code,live)
-    _ -> (BadCode,live)
+    ReadSlot i -> slot d packed i
+    Fan x y -> Fan (go x) (go y)
+    DivPart side x y -> DivPart side (go x) (go y)
+    Seq x y -> Seq (go x) y
+    Enter key x -> Enter key (go x)
+    NatCode _ -> code
+    Use _ -> code
+    _ -> BadCode
 
--- A call can supply just its debit, or both value and debit. In the
--- former case the equation selects its required arguments. The ordinary
--- recurrence always supplies both, including for unknown callees.
-data Demand = Discard | Keep | StateOnly
-value Discard _ = nil
-value Keep x = x
-value StateOnly x = fs x
-
-call known d packed want args key live =
-  let shortcut = case want of
-        Discard -> estimate known d key args
-        _ -> Nothing
-  in case shortcut of
-    Just cost -> case operand d packed cost live of
-      (amount,m) -> (Charged (Fan nil amount),m)
-    Nothing -> case operand d packed args live of
-      (xs,m) ->
-        let extract = Fan (value want First) (fs Second)
-        in (Charged (Seq (Seq xs (Use key)) extract),m)
-
--- The only calls in the straight entry are let bindings or branch
--- results. Walk suffixes first. Both arms share the same outer slots,
--- and only the selected arm contributes debits at run time.
-slice known d packed want code live =
-  let go = slice known d packed want
-      plain x = case operand d packed (value want x) live of
-        (y,m) -> (Free y,m)
-  in case code of
-    Before _ x -> go x live
-    LetSlot x y ->
-      let level = d+1
-          paid = hasCalls x
-          slots = if paid then insertMap compare level () packed else packed
-      in case slice known level slots want y live of
-        (suffix,m) ->
-          let needed = memberMap compare level m
-              rest = deleteMap compare level m
-              demand = if needed then Keep else Discard
-          in if not (needed || paid) then (bind (Free nil) suffix,rest)
-             else case slice known d packed demand x rest of
-               (binding,n) -> (bind binding suffix,n)
-    -- Follow the serial edge of a worker result check.
-    Test Ready _ child -> go child live
-    Test p x y -> case go x live of
-      (a,m) -> case go y m of
-        (b,n) -> case operand d packed p n of
-          (test,k) -> (choice test a b,k)
-    Enter key args -> call known d packed want args key live
-    Fan state _ -> case want of
-      StateOnly -> case operand d packed state live of
-        (x,m) -> (Free x,m)
-      _ -> plain code
-    _ -> plain code
+decide d packed _ p a b = choice report (operand d packed p) a b
+emit d packed plan code =
+  let x = operand d packed code
+  in case plan of
+    Operand -> Free x
+    Equation -> Charged (Fan nil x)
+    Call want key ->
+      let extract = Fan (value want First) (fs Second)
+      in Charged (Seq (Seq x (Use key)) extract)
 
 predictTime facts (NativePlan defs entry) = case entry of
   Framed Boundary (Finish x) ->
@@ -108,7 +67,8 @@ predictTime facts (NativePlan defs entry) = case entry of
         bodies = meterDefinitions folds defs
     in case prepare defs facts bodies of
       (known,helpers) ->
-        let root = fst (slice known (length boundaryFields) emptyMap StateOnly x emptyMap)
+        let tree = fst (analyze (price known) x)
+            root = render bind decide emit tree
             finish = case root of
               Free state -> Fan state unit
               Charged y -> Seq y (Fan First (plus unit Second))

@@ -1065,16 +1065,18 @@ for this dispatch stays intact.
 
 Carrying the entire dispatch bound as `P` works, but it accumulates
 wrappers, size annotations and output cells on every duplication.
-Instead, [NativeCost](../self-host/NativeCost.tel) partitions the
-inherited charges by which boundary fields can reach the successor.
+[NativeCost](../self-host/NativeCost.tel) partitions the inherited
+charges using the boundary fields that [ForecastDemand](../self-host/ForecastDemand.tel)
+identifies as possible sources of successor cells.
 
 * A framed entry reads four slots. It cannot keep the three enclosing
   pairs. A split that constructs a wide predecessor is still charged
   as work.
-* Walk the entry backwards from the state side of the result pair.
-  A demanded local adds the sources of its definition. Both children
-  of an inner pair can survive. Take the union across alternatives.
-  A predicate only selects an arm. A call may return any argument,
+* Mark the state side of the result pair as escaping. An escaping
+  local marks the sources of its definition. Both children of an
+  inner pair can survive. At a decision, a slot escapes if it escapes
+  from either arm. A predicate needs an exact value but contributes
+  no cells of its own to the successor. A call may return any argument,
   including a subtree. The serial call supplies the same arguments
   as the corresponding worker request.
 * For a result with no visible outer pair, follow the whole value.
@@ -1405,8 +1407,10 @@ and the debit is exact.
   calls returns a pair of value and debits, so reads of its bound value
   project the first field. A call-free expression returns a plain value.
 * A decision retains the predicate and the union of the outer slots
-  needed by the two arms. Only the selected arm runs. A call-free
-  decision with an unused result can disappear with its binding.
+  needed by the two arms. Only the selected arm runs. If both arms
+  need neither values nor debits, the decision disappears. A call
+  bound before such a decision still contributes its debit, even
+  when its only use was in the discarded predicate.
 * For a call with no value demand and a valid equation, request its
   measure and required parameters. Otherwise request every argument
   and use the [constant increment summary](#constant-increments) when
@@ -1824,8 +1828,8 @@ bounds. By induction over the countdown, every iteration allocates
 zero arena cells. The call costs `2+n` debits. Failed guards use the full
 recurrence.
 
-To omit the result, walk backwards from the step's final pair.
-Demand the exact state and only the representation of the output.
+For peak, the [shared walk](../self-host/ForecastDemand.tel) demands
+the exact state and only the representation of the output.
 Propagate the latter demand through direct slot reads and decision
 arms. A predicate, operation or call argument always requires its
 exact operands. Combine the exact reads of both arms before pricing

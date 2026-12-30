@@ -1253,6 +1253,21 @@ for its invariants and limitations. To pick up changes to BuildMain,
 rebuild the CLI and recompile the application. Recalculate native
 budgets for the new executable.
 
+[ForecastDemand](../self-host/ForecastDemand.tel) walks a framed step
+backwards after sharing. It distinguishes three uses of a local. The
+forecast may need only its charges, its exact value, or a value whose
+cells may survive in the successor. A single set of live slots would
+conflate the last two uses. For example, an input that selects a branch
+must be read exactly, but the [next reserve](../proofs/native-recursion.md#carrying-a-reserve-across-records)
+can drop its cells if neither arm stores them.
+
+Each forecast selects the expression it will price. The walk follows
+that expression's operands and combines both arms' demands before
+visiting a shared definition. Time and peak then walk the selected
+expressions forwards, assigning one slot to each binding and projecting
+the value from a report only where needed. Span uses the same boundary
+retention information and keeps its full schedule of events.
+
 [NativeEquation](../self-host/NativeEquation.tel) prices the recursive edges and
 checks the scheduled body for the required frame layout. Both the predictor and the termination checker use
 [Descent](../self-host/Descent.tel) to identify projections and constant
@@ -1261,9 +1276,8 @@ decrements. The predictor keeps the side of each projection to distinguish a
 After sharing, it checks for added calls and resolves
 [nested calls](../proofs/native-recursion.md#nested-calls) in dependency
 order. A summary records the measure and extra parameters needed to
-predict one call. [NativeTime](../self-host/NativeTime.tel) walks the
-step backwards, keeping values needed for state, control and later
-predictions. It can use an equation at one call site and the ordinary
+predict one call. [NativeTime](../self-host/NativeTime.tel) can use
+an equation at one call site and the ordinary
 recurrence at another, even for calls to the same function.
 See the [accounting argument](../proofs/native-recursion.md#countdown-equations)
 and [instruction forecast example](execution.md#predicting-instruction-debits).
@@ -1351,8 +1365,7 @@ of the accumulator. The [FibBatches benchmark](../bench/native/README.md#predict
 shows the effect of increasing the trip count.
 
 For [bounded arithmetic loops](../proofs/native-recursion.md#bounded-arithmetic-loops),
-the step analysis first walks backwards to mark uses that need exact
-values. A call feeding only the output can use a cheaper summary.
+a call feeding only the output can use a cheaper peak summary.
 [NativeRange](../self-host/NativeRange.tel) checks the lowered loop,
 where a projected remainder and a division that constructs a pair are
 distinct operations. It derives an accumulator bound and generates a
