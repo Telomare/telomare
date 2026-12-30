@@ -144,9 +144,9 @@ runs [inferWith](../self-host/CheckModules.tel) with a continuation that
 links the current prefix, verifies the new declarations and returns their
 inferred representations. Later modules cannot supply proof evidence to
 earlier groups. A failed dependency proof can now appear before a type
-error in the client. The dependency work budget is based on token counts
-and string sizes across the prefix, so changing a client cannot raise or
-lower an import's budget.
+error in the client. Inference sizes its work from each module's own
+tokens and decoded strings. The linked world contains definitions and
+values. It carries no work budget.
 
 The [host](../self-host/CompilerCache.hs) memoizes those applications
 in the embedded interpreter. The bootstrap function table selects calls
@@ -169,7 +169,7 @@ of serializing inferred modules can outweigh reuse for cheap checks.
 The unit of reuse is a call to [verifyPasses](../self-host/Verify.tel).
 Its first-order program already includes assumptions, obligations and
 the bodies of reachable specialized instances. The key also contains the
-initial facts, verification mode and actual work budget. The result can
+initial facts, verification mode and remaining passes. The result can
 include a rank assignment. The compiler retains responsibility for
 rebuilding a specialization after an unsuccessful check.
 Any rebuilt program must match its own verifier key.
@@ -181,13 +181,70 @@ interpreter, including its retries of failed groups. A hit for an enclosing
 group skips its entire computation. Misses are available locally before
 publication, so repeated proof inputs within a request share work.
 
-The exact source-size budget made unrelated edits change every proof
-key. [ClosedPromise](../self-host/ClosedPromise.tel) rounds specialization
-and verification budgets up to a multiple of 65,536 for independent
-proofs and the executable entry in both cached and uncached runs.
-This can allow a proof near the former resource limit to complete.
-Native emission, test image generation and application execution retain
-their original limits.
+The [query regression](../self-host/BuildCheck.hs) illustrates why source
+size makes a poor limit for specialization. Twelve helpers each apply
+the previous one twice. The resulting 4,096 increments fold to a constant.
+With the old allowance of eight units per source character, adding a
+comment containing 8,192 letters in an unimported file turned a work
+limit into success. Counting only loaded tokens and decoded strings
+fixed that case, but adding an unused function returning a string of
+1,100 characters to the entry still changed the result.
+
+[Work](../self-host/Work.tel) still limits each specialization walk
+to 524,288 steps. A trial with 131,072 steps ran out during specialization
+of the compiler itself. Even a chain of helpers that only duplicates
+applications of the identity hits the current limit at sixteen doublings.
+This limit can reject large expansions that previously relied on a large
+source tree.
+
+The same limit on verification rejected a valid postcondition on the
+sum of sixteen independent indicators. Each path is short, but there
+are 65,536 paths. The [native regression](../self-host/BuildCheck.hs)
+also checks a false claim that fails only on the last path.
+
+[Verify](../self-host/Verify.tel) now bounds recursion along a single
+path. A choice adds the cost of its longer arm and the alias that
+binds its result. A proof statement adds its body and the operation
+that checks or records the result. The walk visits siblings in order,
+passing on accumulated evidence and restoring the caller's remaining
+depth. A recursive fold over a dynamically generated list of siblings
+failed the compiler's own termination check. Instead the depth includes
+the cost of skipping earlier siblings. Each refinement in
+[Symbolic](../self-host/Symbolic.tel) adds at most one alternative,
+so the refinement policy bounds that cost. Running out of refinement
+steps keeps every pending case with weaker facts.
+
+Removing the separate 48- and 64-step cutoffs on proposed result
+sizes exposed a cost during self-hosting. Exploring every path for
+each guess kept the compiler busy for over four minutes before we
+stopped the rebuild. Treating every choice without a self call or
+obligation as unknown lost the length of a conditional returning
+`r+1` or `1+r`. Following the final decision tree still multiplied
+the cases created by comparisons.
+
+For these choices, the size analysis evaluates both arms from the
+same incoming facts. It keeps a common linear length, if any, and
+drops all branch-local facts. A choice that guards a self call or a
+check still splits. This approximation can miss a size equality that
+depends on refining the condition. An unsuccessful guess contributes
+no evidence. The ordinary proof still checks the function separately.
+
+[Ranks](../self-host/Ranks.tel) lists the possible ranks of each
+instance followed by an end marker. Taking or skipping a candidate
+consumes the same list node. A marker requires exactly one choice
+for that instance. If a complete outer assignment leaves an inner
+cycle unproved, the search can backtrack to any previous choice.
+There is no total visit count to mistake for an unsatisfiable group.
+Both searches can still take exponential time. The host's resource
+limits and the separate heuristics for arithmetic and list coverage
+still apply.
+
+Once the program is certified, [codeWork](../self-host/Verify.tel)
+counts its statements, headers and returns to bound portable emission
+and native simplification. It includes both arms of each choice and
+proof bodies inspected by the register scan. Only queries that traverse
+the source graph or schema still use the combined token and string
+count of the loaded modules.
 
 The 101 small tests above gave 101 proof hits but little timing benefit.
 A more demanding example used four declarations of the following form
@@ -220,12 +277,12 @@ private definitions indirectly, so the compiler uses the full world
 when it encounters them or cannot finish collecting dependencies.
 
 The call to `assemble` carries the ordered targets and a continuation
-capturing the root, arguments, writer, proof mode, budget and retry
+capturing the root, arguments, writer, proof mode and retry
 targets. A hit recovers the program together with its retry index.
 Names, source positions and expression indices still affect reuse.
 Initially even appending a comment to CountTests missed all three
-specializations because the exact budget changed. Rounding it as above
-reused all three. Keeping only the relevant requirements also let an
+specializations because the exact budget changed. The fixed allowance
+preserves all three. Keeping only the relevant requirements also let an
 unrelated assertion introduce new obligations without disturbing an
 existing proof.
 

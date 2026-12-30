@@ -4,6 +4,10 @@
 workList n = forest (natTree n)
 workLimit tokens = spine (PackFix tokens)
 
+-- Only specialization uses this allowance. Proof walks derive their
+-- depth from the specialized body.
+bodyWork = workList 524288
+
 -- A task hands out one waiting call for every 4,000 debits it pays. Cheaper
 -- elements of a map are handed out too slowly to keep more than two threads
 -- busy, so make a call for every 32 of them.

@@ -111,13 +111,13 @@ piece (TokenData xs) = (0,0,125,xs)
 follow (Edge key) pending = key:pending
 follow _ pending = pending
 
-visit _ _ _ _ _ [] out = Right (concat (reverse out))
-visit _ _ _ _ [] _ _ = Left Limit
-visit world extra roots seen (_:fuel) (key:rest) out =
-  if memberSet nameOrder key seen then visit world extra roots seen fuel rest out
+visit _ _ _ _ _ _ [] out = Right (concat (reverse out))
+visit _ _ _ _ _ [] _ _ = Left Limit
+visit limit world extra roots seen (_:fuel) (key:rest) out =
+  if memberSet nameOrder key seen then visit limit world extra roots seen fuel rest out
   else
     let body = case target world key of
-          Just (Target owner (Defined _ _ _ d)) -> walk world (scope owner) (work world) [Group [] d] []
+          Just (Target owner (Defined _ _ _ d)) -> walk world (scope owner) limit [Group [] d] []
           Nothing -> maybe (Left Limit) Right (lookupMap nameOrder key extra)
     in case body of
       Left e -> Left e
@@ -125,12 +125,12 @@ visit world extra roots seen (_:fuel) (key:rest) out =
         let name = fromMaybe [] (lookupMap nameOrder key roots)
             header = (length name,0,123,append name key)
             rows = header:map piece pieces
-        in visit world extra roots (insertSet nameOrder key seen) fuel (foldr follow rest pieces) (rows:out)
+        in visit limit world extra roots (insertSet nameOrder key seen) fuel (foldr follow rest pieces) (rows:out)
 
-definitionGraph world checked env defs =
+definitionGraph limit world checked env defs =
   let root d = case bindingName d of
         64:_ -> []
         n -> maybe [] (\e -> [(symbol e,n)]) (entry env n)
       roots = mapFromList nameOrder (concatMap root defs)
       extra = mapFromList nameOrder (concatMap (generatedNodes world (concatMap declared checked)) checked)
-  in visit world extra roots emptySet (work world) (mapKeys roots) []
+  in visit limit world extra roots emptySet limit (mapKeys roots) []

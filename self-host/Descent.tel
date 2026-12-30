@@ -14,7 +14,6 @@ reduction (Primitive Sub x (Constant k)) = if k > 0 then Just (x,Decrement k) el
 reduction _ = Nothing
 
 data Witness = Root Nat | Below Nat | Shorter Nat | Test (List Nat) (List Nat)
-data Path = Path (Map Nat Witness) (List Nat) (List (Fix Statement))
 
 get env (Register i) = lookupMap compare i env
 get _ _ = Nothing
@@ -60,31 +59,31 @@ relation src dest env known (i,x) = case get env x of
   Just (Below k) -> if elem k known then [(ChildOf k,ChildOf i)] else []
   _ -> []
 
-visit _ _ _ [] edges = Just edges
-visit [] _ _ _ _ = Nothing
-visit (_:fuel) group src (Path _ _ []:paths) edges = visit fuel group src paths edges
-visit (_:fuel) group src (Path env known (PackFix s:rest):paths) edges =
-  let run = visit fuel group src
-      next = Path env known rest:paths
-      arm xs more = Path env (append more known) xs
+-- An arm inherits the incoming witnesses. Only its edges escape.
+visit group src Nothing _ = Nothing
+visit group src (Just (env,known,edges)) (PackFix s) =
+  let next = Just (env,known,edges)
+      arm xs more acc =
+        let start = fmapMaybe (\(_,_,es) -> (env,append more known,es)) acc
+        in fmapMaybe (\(_,_,es) -> (env,known,es)) (foldl (visit group src) start xs)
   in case s of
     Assign _ (Invoke _ j args) -> case find (\d -> instanceId d == j) group of
-      Nothing -> run next edges
+      Nothing -> next
       Just dest ->
         let pairs = concatMap (relation src dest env known) (zip (parameters dest) args)
-        in if null pairs then Nothing else run next (EdgeOf (instanceId src) j pairs:edges)
+        in if null pairs then Nothing else Just (env,known,EdgeOf (instanceId src) j pairs:edges)
     Assign i op -> case deriveFact env op of
-      Nothing -> run next edges
-      Just w -> run (Path (insertMap compare i w env) known rest:paths) edges
+      Nothing -> next
+      Just w -> Just (insertMap compare i w env,known,edges)
     Choose _ test yes _ no _ -> case evidence env test of
-      (a,b) -> run (arm yes a:arm no b:next) edges
-    Assume [] test -> run (arm rest (fst (evidence env test)):paths) edges
-    SetRank _ xs _ -> run (arm xs []:next) edges
-    Assume xs _ -> run (arm xs []:next) edges
-    Require _ _ xs (Constant n) -> if n > 0 then run (arm xs []:next) edges else Nothing
+      (a,b) -> arm no b (arm yes a next)
+    Assume [] test -> Just (env,append (fst (evidence env test)) known,edges)
+    SetRank _ xs _ -> arm xs [] next
+    Assume xs _ -> arm xs [] next
+    Require _ _ xs (Constant n) -> if n > 0 then arm xs [] next else Nothing
     _ -> Nothing
 
-structural fuel group inst = case bodyOf inst of
+structural group inst = case bodyOf inst of
   Block xs _ ->
     let env = foldl (\m i -> insertMap compare i (Root i) m) emptyMap (parameters inst)
-    in visit fuel group inst [Path env [] xs] []
+    in fmapMaybe (\(_,_,edges) -> edges) (foldl (visit group inst) (Just (env,[],[])) xs)

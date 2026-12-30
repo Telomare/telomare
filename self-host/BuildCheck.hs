@@ -173,6 +173,23 @@ queryChecks run = do
           (fail (show (k,source,tag,diagnostic r)))
       library = "wire Input = Nat\nwire Output = List Nat\n"
       program = library ++ "step (_, (s,i)) = (s,i)\n"
+  -- Each definition doubles the work of specialization. A comment in an
+  -- unused file used to buy enough fuel to change a limit into success.
+  -- Counting loaded tokens still let an unused function do the same.
+  let expanded depth = unlines $
+        "f0 x = x + 1" :
+        [ "f" ++ show i ++ " x = " ++ f ++ " (" ++ f ++ " x)"
+        | i <- [1..depth], let f = "f" ++ show (i-1) ] ++
+        ["testGood = f" ++ show depth ++ " 0 == " ++ show (2^depth :: Int)]
+      unused = ("Unused","-- " ++ replicate 8192 'x')
+      ignored = "ignored x = \"" ++ replicate 1100 'x' ++ "\"\n"
+  forM_ [(3,12::Int),(10,8)] $ \(mode,depth) -> do
+    let source = expanded depth
+    alone <- ask mode source
+    padded <- run (requestFiles (N mode) "Root" [("Root",source),unused] [("Prelude","")])
+    extended <- ask mode (source ++ ignored)
+    unless (fstV alone == N 0 && alone == padded && alone == extended)
+      (fail ("expected the same successful compilation in mode " ++ show mode))
   portable <- rows 9 program
   schema <- rows 12 program
   terminal <- rows 14 program
@@ -463,6 +480,25 @@ nativeChecks run = do
   check "verification before native code" $ do
     rejected <- run (request loop)
     unless (fstV rejected == N 2) (fail "native build bypassed verification")
+  -- Sixteen independent choices exceed the old 524288-step walk.
+  -- Only the last path, with every argument nonzero, violates r > 0.
+  check "independent proof paths" $ do
+    let args = ["a" ++ show i | i <- [1..16 :: Int]]
+        name = unwords ("gap":args)
+        term x = "(if " ++ x ++ " == 0 then 1 else 0)"
+        gap claim = unlines
+          [ name ++ " ensures \\r -> r " ++ claim
+          , name ++ " = " ++ intercalate " + " (map term args)
+          , "step (_, (s,i)) = (s,i)" ]
+    _ <- run (request (gap "<= 16")) >>= either fail pure . decode
+    reject run 98 (gap "> 0")
+  check "size through a final choice" $ do
+    let size other = unlines
+          [ "size 0 = 0"
+          , "size n = let r = size (n-1) in if n == 1 then r+1 else " ++ other
+          , "step ((_,n),(s,_)) = (s,assert (\\v -> v == n) (size n))" ]
+    _ <- run (request (size "1+r")) >>= either fail pure . decode
+    reject run 96 (size "2+r")
   check "calls under collection" $ do
     reply <- run (request source)
     entry :| bodies <- either fail pure (decode reply)

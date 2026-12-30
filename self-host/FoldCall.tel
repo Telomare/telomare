@@ -144,9 +144,9 @@ opaque facts i j args = case facts of
       Just entry -> record facts i entry
       Nothing -> bind facts i (Value (variable i) Unknown (Called j keys))
 
-layers fuel xs known = case registerLimit fuel xs 4 of
-  Nothing -> []
-  Just base -> map (\inst -> (instanceId inst,ExpandCall base inst)) known
+layers xs known =
+  let base = registerLimit xs 4
+  in map (\inst -> (instanceId inst,ExpandCall base inst)) known
 
 resolve _ (Constant n) = Just (Constant n)
 resolve env (Register i) = lookup i env

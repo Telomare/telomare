@@ -62,23 +62,23 @@ phases group edges =
         in (inst,i,mapMaybe target edges)
   in stronglyConnected compare (map row group)
 
-provePhase _ _ _ (Acyclic _) = True
-provePhase fuel live edges (Cyclic members) =
+provePhase _ _ (Acyclic _) = True
+provePhase live edges (Cyclic members) =
   let ids = map instanceId members
       local (EdgeOf a b _) = elem a ids && elem b ids
       options inst = map SpineOf (filter (\i -> elem i live) (parameters inst))
-  in isJust (solveRanks fuel options Just members (filter local edges))
+  in isJust (solveRanks options Just members (filter local edges))
 
-certificate fuel group flows live chosen =
+certificate group flows live chosen =
   let stays = filter (\edge -> not (permitted chosen edge)) (map strict flows)
       outer (i,ChildOf k) = Just (i,Nested k)
       outer (i,SpineOf k) = Just (i,Nested k)
       outer _ = Nothing
-  in if all (provePhase fuel live stays) (phases group stays)
+  in if all (provePhase live stays) (phases group stays)
      then traverseMaybe outer chosen else Nothing
 
-nestedOrders fuel group flows =
+nestedOrders group flows =
   let edges = map weak flows
       live = invariant (concatMap (sources edges) group)
       options inst = append (map SpineOf (parameters inst)) (map ChildOf (parameters inst))
-  in solveRanks fuel options (certificate fuel group flows live) group edges
+  in solveRanks options (certificate group flows live) group edges

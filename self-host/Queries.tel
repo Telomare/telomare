@@ -17,6 +17,7 @@ import Structures
 import Syntax
 import Tokens
 import Verify
+import Work
 
 testName (116:101:115:116:c:_) = c == 95 || (c >= 65 && c <= 90)
 testName _ = False
@@ -26,15 +27,15 @@ testEntry env (Binding p n _ _ _ _) = case entry env n of
     if sameTy t boolType then Right key else Left (Invalid p 81 n)
   _ -> Left Limit
 
-checkedTest fuel world p key =
+checkedTest world p key =
   let build = specializeTest world p key
-  in bindRight (build []) (\initial -> verified fuel initial build)
+  in bindRight (build []) (\initial -> verified initial build)
 
-testProgram fuel world env d = case testEntry env d of
+testProgram world env d = case testEntry env d of
   Left e -> Left e
-  Right key -> case checkedTest fuel world (bindingPos d) key of
+  Right key -> case checkedTest world (bindingPos d) key of
     Left e -> Left e
-    Right program -> case encode fuel program of
+    Right program -> case encode (codeWork program) program of
       (0,rows) -> Right ((0,0,110,bindingName d):rows)
       _ -> Left Limit
 
@@ -47,11 +48,11 @@ testPlan fuel world checked env tests =
             label = (0,0,110,n)
         in case testEntry env d of
           Left e -> Left e
-          Right key -> if isJust header then mapRight (const label) (checkedTest fuel world p key)
+          Right key -> if isJust header then mapRight (const label) (checkedTest world p key)
                        else Right label
   in case traverseEither validate tests of
     Left e -> Left e
-    Right labels -> mapRight (append labels) (definitionGraph world checked env tests)
+    Right labels -> mapRight (append labels) (definitionGraph fuel world checked env tests)
 
 -- Identify variables used at constructor kind, including unsaturated
 -- arguments such as f in Functor f, even if f is never applied here.
@@ -97,18 +98,20 @@ interfaceRows env public defs modules name =
         in concatMap extra items
   in append (concatMap declarations modules) (map term (mapEntries (terms public)))
 
-query 3 _ _ _ _ _ _ = Right []
-query mode state fuel name modules checked world =
+query 3 _ _ _ _ _ = Right []
+query mode state name modules checked world =
   case (findModule checked name,find (\m -> sameText name (moduleName m)) modules) of
     (Just (Inferred _ public env _ _ _ (Definitions defs _ _ notes) _ _),Just (ParsedModule _ _ _ items)) ->
-      if mode == 16 then definitionGraph world checked env defs
+      let moduleSize (ParsedModule _ _ tokens _) n = foldr space n tokens
+          fuel = workList (2048 + 64 * foldr moduleSize 0 modules)
+      in if mode == 16 then definitionGraph fuel world checked env defs
       else if mode == 13 then Right (map (\(Pos l c,n) -> (l,c,119,n)) notes)
       else if mode == 11 then Right (interfaceRows env public defs modules name)
       else if mode == 12 || mode == 14 || mode == 15 then schema fuel name modules checked env items (isJust (target world "step"))
       else case filter (compose testName bindingName) defs of
         [] -> Left (Invalid atStart 82 [])
         tests ->
-          let compile ds = mapRight concat (traverseEither (testProgram fuel world env) ds)
+          let compile ds = mapRight concat (traverseEither (testProgram world env) ds)
           in if mode == 10 then compile tests else case selection state of
             Nothing -> Left (Invalid atStart 82 [])
             Just [] -> testPlan fuel world checked env tests

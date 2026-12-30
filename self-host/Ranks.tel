@@ -20,23 +20,19 @@ measureOf (Instance _ _ _ _ _ rank) = rank
 
 -- Include proof-only invocations and reject circular measures even
 -- if specializing one particular branch could hide the cycle.
-collect _ [] out = Right out
-collect [] _ _ = Left Limit
-collect (_:fuel) (PackFix stmt:rest) out = case stmt of
-  Assign _ (Invoke _ i _) -> collect fuel rest (i:out)
-  Assign _ _ -> collect fuel rest out
-  Choose _ _ yes _ no _ -> collect fuel (append yes (append no rest)) out
-  Require _ _ xs _ -> collect fuel (append xs rest) out
-  Assume xs _ -> collect fuel (append xs rest) out
-  SetRank _ xs _ -> collect fuel (append xs rest) out
-  Impossible _ -> collect fuel rest out
-calls fuel (Block xs _) = collect fuel xs []
+collect out (PackFix stmt) = case stmt of
+  Assign _ (Invoke _ i _) -> i:out
+  Choose _ _ yes _ no _ -> foldl collect (foldl collect out yes) no
+  Require _ _ xs _ -> foldl collect out xs
+  Assume xs _ -> foldl collect out xs
+  SetRank _ xs _ -> foldl collect out xs
+  _ -> out
+calls (Block xs _) = foldl collect [] xs
 
-row fuel inst = case calls fuel (bodyOf inst) of
-  Left e -> Left e
-  Right body -> case measureOf inst of
-    Nothing -> Right ((inst,[]),instanceId inst,body)
-    Just rank -> mapRight (\deps -> ((inst,deps),instanceId inst,append body deps)) (calls fuel rank)
+row inst =
+  let body = calls (bodyOf inst)
+      deps = maybe [] calls (measureOf inst)
+  in ((inst,deps),instanceId inst,append body deps)
 
 component (Acyclic (inst,_)) = Right [inst]
 component (Cyclic members) =
@@ -45,8 +41,7 @@ component (Cyclic members) =
     Just (Instance _ n p _ _ _,_) -> Left (Invalid p 89 n)
     Nothing -> Right (map fst members)
 
-proofGroups fuel instances =
-  bindRight (traverseEither (row fuel) instances) (\rows -> traverseEither component (stronglyConnected compare rows))
+proofGroups instances = traverseEither component (stronglyConnected compare (map row instances))
 
 sameRank (ChildOf a) (ChildOf b) = a == b
 sameRank (SpineOf a) (SpineOf b) = a == b
@@ -73,24 +68,32 @@ permitted picked (EdgeOf caller target pairs) =
   let agrees i rank = maybe True (sameRank rank) (lookup i picked)
   in any (\(a,b) -> agrees caller a && agrees target b) pairs
 
+-- Pick exactly one rank from each row. Both accepting an offer and
+-- trying the next one consume the same head of the remaining list.
+-- An empty row fails even if there are no edges constraining it.
+data Offer = Try Nat Rank | EndRow
+
+search finish edges [] _ chosen = finish chosen
+search finish edges (EndRow:rest) picked chosen =
+  if picked then search finish edges rest False chosen else Nothing
+search finish edges (Try i rank:rest) picked chosen =
+  let next = (i,rank):chosen
+      skip = \_ -> search finish edges rest picked chosen
+  in if picked || not (all (permitted next) edges) then skip ()
+     else case search finish edges rest True next of
+       Just result -> Just result
+       Nothing -> skip ()
+
 -- A complete outer order may still leave an unsolvable inner cycle.
--- Let the consumer decline it and resume the same bounded search.
-search _ _ _ _ [] = Nothing
-search [] _ _ _ _ = Nothing
-search (_:fuel) options finish edges (([],chosen):todo) = case finish chosen of
-  Just result -> Just result
-  Nothing -> search fuel options finish edges todo
-search (_:fuel) options finish edges ((inst:rest,chosen):todo) =
-  let extend rank = (rest,(instanceId inst,rank):chosen)
-      ok pair = all (permitted (snd pair)) edges
-  in search fuel options finish edges (append (filter ok (map extend (options inst))) todo)
+-- Let the consumer decline it and resume the same depth-first search.
+solveRanks options finish group edges =
+  let offers inst = append (map (Try (instanceId inst)) (options inst)) [EndRow]
+  in search finish edges (concatMap offers group) False []
 
-solveRanks fuel options finish group edges = search fuel options finish edges [(group,[])]
-
-selectRanks fuel [] _ = Right []
-selectRanks _ _ [] = Right []
-selectRanks fuel (inst:more) edges =
-  case solveRanks fuel choices Just (inst:more) edges of
+selectRanks [] _ = Right []
+selectRanks _ [] = Right []
+selectRanks (inst:more) edges =
+  case solveRanks choices Just (inst:more) edges of
     Just chosen -> Right chosen
     Nothing -> case inst of
       Instance _ n p _ _ _ -> Left (Invalid p 90 n)

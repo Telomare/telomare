@@ -20,10 +20,9 @@ import Tokens
 
 data Target = Target ModuleInfo DefinitionRef
 data World = World (Map (List Nat) Target)
-                   (Map (List Nat) (Fix Value)) (List (Fix List))
+                   (Map (List Nat) (Fix Value))
 
-target (World globals _ _) key = lookupMap nameOrder key globals
-work (World _ _ fuel) = fuel
+target (World globals _) key = lookupMap nameOrder key globals
 
 targetRows owner component =
   let rec = case component of
@@ -40,28 +39,28 @@ providerValue owner theories (ProviderInfo _ name theory _ params _) =
   let fields = map (\(_,m,_) -> m) (members theories theory)
   in (localSymbol owner name,closure owner (MakeBundle name fields) (length params) [])
 
-linkModule theories (World globals values fuel) (Inferred owner _ env shapes _ providers (Definitions _ groups _ _) _ goals) =
+linkModule theories (World globals values) (Inferred owner _ env shapes _ providers (Definitions _ groups _ _) _ goals) =
   let info = ModuleInfo owner env (mapFromListWith compare append (map goal goals))
       insert m (k,v) = insertMap nameOrder k v m
       updated = foldl insert values (append (concatMap generated shapes) (map (providerValue owner theories) providers))
   in case traverseEither (targetRows info) groups of
     Left e -> Left e
-    Right defs -> Right (World (foldl insert globals (concat defs)) updated fuel)
+    Right defs -> Right (World (foldl insert globals (concat defs)) updated)
 
-link fuel checked =
+link checked =
   let theories = concatMap declared checked
       add acc m = bindRight acc (\world -> linkModule theories world m)
-  in foldl add (Right (World emptyMap emptyMap fuel)) checked
+  in foldl add (Right (World emptyMap emptyMap)) checked
 
 -- Only executable specialization gets a choice of schedules. An entry
 -- file called Prelude is user source and can define an unrelated mapFold.
 -- Keep the ordinary target for the fallback and the two child calls.
 mapFoldKey = localSymbol "Prelude" "mapFold"
-schedules entryName (World globals values fuel) =
-  let original = World globals values fuel
+schedules entryName (World globals values) =
+  let original = World globals values
   in if sameText entryName "Prelude" || not (memberMap nameOrder mapFoldKey globals)
      then [original]
-     else [World globals (insertMap nameOrder mapFoldKey (closure "Prelude" OrderedFold 3 []) values) fuel,original]
+     else [World globals (insertMap nameOrder mapFoldKey (closure "Prelude" OrderedFold 3 []) values),original]
 
 arity (Applied (Applied (Known op) _) t) = if sameText op "->" then 1 + arity t else 0
 arity _ = 0
@@ -83,7 +82,7 @@ constructor key i counts =
 
 -- Imported helpers over an opaque domain cannot expose its representation
 -- to the client's proof. Preserve their identities as abstract functions.
-visibleModels shapes owner env (World globals values fuel) =
+visibleModels shapes owner env (World globals values) =
   let hidden (Description _ n k _ _) =
         if maybe False (compose (sameText k) domainKey) (domain env n) &&
            isNothing (entry env (shapeName n)) then [k] else []
@@ -95,12 +94,12 @@ visibleModels shapes owner env (World globals values fuel) =
         _ -> m
       mask _ _ m = m
       updated = if null private then values else foldMapEntries mask values (terms env)
-  in World globals updated fuel
+  in World globals updated
 
 -- A provider proves its own laws with the private method definitions.
 -- Layer conversions stay abstract in all client proofs. Equations can
 -- additionally use functor laws, while Boolean tests execute the methods.
-witnessModels theories checked (World globals values fuel) =
+witnessModels theories checked (World globals values) =
   let entries (Inferred _ _ _ _ _ _ _ witnesses _) = witnesses
       install (layers,functors) (_,_,Entry key Provider (Scheme _ t)) =
         let unchanged = (layers,functors)
@@ -123,20 +122,20 @@ witnessModels theories checked (World globals values fuel) =
           Applied (Known k) _ -> maybe unchanged add (findTheory theories k)
           _ -> unchanged
       install m _ = m
-      build table = World globals table fuel
+      build table = World globals table
   in case foldl install (values,values) (concatMap entries checked) of
     (base,equations) -> (build base,build equations)
 
 -- Use the induction rule only in proofs of equations. The actual
 -- recursive program is always checked and emitted from its own body.
-equationModels theories (World globals values fuel) =
+equationModels theories (World globals values) =
   let add k (Target owner (Defined _ True _ d)) m = case structuralMap theories (scope owner) d of
         Just count -> insertMap nameOrder k (closure k StructuralMap count []) m
         Nothing -> m
       add _ _ m = m
-  in World globals (foldMapEntries add values globals) fuel
+  in World globals (foldMapEntries add values globals)
 
-resolveName (World globals values _) owner p n =
+resolveName (World globals values) owner p n =
   let model key = case lookupMap nameOrder key values of
         Just v -> Right v
         Nothing -> Left (Invalid p 73 n)

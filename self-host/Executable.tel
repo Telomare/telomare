@@ -133,9 +133,7 @@ join _ _ = Left Limit
 simplifyWith sizes params rules fuel (Block xs a) =
   let run summaries base = mapRight fst (foldTree (visit summaries base) join Limit fuel (emptyFacts sizes,Block xs a))
       lower = foldl (\n i -> max n (i+1)) 0 params
-  in if mapSize rules == 0 then run emptyMap 0 else case registerLimit fuel xs lower of
-    Nothing -> run emptyMap 0
-    Just base -> run rules base
+  in if mapSize rules == 0 then run emptyMap 0 else run rules (registerLimit xs lower)
 
 simplify = simplifyWith emptyMap
 entryBody = simplifyWith boundarySizes [0,1,2,3]

@@ -18,6 +18,7 @@ import Recursion
 import Syntax
 import Tasks
 import Tokens
+import Work
 
 -- A caller supplies a refined value or proves the conversion at its
 -- argument occurrence. Preserve that fact across a recursive instance
@@ -54,10 +55,10 @@ postTask _ _ _ _ = []
 
 -- An instance assumes the precondition checked by every incoming call
 -- and proves its own postcondition. Inlined calls prove both.
-conditions _ _ _ _ _ _ Nothing w = Right ([],[],w)
-conditions world p entering inline (Here owner env) args (Just (Header q pat cs)) w =
+conditions _ _ _ _ _ Nothing w = Right ([],[],w)
+conditions p entering inline (Here owner env) args (Just (Header q pat cs)) w =
   let ps = unpackParameters (length args) pat
-  in case matchRow (work world) q (scope owner) ps args env w of
+  in case matchRow bodyWork q (scope owner) ps args env w of
     Left e -> Left e
     Right (test,inner,next) ->
       let local = Here owner inner
@@ -68,12 +69,12 @@ conditions world p entering inline (Here owner env) args (Just (Header q pat cs)
 
 -- The last row of a typed exhaustive match cannot fall through. The
 -- actual test is retained for any partial row, even a single lambda.
-invokeBody world entering (Here owner env) (Binding p n ar bodies sig hdr) args later rest vs w plan rank =
+invokeBody entering (Here owner env) (Binding p n ar bodies sig hdr) args later rest vs w plan rank =
   let home = Here owner env
       matrix = map (compose (unpackParameters ar) fst) bodies
-  in case covers (work world) (scope owner) matrix of
+  in case covers bodyWork (scope owner) matrix of
     Left e -> Left e
-    Right total -> case conditions world p entering True home args hdr w of
+    Right total -> case conditions p entering True home args hdr w of
       Left e -> Left e
       Right (pre,post,next) ->
         let finish = if null post then rest else append post (Continue p later:rest)
@@ -124,22 +125,22 @@ expand (Plan index todo path (Trial keys left slots active)) (Flat key _ _ _ _ _
   else Right Nothing
 expand _ _ _ _ _ _ = Right Nothing
 
-recursiveCall world p (Code owner ref ar) env (Binding q n count rows sig hdr) args later rest vs w plan rank =
+recursiveCall p (Code owner ref ar) env (Binding q n count rows sig hdr) args later rest vs w plan rank =
   if nonempty later then Left (Invalid p 19 n)
-  else case conditions world p False False (Here owner env) args hdr w of
+  else case conditions p False False (Here owner env) args hdr w of
     Left e -> Left e
     Right (pre,post,next) ->
       let value = embed (Closure (Code owner ref ar) env args)
           site = append (spelling (ownerName owner)) (refKey ref)
           d = Binding q n count rows sig hdr
-      in case flatten (work world) 0 value of
+      in case flatten bodyWork 0 value of
         Left e -> Left e
         Right flat -> case expand plan flat d args w rest of
           Left e -> Left e
           -- Arguments have run. Preserve captures by matching before
           -- flattening them into parameters at the call boundary.
           Right (Just (jobs,trial)) ->
-            invokeBody world False (homeOf owner ref env) d args [] jobs vs w trial rank
+            invokeBody False (homeOf owner ref env) d args [] jobs vs w trial rank
           Right Nothing -> case queue p n site flat plan of
             Left e -> Left e
             Right (i,actuals,more) ->
@@ -165,8 +166,8 @@ selector p name _ _ _ _ _ _ _ = Left (Invalid p 69 name)
 
 -- The closure key includes ordered static arguments, so even a builder
 -- that ignores an argument cannot equate two different witnesses.
-witness world p code fields args later rest vs w plan rank =
-  case flatten (work world) 0 (embed (Closure code [] args)) of
+witness p code fields args later rest vs w plan rank =
+  case flatten bodyWork 0 (embed (Closure code [] args)) of
     Right (Flat key _ [] _ _ _) ->
       let field (n,Lift) = (n,mappingFunction (qualify key n))
           field (n,LayerMap) = (n,layerFunctor (qualify key n))
@@ -221,8 +222,8 @@ saturated world p (Code owner ref ar) env args later rest vs w plan rank =
   let home = Here owner env
       code = Code owner ref ar
       call origin (Defined key rec ty d) =
-        if rec then recursiveCall world p (Code origin (Named (Defined key rec ty d)) ar) env d args later rest vs w plan rank
-        else invokeBody world False (Here origin env) d args later rest vs (assumeInputs ty args w) plan rank
+        if rec then recursiveCall p (Code origin (Named (Defined key rec ty d)) ar) env d args later rest vs w plan rank
+        else invokeBody False (Here origin env) d args later rest vs (assumeInputs ty args w) plan rank
   in case ref of
     Builtin n -> builtin p n args later rest vs w plan rank
     Construct i counts -> result p (construct p i counts args w) later rest vs w plan rank
@@ -232,15 +233,15 @@ saturated world p (Code owner ref ar) env args later rest vs w plan rank =
       Nothing -> Left (Invalid p 14 key)
       Just (Target origin def) -> call origin def
     Lambda site n pat body ->
-      invokeBody world False home (Binding site [] n [(pat,body)] Nothing Nothing) args later rest vs w plan rank
+      invokeBody False home (Binding site [] n [(pat,body)] Nothing Nothing) args later rest vs w plan rank
     Local site name ds -> case find (compose (sameText name) bindingName) ds of
       Nothing -> Left (Invalid site 14 name)
-      Just d -> recursiveCall world p code env d args later rest vs w plan rank
+      Just d -> recursiveCall p code env d args later rest vs w plan rank
     Select name -> case args of
       [dictionary] -> selector p name dictionary later rest vs w plan rank
       _ -> Left Limit
-    Witness fields -> witness world p code (Just fields) args later rest vs w plan rank
-    StructuralMap -> witness world p code Nothing args later rest vs w plan rank
+    Witness fields -> witness p code (Just fields) args later rest vs w plan rank
+    StructuralMap -> witness p code Nothing args later rest vs w plan rank
     MakeBundle n fields -> bundle world p (ownerName owner) n fields args later rest vs w plan rank
     Operations _ -> Left (Invalid p 19 [])
     Universal (0:2:key) _ -> case args of

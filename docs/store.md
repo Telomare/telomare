@@ -12,8 +12,8 @@ can reuse work at eight levels.
 | [Compiled test image](#inspect-definition-identities) | The compiler image and the content ID of the test |
 | [Native routine](#native-builds) | The compiler image, assembly instance, lowered routine and the symbol numbers it reads |
 | [Lowered native body](#native-builds) | The compiler image, translation instance, scheduled body, register order, group labels and next resume label |
-| [Proof check](#proof-checks) | The compiler image, verifier instance, specialized proof program, initial facts, modes and budget |
-| [Proof or entry specialization](#specialization) | The compiler image, instance, declaration, reachable definitions and contracts, inferred requirements, arguments and budget |
+| [Proof check](#proof-checks) | The compiler image, verifier instance, specialized proof program, initial facts and verification modes |
+| [Proof or entry specialization](#specialization) | The compiler image, instance, declaration, reachable definitions and contracts, inferred requirements and arguments |
 | [Checked dependency group](#dependency-groups) | The compiler image, specialized function and all arguments, including earlier interfaces and definitions |
 | [Checked plan, module check or native reply](#bundle-cache) | The compiler image, request, entry name and complete source bundle |
 
@@ -125,8 +125,8 @@ so there is no group line.
 
 Each group result includes inferred scopes, indexed bodies and obligations.
 The compiler has discharged the group's independent proofs. Its cache
-key includes parsed source with locations, the earlier inferred context
-and the work budget. Even a comment that shifts source positions can
+key includes parsed source with locations and the earlier inferred
+context. Even a comment that shifts source positions can
 invalidate a group. Updating one local import repeats inference for
 the local group. Individual specializations and proof checks can still
 hit. A changed entry still has to satisfy the current contracts of its
@@ -169,11 +169,11 @@ are skipped and do not appear in these counts. Selecting and generating
 test images after planning also falls outside these counts.
 
 Proof keys retain diagnostic positions wherever they occur in the
-program. Shifting declarations can cause misses. The specialization
-and solver budgets for independent proofs and the executable entry
-round up in blocks of 65,536 work units, so
-small edits usually leave it unchanged. Crossing a block boundary can
-invalidate several proofs at once.
+program. Shifting declarations can cause misses. The [verifier](self-hosting.md#reusing-individual-proofs)
+derives its traversal depth from the specialized proof program.
+Adding a sibling file, appending a comment or adding an unused function
+can invalidate the bundle reply, but the size of the edit alone cannot
+invalidate an unchanged specialization or proof.
 
 ## Native builds
 

@@ -187,10 +187,23 @@ entryStore dir = do
   unless (paired == single) (fail (show (paired,single)))
   check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [cached]"]
   before <- objects
-  appendFile file "-- unrelated edit\n"
-  check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [miss]",reused,lowered,"native routines 0 emitted, 2 reused"]
+  -- At eight units per source character either edit used to cross a
+  -- 65,536-unit proof budget boundary. Neither adds a reachable token.
+  let unused = dir </> "Unused.tel"
+      padding = replicate 8192 'x'
+      proofs = "proofs 0 checked, 3 reused"
+  writeFile unused ("unused = \"" ++ padding ++ "\"\n")
+  build ["build [miss]",reused,proofs,lowered,"native routines 0 emitted,"]
+  removeFile unused
+  -- An unused function in the entry adds over 1,024 decoded characters
+  -- without changing any of the three proofs or their specializations.
+  appendFile file ("ignored x = \"" ++ take 1100 padding ++ "\"\n")
+  build ["build [miss]",reused,proofs,lowered,"native routines 0 emitted,"]
+  copyFile "examples/surface/Incremental.tel" file
+  appendFile file ("-- " ++ padding ++ "\n")
+  check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [miss]",reused,proofs,lowered,"native routines 0 emitted, 2 reused"]
   after <- objects
-  unless (before == after && not (null after)) (fail "duplicate reply after a comment edit")
+  unless (before == after && not (null after)) (fail "duplicate reply after an unrelated edit")
   -- A damaged reply must be rebuilt and repaired for both source keys.
   forM_ after (\path -> writeFile path "damaged")
   check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [miss]","native routines 0 emitted, 2 reused"]

@@ -1,7 +1,7 @@
 -- A promise needs the lexical scope of each reachable binding, including
 -- the predicates of its callees. Keep the proof program and its retry
 -- index together. The verifier still checks the resulting program.
-export (specializePromise, specializeEntry, verificationWorld)
+export (specializePromise, specializeEntry)
 import Bindings
 import Bundle
 import Closures
@@ -15,8 +15,8 @@ import Work
 -- Pattern matching looks up the implicit list and unit constructors too.
 -- Generated values can contain deferred references and private methods.
 -- Leave those on the ordinary path until their dependencies are explicit.
-capture (World globals values fuel) (ModuleInfo name env goals) d =
-  case bindingUses fuel d of
+capture (World globals values) (ModuleInfo name env goals) d =
+  case bindingUses bodyWork d of
     Left _ -> Nothing
     Right (names,indices) ->
       let takeEntry n = case entry env n of
@@ -52,24 +52,18 @@ assemble finish globals ((key,ref):rest) =
 
 specializePromise world owner d args theorem w targets =
   let ordinary = \_ -> promise world owner d args theorem w targets
-      fuel = work world
   in case capture world owner d of
     Nothing -> ordinary ()
-    Just (home,keys) -> case collect world fuel keys emptyMap of
+    Just (home,keys) -> case collect world bodyWork keys emptyMap of
       Nothing -> ordinary ()
       Just refs ->
-        let finish globals = promise (World globals emptyMap fuel) home d args theorem w targets
+        let finish globals = promise (World globals emptyMap) home d args theorem w targets
         in assemble finish emptyMap refs
-
--- Keep specialization and verifier inputs stable across small source edits.
-verificationWorld (World globals values fuel) =
-  World globals values (workList (((workLimit fuel + 65535) / 65536) * 65536))
 
 -- The entry itself is a linked target. Include it in the same traversal
 -- as its callees so recursive references share a single definition.
 specializeEntry world targets =
-  let fuel = work world
-      finish globals = specialize (World globals emptyMap fuel) targets
-  in case collect world fuel ["step"] emptyMap of
+  let finish globals = specialize (World globals emptyMap) targets
+  in case collect world bodyWork ["step"] emptyMap of
     Nothing -> specialize world targets
     Just refs -> assemble finish emptyMap refs

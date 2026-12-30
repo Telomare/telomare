@@ -13,6 +13,25 @@ import Surface.Interp (interp)
 import Surface.IR (ppProgram,progInsts)
 import System.FilePath ((</>), (<.>))
 
+-- A failed inner certificate must reopen earlier choices. Keep the first
+-- complete assignment that works and reject an empty row even mid-search.
+checkRankSearch :: IO ()
+checkRankSearch = do
+  client <- loadClient "self-host/Ranks.tel"
+    [ "import IR", "import Ranks", "import Tokens"
+    , "step _ ="
+    , "  let inst i ps = Instance i [] (Pos 1 1) ps (Block [] zero) Nothing"
+    , "      first = inst 1 [10]"
+    , "      second = inst 2 [20]"
+    , "      finish [(2,ChildOf 20),(1,SpineOf 10)] = Just 1"
+    , "      finish [(2,SpineOf 20),(1,SpineOf 10)] = Just 2"
+    , "      finish _ = Nothing"
+    , "      best = solveRanks choices finish [first,second] []"
+    , "      missing = solveRanks choices Just [first,inst 3 [],second] []"
+    , "  in (0,if isNothing missing then fromMaybe 0 best else 3)" ]
+  result <- runBoth client "rank search" zeroV
+  unless (result == N 1) (fail "rank search skipped a row or lost candidate order")
+
 -- x and y each cost 22 * 23 including the implicit lower bound.
 -- Projecting x first exposes a contradiction. Choosing y by register
 -- number instead leaves 21 * 23 copies of z >= 1 plus the 45 other
@@ -66,7 +85,7 @@ checkDifferenceBounds = do
 checkRequests :: IO ()
 checkRequests = do
   client <- loadClient "self-host/FrontMain.tel"
-    [ "import Bindings", "import CheckModules", "import Link", "import ProofRoots", "import Work"
+    [ "import Bindings", "import CheckModules", "import Link", "import ProofRoots"
     , "import SourceRequest", "import Tokens"
     , "label (CheckLaw BooleanTest) = \"boolean\""
     , "label (CheckLaw ClientEquation) = \"equation\""
@@ -80,7 +99,7 @@ checkRequests = do
     , "  Pos line col -> (line,col,line,label why)"
     , "inspect name files = case inferBundle name files of"
     , "  Left issue -> reportIssue issue"
-    , "  Right modules -> case link (workList 20000) modules of"
+    , "  Right modules -> case link modules of"
     , "    Left e -> reportIssue (name,e)"
     , "    Right world -> case traverseEither (requests world) modules of"
     , "      Left e -> reportIssue (name,e)"
@@ -159,6 +178,7 @@ main = do
       looping = "loop x = loop x; step (_, (s,i)) = (s,loop i)"
   case options of
     [] -> do
+      checkRankSearch
       checkProjectionOrder
       checkDifferenceBounds
       checkRequests

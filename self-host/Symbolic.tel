@@ -112,9 +112,15 @@ expand n ((facts,(b,x):rest):paths) acc =
       more = concatMap fork (evidence facts b x)
   in expand (n-1) (append more paths) acc
 
+-- Each expansion adds at most one alternative. Equality and exact
+-- spine tests split in evidence, negative products split in children,
+-- and no meaning splits in both. Count finished alternatives too.
+branchSteps = 32
+branchWidth = 1 + branchSteps
+
 branch facts positive test =
   if (if positive then fails facts test else holds facts test) then []
-  else filter (compose not impossible) (expand 32 [(facts,[(positive,test)])] [])
+  else filter (compose not impossible) (expand branchSteps [(facts,[(positive,test)])] [])
 
 child (Value n (Parameter i) _) = Child i n
 child (Value _ (Child i n) _) = Child i n
