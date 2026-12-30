@@ -1,45 +1,44 @@
 -- All requests discharge the same module obligations and, when present,
 -- verify the entry point. Only executable requests require a step.
 export (compileBundle)
-import CompilationUnit
+import Bindings
 import Bundle
 import CheckModules
+import ClosedPromise
+import CompilationUnit
 import Link
+import Map
 import Promises
+import ProofRoots
 import Queries
 import SourceRequest
-import ClosedPromise
 import Verify
 
--- Check dependency groups without any downstream clients in scope.
--- The prefix includes every earlier declaration, including its promises.
-dependencies earlier [] = Right earlier
-dependencies earlier (m:ms) =
-  let first = moduleName m
-      check modules = case inferAll [] (reverse earlier) modules of
-        Left issue -> Left issue
-        Right pending ->
-          let checked = append earlier pending
-          in case link checked of
-            Left e -> Left (first,e)
-            Right world -> mapRight (const pending) (verifyModules world checked pending)
-  in mapRight (append earlier) (dependencyGroup check (m:ms))
+-- These barriers preserve error order. The unit of reuse is one module.
+checkSection _ earlier [] = Right earlier
+checkSection entry earlier plans =
+  case inferAll entry earlier plans of
+    Left issue -> Left issue
+    Right pending ->
+      let checked = append earlier pending
+          known = mapFromList nameOrder (map (\m -> (ownerOf m,m)) checked)
+          source name = maybe (Left Limit) Right (lookupMap nameOrder name known)
+          verify (ModulePlan _ _ origins,m) =
+            mapLeft (\e -> (ownerOf m,e))
+              (case proofRoots m of
+                Left e -> Left e
+                Right [] -> Right ()
+                Right roots -> bindRight (traverseEither source origins) (moduleVerification (verifyModule m roots)))
+      in mapRight (const checked) (sequenceEither (map verify (zip plans pending)))
 
--- The implicit library and explicit imports have different reuse lifetimes.
--- The entry is always last. A direct build of Prelude has no dependencies.
 checkBundle entry modules =
   let shipped (ParsedModule library _ _ _) = library
-  in case reverse modules of
+  in case reverse (planModules modules) of
     [] -> Left (entry,Limit)
-    root:rest -> case span shipped (reverse rest) of
+    root:rest -> case span (compose shipped planned) (reverse rest) of
       (library,local) ->
-        case dependencies [] library of
-          Left issue -> Left issue
-          Right base -> case dependencies base local of
-            Left issue -> Left issue
-            Right earlier -> case inferModule entry (reverse earlier) root of
-              Left e -> Left (entry,e)
-              Right main -> Right (append earlier [main],main)
+        bindRight (checkSection entry [] library) (\base ->
+          bindRight (checkSection entry base local) (\deps -> checkSection entry deps [root]))
 
 -- Each candidate needs its own specialization and termination proof.
 -- Keeping one call site also keeps the verifier and emitter shared.
@@ -54,7 +53,7 @@ compileBundle emit mode selected entry files = case loadModules entry files of
   Left issue -> reportIssue issue
   Right modules -> case checkBundle entry modules of
     Left issue -> reportIssue issue
-    Right (checked,main) ->
+    Right checked ->
       let failure e = reportIssue (entry,e)
           inspect world = case query mode selected entry modules checked world of
             Left e -> failure e
@@ -69,10 +68,8 @@ compileBundle emit mode selected entry files = case loadModules entry files of
             else emit (codeWork program) program
       in case link checked of
         Left e -> failure e
-        Right world -> case verifyModules world checked [main] of
-          Left issue -> reportIssue issue
-          Right _ -> if (metadata || mode == 15) && isNothing (target world "step") then inspect world
-            else
-              case certify (schedules entry world) of
-                Left e -> failure e
-                Right program -> finish world program
+        Right world -> if (metadata || mode == 15) && isNothing (target world "step") then inspect world
+          else
+            case certify (schedules entry world) of
+              Left e -> failure e
+              Right program -> finish world program

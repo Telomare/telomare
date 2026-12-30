@@ -65,7 +65,8 @@ memo dir kind j args compute = do
       pure value
 
 data CacheStats = CacheStats
-  { cacheHit :: Bool, dependenciesChecked :: Int, dependenciesReused :: Int
+  { cacheHit :: Bool, modulesVerified :: Int, verificationsReused :: Int
+  , modulesInferred :: Int, modulesReused :: Int
   , specializationsBuilt :: Int, specializationsReused :: Int
   , proofsChecked :: Int, proofsReused :: Int
   , bodiesLowered :: Int, bodiesReused :: Int
@@ -78,7 +79,8 @@ summarize results =
       reused kind = M.findWithDefault 0 kind (hits results)
   in CacheStats
         { cacheHit = False
-        , dependenciesChecked = misses Group, dependenciesReused = reused Group
+        , modulesVerified = misses Verification, verificationsReused = reused Verification
+        , modulesInferred = misses Inference, modulesReused = reused Inference
         , specializationsBuilt = misses Specialization, specializationsReused = reused Specialization
         , proofsChecked = misses Proof, proofsReused = reused Proof
         , bodiesLowered = misses Lowering, bodiesReused = reused Lowering

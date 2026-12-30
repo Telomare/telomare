@@ -1,6 +1,6 @@
 -- Select independent proofs in declaration order. The executable step
 -- has its own specialized check in Pipeline.
-export (Request, constructor Request, requests)
+export (Request, constructor Request, proofRoots, requests)
 import Bindings
 import Bundle
 import CheckModules
@@ -16,21 +16,32 @@ data Request = Request ProofReason ModuleInfo Ty (Binding (Fix Indexed))
 
 -- Only declarations can promise facts independently of a caller.
 -- Inferred requirements stay on the expressions that created them.
-reason reasons rec (Binding _ n ar _ sig hdr) =
+reason reasons (Binding _ n ar _ sig hdr) =
   case lookupMap nameOrder n reasons of
     Just why -> Just why
     Nothing ->
       if isJust sig then Just CheckSignature
       else if isJust hdr then Just CheckHeader
-      else if ar == 0 then Just (if rec then CheckCycle else CheckConstant)
+      else if ar == 0 then Just CheckConstant
       else Nothing
 
-requests world (Inferred _ _ env _ _ _ (Definitions rows _ reasons _) _ _) =
-  let select d = case entry env (bindingName d) of
-        Just (Entry key _ (Scheme _ ty)) -> case target world key of
-          Just (Target owner (Defined _ rec _ _)) ->
-            if sameText key "step" then Right Nothing
-            else Right (fmapMaybe (\why -> Request why owner ty d) (reason reasons rec d))
+-- Selection needs only the local declarations. A module with no roots
+-- can skip both linking and the lookup of its imported proof evidence.
+proofRoots (Inferred _ _ env _ _ _ (Definitions rows _ reasons _) _ _) =
+  let select d = case reason reasons d of
+        Nothing -> Right Nothing
+        Just why -> case entry env (bindingName d) of
+          Just (Entry key _ _) ->
+            if sameText key "step" then Right Nothing else Right (Just (key,why))
           _ -> Left Limit
-        _ -> Left Limit
   in mapRight catMaybes (traverseEither select rows)
+
+requests world roots =
+  let resolve (key,why) = case target world key of
+        Just (Target owner (Defined _ rec ty d)) ->
+          let check = case why of
+                CheckConstant -> if rec then CheckCycle else CheckConstant
+                _ -> why
+          in Right (Request check owner ty d)
+        _ -> Left Limit
+  in traverseEither resolve roots

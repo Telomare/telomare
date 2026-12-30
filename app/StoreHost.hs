@@ -15,7 +15,8 @@ reportCache write label stats = do
   write ("store: " ++ label ++ if cacheHit stats then " [cached]" else " [miss]")
   let report kind action checked reused = when (checked + reused > 0) $
         write ("store: " ++ kind ++ " " ++ show checked ++ " " ++ action ++ ", " ++ show reused ++ " reused")
-  report "dependency groups" "checked" (dependenciesChecked stats) (dependenciesReused stats)
+  report "modules" "inferred" (modulesInferred stats) (modulesReused stats)
+  report "module proofs" "verified" (modulesVerified stats) (verificationsReused stats)
   report "specializations" "built" (specializationsBuilt stats) (specializationsReused stats)
   report "proofs" "checked" (proofsChecked stats) (proofsReused stats)
   report "native bodies" "lowered" (bodiesLowered stats) (bodiesReused stats)

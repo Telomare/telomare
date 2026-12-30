@@ -151,8 +151,8 @@ preparedChecks = do
     forM_ samples $ \state ->
       unless (prepared state == direct (boundary state input)) (fail "prepared boundary mismatch")
 
--- Both groups contain the same source on a repeat. Changing just the
--- implicit Prelude must invalidate the local group's captured context.
+-- Replay only the module units. A verification hit must skip its
+-- specializations and proofs, and an unsigned identity has no roots.
 unitChecks :: IO ()
 unitChecks = do
   let request flag = checkBundle "Root"
@@ -167,18 +167,45 @@ unitChecks = do
             (apply,events) = runWriter (prepareWith compilerUnits visit compilerImage input)
         in (sndV (apply zeroV),events)
       (cold,units) = run [] (request "True")
-      groups = [(key,v) | (Group,key,v) <- units]
-      (warm,hits) = run groups (request "True")
-      (changed,_) = run groups (request "False")
+      saved events = [(key,v) | (kind,key,v) <- events, kind `elem` [Inference,Verification]]
+      (warm,hits) = run (saved units) (request "True")
+      (changed,_) = run (saved units) (request "False")
       kinds xs = [kind | (kind,_,_) <- xs]
-  unless (isZero (fstV cold) && length groups == 2 &&
+  unless (isZero (fstV cold) && length (saved units) == 5 &&
           all (`elem` kinds units) [Specialization,Proof])
     (fail ("missing nested compilation units " ++ show (kinds units,diagnostic cold)))
-  unless (warm == cold && kinds hits == [Group,Group])
-    (fail ("a group hit ran child units " ++ show (kinds hits)))
+  unless (warm == cold && kinds hits == [Inference,Verification,Inference,Verification,Inference])
+    (fail ("a module hit ran child units " ++ show (kinds hits)))
   unless (changed == sndV (runImage compilerImage (boundary zeroV (request "False"))) &&
           fstV changed == N 2 && map (fst . row) (fromListV (sndV changed)) == [80,99])
     (fail ("stale proof after a captured import changed " ++ diagnostic changed))
+  -- West finishes before East, but East depends only on Base via Bridge.
+  let diamond amount shape = checkBundle "Root"
+        [("Root","import West\nimport East\nlaw good = east 0 == 1")
+        ,("West","import Base\ndata Colour = " ++ shape ++ "\nwest :: Nat -> Nat\nwest x = bump x")
+        ,("East","import Bridge\neast :: Nat -> Nat\neast x = middle x")
+        ,("Bridge","import Base\nmiddle :: Nat -> Nat\nmiddle x = bump x")
+        ,("Base","bump :: Nat -> Nat\nbump x = x + " ++ amount)] [("Prelude","")]
+      (original,trace) = run [] (diamond "1" "Red")
+      cache = saved trace
+      replay input expected = do
+        let (reply,events) = run cache input
+            count kind = let keys = [key | (k,key,_) <- events, k == kind]
+                         in (length keys,length [() | key <- keys, lookup key cache == Nothing])
+            actual = (count Inference,count Verification)
+        unless (reply == sndV (runImage compilerImage (boundary zeroV input)) &&
+                actual == expected)
+          (fail ("unexpected module reuse " ++ show (actual,kinds events,diagnostic reply)))
+        pure reply
+  unless (isZero (fstV original) && length cache == 11) (fail (diagnostic original))
+  -- The changed declaration reaches Root but cannot enter East's environment.
+  edited <- replay (diamond "1" "Red | Blue") ((6,2),(5,2))
+  unless (isZero (fstV edited)) (fail (diagnostic edited))
+  -- The scheme of bump is unchanged. Every client can reuse inference,
+  -- but the new body must reach the proof through both intermediaries.
+  rejected <- replay (diamond "2" "Red") ((6,1),(5,5))
+  unless (map (fst . row) (fromListV (sndV rejected)) == [80,99])
+    (fail ("stale law after a body edit " ++ diagnostic rejected))
 
 -- Exercise the query protocol with the embedded compiler or a rebuilt
 -- executable. Use an empty Prelude so every declaration is explicit.
@@ -193,6 +220,19 @@ queryChecks :: Runner -> IO ()
 queryChecks run = do
   preparedChecks
   unitChecks
+  -- Within one section all inference precedes verification. Across
+  -- sections a dependency's failed proof precedes the client's error.
+  let invalid = ("Laws","law invalid = False")
+      broken = ("Bad","x = 1 + True")
+      client = ("Root","import Laws\nimport Bad\ny = 1 + True")
+      first local shipped name tag = do
+        reply <- run (checkBundle "Root" (client:local) (("Prelude",""):shipped))
+        case map row (fromListV (sndV reply)) of
+          [(80,owner),(k,_)] | fstV reply == N 2 && decodeText owner == name && k == tag -> pure ()
+          _ -> fail ("unexpected module diagnostic " ++ diagnostic reply)
+  first [invalid,broken] [] "Bad" 60
+  first [broken] [invalid] "Laws" 99
+  first [invalid,("Bad","x = 1")] [] "Laws" 99
   let ask k source = run (requestFiles (N k) "Root" [("Root",source)] [("Prelude","")])
       rows k source = do
         reply <- ask k source

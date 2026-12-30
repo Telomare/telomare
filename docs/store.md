@@ -4,7 +4,7 @@
 
 Use `telomare test` to run a module's Boolean examples. The compiler also
 checks the module's laws, even those that no test calls. The store
-can reuse work at eight levels.
+can reuse work at nine levels.
 
 | What can be reused? | What determines a hit? |
 | --- | --- |
@@ -14,7 +14,8 @@ can reuse work at eight levels.
 | [Lowered native body](#native-builds) | The compiler image, translation instance, scheduled body, register order, group labels and next resume label |
 | [Proof check](#proof-checks) | The compiler image, verifier instance, specialized proof program, initial facts and verification modes |
 | [Proof or entry specialization](#specialization) | The compiler image, instance, declaration, reachable definitions and contracts, inferred requirements and arguments |
-| [Checked dependency group](#dependency-groups) | The compiler image, specialized function and all arguments, including earlier interfaces and definitions |
+| [Module inference](#module-inference) | The compiler image, parsed declarations, module identity and role, work allowance and imported environment |
+| [Module verification](#module-verification) | The compiler image, inferred module, proof requests and transitive imported definitions |
 | [Checked plan, module check or native reply](#bundle-cache) | The compiler image, request, entry name and complete source bundle |
 
 **Choose a trusted local store.** Checksums detect accidental damage.
@@ -109,40 +110,52 @@ the store.
 
 ## Compilation units
 
-On a bundle miss the embedded compiler can reuse five kinds of
+On a bundle miss the embedded compiler can reuse six kinds of
 [compilation unit](self-hosting.md#incremental-compilation-units).
-The counts describe work reached during this request. A dependency
-group hit skips its inner specializations and proofs entirely. A
-group miss still allows each of those smaller units to hit.
+The counts describe work reached during this request. An exact bundle
+hit skips all six. The compiler image is part of every unit key.
+After upgrading to a different image, the first request starts cold.
+Existing stores can stay in place.
 
-The compiler image is part of every unit key. After upgrading to a
-different image, the first request starts cold. Existing stores can
-stay in place.
+## Module inference
 
-## Dependency groups
+The compiler looks up each reachable module separately, including
+Prelude and the entry. For example, check
+[Incremental.tel](../examples/surface/Incremental.tel) and then build it
+with the same store. The build prints `store: modules 0 inferred, 3 reused`.
 
-All commands using the same store can share inference and proof results.
-The compiler visits modules in dependency order. The leading sequence
-of shipped modules forms one group. The remaining imports, including
-any local replacements of shipped modules, form a second group. Empty
-groups are skipped. The entry module is checked separately.
+Changing the increment in `Counts.tally` leaves its type unchanged.
+The next build reports `store: modules 1 inferred, 2 reused`. It infers
+Counts again and reuses the entry's inferred types and obligations.
+The compiler links the new body before checking those obligations.
 
-For example, after the first CountTests run, change only a test name.
-The next run prints `store: dependency groups 0 checked, 2 reused`.
-Change the body or contract of `Counts.tally` and the next successful
-check of the test plan prints `1 checked, 1 reused`. The shipped Prelude
-still applies. `check --store` writes the same group counts to stderr.
-An exact plan hit normally skips all dependency work,
-so there is no group line.
+The [module environment](self-hosting.md#module-environments) includes
+the public names of direct imports and Prelude. It also includes data
+descriptions and interface declarations from transitive imports. Changing
+an inherited law can require new inference even when method types stay
+the same. Changes to an unrelated branch of the import graph leave
+the environment intact.
 
-Each group result includes inferred scopes, indexed bodies and obligations.
-The compiler has discharged the group's independent proofs. Its cache
-key includes parsed source with locations and the earlier inferred
-context. Even a comment that shifts source positions can
-invalidate a group. Updating one local import repeats inference for
-the local group. Individual specializations and proof checks can still
-hit. A changed entry still has to satisfy the current contracts of its
-dependencies before it can reuse any compiled test.
+## Module verification
+
+The build after the initial check also prints
+`store: module proofs 0 verified, 2 reused`. Prelude and Incremental
+both have declarations to verify independently. Counts has none.
+The compiler checks `tally` through its callers and checks the specialized
+`step` separately.
+
+After the increment changes, the build prints
+`store: module proofs 1 verified, 1 reused`. Only Incremental needs
+verification again. Each verification key covers the inferred module,
+its proof requests and the full definitions and contracts of its
+transitive imports. A hit skips the module's specializations and proof
+checks. On a miss those smaller units can still hit. Source locations
+matter, so a comment that shifts declarations can cause a miss.
+
+Haskell clients using `CacheStats` should replace `dependenciesChecked`
+and `dependenciesReused` with `modulesVerified` and `verificationsReused`.
+They count modules with independent proofs. The next two fields,
+`modulesInferred` and `modulesReused`, count inference separately.
 
 ## Specialization
 
@@ -152,14 +165,15 @@ attached to the expressions it visits. A hit recovers the specialized
 program and the index needed to retry verification. The verifier still
 needs to accept that program.
 
-The `tally` edit above reports `store: specializations 2 built, 1 reused`.
-Both callers need new programs. Appending a comment usually reuses all
-three. Moving declarations or changing expression numbers can cause
-misses. A contract edit can reach callers through several helpers even
-when their compiled test images stay the same.
+After the `tally` edit, CountTests reports
+`store: specializations 2 built, 1 reused`. Both callers need new
+programs. Appending a comment to CountTests preserves all three through
+a module hit. Moving declarations or changing expression numbers can
+cause misses. A contract edit can reach callers through several helpers
+even when their compiled test images stay the same.
 
-The counts cover eligible calls during bundle preparation. A group hit
-skips those calls entirely. When dependencies are implicit, as with
+The counts cover eligible calls during bundle preparation. A module
+verification hit skips its nested calls. When dependencies are implicit, as with
 generated models and providers, the compiler specializes against the
 full environment and skips this cache. The resulting program is still
 eligible for proof reuse.
@@ -176,7 +190,7 @@ For example, the `tally` edit above reports
 programs. The check of `testSum` is unchanged. The totals count verifier
 calls during bundle preparation. A declaration may require several calls,
 and distinct declarations may produce the same proof. The store can reuse
-earlier results from the same invocation. Proofs inside a cached group
+earlier results from the same invocation. Proofs covered by a module hit
 are skipped and do not appear in these counts. Selecting and generating
 test images after planning also falls outside these counts.
 
@@ -201,7 +215,8 @@ telomare compile "$work/Incremental.tel" --store "$work/store"
 echo 3 | telomare stream "$work/Incremental.tel" --store "$work/store"
 ```
 
-The first build reports `specializations 0 built, 3 reused`. The paired
+The first build reports `specializations 0 built, 1 reused` for `step`.
+The module verification hit covers `nextIndex` and `double`. The paired
 build produces both step and cost code. The default compile requests
 just step code, so it has a separate bundle key. The stream then reports
 `stream [cached]` and prints `(3, 6)`. It links the cached code and runs
@@ -249,8 +264,9 @@ telomare check "$work/Incremental.tel" --store "$work/store"
 
 The second check prints `store: check [cached]`. The edit changes the
 bundle, so the third check prints `store: check [miss]` and reports
-one group checked and one reused. Restoring the original source recovers the original result. Warnings travel with a
-successful reply. Failed checks never enter the store.
+one module verified and one reused. Restoring the original source
+recovers the original result. Warnings travel with a successful reply.
+Failed checks never enter the store.
 
 Each successful request points to its reply by content digest. Different
 source bundles that produce identical replies share one object. Missing
@@ -259,8 +275,8 @@ or damaged objects cause a miss and are repaired on a successful rebuild.
 The [host](../self-host/CompilerCache.hs) hashes the exact request inputs,
 including sibling files and shipped modules. This lets the compiler keep
 sole ownership of import selection and proof dependencies. It also means
-an unrelated sibling edit invalidates the bundle reply. The checked
-dependency groups, specializations and proofs can still be reused. Old seed entries
+an unrelated sibling edit invalidates the bundle reply. The inferred and verified
+modules, specializations and proofs can still be reused. Old seed entries
 cannot certify the self-hosted compiler's decisions. Existing stores
 can be left in place. The new keys start cold.
 

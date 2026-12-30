@@ -20,14 +20,15 @@ import Surface.Resolve (patVars, reachableDefs)
 import Surface.Sources
 import Surface.Syntax
 
--- These are the five application combinators in CompilationUnit.tel.
+-- These are the application combinators in CompilationUnit.tel.
 -- Only the bootstrap needs to know how they are spelled. Positions
 -- identify declarations before specialization and all their instances.
-data UnitKind = Group | Specialization | Proof | Lowering | Routine
+data UnitKind = Verification | Inference | Specialization | Proof | Lowering | Routine
   deriving (Eq,Ord,Show,Lift)
 
 units :: [(String,UnitKind)]
-units = [("dependencyGroup",Group), ("specializationUnit",Specialization),
+units = [("moduleVerification",Verification), ("moduleInference",Inference),
+         ("specializationUnit",Specialization),
          ("proofUnit",Proof), ("nativeBody",Lowering), ("nativeRoutine",Routine)]
 
 compilerImage :: IO (Either String (ByteString,[(Int,UnitKind)]))

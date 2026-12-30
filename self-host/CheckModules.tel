@@ -3,6 +3,7 @@
 import Arguments
 import Bindings
 import Bundle
+import CompilationUnit
 import DomainCheck
 import Environment
 import Exports
@@ -44,12 +45,6 @@ described (Inferred _ _ _ ds _ _ _ _ _) = ds
 declared (Inferred _ _ _ _ ts _ _ _ _) = ts
 
 findModule checked n = find (compose (sameText n) ownerOf) checked
-imported checked current [] = Right current
-imported checked current ((p,n):rest) = case findModule checked n of
-  Nothing -> Left (Invalid p 54 n)
-  Just m -> case mergeScopes p current (api m) of
-    Left e -> Left e
-    Right next -> imported checked next rest
 
 lawNames (Theorem law) = [lawSite law]
 lawNames _ = []
@@ -154,39 +149,75 @@ checkDeclarations fuel owner main shipped initial items earlierShapes earlierThe
                 bindRight (traverseEither (checkWire fuel env) (concatMap wires items)) (\aliases ->
                   bindRight (validateNames 62 [] aliases) (\_ -> bodies (concat providers))))
 
+-- The loader has already put each dependency before its clients. Keep
+-- direct imports in source order for name conflicts, and collect each
+-- transitive origin once for data descriptions and inherited laws.
+data ModulePlan = ModulePlan Module (List (Pos,List Nat)) (List (List Nat))
+planned (ModulePlan m _ _) = m
+usesOf name direct =
+  if sameText name "Prelude" then map snd direct else "Prelude":map snd direct
+
+planModules modules =
+  let add (paths,done) (ParsedModule shipped owner tokens items) =
+        let direct = importsOf items
+            inherit acc name =
+              let parents = fromMaybe emptyMap (lookupMap nameOrder name paths)
+              in insertMap nameOrder name () (unionMap nameOrder parents acc)
+            deps = foldl inherit emptyMap (usesOf owner direct)
+            plan = ModulePlan (ParsedModule shipped owner tokens items) direct (mapKeys deps)
+        in (insertMap nameOrder owner deps paths,plan:done)
+  in reverse (snd (foldl add (emptyMap,[]) modules))
+
+-- The registry cannot supply a dependency's bodies or proof obligations.
+data ModuleInterface = ModuleInterface Scope (List Description) (List Theory)
+remember known m =
+  insertMap nameOrder (ownerOf m) (ModuleInterface (api m) (described m) (declared m)) known
+registry = foldl remember emptyMap
+
+-- Only direct exports enter the lexical scope. Types and interface
+-- ancestors can remain relevant through a re-export or inferred scheme.
+data ModuleEnv = ModuleEnv Scope Scope (List Description) (List Theory)
+moduleEnv known (ModulePlan m direct origins) =
+  let get p n = maybe (Left (Invalid p 54 n)) Right (lookupMap nameOrder n known)
+      public (ModuleInterface scope _ _) = scope
+      shapes (ModuleInterface _ ds _) = ds
+      theories (ModuleInterface _ _ ts) = ts
+      merge acc (p,n) = bindRight acc (\env -> bindRight (get p n) (compose (mergeScopes p env) public))
+      base = if sameText (moduleName m) "Prelude" then Right noScope
+             else mapRight public (get atStart "Prelude")
+  in bindRight (foldl merge (Right noScope) direct) (\scope ->
+     bindRight base (\prelude ->
+       mapRight (\deps -> ModuleEnv scope prelude (concatMap shapes deps) (concatMap theories deps))
+                (traverseEither (get atStart) origins)))
+
 -- A string can contribute four expression nodes per character.
 space (Token _ (Str xs)) n = n + 1 + length xs
 space _ n = n + 1
-inferModule entryName earlier (ParsedModule shipped owner tokens items) =
-  let primitive = case findModule earlier "Prelude" of
-        Nothing -> builtins
-        Just m -> overlay (api m) builtins
-      base = layerProvider shipped owner primitive
-      fuel = workList (128 + 12 * foldr space 0 tokens)
-  in case imported earlier noScope (importsOf items) of
-    Left e -> Left e
-    Right scope -> checkDeclarations fuel owner (sameText entryName owner) shipped (overlay scope base) items
-      (concatMap described earlier) (concatMap declared earlier)
+inferIn main shipped owner size items (ModuleEnv scope prelude shapes theories) =
+  let base = layerProvider shipped owner (overlay prelude builtins)
+  in checkDeclarations (workList size) owner main shipped (overlay scope base) items shapes theories
 
--- A module needs only those it imports, directly or not. The loader puts
--- them before it, so modules can be checked in waves too. The new modules
--- keep their order for the continuation.
-moduleWaves modules =
-  let uses (ParsedModule _ n _ items) =
-        if sameText n "Prelude" then [] else "Prelude":map snd (importsOf items)
-  in waves nameOrder (map (\m -> (m,[moduleName m],uses m)) modules)
+inferModule entryName known plan = case planned plan of
+  ParsedModule shipped owner tokens items ->
+    let infer = inferIn (sameText entryName owner) shipped owner (128 + 12 * foldr space 0 tokens) items
+    in bindRight (moduleEnv known plan) (moduleInference infer)
 
-inferWaves entryName earlier done failure [] = case failure of
+moduleWaves plans =
+  let row (ModulePlan m direct origins) =
+        (ModulePlan m direct origins,[moduleName m],usesOf (moduleName m) direct)
+  in waves nameOrder (map row plans)
+
+inferWaves entryName known done failure [] = case failure of
   Just (_,e) -> Left e
   Nothing -> Right (mapValues (mapFromList compare done))
-inferWaves entryName earlier done failure (wave:rest) =
-  let check m = either (\e -> Left (moduleName m,e)) Right (inferModule entryName earlier m)
+inferWaves entryName known done failure (wave:rest) =
+  let check plan = mapLeft (\e -> (moduleName (planned plan),e)) (inferModule entryName known plan)
       results = map (\(i,m) -> (i,check m)) (before failure wave)
       finished = mapMaybe (\(i,r) -> either (const Nothing) (\x -> Just (i,x)) r) results
-  in inferWaves entryName (append (map snd finished) earlier) (append finished done)
+  in inferWaves entryName (foldl remember known (map snd finished)) (append finished done)
                (settle results failure) rest
 
-inferAll entryName earlier modules =
-  inferWaves entryName earlier [] Nothing (moduleWaves modules)
+inferAll entryName earlier plans =
+  inferWaves entryName (registry earlier) [] Nothing (moduleWaves plans)
 
-inferBundle entryName files = bindRight (loadModules entryName files) (inferAll entryName [])
+inferBundle entryName files = bindRight (loadModules entryName files) (compose (inferAll entryName []) planModules)

@@ -1,7 +1,7 @@
 -- Verify signatures and laws independently of concrete step callers.
 -- Universal functions and dictionaries are static. Their applications
 -- introduce arbitrary fresh values in the proof program.
-export (verifyModules)
+export (verifyModule)
 import Arguments
 import Bindings
 import Bundle
@@ -171,18 +171,19 @@ check world evidence models theories shapes (Request why owner ty (Binding p n a
      else if law then checkCases test shapes inputs arbitraryInputs
      else test arbitraryInputs
 
--- No proof depends on another. Map over them before looking for the first
--- failure, so that they can all run at once.
-verifyAll world evidence models theories shapes modules =
-  let verifyOne owner env =
-        let visible = visibleModels shapes owner env
-        in check world (visible evidence) (visible models) theories shapes
-      verifyModule m = case m of
-        Inferred owner _ env _ _ _ _ _ _ -> mapLeft (\e -> (owner,e))
-          (bindRight (requests world m) (\rows -> sequenceEither (map (verifyOne owner env) rows)))
-  in mapRight (const ()) (sequenceEither (map verifyModule modules))
-
-verifyModules world modules pending =
-  let theories = concatMap declared modules
-  in case witnessModels theories modules world of
-    (evidence,models) -> verifyAll world evidence (equationModels theories models) theories (concatMap described modules) pending
+-- Only the module under test and its imports can provide evidence.
+-- All obligations are independent. Preserve their declaration order.
+verifyModule m roots deps =
+  let modules = m:deps
+      theories = concatMap declared modules
+      shapes = concatMap described modules
+  in case link modules of
+    Left e -> Left e
+    Right world -> case requests world roots of
+      Left e -> Left e
+      Right rows -> case witnessModels theories modules world of
+        (evidence,models) -> case m of
+          Inferred owner _ env _ _ _ _ _ _ ->
+            let visible = visibleModels shapes owner env
+                verify = check world (visible evidence) (visible (equationModels theories models)) theories shapes
+            in mapRight (const ()) (sequenceEither (map verify rows))

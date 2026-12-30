@@ -101,7 +101,7 @@ checkRequests = do
     , "  Left issue -> reportIssue issue"
     , "  Right modules -> case link modules of"
     , "    Left e -> reportIssue (name,e)"
-    , "    Right world -> case traverseEither (requests world) modules of"
+    , "    Right world -> case traverseEither (\\m -> bindRight (proofRoots m) (requests world)) modules of"
     , "      Left e -> reportIssue (name,e)"
     , "      Right groups -> (0,map describe (concat groups))"
     , "step (_,(_,input)) = (0,requestBundle inspect input)" ]

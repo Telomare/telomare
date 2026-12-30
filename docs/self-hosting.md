@@ -132,13 +132,14 @@ to 483 MiB. This led us to measure checking the unchanged dependencies.
 
 ### Incremental compilation units
 
-[CompilationUnit](../self-host/CompilationUnit.tel) defines five functions.
+[CompilationUnit](../self-host/CompilationUnit.tel) defines six functions.
 Each applies a supplied function to its input. The call site chooses how
 much work a hit skips and which data that work can see.
 
 | Unit | Input and captured context | Reusable result |
 | --- | --- | --- |
-| `dependencyGroup` | Parsed modules and the checked prefix | Inferred modules with their independent proofs discharged |
+| `moduleInference` | Module identity, origin, entry flag, declarations, work allowance and imported environment | Inferred scopes, indexed bodies and obligations |
+| `moduleVerification` | Inferred module, ordered proof roots and full transitive imports | Independent verification outcome for this module |
 | `specializationUnit` | Reachable targets and the request for a proof or entry | Specialized program and retry index |
 | `proofUnit` | Program, initial facts and verification mode | Verification outcome including ranks |
 | `nativeBody` | Scheduled body, registers, group labels and first free label | Control flow and new resume blocks |
@@ -156,14 +157,14 @@ The [host](../self-host/CompilerCache.hs) keys a unit by the image digest,
 instance number and exact arguments. The instance fixes the static parts
 of the supplied function. Dynamic captures become arguments. For example,
 changing a definition in Prelude can invalidate a law in an unchanged
-local module because the group captures the checked prefix. The unit
+local module because verification captures its imports. The unit
 kind labels statistics. It would be insufficient to identify either
 the computation or its inputs.
 
 [Runtime.Image](../runtime/hs/Runtime/Image.hs) follows incoming calls
 from the unit table. Only callers that can reach another unit need to
-run through the memoizing interpreter. A dependency group can contain
-specializations and proofs. A hit skips all those lookups. On a miss,
+run through the memoizing interpreter. A module verification hit skips
+its nested specializations and proofs. On a proof miss,
 the verifier runs its internal retries in the ordinary interpreter.
 Misses are available for reuse within the request and reach disk only
 after a successful enclosing reply.
@@ -176,23 +177,79 @@ leaves the body `keep x = x` intact. A test calling `keep 2` must now fail
 verification. The [CLI regression](../test/cli/Main.hs) checks this with
 a warm store and with caching disabled.
 
-[Pipeline](../self-host/Pipeline.tel) separates the leading shipped
-modules, remaining dependencies and entry module. Each dependency group
-runs [inference](../self-host/CheckModules.tel), links the current prefix,
-verifies the new declarations and returns their inferred representations.
-Later modules cannot supply proof evidence to
-earlier groups. A failed dependency proof can now appear before a type
-error in the client. Inference sizes its work from each module's own
-tokens and decoded strings. The linked world contains definitions and
-values. It carries no work budget.
+[Pipeline](../self-host/Pipeline.tel) preserves three boundaries for
+diagnostics. It checks the leading shipped modules, the remaining
+dependencies and then the entry. Within each section inference finishes
+before verification. A failed dependency proof therefore precedes a type
+error in the entry. Neither phase caches a whole section. Inference sizes
+its work from each module's own tokens and decoded strings. The linked
+world contains definitions and values. It carries no work budget.
 
-With dependency caching enabled, the same 101-test experiment took a
-median of 3.56 seconds across three edits, compared with 7.29 seconds
-without the store. Both dependency groups and 100 test images were
-reused. A fresh store took 8.39 seconds. For CountTests, changing the
-imported `tally` reused just the shipped group and took 2.63 seconds
-versus 5.56 seconds uncached. These are local measurements. The cost
-of serializing inferred modules can outweigh reuse for cheap checks.
+The original cache stored two checked dependency groups. In the 101-test
+experiment above, both groups and 100 test images were reused. Three
+edits took a median of 3.56 seconds with that cache and 7.29 seconds
+without it. A fresh store took 8.39 seconds. But editing one local
+dependency invalidated the entire local group, even on a branch that
+could supply no evidence to the edited module.
+
+### Module environments
+
+[CheckModules](../self-host/CheckModules.tel) plans imports in the
+loader's dependency order. Each plan retains the direct imports with
+their positions for scope merging and [wave scheduling](#checking-in-waves).
+It also lists each transitive origin once in module name order. Two
+paths through a diamond therefore contribute one copy of their shared
+ancestor's declarations. Planning the whole graph lets a local module
+follow an ancestor through the shipped library.
+
+The inference registry projects each finished module to its public
+scope, data descriptions and interface declarations. Direct imports
+merge in source order so conflicts still point to the second import.
+Prelude supplies the default scope. Transitive descriptions and theories
+support inferred types and inherited methods without bringing their names
+into scope. The projection conservatively includes all such declarations
+from each reachable module, even if the client uses just one.
+
+The inference unit receives this environment and the current module's
+own inputs. It cannot see imported function bodies. The
+[store checks](../test/cli/Main.hs) change a grandparent interface law
+while preserving the method scheme. That edit must still reach inference
+to regenerate a provider's obligations.
+
+### Independent module verification
+
+[ProofRoots](../self-host/ProofRoots.tel) selects declarations before
+linking. A module with no independent obligations skips verification
+entirely. Otherwise the same plan now selects the full inferred modules
+for each transitive import. [Promises](../self-host/Promises.tel) links
+these with the module under test, builds its witness models and applies
+the usual visibility rules for opaque types. No sibling can supply a
+definition, equation or witness. The driver still links the complete
+bundle for queries and the specialized entry check.
+
+The [query checks](../self-host/BuildCheck.hs) replay both kinds of
+module unit across a diamond. Changing a data declaration on one branch
+invalidates just that branch and the entry. Changing a shared ancestor's
+body while preserving its scheme lets every client reuse inference.
+Every client with independent obligations must verify again, and a
+previously valid law fails. Each reply must match a fresh compilation.
+
+To measure lookup costs, I checked a diamond with `check --store`.
+Both branches imported `bump x = x + 1` from Base. The entry called
+one function from each branch. Three successive edits changed a literal
+in the first branch. With per-module inference and the old enclosing
+group cache, median host heap allocation per edit was 7.21 GB. Looking
+up every verification separately took 7.65 GB. Selecting roots first
+reduced that to 7.03 GB. Adding 100 unsigned helpers to the unchanged
+branch gave 7.43 GB with groups and 7.19 GB with independent verification.
+
+With signatures on both branches and 20 additional signed helpers on
+the unchanged branch, one verification hit skipped 21 specialization
+lookups and 21 proof lookups. The store after four checks shrank from
+3.9 to 2.8 MiB. Allocation rose from 7.31 to 7.43 GB. Each verification
+key still serializes the full imported definitions, including shared
+ancestors. These are local GHC allocation totals from `+RTS -s`,
+separate from peak memory.
 
 ### Reusing individual proofs
 
@@ -443,8 +500,8 @@ its own request can still be checked through its callers.
 
 The module checker records the origin of Boolean laws, client equations,
 provider equations and method bodies while it has the source declarations.
-After linking, `ProofRoots` selects the other requests from signatures,
-headers, strict constants and nullary cycles. A declaration needs just
+Before linking, `ProofRoots` also selects signatures, headers and strict
+constants. Linking distinguishes nullary cycles. A declaration needs just
 one request. A signed recursive function gets a signature check. An
 ordinary recursive helper gets checked through its callers. A nullary
 cycle still needs checking on entry to the store. The driver checks the

@@ -88,12 +88,12 @@ contentStore dir = do
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   exists <- doesDirectoryExist root
   when exists (fail "--no-cache populated the store")
-  runTests [] ExitSuccess ["tests [miss]","dependency groups 2 checked, 0 reused","3 compiled, 0 images reused","3 ran, 0 cached, 0 failed"]
+  runTests [] ExitSuccess ["tests [miss]","modules 3 inferred, 0 reused","module proofs 2 verified, 0 reused","3 compiled, 0 images reused","3 ran, 0 cached, 0 failed"]
   warm
   runTests ["--no-cache"] ExitSuccess ["3 ran, 0 cached, 0 failed"]
   writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
   runTests [] failed ["PASS testEmpty [ran]","FAIL testThree [ran]","PASS testSum [cached]",
-                      "tests [miss]","dependency groups 1 checked, 1 reused",
+                      "tests [miss]","modules 1 inferred, 2 reused","module proofs 1 verified, 1 reused",
                       "specializations 2 built, 1 reused","proofs 2 checked, 1 reused",
                       "2 compiled, 1 image reused",
                       "2 ran, 1 cached, 1 failed"]
@@ -101,9 +101,9 @@ contentStore dir = do
   old
   warm
   writeFile file "export (testRenamed)\nimport Counts\ntestRenamed = tally [2,5,7] == 3\n"
-  runTests [] ExitSuccess ["tests [miss]","dependency groups 0 checked, 2 reused","0 compiled, 1 image reused","PASS testRenamed [cached]"]
+  runTests [] ExitSuccess ["tests [miss]","module proofs 1 verified, 1 reused","0 compiled, 1 image reused","PASS testRenamed [cached]"]
   appendFile file "unrelated x = x + 1\n"
-  runTests [] ExitSuccess ["tests [miss]","dependency groups 0 checked, 2 reused",
+  runTests [] ExitSuccess ["tests [miss]","module proofs 1 verified, 1 reused",
                            "specializations 0 built, 1 reused","proofs 0 checked, 1 reused",
                            "0 compiled, 1 image reused"]
   -- Requirements of a newly added assertion belong only to its binding.
@@ -125,13 +125,13 @@ contentStore dir = do
   check (["test",file] ++ flags) "" failed "" ["cannot prove"]
   writeFile file "x = True\n"
   check (["test",file] ++ flags) "" failed "" ["no tests found"]
-  -- A check can supply both dependency groups to a later test plan.
+  -- A check can supply all module proofs to a later test plan.
   -- The call and its implementation stay identical across this contract edit.
   writeFile file "import Counts\nvia x = keep x\ntestGood = via 2 == 2\ntestOther = True\n"
   let guardAt n = writeFile helper ("keep x requires x > " ++ n ++ "\nkeep x = x\n")
   guardAt "0"
-  check (["check",file] ++ flags) "" ExitSuccess "ok\n" ["check [miss]","dependency groups 1 checked, 1 reused"]
-  runTests [] ExitSuccess ["dependency groups 0 checked, 2 reused","specializations 0 built, 2 reused","PASS testGood"]
+  check (["check",file] ++ flags) "" ExitSuccess "ok\n" ["check [miss]","module proofs 2 verified, 1 reused"]
+  runTests [] ExitSuccess ["modules 0 inferred, 3 reused","module proofs 0 verified, 3 reused","PASS testGood"]
   guardAt "1"
   runTests [] ExitSuccess ["specializations 2 built, 1 reused","proofs 1 checked, 2 reused","0 compiled, 2 images reused"]
   guardAt "2"
@@ -148,8 +148,18 @@ contentStore dir = do
   forM_ shards $ \shard -> do
     files <- listDirectory (results </> shard)
     forM_ files $ \f -> writeFile (results </> shard </> f) "true"
-  runTests [] ExitSuccess ["tests [miss]","dependency groups 2 checked, 0 reused","3 compiled, 0 images reused","3 ran, 0 cached, 0 failed"]
+  runTests [] ExitSuccess ["tests [miss]","modules 3 inferred, 0 reused","module proofs 2 verified, 0 reused","3 compiled, 0 images reused","3 ran, 0 cached, 0 failed"]
   warm
+  -- The public method scheme stays fixed, but changing the grandparent's
+  -- law changes which proof the implementation must generate.
+  let ancestor rhs = writeFile (dir </> "Ancestor.tel") (unlines
+        ["interface Op a where","  act :: a -> a","  law stable x = act x === " ++ rhs])
+  writeFile (dir </> "Child.tel") "import Ancestor\ninterface Derived a extends Op a\n"
+  writeFile file "import Child\nimplementation ops :: Derived Nat where\n  act x = x + 1\n"
+  ancestor "act x"
+  check (["check",file] ++ flags) "" ExitSuccess "ok\n" ["modules 3 inferred, 1 reused"]
+  ancestor "x"
+  check (["check",file] ++ flags) "" failed "" ["(99)","cannot prove law"]
 
 entryStore :: FilePath -> IO ()
 entryStore dir = do
@@ -163,7 +173,7 @@ entryStore dir = do
         sort . concat <$> mapM paths shards
       build = check (args "build") "" ExitSuccess
                 (unlines [dir </> "Incremental.step",dir </> "Incremental.cost"])
-      reused = "specializations 0 built, 3 reused"
+      reused = "specializations 0 built, 1 reused"
       lowered = "native bodies 0 lowered, 4 reused"
       stream = args "stream" ++ ["--jobs","2"]
       compile options messages = do
@@ -177,7 +187,7 @@ entryStore dir = do
   copyFile "examples/surface/Incremental.tel" file
   copyFile "examples/surface/Counts.tel" helper
   check (args "check") "" ExitSuccess "ok\n" ["check [miss]"]
-  build ["build [miss]",reused,"native bodies 4 lowered, 0 reused"]
+  build ["build [miss]","modules 0 inferred, 3 reused","module proofs 0 verified, 2 reused",reused,"native bodies 4 lowered, 0 reused"]
   build ["build [cached]"]
   -- Different bundle modes can use the same individual machine routines.
   compile [] ["compile [miss]",reused,lowered,"native routines 0 emitted, 2 reused"]
@@ -191,14 +201,14 @@ entryStore dir = do
   -- 65,536-unit proof budget boundary. Neither adds a reachable token.
   let unused = dir </> "Unused.tel"
       padding = replicate 8192 'x'
-      proofs = "proofs 0 checked, 3 reused"
+      proofs = "proofs 0 checked, 1 reused"
   writeFile unused ("unused = \"" ++ padding ++ "\"\n")
   build ["build [miss]",reused,proofs,lowered,"native routines 0 emitted,"]
   removeFile unused
   -- An unused function in the entry adds over 1,024 decoded characters
   -- without changing any of the three proofs or their specializations.
   appendFile file ("ignored x = \"" ++ take 1100 padding ++ "\"\n")
-  build ["build [miss]",reused,proofs,lowered,"native routines 0 emitted,"]
+  build ["build [miss]","specializations 0 built, 3 reused","proofs 0 checked, 3 reused",lowered,"native routines 0 emitted,"]
   copyFile "examples/surface/Incremental.tel" file
   appendFile file ("-- " ++ padding ++ "\n")
   check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [miss]",reused,proofs,lowered,"native routines 0 emitted, 2 reused"]
@@ -211,7 +221,8 @@ entryStore dir = do
   check stream "3\n" ExitSuccess "(3, 6)\n" ["stream [cached]"]
   writeFile helper "export (tally)\ntally [] = 0\ntally (_:xs) = 2 + tally xs\n"
   check stream "3\n" ExitSuccess "(5, 6)\n"
-    ["specializations 2 built, 1 reused","native bodies 1 lowered, 3 reused","native routines 1 emitted, 1 reused"]
+    ["modules 1 inferred, 2 reused","specializations 2 built, 1 reused",
+     "native bodies 1 lowered, 3 reused","native routines 1 emitted, 1 reused"]
   -- An unchanged entry must still wait for independent obligations.
   appendFile file "law invalid = False\n"
   check stream "3\n" (ExitFailure 1) "" ["cannot prove law"]

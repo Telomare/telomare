@@ -1,9 +1,10 @@
 -- A unit is one application, including everything captured by its
 -- function. Native compilation inlines these definitions. The seed
 -- preserves their calls so the store can skip the whole application.
-export (dependencyGroup, specializationUnit, proofUnit, nativeBody, nativeRoutine)
+export (moduleVerification, moduleInference, specializationUnit, proofUnit, nativeBody, nativeRoutine)
 
-dependencyGroup check modules = check modules
+moduleVerification verify modules = verify modules
+moduleInference infer env = infer env
 specializationUnit build targets = build targets
 proofUnit verify program = verify program
 nativeBody lower body = lower body
