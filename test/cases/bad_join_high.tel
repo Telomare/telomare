@@ -1,0 +1,5 @@
+-- expect-error: must satisfy its annotation
+-- The result is at most four, so the difference can be zero.
+step (_, (s,i)) =
+  let u = if readNat 0 i == 3 then 1 else 4
+  in (s, natTree (5 % (4 - u)))

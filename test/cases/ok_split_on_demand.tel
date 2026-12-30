@@ -1,0 +1,15 @@
+-- input: 5
+-- output: 3
+-- input: 0
+-- output: 1
+-- input: 2
+-- output: 2
+-- Each check needs a different earlier choice, in one case both cases of
+-- a failed equality.
+f m n = if n == 0 then 1 else f m (if m == 1 then n-1 else n / 2)
+step (_, (s,i)) =
+  let n = readNat 0 i
+      a = if n == 0 then 9 % (n+1) else n
+      b = if n == 2 then 3 else if n < 2 then 2-n else n-2
+      c = if n == 0 then 0 else 7 % a
+  in (s, natTree (c + 7 % b * f 1 n))

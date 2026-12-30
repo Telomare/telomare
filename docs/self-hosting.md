@@ -282,49 +282,56 @@ sum of sixteen independent indicators. Each path is short, but there
 are 65,536 paths. The [native regression](../self-host/BuildCheck.hs)
 also checks a false claim that fails only on the last path.
 
-[Verify](../self-host/Verify.tel) now bounds recursion along a single
-path. A choice adds the cost of its longer arm and the alias that
-binds its result. A proof statement adds its body and the operation
-that checks or records the result. The walk visits siblings in order,
-passing on accumulated evidence and restoring the caller's remaining
-depth. A recursive fold over a dynamically generated list of siblings
-failed the compiler's own termination check. Instead the depth includes
-the cost of skipping earlier siblings. Each refinement in
-[Symbolic](../self-host/Symbolic.tel) adds at most one alternative,
-so the refinement policy bounds that cost. Running out of refinement
-steps keeps every pending case with weaker facts.
+[Goals](../self-host/Goals.tel) no longer follows those paths. It walks
+each arm of a choice on its own and the code after the choice once, with
+the result joined into one unknown value. The join keeps a length on
+which both arms agree, or else bounds that can be read off the two
+lengths. If an arm cannot return, the facts of the other arm carry on.
+A failed equality means less or greater, so nested tests would also
+multiply. Only what both cases share is kept.
 
-Removing the separate 48- and 64-step cutoffs on proposed result
-sizes exposed a cost during self-hosting. Exploring every path for
-each guess kept the compiler busy for over four minutes before we
-stopped the rebuild. Treating every choice without a self call or
-obligation as unknown lost the length of a conditional returning
-`r+1` or `1+r`. Following the final decision tree still multiplied
-the cases created by comparisons.
+An obligation that fails on this first walk is retried alone. The path
+lists the choices joined on the way there. The search splits the nearest
+one that the obligation is computed from, or one behind a condition that
+holds on its path, and walks again. Each half stops splitting as soon as
+the obligation holds. The other obligations are assumed on these walks,
+since each has a proof of its own. Claims, preconditions, entry
+invariants, rank comparisons on recursive calls and proposed result sizes
+all use this search. A size guess is often wrong, so it only splits
+choices that the result is computed from. The search for nested orders
+splits the choices behind the arguments of a call and restores both cases
+of the conditions that lead to it.
 
-For these choices, the size analysis evaluates both arms from the
-same incoming facts. It keeps a common linear length, if any, and
-drops all branch-local facts. A choice that guards a self call or a
-check still splits. This approximation can miss a size equality that
-depends on refining the condition. An unsuccessful guess contributes
-no evidence. The ordinary proof still checks the function separately.
+The recursion follows the program, so there is no work limit or depth to
+estimate. Several attempts led to this rule:
 
-The first pass of the ordinary proof also avoids splitting where it
-can. If neither arm calls back into the recursive group being checked,
-it proves the obligations in each arm separately, then checks the rest
-of the function once with an unknown result. It used to do this only
-for arms with no obligations, so ten independent choices containing
-divisions took over 170 seconds to check and sixteen now take under three.
-If the first pass fails, a second follows every combination of arms and
-can use facts that relate one choice to another. Three cases can still
-take exponential time: that second pass, arms that contain both a recursive
-call and an obligation, and a proposed result size for a function whose
-arms have obligations. The Haskell seed's prover has the same weakness.
+* A quick pass that treated arms without obligations as unknown, followed
+  by a walk of every path, took exponential time as soon as one
+  obligation needed an earlier choice. So did arms with both a check and
+  a recursive call, and size guesses for functions with checks.
+* Trying every remaining choice as a last resort made rejections slow. No
+  program in the repository needed it. This does reject some programs that
+  used to pass. The divisor `1 - (n-5)*(6-n)` is always one, but the proof
+  has to compare `n` with 6. An earlier `u = if n < 6 then 1 else 2` used
+  to be enough, even though the division doesn't use `u`, and removing it
+  broke the proof. Now the division has to be inside such a test.
+* Evaluating arms without obligations just to join their results took
+  minutes on the compiler, since every operation can call the linear
+  solver. The first walk only reads constant and outer results of such
+  arms. A split evaluates them if necessary.
+* Splitting the earliest choice first, or following the first few splits
+  in a single walk, made no difference to valid programs. The latter
+  doubled the time to reject some invalid ones.
 
-[Emit](../self-host/Emit.tel) folds products of constants, so dividing by
-`65536 * 65536` needs no proof. It stops at the largest immediate numeral.
-Without that limit, fourteen repeated squarings in the source ran the
-compiler out of memory.
+With a native compiler, twelve choices of the first kind took over 40
+seconds and 32 now take 0.1. Rejecting an invalid program with 32 choices
+took up to four seconds in our tests. Building the compiler takes 15.2
+seconds instead of 16.5. Laws that need many splits got slower, because
+each split walks the whole block again. Checking
+[OrderedTree](../bench/native/OrderedTree.tel) went from 0.12 to 0.33
+seconds. An obligation that really depends on many choices at once can
+still take exponential time. The Haskell seed's prover still follows
+every path.
 
 [Ranks](../self-host/Ranks.tel) lists the possible ranks of each
 instance followed by an end marker. Taking or skipping a candidate
@@ -332,9 +339,13 @@ consumes the same list node. A marker requires exactly one choice
 for that instance. If a complete outer assignment leaves an inner
 cycle unproved, the search can backtrack to any previous choice.
 There is no total visit count to mistake for an unsatisfiable group.
-Both searches can still take exponential time. The host's resource
-limits and the separate heuristics for arithmetic and list coverage
-still apply.
+This search can also take exponential time. The host's resource limits
+and the separate heuristics for arithmetic and list coverage still apply.
+
+[Emit](../self-host/Emit.tel) folds products of constants, so dividing by
+`65536 * 65536` needs no proof. It stops at the largest immediate numeral.
+Without that limit, fourteen repeated squarings in the source ran the
+compiler out of memory.
 
 Once the program is certified, [codeWork](../self-host/Verify.tel)
 counts its statements, headers and returns to bound portable emission
@@ -505,7 +516,7 @@ takes the same verified program through [native lowering](#native-loop-sharing).
 | [Link](../self-host/Link.tel) and [ProofRoots](../self-host/ProofRoots.tel) | Resolved targets and an ordered list of independent proof requests per module. Each request identifies a binding, its inferred type and the reason for the check. |
 | [Specialize](../self-host/Specialize.tel) | Static applications resolved to operations. A recursive closure is keyed by its code and capture layout. Its runtime fields become distinct parameters. All instances known so far are expanded at once, and the new ones they call form the next wave. |
 | [IR](../self-host/IR.tel) | First-order registers, calls and branches. Assertions, assumptions, measures and impossible matches still inhabit the exact control flow that reaches them. |
-| [Promises](../self-host/Promises.tel) and [Verify](../self-host/Verify.tel) | Independent declaration checks and a consistent order for each recursive group. The opaque `Certified` value binds the accepted specialization to its orders, including calls inside proof-only expressions. |
+| [Promises](../self-host/Promises.tel), [Goals](../self-host/Goals.tel) and [Verify](../self-host/Verify.tel) | Independent declaration checks and a consistent order for each recursive group. The opaque `Certified` value binds the accepted specialization to its orders, including calls inside proof-only expressions. |
 | [Output](../self-host/Output.tel) | A prefix stream with distinct registers and literals, a return for each block and the chosen rank information for each instance. |
 
 ### Independent proofs

@@ -1,0 +1,5 @@
+-- expect-error: must satisfy its annotation
+-- One arm can return zero even though the other is positive.
+step (_, (s,i)) =
+  let u = if readNat 0 i == 3 then 0 else 4
+  in (s, natTree (5 % u))

@@ -576,6 +576,34 @@ nativeChecks run = do
       result <- execute ["--state","2"] (unlines (map show inputs))
       unless (result == (ExitSuccess,unlines (map (show . total) inputs),""))
         (fail ("independent checked arms: " ++ show result))
+  -- Following every combination of these choices would take 2^24 walks.
+  -- Invalid programs have to be rejected just as directly.
+  check "splitting only relevant choices" $ do
+    let arms = [1..24 :: Int]
+        choice yes k = "(if m % " ++ show (k+2) ++ " == n % " ++ show (k+3) ++ " then " ++ yes ++ " % (n+" ++ show k ++ ") else 1)"
+        total yes = intercalate " + " (map (choice yes) arms)
+        accept src = run (request (unlines src)) >>= either fail (const (pure ())) . decode
+        -- One check needs an earlier choice among many others.
+        correlated other =
+          [ "step ((m,n),_) ="
+          , "  let d = if n == 0 then 1 else " ++ other
+          , "      t = " ++ total "n"
+          , "  in (m,if n == 0 then t else t % d)" ]
+        -- Every arm has a check and a recursive call.
+        recursive next =
+          [ "f 0 m = m", "f n m = " ++ total ("f " ++ next ++ " m")
+          , "step ((m,n),_) = (m,f n m)" ]
+        -- A caller relies on the result size of a function with checks.
+        sized result =
+          [ "g n =", "  let m = n / 2", "      t = " ++ total "n"
+          , "  in if t == 3 then " ++ result ++ " else n"
+          , "step ((m,n),_) = (m,5 % (1 + g n - n))" ]
+    accept (correlated "n")
+    reject run 93 (unlines (correlated "n-1"))
+    accept (recursive "(n-1)")
+    reject run 90 (unlines (recursive "n"))
+    accept (sized "n")
+    reject run 93 (unlines (sized "n-1"))
   -- Folding every product would store a constant of 2^19 bits here.
   check "repeated squaring of a constant" $ do
     let square i = "      a" ++ show i ++ " = a" ++ show (i-1) ++ " * a" ++ show (i-1)
@@ -2816,11 +2844,11 @@ negativeTags = [(name,tag) | (tag,names) <-
   , (60, ["bad_area","bad_post"])
   , (61, ["bad_fundata"])
   , (89, ["bad_fuel_cycle"])
-  , (90, ["bad_circular_measure","bad_cyclic","bad_erased_call","bad_loop",
+  , (90, ["bad_circular_measure","bad_cyclic","bad_erased_call","bad_joined_descent","bad_loop",
           "bad_match_capture","bad_match_parent","bad_measure","bad_mutual_positions","bad_proof_cycle"])
   , (91, ["bad_closure","bad_mutual_closure"])
   , (92, ["bad_cover","bad_shadow_nomatch"])
-  , (93, ["bad_arm_divisor","bad_arm_leak","bad_arm_result","bad_mod"])
+  , (93, ["bad_arm_divisor","bad_arm_leak","bad_arm_result","bad_join_high","bad_join_low","bad_mod","bad_two_sided"])
   , (95, ["bad_guard_char"])
   , (96, ["bad_add_overflow","bad_ann","bad_branch_fact","bad_induct","bad_induct_base",
           "bad_induct_capture","bad_induct_length","bad_induct_step","bad_integer_interval",

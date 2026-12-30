@@ -1,0 +1,6 @@
+-- expect-error: must satisfy its annotation
+-- The numbers differ, but either one can be larger.
+step (_, (s,i)) =
+  let n = readNat 0 i
+      m = readNat 0 s
+  in (s, natTree (if n == m then 1 else 5 % (n - m)))

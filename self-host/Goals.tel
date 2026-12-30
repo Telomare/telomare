@@ -1,0 +1,284 @@
+-- Prove each obligation in the code that leads to it. A choice before it
+-- is joined into one unknown result, so the code after a choice is walked
+-- once. If the facts are too weak, split a choice that the obligation
+-- depends on and walk again for that obligation alone.
+export (Context, Proving, Asked, Every, Only, Silent, Goal, Claimed, Unreachable, Entered,
+        Path, Reached, Event, Unproved, Recursion, Walk, Walked, entryRows, factsOf, begin, walk,
+        Splits, ByResult, ByConditions, prove, callPaths)
+import Bundle
+import FoldCall
+import IR
+import Linear
+import Map
+import Set
+import Symbolic
+import Tokens
+import Work
+
+reason Matches = 92
+reason Positive = 93
+reason Nonempty = 94
+reason Unicode = 95
+reason AssertionHolds = 96
+reason Precondition = 97
+reason Postcondition = 98
+reason TheoremHolds = 99
+
+-- Statements that test the same atom share a goal. It then holds only if
+-- every one of them does.
+data Goal = Claimed Atom | Unreachable Pos | Entered Nat
+sameGoal (Claimed a) (Claimed b) = sameAtom a b
+sameGoal (Unreachable (Pos a b)) (Unreachable (Pos c d)) = a == c && b == d
+sameGoal (Entered i) (Entered j) = i == j
+sameGoal _ _ = False
+
+-- Facts, the stated measures of this call and the next one, the choices
+-- joined on the way here and the conditions assumed, both latest first.
+-- Inside an arm, the origins number the paths that entered it.
+data Path = Reached Facts (Maybe Atom) (Maybe Atom) (List Nat) (List Atom) (List Nat)
+data Event = Unproved Goal Pos Nat | Recursion Nat Nat (List Atom) Path
+data Walk = Walked (List Path) (List (Event,List Path))
+factsOf (Reached facts _ _ _ _ _) = facts
+begin facts = Reached facts Nothing Nothing [] [] []
+update f (Reached facts own incoming joined known from) = Reached (f facts) own incoming joined known from
+
+-- Check every goal, one goal or none, and assume the others. A caller
+-- that skips a goal relies on another walk to prove it.
+data Asked = Every | Only Goal | Silent
+asks Every _ = True
+asks (Only a) b = sameGoal a b
+asks Silent _ = False
+
+-- What to check, whether list coverage is already proved, the proposed
+-- entry invariants, the recursive group and the known call results.
+data Context s = Proving Asked Bool (List (Nat,(List Nat,List (Atom,Atom)))) (List Nat) s
+
+-- Instantiate the same inequalities on entry and on every incoming
+-- edge, including recursive calls and calls in proof-only expressions.
+entryRows guards facts j args = case lookup j guards of
+  Nothing -> []
+  Just (params,rows) ->
+    let actual (Register i) = fromMaybe zero (lookup i (zip params args))
+        actual x = x
+        size x = measure facts (actual x)
+    in map (\(x,y) -> strictly (size y) (size x)) rows
+
+-- A failed equality leaves two cases, less or greater, and nested tests
+-- would multiply them. Keep only what both cases share and list the
+-- condition with the joined choices. Splitting it brings both back.
+suppose picks side x (Reached facts own incoming joined known from) =
+  let next more f = Reached f own incoming more (x:known) from
+      n = measure facts x
+      shared = if side then strictly n (constant 0) else minus (constant 0) n
+  in case branch facts side x of
+    (a:b:more) ->
+      if any (\i -> isJust (lookup i picks)) (registers [x]) then map (next joined) (a:b:more)
+      else [next (append (registers [x]) joined) (addRows facts [shared])]
+    few -> map (next joined) few
+
+-- The paths on which a claim can fail. A claim that holds has no
+-- alternatives left to refute.
+doubtful x ps =
+  let cases = map (\p -> (p,branch (factsOf p) False x)) ps
+  in map fst (filter (\(_,fs) -> not (all (compose refutedByCases constraints) fs)) cases)
+
+-- Drop the facts of both arms, whose registers are local. Keep a length
+-- on which every way out agrees, or else the bounds that can be read off
+-- each length without a proof.
+join facts i [] = plain facts i (variable i)
+join facts i (n:more) =
+  let x = variable i
+      low = foldl min (least n) (map least more)
+      above = case traverseMaybe valueOf (n:more) of
+        Just ks -> [minus (constant (foldl max 0 ks)) x]
+        Nothing -> []
+      rows = if low > 0 then minus x (constant low):above else above
+  in if all (equalLinear n) more then plain facts i n
+     else plain (addRows facts rows) i x
+
+-- An arm only needs a walk of its own to check a goal, to find a recursive
+-- call or to learn that it cannot return. List the choices with such arms.
+matters context (found,marked) (PackFix stmt) = case context of
+  Proving asked _ guards group _ ->
+    let either test = (found || test,marked)
+        over xs acc = foldl (matters context) acc xs
+    in case stmt of
+      Assign i (Invoke _ j _) -> either (elem j group || (isJust (lookup j guards) && asks asked (Entered i)))
+      Assign _ _ -> (found,marked)
+      Require _ _ xs x -> over xs (either (case x of
+        Constant n -> n == 0 && asks asked (Claimed x)
+        _ -> asks asked (Claimed x)))
+      Assume xs _ -> over xs (found,marked)
+      SetRank _ xs _ -> over xs (found,marked)
+      Choose i _ yes _ no _ -> case over no (over yes (False,marked)) of
+        (hit,more) -> (found || hit,if hit then insertSet compare i more else more)
+      Impossible _ -> (True,marked)
+
+-- Otherwise only look at the results. A result computed inside an arm is
+-- unknown here, and a split can still find it.
+glance facts (PackFix stmt) = case stmt of
+  Choose i _ yes a no b ->
+    join facts i [measure (foldl glance facts yes) a,measure (foldl glance facts no) b]
+  _ -> facts
+
+enter picks side test paths =
+  let tag (k,Reached f a b js ks from) = suppose picks side test (Reached f a b js ks (k:from))
+  in concatMap tag (zip (indices (length paths)) paths)
+leave i x (Reached f a b js ks from) = Reached (assign f i (Copy x)) a b js ks (drop 1 from)
+
+-- An arm that cannot return leaves its sibling's facts intact.
+merge i a b ls rs (k,Reached facts own incoming joined known from) =
+  let here (Reached _ _ _ _ _ xs) = maybe False (\j -> j == k) (headMaybe xs)
+      yes = filter here ls
+      no = filter here rs
+      exits x ps = map (\p -> measure (factsOf p) x) ps
+  in if null yes then map (leave i b) no
+     else if null no then map (leave i a) yes
+     else [Reached (join facts i (append (exits a yes) (exits b no))) own incoming (i:joined) known from]
+
+-- Walk all paths through an arm together, so that recursion follows the
+-- code alone. Events are latest first.
+visit context marked picks (Walked paths events) (PackFix stmt) =
+  let over xs ps es = foldl (visit context marked picks) (Walked ps es) xs
+      accept x ps = concatMap (suppose picks True x) ps
+  in case context of
+    Proving asked listsChecked guards group summary -> case stmt of
+      Require pos claim xs x -> case over xs paths events of
+        Walked ps fs ->
+          let discharged = case claim of
+                Matches -> listsChecked
+                Nonempty -> listsChecked
+                _ -> False
+              failed = if discharged || not (asks asked (Claimed x)) then []
+                       else doubtful x ps
+          in Walked (accept x ps) (if null failed then fs else (Unproved (Claimed x) pos (reason claim),failed):fs)
+      Assume xs x -> case over xs paths events of
+        Walked ps fs -> Walked (accept x ps) fs
+      SetRank here xs x -> case over xs paths events of
+        Walked ps fs ->
+          let save (Reached f a b js ks from) =
+                if here then Reached f (Just x) b js ks from else Reached f a (Just x) js ks from
+          in Walked (map save ps) fs
+      Impossible p ->
+        Walked [] (if null paths || listsChecked || not (asks asked (Unreachable p)) then events
+                   else (Unproved (Unreachable p) p 92,paths):events)
+      Choose i test yes a no b -> case lookup i picks of
+        Just True -> (case over yes (enter picks True test paths) events of
+          Walked ps fs -> Walked (map (leave i a) ps) fs)
+        Just False -> (case over no (enter picks False test paths) events of
+          Walked ps fs -> Walked (map (leave i b) ps) fs)
+        Nothing ->
+          if not (memberSet compare i marked) then
+            let skip (Reached f own incoming joined known from) =
+                  Reached (glance f (PackFix stmt)) own incoming (i:joined) known from
+            in Walked (map skip paths) events
+          else case over yes (enter picks True test paths) events of
+            Walked ls fs -> case over no (enter picks False test paths) fs of
+              Walked rs gs -> Walked (concatMap (merge i a b ls rs) (zip (indices (length paths)) paths)) gs
+      Assign i (Invoke p j args) ->
+        let failed = if not (asks asked (Entered i)) then []
+                     else filter (\q -> not (all (proven (factsOf q)) (entryRows guards (factsOf q) j args))) paths
+            called = if elem j group then append (map (\q -> (Recursion i j args q,[q])) paths) events else events
+            next (Reached f own _ joined known from) =
+              Reached (summarize f i summary j args) own Nothing joined known from
+        in Walked (map next paths) (if null failed then called else (Unproved (Entered i) p 97,failed):called)
+      Assign i op -> Walked (map (update (\f -> assign f i op)) paths) events
+
+walk context picks start xs =
+  let marked = snd (foldl (matters context) (False,emptySet) xs)
+  in foldl (visit context marked picks) (Walked [start] []) xs
+
+-- Register i depends directly on these registers. A choice depends on its
+-- test and both results.
+registers xs = mapMaybe (\a -> case a of
+  Register i -> Just i
+  _ -> Nothing) xs
+operands (Copy a) = [a]
+operands (PairOf a b) = [a,b]
+operands (Project _ a) = [a]
+operands (Primitive _ a b) = [a,b]
+operands (Abstract _ xs) = xs
+operands (Invoke _ _ xs) = xs
+depend rows (PackFix stmt) = case stmt of
+  Assign i op -> insertMap compare i (registers (operands op)) rows
+  Choose i test yes a no b ->
+    insertMap compare i (registers [test,a,b]) (foldl depend (foldl depend rows yes) no)
+  Require _ _ xs _ -> foldl depend rows xs
+  Assume xs _ -> foldl depend rows xs
+  SetRank _ xs _ -> foldl depend rows xs
+  Impossible _ -> rows
+
+choicesIn found (PackFix stmt) = case stmt of
+  Choose i _ yes _ no _ -> foldl choicesIn (foldl choicesIn (insertSet compare i found) yes) no
+  Require _ _ xs _ -> foldl choicesIn found xs
+  Assume xs _ -> foldl choicesIn found xs
+  SetRank _ xs _ -> foldl choicesIn found xs
+  _ -> found
+
+-- Search breadth first for the closest joined choice. Each register adds
+-- its operands once.
+search [] _ _ _ _ = Nothing
+search _ _ _ _ [] = Nothing
+search (_:fuel) rows joined seen (i:todo) =
+  if memberSet compare i seen then search fuel rows joined seen todo
+  else if elem i joined then Just i
+  else search fuel rows joined (insertSet compare i seen) (append todo (fromMaybe [] (lookupMap compare i rows)))
+
+nearest rows joined atoms =
+  let from = registers atoms
+      size = foldl (\n xs -> n + length xs) (length from + 1) (mapValues rows)
+  in search (workList size) rows joined emptySet from
+
+-- Split a choice the goal is computed from, or one behind a condition on
+-- its path. Unrelated choices would only delay a failure.
+data Splits = ByResult | ByConditions
+relevant scope rows atoms (Reached _ _ _ joined known _) =
+  if null joined then Nothing else
+  case (nearest rows joined atoms,scope) of
+    (Nothing,ByConditions) -> findJust (\x -> nearest rows joined [x]) known
+    (found,_) -> found
+findJust _ [] = Nothing
+findJust f (x:xs) = case f x of
+  Just y -> Just y
+  Nothing -> findJust f xs
+
+-- A goal fails on a path with nothing left to split only if the facts
+-- there are too weak. The walk itself visits the cases of a condition, so
+-- only a choice needs one walk for each arm.
+split [] _ _ _ _ _ = False
+split (_:fuel) run failing next choices picks = case failing (run picks) of
+  Nothing -> True
+  Just spot -> case next spot of
+    Nothing -> False
+    Just i ->
+      split fuel run failing next choices ((i,True):picks) &&
+      (not (memberSet compare i choices) || split fuel run failing next choices ((i,False):picks))
+
+-- Each split adds a register that was not picked before.
+splits rows = workList (2 + mapSize rows)
+
+prove scope context start xs atoms failing =
+  let rows = foldl depend emptyMap xs
+      next spot = relevant scope rows (atoms spot) spot
+  in split (splits rows) (\picks -> walk context picks start xs) failing next (foldl choicesIn emptySet xs) []
+
+-- Split every choice that the arguments of a call depend on. Bring back
+-- both cases of a condition that leads to the call.
+callPaths context start xs i args =
+  let rows = foldl depend emptyMap xs
+      choices = foldl choicesIn emptySet xs
+      at event = case fst event of
+        Recursion k _ _ spot -> if i == k then Just spot else Nothing
+        _ -> Nothing
+      spread fuel picks = case walk context picks start xs of
+        Walked _ events ->
+          let paths = mapMaybe at events
+              conditions (Reached _ _ _ joined known _) = find (\k -> elem k joined) (registers known)
+              next spot = case relevant ByResult rows args spot of
+                Just k -> Just k
+                Nothing -> conditions spot
+          in case (fuel,findJust next paths) of
+            (_:left,Just k) -> append (spread left ((k,True):picks))
+              (if memberSet compare k choices then spread left ((k,False):picks) else [])
+            _ -> paths
+  in spread (splits rows) []

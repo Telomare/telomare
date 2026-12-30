@@ -2,7 +2,7 @@
 -- are normalized differences of naturals. Projection only reports a
 -- contradiction when a consequence has a strictly negative constant.
 export (Constraints, unconstrained, extend, inconsistent, Linear, constant, variable, plus, minus, times, atLeast, strictly,
-        equalLinear, valueOf, refuted, refutedByCases, impliesRow, equivalent)
+        equalLinear, valueOf, least, refuted, refutedByCases, impliesRow, equivalent)
 import Map
 
 data Signed = Diff Nat Nat
@@ -38,6 +38,9 @@ equalLinear (Linear c xs) (Linear d ys) =
   in emptyCoeff (add c (neg d)) && equalBy matching (mapEntries xs) (mapEntries ys)
 
 valueOf (Linear (Diff a b) xs) = if mapSize xs == 0 && b == 0 then Just a else Nothing
+
+-- The smallest value over the naturals that the form itself guarantees.
+least (Linear (Diff a _) xs) = if all (compose not negative) (mapValues xs) then a else 0
 
 -- Divide every coefficient by the gcd, rounding the constant toward
 -- minus infinity. The negative side therefore uses ceiling division.
