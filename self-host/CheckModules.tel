@@ -176,17 +176,17 @@ moduleWaves modules =
         if sameText n "Prelude" then [] else "Prelude":map snd (importsOf items)
   in waves nameOrder (map (\m -> (m,[moduleName m],uses m)) modules)
 
-inferWith finish entryName earlier done failure [] = case failure of
+inferWaves entryName earlier done failure [] = case failure of
   Just (_,e) -> Left e
-  Nothing -> finish (mapValues (mapFromList compare done))
-inferWith finish entryName earlier done failure (wave:rest) =
+  Nothing -> Right (mapValues (mapFromList compare done))
+inferWaves entryName earlier done failure (wave:rest) =
   let check m = either (\e -> Left (moduleName m,e)) Right (inferModule entryName earlier m)
       results = map (\(i,m) -> (i,check m)) (before failure wave)
       finished = mapMaybe (\(i,r) -> either (const Nothing) (\x -> Just (i,x)) r) results
-  in inferWith finish entryName (append (map snd finished) earlier) (append finished done)
+  in inferWaves entryName (append (map snd finished) earlier) (append finished done)
                (settle results failure) rest
 
 inferAll entryName earlier modules =
-  inferWith (compose Right (append (reverse earlier))) entryName earlier [] Nothing (moduleWaves modules)
+  inferWaves entryName earlier [] Nothing (moduleWaves modules)
 
 inferBundle entryName files = bindRight (loadModules entryName files) (inferAll entryName [])

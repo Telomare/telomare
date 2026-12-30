@@ -1,11 +1,11 @@
 -- | Elaboration of the surface language to first-order IR.
 --
 -- This is specialization (spec item 10) done as partial evaluation: function
--- values exist only here, at compile time. Non-recursive definitions are
--- unfolded; each recursive definition becomes one instance per distinct
--- shape of its function-valued arguments (10.5). Pattern matching becomes
+-- values exist only here, at compile time. Recursive definitions and
+-- explicit boundaries kept by the bootstrap get one instance per shape
+-- of their function-valued arguments (10.5). Pattern matching becomes
 -- zero or equality tests, and contracts become proof obligations in the IR (item 9).
-module Surface.Lower (lower, Shape(..), Unfold(..)) where
+module Surface.Lower (lower, lowerKeeping, Shape(..), Unfold(..)) where
 
 import Control.Monad
 import Control.Monad.State.Strict
@@ -44,7 +44,7 @@ data Code
   | CCon String Natural Int Bool
   | CSusp Pos Env Expr            -- ^ a conditional whose branches are functions
 
-data DefRef = DefRef { drDef :: Def, drEnv :: Env, drRec :: Bool, drIsNat :: Bool }
+data DefRef = DefRef { drDef :: Def, drEnv :: Env, drSeparate :: Bool, drIsNat :: Bool }
 
 data Binding
   = BVal Int V
@@ -92,7 +92,7 @@ data ES = ES
   , esDepth :: !Int
   , esPos :: Pos
   , esFv :: M.Map Pos (S.Set String)
-  , esRec :: S.Set Pos
+  , esSeparate :: S.Set Pos
   , esModules :: M.Map String Module
   , esModEnvs :: M.Map String (Maybe Env)
   , esPrelude :: Env
@@ -668,7 +668,7 @@ bindPat env (pt, v) = case pt of
 -- definitions without parameters are evaluated once, here (13.8).
 bindStore :: Env -> [DataDecl] -> [Def] -> M Env
 bindStore outer datas defs0 = do
-  recs <- gets esRec
+  separate <- gets esSeparate
   let defs = defs0 ++ map dataDefs datas
       cons = [ (c, BCon c tag (length fields) bare)
              | d <- datas
@@ -680,7 +680,7 @@ bindStore outer datas defs0 = do
   let isNat d = defName d == "Nat" && posFile (defPos d) == "<prelude>"
       env' = M.union
                (M.fromList (cons
-                  ++ [ (defName d, BDef (DefRef d env' (defPos d `S.member` recs) (isNat d))) | d <- funs ]
+                  ++ [ (defName d, BDef (DefRef d env' (defPos d `S.member` separate) (isNat d))) | d <- funs ]
                   ++ [ (defName d, BVal i (VUnset (defName d))) | (d, i) <- zip nulls ids ]))
                outer
       -- order the nullary definitions by what they need
@@ -915,7 +915,7 @@ shortInput d args = case defClauses d of
 
 callDef :: DefRef -> [V] -> [V] -> M V
 callDef r args later
-  | not (drRec r) = inline
+  | not (drSeparate r) = inline
   | otherwise = do
       p <- gets esPos
       unless (null later) $
@@ -1063,7 +1063,13 @@ type Attempt = S.Set Shape -> Maybe Unfold ->
 
 lower :: Bool -> Maybe String -> Module -> M.Map String Module -> String ->
   Either String (Attempt,[String])
-lower proof test prelude mods mainName = do
+lower = lowerKeeping S.empty
+
+-- The embedded compiler needs calls at explicit unit boundaries even
+-- when the defining function would normally be inlined.
+lowerKeeping :: S.Set Pos -> Bool -> Maybe String -> Module -> M.Map String Module -> String ->
+  Either String (Attempt,[String])
+lowerKeeping keep proof test prelude mods mainName = do
   let res = resolveProgram prelude mods mainName
   unless (null (resErrors res)) $ Left (unlines (resErrors res))
   let entry = fromMaybe "step" test
@@ -1071,7 +1077,7 @@ lower proof test prelude mods mainName = do
         p : _ -> p
         [] -> noPos
       st0 targets budget = ES proof 0 [] targets IS.empty budget False IM.empty IM.empty M.empty M.empty IM.empty
-               M.empty Nothing 0 noPos M.empty (resRecursive res) mods M.empty M.empty
+               M.empty Nothing 0 noPos M.empty (S.union keep (resRecursive res)) mods M.empty M.empty
       run = do
         penv <- bindStore M.empty (modData prelude) (modDefs prelude)
         modify (\s -> s { esPrelude = penv })

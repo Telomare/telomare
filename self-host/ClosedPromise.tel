@@ -2,6 +2,7 @@
 -- the predicates of its callees. Keep the proof program and its retry
 -- index together. The verifier still checks the resulting program.
 export (specializePromise, specializeEntry)
+import CompilationUnit
 import Bindings
 import Bundle
 import Closures
@@ -46,9 +47,7 @@ collect world (_:fuel) (key:rest) found =
 
 -- Only the compact inputs cross this boundary. In particular the finish
 -- function must not close over the original world.
-assemble finish globals [] = finish globals
-assemble finish globals ((key,ref):rest) =
-  assemble finish (insertMap nameOrder key ref globals) rest
+assemble finish = specializationUnit (\refs -> finish (mapFromList nameOrder refs))
 
 specializePromise world owner d args theorem w targets =
   let ordinary = \_ -> promise world owner d args theorem w targets
@@ -58,7 +57,7 @@ specializePromise world owner d args theorem w targets =
       Nothing -> ordinary ()
       Just refs ->
         let finish globals = promise (World globals emptyMap) home d args theorem w targets
-        in assemble finish emptyMap refs
+        in assemble finish refs
 
 -- The entry itself is a linked target. Include it in the same traversal
 -- as its callees so recursive references share a single definition.
@@ -66,4 +65,4 @@ specializeEntry world targets =
   let finish globals = specialize (World globals emptyMap) targets
   in case collect world bodyWork ["step"] emptyMap of
     Nothing -> specialize world targets
-    Just refs -> assemble finish emptyMap refs
+    Just refs -> assemble finish refs

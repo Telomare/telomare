@@ -10,9 +10,8 @@ import Data.Binary.Get (getWord8, runGetOrFail)
 import Data.Binary.Put (putWord8, runPut)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
-import qualified Data.IntMap.Strict as IM
 
-import BundledCompiler (compilerImage, compilerFunctions)
+import BundledCompiler (compilerImage, compilerUnits, UnitKind(..))
 import CompilerHost (Compiler, compilerReply)
 import Runtime.Image (prepareWith)
 import Runtime.Value
@@ -40,45 +39,30 @@ unpackTree bytes = case runGetOrFail tree (L.fromStrict bytes) of
       254 -> N <$> get
       _ -> pure (N (fromIntegral tag))
 
--- The name only selects work worth caching. Correctness depends on the
--- image, specialized instance and exact arguments, including captures.
-data Work = Group | Specialization | Proof | Lowering | Routine deriving (Eq,Ord)
-
-tasks :: IM.IntMap Work
-tasks = case [name | (name,_) <- selected, name `notElem` map snd compilerFunctions] of
-  [] -> IM.fromList [(i,kind) | (i,name) <- compilerFunctions, Just kind <- [lookup name selected]]
-  missing -> error ("the compiler no longer defines " ++ unwords missing)
-  where
-    selected = [ ("@CheckModules.inferWith",Group)
-               , ("@ClosedPromise.assemble",Specialization)
-               , ("@Verify.verifyPasses",Proof)
-               , ("@Machine.translate",Lowering)
-               , ("@X86.assembleRoutine",Routine) ]
-
 data Results = Results
-  { pending :: M.Map Digest (Work,Val)
-  , hits :: M.Map Work Int
+  { pending :: M.Map Digest (UnitKind,Val)
+  , hits :: M.Map UnitKind Int
   }
 
 type Cache = StateT Results IO
 
-memo :: FilePath -> Int -> [Val] -> Cache Val -> Cache Val
-memo dir j args compute = case IM.lookup j tasks of
-  Nothing -> compute
-  Just kind -> do
-    let key = artifactKey ("call/1/" <> L.toStrict (encode j) <> packTree (listV args)) [compilerKey]
-    local <- gets (M.lookup key . pending)
-    stored <- case local of
-      Just (_,value) -> pure (Just value)
-      Nothing -> liftIO (fmap (>>= unpackTree) (loadArtifact dir key))
-    case stored of
-      Just value -> do
-        modify' (\r -> r {hits = M.insertWith (+) kind 1 (hits r)})
-        pure value
-      Nothing -> do
-        value <- compute
-        modify' (\r -> r {pending = M.insert key (kind,value) (pending r)})
-        pure value
+-- An instance fixes the static part of the unit. Its arguments include
+-- every dynamic capture of the supplied function.
+memo :: FilePath -> UnitKind -> Int -> [Val] -> Cache Val -> Cache Val
+memo dir kind j args compute = do
+  let key = artifactKey ("call/1/" <> L.toStrict (encode j) <> packTree (listV args)) [compilerKey]
+  local <- gets (M.lookup key . pending)
+  stored <- case local of
+    Just (_,value) -> pure (Just value)
+    Nothing -> liftIO (fmap (>>= unpackTree) (loadArtifact dir key))
+  case stored of
+    Just value -> do
+      modify' (\r -> r {hits = M.insertWith (+) kind 1 (hits r)})
+      pure value
+    Nothing -> do
+      value <- compute
+      modify' (\r -> r {pending = M.insert key (kind,value) (pending r)})
+      pure value
 
 data CacheStats = CacheStats
   { cacheHit :: Bool, dependenciesChecked :: Int, dependenciesReused :: Int
@@ -113,9 +97,7 @@ data Session = Session
 -- Publish intermediate results only after the enclosing request succeeds.
 prepare :: FilePath -> Val -> IO Session
 prepare dir input = do
-  -- Groups are top-level calls whose bodies can contain other tasks.
-  let nested = IM.keysSet (IM.filter (/= Group) tasks)
-  (apply,results) <- runStateT (prepareWith nested (memo dir) compilerImage input)
+  (apply,results) <- runStateT (prepareWith compilerUnits (memo dir) compilerImage input)
                                (Results M.empty M.empty)
   let publish (key,(_,value)) = storeArtifact dir key (packTree value)
   pure (Session (compilerReply . apply) (mapM_ publish (M.toList (pending results))) (summarize results))

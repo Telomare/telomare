@@ -3,6 +3,7 @@ module Main (main) where
 
 import Checks
 import Control.Monad (forM, forM_, unless, when, zipWithM_)
+import Control.Monad.Writer.Strict (runWriter, tell)
 import GraphReply (Definition(..), decodeGraph)
 import Backend.X86 (linkObject, linkObjects, withTempDir)
 import Backend.X86.Runtime (arenaObject)
@@ -32,8 +33,8 @@ import StepChecks
 import TypedParity (typedParity, compareStream, traceNative)
 import Surface.Compile (cIR, compileFile)
 import Surface.Interp (interp)
-import Runtime.Image (runImage, prepareInput, snapshot, resolve, executable)
-import BundledCompiler (compilerImage)
+import Runtime.Image (runImage, prepareInput, prepareWith, snapshot, resolve, executable)
+import BundledCompiler (compilerImage, compilerUnits, UnitKind(..))
 
 type Runner = Host.Compiler
 reject :: Runner -> Int -> String -> IO ()
@@ -150,6 +151,35 @@ preparedChecks = do
     forM_ samples $ \state ->
       unless (prepared state == direct (boundary state input)) (fail "prepared boundary mismatch")
 
+-- Both groups contain the same source on a repeat. Changing just the
+-- implicit Prelude must invalidate the local group's captured context.
+unitChecks :: IO ()
+unitChecks = do
+  let request flag = checkBundle "Root"
+        [("Root","import Laws\nidentity x = x"),("Laws","law valid = flag")]
+        [("Prelude","flag = " ++ flag)]
+      run cache input =
+        let visit kind i args compute = do
+              let key = (i,args)
+              result <- maybe compute pure (lookup key cache)
+              tell [(kind,key,result)]
+              pure result
+            (apply,events) = runWriter (prepareWith compilerUnits visit compilerImage input)
+        in (sndV (apply zeroV),events)
+      (cold,units) = run [] (request "True")
+      groups = [(key,v) | (Group,key,v) <- units]
+      (warm,hits) = run groups (request "True")
+      (changed,_) = run groups (request "False")
+      kinds xs = [kind | (kind,_,_) <- xs]
+  unless (isZero (fstV cold) && length groups == 2 &&
+          all (`elem` kinds units) [Specialization,Proof])
+    (fail ("missing nested compilation units " ++ show (kinds units,diagnostic cold)))
+  unless (warm == cold && kinds hits == [Group,Group])
+    (fail ("a group hit ran child units " ++ show (kinds hits)))
+  unless (changed == sndV (runImage compilerImage (boundary zeroV (request "False"))) &&
+          fstV changed == N 2 && map (fst . row) (fromListV (sndV changed)) == [80,99])
+    (fail ("stale proof after a captured import changed " ++ diagnostic changed))
+
 -- Exercise the query protocol with the embedded compiler or a rebuilt
 -- executable. Use an empty Prelude so every declaration is explicit.
 nestedCount :: String
@@ -162,6 +192,7 @@ nestedCount = unlines
 queryChecks :: Runner -> IO ()
 queryChecks run = do
   preparedChecks
+  unitChecks
   let ask k source = run (requestFiles (N k) "Root" [("Root",source)] [("Prelude","")])
       rows k source = do
         reply <- ask k source

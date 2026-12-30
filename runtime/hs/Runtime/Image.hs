@@ -124,13 +124,13 @@ resume (Ready v) _ = v
 resume (Await f) state = f state
 
 prepareInput :: B.ByteString -> Val -> Val -> Val
-prepareInput bytes input = runIdentity (prepareWith IS.empty (\_ _ -> id) bytes input)
+prepareInput bytes input = runIdentity (prepareWith IM.empty (\_ _ _ -> id) bytes input)
 
--- Only interpret callers of nested targets through the memoizing path.
--- A target itself runs in the strict interpreter, so a recursive proof
--- retry belongs to the same lookup as the original call.
+-- Only the strict ancestors of selected calls need the memoizing
+-- interpreter. A unit may itself call other units. A leaf unit runs
+-- its whole implementation in the ordinary interpreter.
 callers :: IM.IntMap Expr -> IS.IntSet -> IS.IntSet
-callers bodies targets = visit targets (IS.toList targets)
+callers bodies targets = visit IS.empty (IS.toList targets)
   where
     incoming = IM.foldlWithKey' (\acc i body -> edges i body acc) IM.empty bodies
     -- Operands in a resolved block are atoms. Calls and branches occur
@@ -144,38 +144,38 @@ callers bodies targets = visit targets (IS.toList targets)
       let more = IS.difference (IS.fromList (IM.findWithDefault [] j incoming)) seen
       in visit (IS.union seen more) (IS.toList more ++ js)
 
--- The memoizer receives entry-block calls and selected nested calls.
 -- On a hit the supplied computation, including child lookups, is skipped.
-prepareWith :: Monad m => IS.IntSet -> (Int -> [Val] -> m Val -> m Val)
+prepareWith :: Monad m => IM.IntMap k -> (k -> Int -> [Val] -> m Val -> m Val)
             -> B.ByteString -> Val -> m (Val -> Val)
-prepareWith nested memo bytes =
+prepareWith units memo bytes =
   let Image bodies root = decode (L.fromStrict bytes)
       run = interpreter bodies
-      routes = callers bodies nested
+      routes = callers bodies (IM.keysSet units)
       values env s = map (\v -> resume v s) env
-      prefix top env (Bind x rest) = do
-        value <- prefix top env x
+      prefix env (Bind x rest) = do
+        value <- prefix env x
         case value of
-          Ready v -> prefix top (Ready v:env) rest
+          Ready v -> prefix (Ready v:env) rest
           Await f -> pure (Await (\s -> let !v = f s in run rest (v:values env s)))
-      prefix top env (Branch c yes no) = do
-        test <- prefix top env c
+      prefix env (Branch c yes no) = do
+        test <- prefix env c
         case test of
-          Ready v -> prefix top env (if isZero v then no else yes)
+          Ready v -> prefix env (if isZero v then no else yes)
           Await f -> pure (Await (\s -> run (if isZero (f s) then no else yes) (values env s)))
-      prefix top env expr
+      prefix env expr
         | all (known env) (operands expr) =
             let fixed = values env zeroV
                 answer = run expr fixed
             in case expr of
               Call j args ->
                 let actuals = map (\a -> run a fixed) args
-                    target = IS.member j nested
                     compute
-                      | not target && IS.member j routes =
-                          (\result -> resume result zeroV) <$> prefix False (map Ready actuals) (bodies IM.! j)
+                      | IS.member j routes =
+                          (\result -> resume result zeroV) <$> prefix (map Ready actuals) (bodies IM.! j)
                       | otherwise = pure answer
-                    apply = if top || target then memo j actuals else id
+                    apply = case IM.lookup j units of
+                      Nothing -> id
+                      Just kind -> memo kind j actuals
                 in Ready <$> apply compute
               _ -> pure (Ready answer)
         | otherwise = pure (Await (\s -> run expr (values env s)))
@@ -192,4 +192,4 @@ prepareWith nested memo bytes =
       operands x = [x]
       slots input = boundarySlots (Await (N . nodeCount),Ready (N (nodeCount input)))
                                   (Await id,Ready input)
-  in \input -> resume <$> prefix True (slots input) root
+  in \input -> resume <$> prefix (slots input) root

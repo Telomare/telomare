@@ -107,6 +107,18 @@ Cached test failures still cause a nonzero exit. Use `--no-cache` to
 check every proof and evaluate every test without reading or writing
 the store.
 
+## Compilation units
+
+On a bundle miss the embedded compiler can reuse five kinds of
+[compilation unit](self-hosting.md#incremental-compilation-units).
+The counts describe work reached during this request. A dependency
+group hit skips its inner specializations and proofs entirely. A
+group miss still allows each of those smaller units to hit.
+
+The compiler image is part of every unit key. After upgrading to a
+different image, the first request starts cold. Existing stores can
+stay in place.
+
 ## Dependency groups
 
 All commands using the same store can share inference and proof results.

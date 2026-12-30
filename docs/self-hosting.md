@@ -32,7 +32,7 @@ ELF objects and invokes a C compiler to link the runtime.
 The CLI and public Haskell library depend on the portable runtime and
 the embedded image. Only the bootstrap splice and reference tests can
 import the private seed library. The splice exports image bytes and a table of
-specialized function names. All commands
+[compilation units](#incremental-compilation-units). All commands
 send source to the compiler implemented in Telomare. `check`, `compile`,
 `build` and `stream` also accept `--compiler PATH` to run a trusted native
 compiler. Protocol errors and child failures stop the command.
@@ -130,6 +130,44 @@ Across three local edits the median was 7.32 seconds with the store and
 7.11 seconds without it. Peak resident memory fell from roughly 640 MiB
 to 483 MiB. This led us to measure checking the unchanged dependencies.
 
+### Incremental compilation units
+
+[CompilationUnit](../self-host/CompilationUnit.tel) defines five functions.
+Each applies a supplied function to its input. The call site chooses how
+much work a hit skips and which data that work can see.
+
+| Unit | Input and captured context | Reusable result |
+| --- | --- | --- |
+| `dependencyGroup` | Parsed modules and the checked prefix | Inferred modules with their independent proofs discharged |
+| `specializationUnit` | Reachable targets and the request for a proof or entry | Specialized program and retry index |
+| `proofUnit` | Program, initial facts and verification mode | Verification outcome including ranks |
+| `nativeBody` | Scheduled body, registers, group labels and first free label | Control flow and new resume blocks |
+| `nativeRoutine` | Routine and the symbol assignments it reads | Machine code, frame size, relocations and root masks |
+
+The native compiler inlines these applications. When producing the
+embedded image, the [seed](../self-host/seed/Seed.hs) keeps a separate
+instance for each specialized application function. It records the unit
+kind against each instance number and fails the build if a kind is missing.
+Previously the host looked up recursive helpers by name. Replacing a
+recursive helper with a library fold could inline the whole cache boundary.
+Now the assembler and specializer can both use `mapFromList`.
+
+The [host](../self-host/CompilerCache.hs) keys a unit by the image digest,
+instance number and exact arguments. The instance fixes the static parts
+of the supplied function. Dynamic captures become arguments. For example,
+changing a definition in Prelude can invalidate a law in an unchanged
+local module because the group captures the checked prefix. The unit
+kind labels statistics. It would be insufficient to identify either
+the computation or its inputs.
+
+[Runtime.Image](../runtime/hs/Runtime/Image.hs) follows incoming calls
+from the unit table. Only callers that can reach another unit need to
+run through the memoizing interpreter. A dependency group can contain
+specializations and proofs. A hit skips all those lookups. On a miss,
+the verifier runs its internal retries in the ordinary interpreter.
+Misses are available for reuse within the request and reach disk only
+after a successful enclosing reply.
+
 ### Reusing inference and verification
 
 A computational ID omits the very facts on which a proof can depend.
@@ -140,21 +178,13 @@ a warm store and with caching disabled.
 
 [Pipeline](../self-host/Pipeline.tel) separates the leading shipped
 modules, remaining dependencies and entry module. Each dependency group
-runs [inferWith](../self-host/CheckModules.tel) with a continuation that
-links the current prefix, verifies the new declarations and returns their
-inferred representations. Later modules cannot supply proof evidence to
+runs [inference](../self-host/CheckModules.tel), links the current prefix,
+verifies the new declarations and returns their inferred representations.
+Later modules cannot supply proof evidence to
 earlier groups. A failed dependency proof can now appear before a type
 error in the client. Inference sizes its work from each module's own
 tokens and decoded strings. The linked world contains definitions and
 values. It carries no work budget.
-
-The [host](../self-host/CompilerCache.hs) memoizes those applications
-in the embedded interpreter. The bootstrap function table selects calls
-by name. A rename can lose reuse. The key uses the image digest, instance
-number and exact tree arguments, including captured values. Static parts
-of the continuation are compiled into the instance. The host publishes
-misses only after a successful enclosing reply. A native compiler executes
-the same checks directly.
 
 With dependency caching enabled, the same 101-test experiment took a
 median of 3.56 seconds across three edits, compared with 7.29 seconds
@@ -166,20 +196,13 @@ of serializing inferred modules can outweigh reuse for cheap checks.
 
 ### Reusing individual proofs
 
-The unit of reuse is a call to [verifyPasses](../self-host/Verify.tel).
+One proof unit covers all passes of [verification](../self-host/Verify.tel).
 Its first-order program already includes assumptions, obligations and
 the bodies of reachable specialized instances. The key also contains the
-initial facts, verification mode and remaining passes. The result can
+initial facts and verification mode. The result can
 include a rank assignment. The compiler retains responsibility for
 rebuilding a specialization after an unsuccessful check.
 Any rebuilt program must match its own verifier key.
-
-[Runtime.Image](../runtime/hs/Runtime/Image.hs) walks the call graph
-backwards from the selected instances. Only their callers need to
-participate in nested lookups. The verifier itself runs in the ordinary
-interpreter, including its retries of failed groups. A hit for an enclosing
-group skips its entire computation. Misses are available locally before
-publication, so repeated proof inputs within a request share work.
 
 The [query regression](../self-host/BuildCheck.hs) illustrates why source
 size makes a poor limit for specialization. Twelve helpers each apply

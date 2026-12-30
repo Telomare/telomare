@@ -1,6 +1,7 @@
 -- Check proof-only code in the same control flow as executable code.
 -- Every incoming path must justify the same order on a recursive group.
 export (verify, verifyWith, verified, Certified, inspectCertified, codeWork)
+import CompilationUnit
 import Bundle
 import Descent
 import IR
@@ -320,8 +321,6 @@ guarded guards root group =
 data Pass = Start | Coverage | Entry
 collected results = mapRight (foldl (\rest ranks -> append ranks rest) []) (sequenceEither (map snd results))
 
--- The cache looks this function up by name. It has to stay recursive, or
--- the compiler would specialize it into its callers.
 verifyPasses _ _ _ (_,results) [] = collected results
 verifyPasses nested facts (Program instances main) (guards,results) (pass:rest) =
   let root = Instance (length instances) "step" atStart [] main Nothing
@@ -352,7 +351,8 @@ verifyPasses nested facts (Program instances main) (guards,results) (pass:rest) 
       other -> other
 
 verifyMode nested facts program =
-  verifyPasses nested facts program ([],[]) [Start,Coverage,Entry,Coverage]
+  let check p = verifyPasses nested facts p ([],[]) [Start,Coverage,Entry,Coverage]
+  in proofUnit check program
 verifyWith = verifyMode True
 verify program = verifyWith (initial [0,1,2,3]) program
 

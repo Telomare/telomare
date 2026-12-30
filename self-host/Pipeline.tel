@@ -1,6 +1,7 @@
 -- All requests discharge the same module obligations and, when present,
 -- verify the entry point. Only executable requests require a step.
 export (compileBundle)
+import CompilationUnit
 import Bundle
 import CheckModules
 import Link
@@ -14,12 +15,15 @@ import Verify
 -- The prefix includes every earlier declaration, including its promises.
 dependencies earlier [] = Right earlier
 dependencies earlier (m:ms) =
-  let finish pending =
-        let checked = append earlier pending
-        in case link checked of
-          Left e -> Left (moduleName m,e)
-          Right world -> mapRight (const pending) (verifyModules world checked pending)
-  in mapRight (append earlier) (inferWith finish [] (reverse earlier) [] Nothing (moduleWaves (m:ms)))
+  let first = moduleName m
+      check modules = case inferAll [] (reverse earlier) modules of
+        Left issue -> Left issue
+        Right pending ->
+          let checked = append earlier pending
+          in case link checked of
+            Left e -> Left (first,e)
+            Right world -> mapRight (const pending) (verifyModules world checked pending)
+  in mapRight (append earlier) (dependencyGroup check (m:ms))
 
 -- The implicit library and explicit imports have different reuse lifetimes.
 -- The entry is always last. A direct build of Prelude has no dependencies.

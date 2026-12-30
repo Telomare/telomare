@@ -4,6 +4,7 @@
 -- Assign homes from the top, which fixes the size of every instruction.
 -- Finally write the bytes from the right.
 export (emitMeasured, emitPlan)
+import CompilationUnit
 import MachineCode
 import Map
 
@@ -920,9 +921,7 @@ parameters _ = 0
 
 -- Each routine is assembled against only the symbols it reads. Keep
 -- numbering of the routine itself outside this call so rows can move.
-assembleRoutine code env ((key,value):rest) =
-  assembleRoutine code (insertMap compare key value env) rest
-assembleRoutine code env [] = case routine env code of
+assembleRoutine code symbols = case routine (mapFromList compare symbols) code of
   (before,body) -> case analyse body emptyMap emptyMap of
     (inside,loop) -> case analyse (join charge before) emptyMap inside of
       (live,entry) -> case (place (Layout 0 0 0 emptyMap) entry,place (Layout 0 0 0 emptyMap) loop) of
@@ -954,7 +953,7 @@ reachable ((i,uses,c):xs) live =
 -- the rows back in number order before serializing the object.
 assembleOne env (i,Job _ reads c) =
   let resolve k = fmapMaybe (\j -> (k,j)) (lookupMap compare k env)
-  in fmapMaybe (\rows -> (i,rows)) (assembleRoutine c emptyMap (mapMaybe resolve reads))
+  in fmapMaybe (\rows -> (i,rows)) (nativeRoutine (assembleRoutine c) (mapMaybe resolve reads))
 emitMeasured rows = case reverse rows of
   [] -> (4,[])
   (_,uses,root):defs ->

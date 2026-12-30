@@ -1,14 +1,17 @@
+{-# LANGUAGE DeriveLift #-}
 -- Trusted source translator for the one compiler shipped with the host.
 -- This path cannot produce a VerifiedProgram or accept a user entry point.
-module Seed (compilerImage) where
+module Seed (compilerImage, UnitKind(..)) where
 
+import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import Data.List (nub)
 import qualified Data.IntMap as IM
-import Surface.IR (progInsts, instName)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
+import Language.Haskell.TH.Syntax (Lift)
 import qualified Runtime.Image as Image
+import Surface.IR (progInsts, instPos)
 import Surface.Encoding
 import Surface.Lower
 import Surface.Parser
@@ -17,7 +20,17 @@ import Surface.Resolve (patVars, reachableDefs)
 import Surface.Sources
 import Surface.Syntax
 
-compilerImage :: IO (Either String (ByteString,[(Int,String)]))
+-- These are the five application combinators in CompilationUnit.tel.
+-- Only the bootstrap needs to know how they are spelled. Positions
+-- identify declarations before specialization and all their instances.
+data UnitKind = Group | Specialization | Proof | Lowering | Routine
+  deriving (Eq,Ord,Show,Lift)
+
+units :: [(String,UnitKind)]
+units = [("dependencyGroup",Group), ("specializationUnit",Specialization),
+         ("proofUnit",Proof), ("nativeBody",Lowering), ("nativeRoutine",Routine)]
+
+compilerImage :: IO (Either String (ByteString,[(Int,UnitKind)]))
 compilerImage = do
   sources <- loadSources "self-host/BuildMain.tel"
   pure $ do
@@ -27,10 +40,16 @@ compilerImage = do
     let defs = link (M.insert "Prelude" pre modules)
         used = reachableDefs defs ["step"]
         mainModule = Module [] [] (M.elems (M.restrictKeys defs used))
-    (attempt,_) <- lower False Nothing primitives (M.singleton "BuildMain" mainModule) "BuildMain"
+        boundaries = M.fromList [(defPos d,kind) | (name,kind) <- units,
+                       Just d <- [M.lookup ("@CompilationUnit." ++ name) defs]]
+    (attempt,_) <- lowerKeeping (M.keysSet boundaries) False Nothing primitives
+                     (M.singleton "BuildMain" mainModule) "BuildMain"
     (program,_,_,_) <- attempt S.empty Nothing
     let executable = Image.executable program
-    pure (Image.snapshot (Image.resolve executable), IM.toList (IM.map instName (progInsts executable)))
+        table = IM.mapMaybe (\inst -> M.lookup (instPos inst) boundaries) (progInsts executable)
+        missing = [name | (name,kind) <- units, kind `notElem` IM.elems table]
+    unless (null missing) (Left ("missing compilation units: " ++ unwords missing))
+    pure (Image.snapshot (Image.resolve executable), IM.toList table)
 
 -- Resolve source names before flattening the import graph. Each constructor
 -- carries its branch and the number of alternatives for pattern erasure.
