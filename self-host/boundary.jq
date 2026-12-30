@@ -9,7 +9,9 @@
 } as $allowed |
 [.["install-plan"][] | select(.["pkg-name"] == "telomare")] as $units |
 INDEX($units[]; .id) as $by_id |
-($allowed | keys) - [$units[] | .["component-name"]] as $missing |
+# Parenthesize the difference: before jq 1.8, `A - B as $x | ...` binds
+# only `B`, turning `$missing` into every component in the plan.
+(($allowed | keys) - [$units[] | .["component-name"]]) as $missing |
 if ($missing | length) > 0 then error("missing production components: \($missing)") else
   [$units[] |
    .["component-name"] as $from |
