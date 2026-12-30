@@ -23,12 +23,20 @@ tuple [x] w = (x,w)
 tuple (x:xs) w = case tuple xs w of
   (rest,next) -> pair x rest next
 
+-- Repeated squaring doubles the length of a constant at each step. Fold
+-- only up to an immediate numeral, so that code stays in proportion to
+-- its source.
+foldable n = n < 9223372036854775808
+
 boolean True = truth
 boolean False = zero
 prim EqNat (Constant a) (Constant b) w = (boolean (a == b),w)
 prim LtNat (Constant a) (Constant b) w = (boolean (a < b),w)
 prim Add (Constant a) (Constant b) w = (Constant (a+b),w)
 prim Sub (Constant a) (Constant b) w = (Constant (a-b),w)
+prim Mul (Constant a) (Constant b) w =
+  let n = a*b
+  in if foldable n then (Constant n,w) else assign (Primitive Mul (Constant a) (Constant b)) w
 prim op a b w = assign (Primitive op a b) w
 
 both (Constant 0) _ w = (zero,w)

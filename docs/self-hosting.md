@@ -309,6 +309,23 @@ check still splits. This approximation can miss a size equality that
 depends on refining the condition. An unsuccessful guess contributes
 no evidence. The ordinary proof still checks the function separately.
 
+The first pass of the ordinary proof also avoids splitting where it
+can. If neither arm calls back into the recursive group being checked,
+it proves the obligations in each arm separately, then checks the rest
+of the function once with an unknown result. It used to do this only
+for arms with no obligations, so ten independent choices containing
+divisions took over 170 seconds to check and sixteen now take under three.
+If the first pass fails, a second follows every combination of arms and
+can use facts that relate one choice to another. Three cases can still
+take exponential time: that second pass, arms that contain both a recursive
+call and an obligation, and a proposed result size for a function whose
+arms have obligations. The Haskell seed's prover has the same weakness.
+
+[Emit](../self-host/Emit.tel) folds products of constants, so dividing by
+`65536 * 65536` needs no proof. It stops at the largest immediate numeral.
+Without that limit, fourteen repeated squarings in the source ran the
+compiler out of memory.
+
 [Ranks](../self-host/Ranks.tel) lists the possible ranks of each
 instance followed by an end marker. Taking or skipping a candidate
 consumes the same list node. A marker requires exactly one choice

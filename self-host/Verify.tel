@@ -79,16 +79,23 @@ edge facts source dest actuals own incoming =
         _ -> compatibleRanks facts source dest actuals
   in EdgeOf (instanceId source) (instanceId dest) pairs
 
--- In the trial, a branch with no check and no local recursive edge
--- may produce any value. Keep all proof expressions intact. The full
--- walk is still available if the result matters to a later obligation.
-free group (PackFix stmt) = case stmt of
-  Assign _ (Invoke _ i _) -> not (any (\d -> instanceId d == i) group)
-  Assign _ _ -> True
-  Assume xs _ -> all (free group) xs
-  Require _ _ xs (Constant n) -> n > 0 && all (free group) xs
-  Choose _ _ a _ b _ -> all (free group) a && all (free group) b
-  _ -> False
+-- In the trial, the result of a choice with no local recursive edge may
+-- be any value. If its arms have checks, prove them within each arm.
+-- Either way the continuation runs once. Following every combination of
+-- arms through it would double the work at each choice. The full walk is
+-- still available if the result matters to a later obligation.
+data Arms = Unchecked | SelfContained | Entangled
+withCheck Entangled = Entangled
+withCheck _ = SelfContained
+
+arms group found (PackFix stmt) = case stmt of
+  Assign _ (Invoke _ i _) -> if any (\d -> instanceId d == i) group then Entangled else found
+  Assign _ _ -> found
+  Assume xs _ -> foldl (arms group) found xs
+  Require _ _ xs (Constant n) -> foldl (arms group) (if n > 0 then found else withCheck found) xs
+  Require _ _ xs _ -> foldl (arms group) (withCheck found) xs
+  Choose _ _ a _ b _ -> foldl (arms group) (foldl (arms group) found a) b
+  _ -> Entangled
 
 -- Join an obligation-free choice without splitting the continuation.
 -- Both arms start with the same facts. Export only a length they agree
@@ -131,12 +138,17 @@ advance ((trial,(listsChecked,guards)),group,summary) source facts own incoming 
       Impossible p -> if listsChecked then Right ([],evidence) else Left (Invalid p 92 [])
       Choose i test yes a no b ->
         let arm xs x = schedule xs (Alias i x:rest)
-            other = branchOn False test (arm no b) []
-        in if trial && all (free group) yes && all (free group) no
-           then case evidence of
-             Sizes -> go (sizeStep facts (PackFix stmt)) rest
-             _ -> go (plain facts i (variable i)) rest
-           else Right (branchOn True test (arm yes a) other,evidence)
+            follow left right others = Right (branchOn True test left (branchOn False test right others),evidence)
+            split = \_ -> follow (arm yes a) (arm no b) []
+        in case (if trial then foldl (arms group) (foldl (arms group) Unchecked yes) no else Entangled) of
+          Entangled -> split ()
+          Unchecked -> case evidence of
+            Sizes -> go (sizeStep facts (PackFix stmt)) rest
+            _ -> go (plain facts i (variable i)) rest
+          -- A size guess has no second pass, so it keeps the arms apart.
+          SelfContained -> case evidence of
+            Sizes -> split ()
+            _ -> follow (schedule yes []) (schedule no []) [Path (plain facts i (variable i)) own incoming rest]
       Assign i (Invoke p j args) ->
         let next = summarize facts i summary j args
             resume more = Right ([Path next own Nothing rest],more)
@@ -305,7 +317,11 @@ proofTasks groups =
 proveTask nested checks facts root (group,summary) = case group of
   [] -> case fast (snd checks) [] root of
     Just _ -> Right []
-    Nothing -> mapRight (const []) (checkBlock (Edges []) ((False,checks),[],summary) root facts (bodyOf root))
+    Nothing ->
+      let check trial = mapRight (const []) (checkBlock (Edges []) ((trial,checks),[],summary) root facts (bodyOf root))
+      in case check True of
+        Left _ -> check False
+        proved -> proved
   _ -> ordersFor nested checks group summary
 
 -- Guards only change the proof of a function that has or calls one.

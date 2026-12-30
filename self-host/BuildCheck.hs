@@ -563,6 +563,26 @@ nativeChecks run = do
           , "step (_, (s,i)) = (s,i)" ]
     _ <- run (request (gap "<= 16")) >>= either fail pure . decode
     reject run 98 (gap "> 0")
+  -- Every arm divides by a computed value and needs its own proof. Check
+  -- them once instead of following each of the 2^16 combinations.
+  check "independent checked arms" $ do
+    let arms = [1..16] :: [Natural]
+        arm k = "(if s % " ++ show (k+2) ++ " == n % " ++ show (k+3) ++ " then n % (n+" ++ show k ++ ") else 1)"
+        total n = sum [if 2 `mod` (k+2) == n `mod` (k+3) then n `mod` (n+k) else 1 | k <- arms]
+        inputs = [0,5,41] :: [Natural]
+    reply <- run (request ("step ((s,n),_) = (s," ++ intercalate " + " (map arm arms) ++ ")"))
+    entry :| bodies <- either fail pure (decode reply)
+    linked entry bodies $ \execute -> do
+      result <- execute ["--state","2"] (unlines (map show inputs))
+      unless (result == (ExitSuccess,unlines (map (show . total) inputs),""))
+        (fail ("independent checked arms: " ++ show result))
+  -- Folding every product would store a constant of 2^19 bits here.
+  check "repeated squaring of a constant" $ do
+    let square i = "      a" ++ show i ++ " = a" ++ show (i-1) ++ " * a" ++ show (i-1)
+    _ <- run (request (unlines (["step ((s,n),_) =","  let a0 = 65536 * 65536"]
+      ++ map square [1..14 :: Int] ++ ["  in (s,if n == 7 then a14 % 10 else 1)"])))
+      >>= either fail pure . decode
+    pure ()
   check "size through a final choice" $ do
     let size other = unlines
           [ "size 0 = 0"
@@ -2800,7 +2820,7 @@ negativeTags = [(name,tag) | (tag,names) <-
           "bad_match_capture","bad_match_parent","bad_measure","bad_mutual_positions","bad_proof_cycle"])
   , (91, ["bad_closure","bad_mutual_closure"])
   , (92, ["bad_cover","bad_shadow_nomatch"])
-  , (93, ["bad_mod"])
+  , (93, ["bad_arm_divisor","bad_arm_leak","bad_arm_result","bad_mod"])
   , (95, ["bad_guard_char"])
   , (96, ["bad_add_overflow","bad_ann","bad_branch_fact","bad_induct","bad_induct_base",
           "bad_induct_capture","bad_induct_length","bad_induct_step","bad_integer_interval",

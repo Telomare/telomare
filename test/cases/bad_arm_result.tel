@@ -1,0 +1,6 @@
+-- expect-error: must satisfy its annotation
+-- The check inside the arm holds. Its result can still be zero.
+step (_, (s,i)) =
+  let n = readNat 0 i
+      d = if n > 3 then n % (n+1) - 4 else 2
+  in (s, natTree (7 % d))

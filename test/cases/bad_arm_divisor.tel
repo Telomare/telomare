@@ -1,0 +1,6 @@
+-- expect-error: must satisfy its annotation
+-- The divisor is zero when n is 4. The outer test does not rule it out.
+step (_, (s,i)) =
+  let n = readNat 0 i
+      m = readNat 0 s
+  in (s, natTree (if n > 3 then (if m == 2 then 5 % (n-4) else 1) else 1))

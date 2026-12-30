@@ -1,0 +1,6 @@
+-- expect-error: must satisfy its annotation
+-- The first arm proves that n is positive. The second cannot use that.
+step (_, (s,i)) =
+  let n = readNat 0 i
+      m = readNat 0 s
+  in (s, natTree ((if n > 1 then 5 % n else 0) + (if m > 1 then 5 % n else 0)))
