@@ -6,11 +6,9 @@ import IR
 import MachineCode
 import Map
 import NativeEquation
-import Ranks
 import Executable
 import RuntimeBlock
 import Recurrence
-import Verify
 import Optimize
 import Fusion
 import Work
@@ -232,19 +230,11 @@ component emit (Right group) =
       first = foldr const 0 (map (compose routineId origin) group)
   in emit (loopKey first) numbered members (foldl (pieces labels) (Labels n []) members)
 
--- The opaque certificate fixes both specialization and order assignment.
--- Grouping precedes erasure, including edges in proofs and rank expressions.
--- The routines keep this order, with the entry last. It is often the longest.
-nativePlan summarize fuel certified = case inspectCertified certified of
-  (Program instances main,_) ->
-    let builtin d = instanceId d < 2
-        kernels = filter builtin instances
-        others = filter (compose not builtin) instances
-        build (functions,rules,body,kept) =
-          let unused = 1 + foldl max 1 (map (compose routineId origin) (concat functions))
-              lower = component (nativeGroup summarize unused)
-              lowered = mapGroups lower (append (map Right functions) [Left body])
-          in (concatMap fst lowered,concatMap snd lowered,rules,(body,functions,kept))
-    in case proofGroups fuel others of
-      Left e -> Left e
-      Right groups -> mapRight build (optimize fuel (append (map singleton kernels) groups) main)
+-- The entry is last. It is often the longest.
+nativePlan summarize fuel certified =
+  let build (functions,rules,body,kept) =
+        let unused = 1 + foldl max 1 (map (compose routineId origin) (concat functions))
+            lower = component (nativeGroup summarize unused)
+            lowered = mapGroups lower (append (map Right functions) [Left body])
+        in (concatMap fst lowered,concatMap snd lowered,rules,(body,functions,kept))
+  in mapRight build (optimize fuel certified)

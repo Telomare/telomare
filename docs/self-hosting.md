@@ -586,8 +586,23 @@ The report counts static call sites across both arms for every entry
 target and each target whose count changed inside a function. It also counts
 the helpers introduced by sharing before unreachable code is removed.
 
-[Optimize](../self-host/Optimize.tel) handles verified components in
-[waves](../self-host/Waves.tel), and those in one wave run in parallel. A
+[Optimize](../self-host/Optimize.tel) takes a certified program and
+groups functions by the calls that survive proof erasure. For example,
+suppose a list counter `f` calls `g` only in an assertion and `g` calls
+`f` on a shorter list. Verification checks their mutual recursion.
+The optimizer can turn `f` into an accumulator loop even if the step
+also calls `g`. If only the assertion needs `g`, the optimizer skips
+it entirely. Merely dropping unreachable functions would miss the
+first case.
+
+This separation applies to a fixed specialization. A proof can still
+change which functions reach the optimizer. For example, if the only
+cycle through `g` uses the assertion, deleting it can let the specializer
+inline `g` into the step. The regression gives `g` a recursive call of
+its own so both builds exercise the same specialization boundary.
+
+The same edges determine which components the entry needs and which
+can run in parallel in [waves](../self-host/Waves.tel). A
 component only needs what the compiler has learned about the routines it
 calls, and they are all in earlier waves. The waves follow from the call
 graph, so the number of workers doesn't affect the result. A singleton publishes a summary of its simplified result

@@ -11,11 +11,20 @@ requires trust.
 [Verify](../self-host/Verify.tel) constructs a `Certified` value only
 after checking the specialized program. If specialization retries, the
 result contains the new program and its own order assignment.
-[Machine](../self-host/Machine.tel) groups the instances before
-discarding proof-only code. Erasure can remove edges and cannot add
-recursive calls. No consumer needs to reconstruct a measure from the
-inspection stream. This is an internal interface, without a separately
-replayable certificate.
+[Optimize](../self-host/Optimize.tel) computes strongly connected
+components using only calls in executable assignments, including both
+arms of each choice. Dropping calls in proof statements and measures
+can split a verified component but cannot join two of them. Every cycle
+left in the executable graph therefore has the original termination
+argument. Calls between the new components follow their own acyclic
+order, even when both endpoints belonged to one verified component.
+
+The optimizer starts with the entry's callees and the kernel routines
+that implement primitives. Visiting components from callers to callees,
+it keeps an entire component if any member is needed and marks all its
+callees. Every path from a root stays inside the retained components.
+No consumer needs to reconstruct a measure from the inspection stream.
+This is an internal interface, without a separately replayable certificate.
 
 Fix an input. The [descent argument](termination.md) gives a
 finite tree of invocations in each group, including for overlapping

@@ -1,4 +1,4 @@
--- Consume verified groups in waves. A group only needs the facts and
+-- Consume executable groups in waves. A group only needs the facts and
 -- layouts of the routines it calls, and those are all in earlier waves.
 -- The waves follow from the program alone, so scheduling never decides
 -- which facts will be available to callers.
@@ -8,11 +8,14 @@ import Demand
 import Executable
 import IR
 import Fusion
+import Graph
 import Map
 import Order
 import Ranks
 import Recurrence
+import Set
 import ValueFacts
+import Verify
 import Waves
 
 data Function site = Optimized FunctionOrigin (Body site) (Maybe Recurrence) (List (Nat,Nat))
@@ -68,19 +71,39 @@ improveWaves fuel count shared supply done (wave:rest) =
           groups = concatMap (\(found,_,_) -> found) results
       in improveWaves fuel count known next (groups:done) rest
 
-groupWaves components =
-  let place group = (group,map instanceId group,concatMap (compose mapKeys (compose sourceCalls bodyOf)) group)
-  in waves compare (map place components)
+-- Only calls outside proofs survive erasure. Use those same edges for
+-- recursion, reachability and waves. Components come callees first, so
+-- one backwards walk from the entry reaches every required component.
+-- Include both kernel roots for primitives lowered without an Invoke.
+executableGroups instances main =
+  let roots = setFromList compare (0:1:mapKeys (sourceCalls main))
+      row inst =
+        let calls = mapKeys (sourceCalls (bodyOf inst))
+        in ((inst,calls),instanceId inst,calls)
+      keep component (needed,groups) =
+        let members = flattenComponent component
+            group = map fst members
+            ids = map instanceId group
+        in if any (\i -> memberSet compare i needed) ids then
+             let calls = concatMap snd members
+                 more = foldr (insertSet compare) needed calls
+             in (more,(group,ids,calls):groups)
+           else (needed,groups)
+  in snd (foldr keep (roots,[]) (stronglyConnected compare (map row instances)))
 
-optimize fuel components main =
-  let self = 1 + foldl max 1 (concatMap (map instanceId) components)
+optimize fuel certified = case inspectCertified certified of
+  (Program instances main,_) -> optimizeEntry fuel instances main
+
+optimizeEntry fuel instances main =
+  let rows = executableGroups instances main
+      self = 1 + foldl max 1 (map instanceId instances)
       finish shared supply groups body = case shared of
         Shared rules facts table -> case rewriteBody table facts [0,1,2,3] body supply of
           (entry,s) -> case drain s of
             (routines,u) -> case adaptAll (nextId u) (append groups (map singleton routines)) entry of
               (defs,root,inputs) -> case renumber self defs root inputs (retained u) of
                 (functions,final,changes) -> (functions,rules,final,changes)
-  in case improveWaves fuel (length components) nothingShared (initial (self+1)) [] (groupWaves components) of
+  in case improveWaves fuel (length rows) nothingShared (initial (self+1)) [] (waves compare rows) of
     Left e -> Left e
     Right (shared,supply,groups) -> case shared of
       Shared rules _ _ -> mapRight (finish shared supply groups) (entryBody rules fuel main)

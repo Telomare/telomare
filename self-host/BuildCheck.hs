@@ -1441,6 +1441,24 @@ forecastChecks run = do
             result <- count ["--state","2","--cells","2000000"] (unlines inputs)
             unless (result == (ExitSuccess,unlines ticks,""))
               (fail (name ++ " instruction forecast " ++ show (result,ticks)))
+  -- The proof calls g and g calls f. Erasing the assertion leaves f
+  -- alone in its loop, so it can count with no continuation frames.
+  let proofCycle count output =
+        [ "f [] = 0", "f (_:xs) = " ++ count
+        , "g [] = 0", "g (_:xs) = g xs + f xs"
+        , "step (_, (s,PackFix xs)) = (s," ++ output ++ ")" ]
+      asserted = "assert (\\_ -> g xs >= 0) (1 + f xs)"
+  suspended "proof-only helper" (proofCycle asserted "f xs") "8"
+    [("100","100")] (Just ["(103, 0, 4, 1)"])
+  -- Give g its own recursion so specialization keeps it in both builds.
+  -- When both helpers remain reachable, the surviving edge g -> f
+  -- must not put them in one loop. Compare both the step and predictor.
+  check "proof-only back edge" $ do
+    let build count = compile buildBundle (unlines (proofCycle count "(f xs,g xs)"))
+                      >>= either fail pure . decodeBuild
+    plain <- build "1 + f xs"
+    checked <- build asserted
+    unless (plain == checked) (fail "erased call changed the native build")
   -- Same size, different literal. Same code, three inputs. Neither
   -- should introduce a helper. The shared version charges one call.
   forM_ [("+1","n",1),("+2","n",0),("+1","s",0)] $ \(term,arm,countBodies) -> check ("sharing " ++ term ++ " " ++ arm) $ do
