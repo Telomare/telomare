@@ -62,7 +62,7 @@ checkGuarded theories env (Theorem (Equation p n _ (_:_) _)) =
                          then Right () else invalid
           Nothing -> invalid
         _ -> invalid
-    Nothing -> Left Limit
+    Nothing -> Left (Internal p "CheckModules.checkGuarded")
 checkGuarded _ _ _ = Right ()
 
 wires (Wire p n t) = [(p,n,t)]
@@ -70,7 +70,7 @@ wires _ = []
 checkWire fuel env (p,n,t) = if isJust (domain env n) then Left (Invalid p 62 n)
   else case readDomains fuel env True [] [t] of
     Right ([ty],_) -> if stored ty then Right (p,n) else Left (Invalid p 61 n)
-    Right _ -> Left Limit
+    Right _ -> Left (Internal p "CheckModules.checkWire")
     Left e -> Left e
 
 proofEntries =

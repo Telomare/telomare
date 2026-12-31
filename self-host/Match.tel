@@ -76,7 +76,7 @@ inspect p env pat value test todo w =
     _ -> tested ()
 
 walk _ _ _ [] local test w = Right (test,local,w)
-walk [] _ _ _ _ _ _ = Left Limit
+walk [] _ _ _ _ _ _ = outOf SpecializationWork
 walk (_:fuel) p env ((PackFix (PVar _ n),value):todo) local test w =
   walk fuel p env todo ((n,value):local) test w
 walk (_:fuel) p env ((PackFix PWild,_):todo) local test w = walk fuel p env todo local test w
@@ -97,7 +97,7 @@ shapeFact _ _ w = w
 matchRow fuel site env patterns args local w =
   let pairs = zip patterns args
   in if length patterns == length args then walk fuel site env pairs local truth (foldr (shapeFact env) w pairs)
-     else Left Limit
+     else Left (Internal site "Match.matchRow")
 
 -- Before the first row, require that no case which the rows miss can
 -- occur. Each claim starts from the shape of one such case. The rows that

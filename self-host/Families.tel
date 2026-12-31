@@ -70,7 +70,7 @@ probe p handlers st = case unknowns 3 st of
               Right s -> mapRight (\xs -> sub loose (identify xs [] 0 [])) (traverseEither (solved s) fields)
           _ -> Left (Invalid p 74 [])
         _ -> Left (Invalid p 74 [])
-  _ -> Left Limit
+  _ -> broken "Families.probe"
 
 deriveFamily p advertised handlers st =
   let candidate = maybe (probe p handlers st) (\(Scheme _ t) -> Right t) advertised

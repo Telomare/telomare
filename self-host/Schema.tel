@@ -50,7 +50,7 @@ fields (c,ts) = mapRight (\xs -> (c,xs)) (traverseEither readWire ts)
 constructorRow (c,ts) = (0,0,118,length c:append c (concatMap code ts))
 
 collect _ _ [] _ rows = Right (concat (reverse rows))
-collect [] _ _ _ _ = Left Limit
+collect [] _ _ _ _ = broken "Schema.collect"
 collect (_:fuel) scope (n:todo) seen rows =
   if elemBy sameText n seen then collect fuel scope todo seen rows
   else case lookupBy sameText n scope of

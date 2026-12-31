@@ -38,7 +38,7 @@ variable world env locals n = case find (compose (sameText n) snd) (numbered 0 l
 
 arm locals (pat,x) = Bind locals [pat] x
 walk _ _ _ [] acc = Right (reverse acc)
-walk _ _ [] _ _ = Left Limit
+walk _ _ [] _ _ = broken "DefinitionGraph.walk.work"
 walk world env (_:fuel) (job:rest) acc =
   let more jobs out = walk world env fuel jobs out
       emit code jobs = more jobs (TokenData code:acc)
@@ -59,7 +59,7 @@ walk world env (_:fuel) (job:rest) acc =
         PCons _ a b -> emit [11] (next locals (a:b:ps))
         PCon _ n args -> more (next locals (append args ps))
           (global world env n:TokenData [12,length args]:acc)
-        _ -> Left Limit
+        _ -> broken "DefinitionGraph.walk.pattern"
     Expression locals (PackFix (Indexed _ expr)) ->
       let child = Expression locals
           apply f a = emit [13] (child f:child a:rest)
@@ -112,13 +112,13 @@ follow (Edge key) pending = key:pending
 follow _ pending = pending
 
 visit _ _ _ _ _ _ [] out = Right (concat (reverse out))
-visit _ _ _ _ _ [] _ _ = Left Limit
+visit _ _ _ _ _ [] _ _ = broken "DefinitionGraph.visit.work"
 visit limit world extra roots seen (_:fuel) (key:rest) out =
   if memberSet nameOrder key seen then visit limit world extra roots seen fuel rest out
   else
     let body = case target world key of
           Just (Target owner (Defined _ _ _ d)) -> walk world (scope owner) limit [Group [] d] []
-          Nothing -> maybe (Left Limit) Right (lookupMap nameOrder key extra)
+          Nothing -> maybe (broken "DefinitionGraph.visit.name") Right (lookupMap nameOrder key extra)
     in case body of
       Left e -> Left e
       Right pieces ->

@@ -29,7 +29,7 @@ targetRows owner component =
         Cyclic _ -> True
         Acyclic _ -> False
       row d = case entry (scope owner) (bindingName d) of
-        Nothing -> Left Limit
+        Nothing -> Left (Internal (bindingPos d) "Link.targetRows")
         Just (Entry key _ (Scheme _ ty)) -> Right (key,Target owner (Defined key rec ty d))
   in traverseEither row (flattenComponent component)
 

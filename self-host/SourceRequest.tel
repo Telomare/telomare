@@ -1,6 +1,6 @@
 -- Version two accepts (2,entry,[(origin,name,source)]). A character
 -- must be an actual numeral, including inside unused source files.
-export (requestBundle, requestBuild, selection, reportIssue)
+export (requestBundle, requestBuild, selection, reportIssue, respond)
 import Bundle
 import Parse
 import Tokens
@@ -34,7 +34,11 @@ request _ _ _ = (1,[])
 issue (Lexical (Diagnostic (Pos l c) e)) = lexicalFailure l c e
 issue (Syntactic e) = diagnose e
 issue (Invalid (Pos l c) k name) = (2,[(l,c,k,name)])
-issue Limit = (4,[])
+issue (Exhausted budget) = (2,[(1,1,budgetTag budget,[])])
+issue (Internal (Pos l c) site) = (4,[(l,c,49,site)])
 
 reportIssue (name,e) = case issue e of
   (status,records) -> (status,(0,0,80,name):records)
+
+respond (Left e) = reportIssue e
+respond (Right rows) = (0,rows)

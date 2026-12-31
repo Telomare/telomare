@@ -815,7 +815,7 @@ step ((a,b), (s,i)) = (s, [foldl trimTree s (forest i),foldl (flip trimTree) s (
 walk f g z [] = z
 walk f g z (x:xs) = walk (flip g) g (f z x) xs
 step (_, (s,i)) = let g = (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip trimTree)))))))))))) in (s,walk g g s (forest i))
-=== limit
+=== gap 45
 step (_, (s,i)) =
   let f0 = id
       f1 = (compose f0 f0)

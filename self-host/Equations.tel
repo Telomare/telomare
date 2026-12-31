@@ -150,7 +150,7 @@ validLaw fuel family access rel ops (Equation p n params guards goal) =
               else all (validRelation fuel rel names ops) (goal:guards)
   in if not valid || any (\x -> elemBy sameText x (map fst ops)) names then Left (Invalid p 68 n)
      else validateNames 68 [] params
-validLaw _ _ _ _ _ _ = Left Limit
+validLaw _ _ _ _ _ _ = broken "Equations.validLaw"
 
 validateTheory fuel theories theory =
   let family = sameText (take 8 (theoryKey theory)) "@family."

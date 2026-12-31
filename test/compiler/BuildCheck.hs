@@ -216,6 +216,29 @@ queryChecks run = do
     extended <- ask mode (source ++ ignored)
     unless (fstV alone == N 0 && alone == padded && alone == extended)
       (fail ("expected the same successful compilation in mode " ++ show mode))
+  -- Running out of a budget is an error in a valid program. It names the
+  -- module, the position, the definition and the budget.
+  let doubled = init (lines (expanded (19 :: Int)))
+      d i = "d" ++ show (i :: Int)
+      entry = "step (_, (s,i)) = (s,i)"
+      runsOut files why = do
+        reply <- run (checkBundle "Root" files [("Prelude","")])
+        unless (fstV reply == N 2 && diagnostic reply == why)
+          (fail ("expected " ++ why ++ ", got " ++ diagnostic reply))
+  runsOut [("Root",unlines (doubled ++ ["walk [] = 0","walk (x:xs) = f19 x + walk xs",
+      "step (_, (s,i)) = (s,walk [1,2])"]))]
+    "Root:23:22 (45) specialization ran out of work @Root.walk"
+  runsOut [("Root",unlines (doubled ++ ["step (_, (s,i)) = (s,f19 1)"]))]
+    "Root:21:1 (45) specialization ran out of work step"
+  runsOut [("Root",unlines ["import Lib",entry]),("Lib",unlines (doubled ++ ["law same x = f19 x == f19 x"]))]
+    "Lib:21:5 (45) specialization ran out of work same"
+  runsOut [("Root",unlines ["import Lib",entry]),
+           ("Lib",unlines ("d0 x = (x,x)" : [d i ++ " x = " ++ d (i-1) ++ " (" ++ d (i-1) ++ " x)" | i <- [1..4]]))]
+    "Lib:4:1 (44) type inference ran out of work d3"
+  let bug = listV [entryRow 80 (N 0) "Root",entryRow 49 (N 3) "Pass.site"]
+      entryRow k at name = pairV at (pairV at (pairV (N k) (listV [N (fromIntegral (fromEnum c)) | c <- name])))
+  unless ("Root:3:3 (49) internal compiler error" `isPrefixOf` diagnostic (pairV (N 4) bug))
+    (fail (diagnostic (pairV (N 4) bug)))
   portable <- rows 9 program
   schema <- rows 12 program
   terminal <- rows 14 program
@@ -974,9 +997,12 @@ nativeChecks run = do
 emitterChecks :: Checks ()
 emitterChecks = do
   let decode = decodeNative "nl_main"
+      emitter =
+        [ "import Bundle", "import MachineCode", "import SourceRequest", "import X86"
+        , "emitted plan = respond (mapLeft (\\e -> (\"Client\",e)) (emitPlan plan))" ]
       emit label body = do
         program <- loadClient
-          (["import MachineCode", "import X86", "step _ ="] ++ body)
+          (emitter ++ "step _ =" : body)
         StepChecks.run program label zeroV >>= either fail pure . decode
   -- List matches must test the value directly. Scanning the spine of
   -- each successive tail makes a linear traversal quadratic. Exercise
@@ -987,7 +1013,7 @@ emitterChecks = do
       , "      eq a b = Seq (Fan a b) (Use 4)"
       , "      positive = Seq (Fan nil (ReadSlot 0)) (Use 3)"
       , "      answers = fields [eq (ReadSlot 0) nil,eq (literal 0) input,positive]"
-      , "  in (0,emitPlan (NativePlan [] (Straight (LetSlot input (Fan nil answers)))))" ]
+      , "  in (0,emitted (NativePlan [] (Straight (LetSlot input (Fan nil answers)))))" ]
     when ("nl_x64_prim2" `elem` concatMap (map relSymbol . elfRelocs) (tests:testBodies))
       (fail "zero comparison emitted a general arithmetic call")
     linked tests testBodies $ \execute -> do
@@ -1002,7 +1028,7 @@ emitterChecks = do
     trees :| treeBodies <- emit "native tree arithmetic"
       [ "  let op i = Seq (Fan First Second) (Use i)"
       , "      root = Seq (sn Second) (Fan nil (fields (map op (indices 5))))"
-      , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
+      , "  in (0,emitted (NativePlan [] (Straight root)))" ]
     linked trees treeBodies $ \execute -> do
       let values = [zeroV,N 1,N 3,listV [N 7,N 8,N 9],pairV zeroV (numbers 1 8)]
           inputs = [pairV x y | x <- values, y <- values]
@@ -1018,7 +1044,7 @@ emitterChecks = do
     orders :| orderBodies <- emit "native spine order"
       [ "  let split i = Seq (Fan First Second) (Use i)"
       , "      root = Seq (sn Second) (Fan nil (fields [split 1,split 3,split 4,Use 1,Use 3,Use 4]))"
-      , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
+      , "  in (0,emitted (NativePlan [] (Straight root)))" ]
     linked orders orderBodies $ \execute -> do
       let limit = 2^(63::Int)
           ordinary n = pairV (N 5) (N n)
@@ -1038,7 +1064,7 @@ emitterChecks = do
       [ "  let part side = DivPart side First Second"
       , "      both = Seq (Fan First Second) (Use 5)"
       , "      results = fields [part False,part True,both]"
-      , "  in (0,emitPlan (NativePlan [] (Straight (Seq (sn Second) (Fan nil results)))))" ]
+      , "  in (0,emitted (NativePlan [] (Straight (Seq (sn Second) (Fan nil results)))))" ]
     linked parts partBodies $ \execute -> do
       let values = [zeroV,N 1,N 2,N 7,listV [N 7,N 8,N 9],N (2^(63::Int)),N (2^(129::Int)+1)]
           inputs = [pairV x y | x <- values, y <- values]
@@ -1053,7 +1079,7 @@ emitterChecks = do
       [ "  let double _ acc = Seq (Fan Pass Pass) acc"
       , "      grow = Seq (Skip 2) (foldr double Pass (indices 70))"
       , "      root = Fan nil (Seq grow (Fan (Account CountNodes) (Account CountNodes)))"
-      , "  in (0,emitPlan (NativePlan [] (Straight root)))" ]
+      , "  in (0,emitted (NativePlan [] (Straight root)))" ]
     linked counted defs $ \execute -> do
       let answer k = let n = N ((k+1)*2^(70::Int)-1) in showVal (pairV n n)
       result <- execute ["--cells","150"] "0\n3\n0\n"
@@ -1068,7 +1094,7 @@ emitterChecks = do
     local :| rest <- emit "native locals"
       [ "  let add = plus (ReadSlot 1) (ReadSlot 0)"
       , "      code = LetSlot (Skip 2) (LetSlot (literal 2) (Fan nil add))"
-      , "  in (0,emitPlan (NativePlan [] (Straight code)))" ]
+      , "  in (0,emitted (NativePlan [] (Straight code)))" ]
     let symbols = map relSymbol (elfRelocs local)
     unless (length (filter (== "nl_x64_cons") symbols) == 1 &&
             "nl_x64_prim2" `elem` symbols) (fail "materialized a local or primitive operand pair")
@@ -1081,10 +1107,10 @@ emitterChecks = do
         (fail ("missing projection charge: " ++ show (status,out,err)))
   check "unencodable projection charge" $ do
     tooFar <- loadClient
-      [ "import MachineCode", "import X86"
-      , "step _ = (0,emitPlan (NativePlan [] (Straight (Skip 2147483648))))" ]
+      (emitter ++
+      [ "step _ = (0,emitted (NativePlan [] (Straight (Skip 2147483648))))" ])
     refused <- StepChecks.run tooFar "unencodable projection charge" zeroV
-    unless (refused == pairV (N 4) zeroV) (fail "accepted a negative projection charge")
+    unless (blames "Client" 48 refused) (fail ("negative projection charge: " ++ diagnostic refused))
   -- Only a saved environment needs to rebuild the list of locals.
   -- Test reads spanning the frame and the underlying input, including
   -- a temporary between bindings, plus reconstruction in both branches.
@@ -1093,7 +1119,7 @@ emitterChecks = do
       [ "  let inside = fields [ReadSlot 0,ReadSlot 1,ReadSlot 3,First,Second,Pass]"
       , "      branch = LetSlot (literal 18446744073709551617) inside"
       , "      code = LetSlot (ReadSlot 0) (Fan nil (Test Second branch First))"
-      , "  in (0,emitPlan (NativePlan [] (Straight (Seq (Skip 2) code))))" ]
+      , "  in (0,emitted (NativePlan [] (Straight (Seq (Skip 2) code))))" ]
     linked saved more $ \execute -> do
       let big = N (2^(64::Int)+1)
           env = listV [N 7,N 7,N 8]
@@ -2952,7 +2978,6 @@ corpus run = do
       Corpus.Reject tag -> expect tag reply
       Corpus.Gap tag | accepted reply -> fail ("now accepted, so change this gap to accept\n" ++ src)
                      | otherwise -> expect tag reply
-      Corpus.Limit -> unless (fstV reply == N 4) (wrong reply "expected a limit")
 
 pairedChecks :: Runner -> Checks ()
 pairedChecks run = do

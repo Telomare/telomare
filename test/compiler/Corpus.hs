@@ -5,8 +5,8 @@
 -- > === accept      The program compiles and agrees with the oracle.
 -- > === accept small   The same, but its cost explodes with the input.
 -- > === reject 90   The program is wrong and gets this diagnostic.
--- > === gap 90      The program is right, but the checker cannot see why.
--- > === limit       The compiler gives up.
+-- > === gap 90      The program is right, but the checker cannot see why
+-- >                 or runs out of a budget.
 module Corpus (Entry(..), Verdict(..), loadCorpus, inputsFor, smallInputs) where
 
 import Data.List (isPrefixOf, sort)
@@ -15,7 +15,7 @@ import System.FilePath ((</>))
 
 import Runtime.Value
 
-data Verdict = Accept | AcceptSmall | Reject Int | Gap Int | Limit deriving (Eq, Show)
+data Verdict = Accept | AcceptSmall | Reject Int | Gap Int deriving (Eq, Show)
 data Entry = Entry { label :: String, verdict :: Verdict, source :: String }
 
 loadCorpus :: IO [Entry]
@@ -35,7 +35,6 @@ loadCorpus = do
           ["accept","small"] -> pure AcceptSmall
           ["reject",k] -> pure (Reject (read k))
           ["gap",k] -> pure (Gap (read k))
-          ["limit"] -> pure Limit
           _ -> fail (name ++ " has an invalid verdict")
         (Entry name v (unlines (map snd body)) :) <$> entries file more
 

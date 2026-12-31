@@ -50,7 +50,7 @@ itemNodes (Builder p n args ds) =
   Record p 43 (length args:length ds:n):append (map (compose wordNode snd) args) (map Def ds)
 
 write _ [] out = (0,reverse out)
-write [] _ _ = (4,[])
+write [] _ _ = internal 1 1 "Parse.write.work"
 write (_:fuel) (Def (Definition (Pos l c) name n pat body):rest) out =
   let next = Exp body:rest
   in write fuel (if n == 0 then next else Pat pat:next) ((l,c,0,n:name):out)
@@ -72,7 +72,7 @@ write (_:fuel) (Pat (PackFix node):rest) out = case node of
   PNil (Pos l c) -> write fuel rest ((l,c,10,[]):out)
   PCons (Pos l c) x xs -> write fuel (Pat x:Pat xs:rest) ((l,c,11,[]):out)
   -- The parser never produces the patterns of later passes.
-  _ -> (4,[])
+  _ -> internal 1 1 "Parse.write.pattern"
 write (_:fuel) (Exp (PackFix node):rest) out = case node of
   EAnn (Pos l c) x t -> write fuel (Exp x:Dom t:rest) ((l,c,19,[]):out)
   ENat (Pos l c) n -> write fuel rest ((l,c,16,[n]):out)

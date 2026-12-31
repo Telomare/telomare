@@ -17,8 +17,8 @@ rankInfo (Nested i) = [4,i]
 block (Block xs result) rest = foldr (\x todo -> StatementOf x:todo) (Return result:rest) xs
 instructions inst rest = Header inst:block (bodyOf inst) rest
 
-stream _ _ [] acc = (0,reverse acc)
-stream [] _ _ _ = (4,[])
+stream _ _ [] acc = Right (reverse acc)
+stream [] _ _ _ = broken "Output.stream.work"
 stream (_:fuel) ranks (Header (Instance i key (Pos l c) args _ _):todo) acc =
   let order = maybe [0,0] rankInfo (lookup i ranks)
       payload = i:append order (length args:append args key)
@@ -27,7 +27,7 @@ stream (_:fuel) ranks (Entry:todo) acc = stream fuel ranks todo ((0,0,109,[]):ac
 stream (_:fuel) ranks (Return a:todo) acc = stream fuel ranks todo ((0,0,108,atomCode a):acc)
 stream (_:fuel) ranks (StatementOf (PackFix x):todo) acc = case x of
   Assign i op -> case operationCode op of
-    Nothing -> (4,[])
+    Nothing -> broken "Output.stream.operation"
     Just (k,payload) -> stream fuel ranks todo ((0,0,k,i:payload):acc)
   Choose i test yes a no b ->
     let more = block (Block yes a) (block (Block no b) todo)

@@ -74,7 +74,7 @@ view env (Read higher (PackFix d) args saved) state =
       else build (Known "->") [job False a,job False b] vars
 
 readMany fuel env vars [] = Right ([],vars)
-readMany fuel env vars (x:xs) = case foldTreeWith (view env) finish Limit fuel (job False x) vars of
+readMany fuel env vars (x:xs) = case foldTreeWith (view env) finish (Internal atStart "DomainCheck.readMany") fuel (job False x) vars of
   Left e -> Left e
   Right (t,next) -> mapRight (\(ts,final) -> (t:ts,final)) (readMany fuel env next xs)
 
@@ -85,7 +85,7 @@ readDomains fuel env closed initial ts = case readMany fuel env (Params False cl
 readSignature fuel env initial ts = case readDomains fuel env False initial ts of
   Left e -> Left e
   Right (types,vars) -> case reverse types of
-    [] -> Left Limit
+    [] -> broken "DomainCheck.readSignature"
     x:xs -> Right (Scheme (replicate (length vars) False) (arrows (reverse xs) x))
 
 domainType key args = foldl Applied (Known key) args
@@ -135,7 +135,7 @@ discover fuel owner env (out,changed) (Candidate p n vs fields iface parents) =
                    else next
       in Right (result,changed || not (equalBy iff ks (kindsOf env n)))
 
-settle 0 _ _ _ _ = Left Limit
+settle 0 _ _ _ _ = broken "DomainCheck.settle"
 settle n fuel owner cs env =
   let one acc c = bindRight acc (\state -> discover fuel owner env state c)
   in case foldl one (Right (env,False)) cs of

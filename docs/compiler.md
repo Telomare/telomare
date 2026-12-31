@@ -132,7 +132,8 @@ the first program is still used if it fails.
 ## Work limits
 
 No pass runs without a bound. Most bounds follow from the size of the input:
-the parser, inference and emission count tokens or statements. These are
+the parser, inference and emission count tokens or statements. A few passes
+visit each part of their input once and can never exceed theirs. These are
 fixed:
 
 | Limit | What it counts |
@@ -143,8 +144,28 @@ fixed:
 | 512 | Rows, pairs of rows or raises in [linear arithmetic](../proofs/linear-arithmetic.md) |
 | 32 | Expansions of a nested test |
 
-Running out of the first gives diagnostic 4, "work limit or unsupported
-internal form". Running out of the others means that a proof was not found.
+A valid program can exceed the first limit, and the size of a type can exceed
+the one for inference. That is an ordinary source error, and its payload names
+the definition that spent the work:
+
+| Tag | Meaning |
+| ---: | --- |
+| 44 | Type inference ran out of work. The types often double in size with each definition |
+| 45 | Specialization ran out of work. Expanding the calls often doubles the code with each definition |
+| 46 | More than 524,288 specialized functions |
+| 47 | Match analysis ran out of work |
+| 48 | A routine does not fit in 2 GiB of machine code |
+
+For 45, replace a chain of calls by recursion or a fold, which becomes a single
+instance. Running out of the other limits means that a proof was not found.
+
+Status 4 with diagnostic 49 is a bug in the compiler. The payload names the
+place that found the impossible state, such as `Specialize.move`, so searching
+the sources for it leads to the cause. Each pass that spends a budget raises
+`outOf`, without knowing whose work it was. The caller that knows the
+definition adds it with `locate`. An impossible state raises `broken` instead.
+Both are in [Bundle](../self-host/Bundle.tel).
+
 The search over choices has no limit of its own. An obligation that depends on
 many choices at once can take exponential time.
 

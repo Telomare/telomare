@@ -35,7 +35,7 @@ field name params inputs carrier slots bodies (_,m,Entry _ _ (Scheme (_:bs) (App
           replace = (0,carrier):numbered 1 (map (compose Slot fst) (numbered (length slots) bs))
           expected = arrows inputs (replaceSlots replace t)
       in Right (d,Scheme (append slots bs) expected)
-field _ _ _ _ _ _ _ = Left Limit
+field _ _ _ _ _ _ _ = broken "Providers.field"
 
 witness theories (Applied (Known key) _) = isJust (findTheory theories key)
 witness _ _ = False

@@ -97,9 +97,12 @@ one origin give diagnostics.
 
 The state stays zero. The output is `(status, [(line,column,tag,payload)])`.
 Status 0 is success, 1 indicates invalid framing, 2 reports a source
-error, 3 marks unsupported syntax and 4 indicates a work limit or unsupported internal form. Source
-diagnostics start with record 80 naming the module, followed by the
-source position, diagnostic number and details. Tags 90 through 99 cover
+error, 3 marks unsupported syntax and 4 a bug in the compiler. Statuses 2 to 4
+start with record 80 naming the module, followed by the
+source position, diagnostic number and details. Tags 44 through 48 mean
+that a valid program ran out of a [budget](../docs/compiler.md#work-limits).
+Their payload names the definition. Status 4 always has tag 49, whose payload
+names the code that found the bug. Tags 90 through 99 cover
 termination, match coverage, refinements, contracts and laws.
 Tag 91 identifies a callback that keeps growing during recursive
 specialization. Its payload names the called function.
@@ -407,5 +410,5 @@ returns `[2, [1, 13, 8, 6, 41]]` because the parser found `)` where
 it needed another expression.
 
 Status 3 reports a recognized unsupported token. It makes no claim about the
-validity of the rest of the source. Status 4 with no records would
-indicate that the adapter exhausted its tree traversal bound.
+validity of the rest of the source. Status 4 has one record with tag 49,
+which names the code that found a bug in the compiler.

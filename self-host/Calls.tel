@@ -121,7 +121,7 @@ expand (Plan index todo path (Trial keys left slots active)) (Flat key _ _ _ _ _
   if elemBy sameText key keys && any callback args && shortInput (unpackParameters ar pat) args
   then let jobs = if active then rest else EndExpansion (counter w):rest
            next = Plan index todo path (Trial keys (left-1) slots True)
-       in if left == 0 then Left Limit else Right (Just (jobs,next))
+       in if left == 0 then outOf SpecializationWork else Right (Just (jobs,next))
   else Right Nothing
 expand _ _ _ _ _ _ = Right Nothing
 
@@ -150,7 +150,7 @@ recursiveCall p (Code owner ref ar) env (Binding q n count rows sig hdr) args la
 bundle world p owner n fields args later rest vs w plan rank =
   let member name = case global world p (localSymbol owner (methodName n name)) of
         Right (PackFix (Closure code env _)) -> Right (embed (Closure code env args))
-        Right _ -> Left Limit
+        Right _ -> broken "Calls.bundle"
         Left e -> Left e
   in case traverseEither member fields of
     Left e -> Left e
@@ -216,7 +216,7 @@ orderedFold world p [m,f,xs] rest vs w plan rank = case global world p mapFoldKe
       Nothing -> stepOn (run xs:rest) vs w plan rank
       Just (prefix,suffix) -> case tuple (append prefix [zero]) w of
         (left,next) -> stepOn (run (dynamic left):run (dynamic suffix):join:rest) vs next plan rank
-orderedFold _ _ _ _ _ _ _ _ = Left Limit
+orderedFold _ _ _ _ _ _ _ _ = broken "Calls.orderedFold"
 
 saturated world p (Code owner ref ar) env args later rest vs w plan rank =
   let home = Here owner env
@@ -239,7 +239,7 @@ saturated world p (Code owner ref ar) env args later rest vs w plan rank =
       Just d -> recursiveCall p code env d args later rest vs w plan rank
     Select name -> case args of
       [dictionary] -> selector p name dictionary later rest vs w plan rank
-      _ -> Left Limit
+      _ -> broken "Calls.saturated"
     Witness fields -> witness p code (Just fields) args later rest vs w plan rank
     StructuralMap -> witness p code Nothing args later rest vs w plan rank
     MakeBundle n fields -> bundle world p (ownerName owner) n fields args later rest vs w plan rank

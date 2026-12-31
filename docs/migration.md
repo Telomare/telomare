@@ -14,6 +14,8 @@ and saved state stays valid.
 | `--compiler-cells` defaults to 3,000,000 | Defaults to the largest arena |
 | `Telomare.checkFileWithStats`, `testFileWithStats` and similar functions | Every function takes `Settings`. Pass `defaults`, or name a compiler and a store |
 | `--store` reuses inferred modules, proofs and specializations, with counts in `CacheStats` | It keeps test outcomes, test images and whole replies. `checkFile`, `testFile` and `compilerFor` report a hit as a `Bool`. Old entries are never read again, so delete the store directory to reclaim the space |
+| Status 4 without a position covers both limits and bugs | A program that exceeds a [budget](compiler.md#work-limits) gets status 2 and tag 44 to 48, with the definition as payload. Status 4 means a bug in the compiler and has a record with tag 49. Tools that read replies must accept it |
+| `Output.encode`, `X86.emitPlan` and `X86.emitMeasured` return a reply | They return `Either Issue` with the rows. `SourceRequest.respond` makes a reply |
 | Cabal library `telomare:reference`, suites `telomare-test`, `obligation-test`, `linear-test`, `resolver-test`, `typecheck-test` | Removed. The [suites](compiler.md#checking-the-compiler) test the shipped compiler |
 | `import Surface.Prove` and other checker modules | No replacement. Use the queries of the public library |
 

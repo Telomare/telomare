@@ -33,7 +33,7 @@ proofRoots (Inferred _ _ env _ _ _ (Definitions rows _ reasons _) _ _) =
         Just why -> case entry env (bindingName d) of
           Just (Entry key _ _) ->
             if sameText key "step" then Right Nothing else Right (Just (key,why))
-          _ -> Left Limit
+          _ -> Left (Internal (bindingPos d) "ProofRoots.proofRoots")
   in mapRight catMaybes (traverseEither select rows)
 
 requests world roots =
@@ -43,5 +43,5 @@ requests world roots =
                 CheckConstant -> if rec then CheckCycle else CheckConstant
                 _ -> why
           in Right (Request check owner ty d)
-        _ -> Left Limit
+        _ -> broken "ProofRoots.requests"
   in traverseEither resolve roots

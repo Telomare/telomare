@@ -19,7 +19,11 @@ located (Token (Pos l col) t) = (l,col,encode t)
 failure l col (Unexpected c) = (2,[(l,col,0,[c])])
 failure l col MissingCommentEnd = (2,[(l,col,1,[])])
 failure l col MissingQuote = (2,[(l,col,2,[])])
-failure l col OutOfWork = (4,[(l,col,0,[])])
+failure l col OutOfWork = internal l col "Scanner.scan"
+
+-- A bug in the compiler, as opposed to one in the source. The payload
+-- names the code that found it.
+internal l col site = (4,[(l,col,49,site)])
 
 runWith accept points = case lexPoints points of
   Left (Diagnostic (Pos l col) problem) -> failure l col problem

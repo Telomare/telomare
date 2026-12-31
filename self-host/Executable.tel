@@ -126,12 +126,12 @@ join (Compute steps) [rest] = Right (foldr keep rest steps)
 join (Save i op) [rest] = Right (keep (i,op) rest)
 join (Merge i test) [rest,yes,no] = Right (merge i test rest yes no)
 join (Select i test a b) [rest] = Right (merge i test rest (computed a) (computed b))
-join _ _ = Left Limit
+join _ _ = broken "Executable.join"
 
 -- New registers are local to this body. Include the formal parameters
 -- even when the highest one is unused or the block has no binders.
 simplifyWith sizes params rules fuel (Block xs a) =
-  let run summaries base = mapRight fst (foldTree (visit summaries base) join Limit fuel (emptyFacts sizes,Block xs a))
+  let run summaries base = mapRight fst (foldTree (visit summaries base) join (Internal atStart "Executable.simplify") fuel (emptyFacts sizes,Block xs a))
       lower = foldl (\n i -> max n (i+1)) 0 params
   in if mapSize rules == 0 then run emptyMap 0 else run rules (registerLimit xs lower)
 

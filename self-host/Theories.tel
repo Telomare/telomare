@@ -89,7 +89,7 @@ declare fuel owner env defined theories (p,n,v,ps,ms) =
 buildTheory fuel owner env defined result (Acyclic row) =
   bindRight result (\ts -> declare fuel owner env defined ts row)
 buildTheory _ _ _ _ _ (Cyclic ((p,n,_):_)) = Left (Invalid p 67 n)
-buildTheory _ _ _ _ _ (Cyclic []) = Left Limit
+buildTheory _ _ _ _ _ (Cyclic []) = broken "Theories.buildTheory"
 
 readTheories fuel owner env others items =
   let groups = stronglyConnected nameOrder (concatMap interfaceRow items)

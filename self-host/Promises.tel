@@ -184,8 +184,8 @@ check world evidence models theories shapes (Request why owner ty (Binding p n a
       explain (Invalid q 99 []) = Invalid q 99 (lawLabel n)
       explain e = e
   in if law && not valid then Left (Invalid p 99 (lawLabel n))
-     else if law then mapLeft explain (checkCases test shapes inputs arbitraryInputs)
-     else test arbitraryInputs
+     else if law then mapLeft (compose (locate p (lawLabel n)) explain) (checkCases test shapes inputs arbitraryInputs)
+     else mapLeft (locate p n) (test arbitraryInputs)
 
 -- Only the module under test and its imports can provide evidence.
 -- All obligations are independent. Preserve their declaration order.

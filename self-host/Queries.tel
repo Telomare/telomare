@@ -25,19 +25,17 @@ testName _ = False
 testEntry env (Binding p n _ _ _ _) = case entry env n of
   Just (Entry key _ (Scheme _ t)) ->
     if sameTy t boolType then Right key else Left (Invalid p 81 n)
-  _ -> Left Limit
+  _ -> Left (Internal p "Queries.testEntry")
 
-checkedTest world p key =
-  let build = specializeTest world p key
-  in bindRight (build []) (\initial -> verified initial build)
+checkedTest world d key =
+  let build = specializeTest world (bindingPos d) key
+  in mapLeft (locate (bindingPos d) (bindingName d)) (bindRight (build []) (\initial -> verified initial build))
 
 testProgram world env d = case testEntry env d of
   Left e -> Left e
-  Right key -> case checkedTest world (bindingPos d) key of
+  Right key -> case checkedTest world d key of
     Left e -> Left e
-    Right program -> case encode (codeWork program) program of
-      (0,rows) -> Right ((0,0,110,bindingName d):rows)
-      _ -> Left Limit
+    Right program -> mapRight (Cons (0,0,110,bindingName d)) (encode (codeWork program) program)
 
 -- ProofRoots checks closed constants, including assertions and calls in
 -- their bodies. A header can assume a guard inside the declaration. Prove
@@ -48,7 +46,7 @@ testPlan fuel world checked env tests =
             label = (0,0,110,n)
         in case testEntry env d of
           Left e -> Left e
-          Right key -> if isJust header then mapRight (const label) (checkedTest world p key)
+          Right key -> if isJust header then mapRight (const label) (checkedTest world d key)
                        else Right label
   in case traverseEither validate tests of
     Left e -> Left e
@@ -118,4 +116,4 @@ query mode state name modules checked world =
             Just names ->
               let subset = filter (\d -> elemBy sameText (bindingName d) names) tests
               in if length subset /= length names then Left (Invalid atStart 82 []) else compile subset
-    _ -> Left Limit
+    _ -> broken "Queries.query"

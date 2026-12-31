@@ -267,29 +267,36 @@ verifyPasses _ _ _ (_,results) [] = collected results
 verifyPasses nested facts (Program instances main) (guards,results) (pass:rest) =
   let root = Instance (length instances) "step" atStart [] main Nothing
       next state = verifyPasses nested facts (Program instances main) state rest
+      prove checks task = (task,proveTask nested checks facts root task)
       attempt checks change old =
-        let prove task = (task,proveTask nested checks facts root task)
-            again (task,Right ranks) = if change && guarded (snd checks) root (fst task)
-                                       then prove task else (task,Right ranks)
-            again (task,Left _) = prove task
+        let again (task,Right ranks) = if change && guarded (snd checks) root (fst task)
+                                       then prove checks task else (task,Right ranks)
+            again (task,Left _) = prove checks task
         in map again old
   in case pass of
     Start -> case proofGroups instances of
       Left e -> Left e
       Right groups ->
-        next ([],attempt (False,[]) False (map (\task -> (task,Left Limit)) (proofTasks groups)))
+        next ([],map (prove (False,[])) (proofTasks groups))
     Coverage -> case collected results of
       Left (Invalid _ k _) ->
         if (k == 92 || k == 94) && covered (Program instances main)
         then next (guards,attempt (True,guards) False results)
         else next (guards,results)
       _ -> next (guards,results)
+    -- When the guess does not help, report a failure that it could not
+    -- have helped, if there is one.
     Entry -> case collected results of
-      Left (Invalid p 97 n) -> case mapMaybe suggest instances of
-        [] -> Left (Invalid p 97 n)
-        found -> case next (found,attempt (False,found) True results) of
-          Right ranks -> Right ranks
-          Left _ -> Left (Invalid p 97 n)
+      Left (Invalid p 97 n) ->
+        let unrelated (_,Left (Invalid q k m)) = if k == 97 then Nothing else Just (Invalid q k m)
+            unrelated (_,Left e) = Just e
+            unrelated _ = Nothing
+            failure = fromMaybe (Invalid p 97 n) (headMaybe (mapMaybe unrelated results))
+        in case mapMaybe suggest instances of
+          [] -> Left (Invalid p 97 n)
+          found -> case next (found,attempt (False,found) True results) of
+            Right ranks -> Right ranks
+            Left _ -> Left failure
       other -> other
 
 verifyMode nested facts program =

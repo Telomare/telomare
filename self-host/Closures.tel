@@ -114,14 +114,14 @@ join (ApplyClosure code names) children (Layout next args shape) =
       xs = drop (length names) values
       key = push (2:codeKey code names (length xs)) shape
   in Right ((embed (Closure code env xs),depth),Layout next args key)
-join _ _ _ = Left Limit
+join _ _ _ = broken "Closures.join"
 
 -- Specialization key, depth, caller arguments, formal registers,
 -- body template and next unused register.
 data Flat = Flat (List Nat) Nat (List Atom) (List Nat) (Fix Value) Nat
 
 flatten fuel start value =
-  case foldTreeWith view join Limit fuel value (Layout start [] []) of
+  case foldTreeWith view join (Exhausted SpecializationWork) fuel value (Layout start [] []) of
     Left e -> Left e
     Right ((template,depth),Layout next args shape) ->
       Right (Flat (reverse shape) depth (reverse args) (range start next) template next)

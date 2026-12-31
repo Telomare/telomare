@@ -87,6 +87,12 @@ description k = case k of
   34 -> "expected ->"
   40 -> "expected in"
   43 -> "infinite type"
+  44 -> "type inference ran out of work"
+  45 -> "specialization ran out of work"
+  46 -> "too many specialized functions"
+  47 -> "match analysis ran out of work"
+  48 -> "generated code is too large"
+  49 -> "internal compiler error. This is a bug in the compiler, not in the source"
   50 -> "missing or duplicate file name"
   51 -> "duplicate import"
   52 -> "explicit Prelude import"
@@ -139,11 +145,12 @@ diagnostic result = case fromListV (sndV result) of
         pos x = show (spineLen (fstV x))
         context = if k >= 43 || k `elem` [13,14,19,22] then decodeText payload else showVal payload
         location = decodeText (snd (row name)) ++ ":" ++ pos v ++ ":" ++ pos (sndV v)
-    in unwords (filter (not . null) [location,"(" ++ show k ++ ")",description k,context])
+    in unwords (filter (not . null) [location,"(" ++ show k ++ ")",reason k,context])
   [name] -> decodeText (snd (row name)) ++ " " ++ status
   _ -> status
   where
+    reason k = if fstV result == N 3 then "unsupported syntax" else description k
     status = case fstV result of
       N 1 -> "invalid source bundle"
-      N 4 -> "work limit or unsupported internal form"
+      N 4 -> "internal compiler error"
       k -> "status " ++ show k

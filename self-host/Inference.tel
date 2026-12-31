@@ -349,7 +349,7 @@ publishOne theories level recursiveGroup st (Pending (Binding p n ar rows sig hd
          then Right (define env n (Entry (symbol e) Function (Scheme slots t)))
          else Left (Invalid p 65 n)
     (_,Left e) -> Left e
-    _ -> Left Limit
+    _ -> broken "Inference.publishOne"
 
 startGroup ctx group env component more finish rest (State st views goals) =
   let prepare acc d = bindRight acc (\current -> reserve ctx group current d)
@@ -407,9 +407,9 @@ closeGoal _ _ _ goal = Right [goal]
 
 run _ (Context _ _ shapes _) (Finished env (State st [] goals)) =
   mapRight (\gs -> (env,concat gs,shadows st)) (traverseEither (closeGoal env shapes st) (reverse goals))
-run _ _ (Finished _ _) = Left Limit
-run _ _ (Next [] _) = Left Limit
-run [] _ _ = Left Limit
+run _ _ (Finished _ _) = broken "Inference.run.pending"
+run _ _ (Next [] _) = broken "Inference.run.tasks"
+run [] _ _ = outOf InferenceWork
 run (_:remaining) ctx (Next (task:rest) state) = case advance ctx task rest state of
   Left e -> Left e
   Right next -> run remaining ctx next
@@ -446,9 +446,12 @@ inferBindings fuel owner main env theories shapes overrides bindings =
       declare scope d = define scope (bindingName d) (Entry (bindingName d) Function (mono unitType))
       check scope component =
         let root guarded = Groups (Group owner main guarded) scope [component] ModuleEnd
+            blame = case flattenComponent component of
+              d:_ -> locate (bindingPos d) (bindingName d)
+              [] -> id
             entries inner d = fmapMaybe (\e -> (bindingName d,e)) (entry inner (bindingName d))
-        in mapRight (\(inner,goals,notes) -> (mapMaybe (entries inner) (flattenComponent component),goals,notes))
-                    (relaxed (\guarded -> run fuel ctx (Next [root guarded] initial)))
+        in mapLeft blame (mapRight (\(inner,goals,notes) -> (mapMaybe (entries inner) (flattenComponent component),goals,notes))
+                    (relaxed (\guarded -> run fuel ctx (Next [root guarded] initial))))
   in case bindingWaves fuel bindings of
     Left e -> Left e
     Right (components,groups) ->

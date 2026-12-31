@@ -24,9 +24,9 @@ locals (Clause (Definition p n k pat _):ds) (x:xs) =
   mapRight (Cons (Clause (Definition p n k pat x))) (locals ds xs)
 locals (Contract p n k pat cs:ds) xs =
   let header = Contract p n k pat (zip (map fst cs) xs)
-  in if length xs < length cs then Left Limit
+  in if length xs < length cs then broken "Index.locals.header"
      else mapRight (Cons header) (locals ds (drop (length cs) xs))
-locals _ _ = Left Limit
+locals _ _ = broken "Index.locals"
 
 replace (EVar p n) [] = Right (EVar p n)
 replace (EUnit p) [] = Right (EUnit p)
@@ -38,7 +38,7 @@ replace (EAnn p _ t) [a] = Right (EAnn p a t)
 replace (ELambda p n pat _) [x] = Right (ELambda p n pat x)
 replace (ECase p _ arms) (x:xs) = Right (ECase p x (zip (map fst arms) xs))
 replace (ELet p ds _) (x:xs) = mapRight (\local -> ELet p local x) (locals ds xs)
-replace _ _ = Left Limit
+replace _ _ = broken "Index.replace"
 
 join node results i = mapRight (\x -> (embed (Indexed i x),i+1)) (replace node results)
 view (PackFix node) i = case children node of
@@ -46,7 +46,7 @@ view (PackFix node) i = case children node of
   x:xs -> Right (Children node x xs)
 
 number fuel [] i = Right ([],i)
-number fuel ((key,x):xs) i = case foldTreeWith view join Limit fuel x i of
+number fuel ((key,x):xs) i = case foldTreeWith view join (Internal atStart "Index.number") fuel x i of
   Left e -> Left e
   Right (y,j) -> mapRight (\(ys,k) -> ((key,y):ys,k)) (number fuel xs j)
 

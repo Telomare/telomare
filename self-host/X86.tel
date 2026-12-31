@@ -4,6 +4,7 @@
 -- Assign homes from the top, which fixes the size of every instruction.
 -- Finally write the bytes from the right.
 export (emitMeasured, emitPlan)
+import Bundle
 import MachineCode
 import Map
 
@@ -927,14 +928,15 @@ assembleRoutine symbols code = case routine symbols code of
           let width = max (parameters code) (max w v)
               end = header+h
               out = assemble rest header (begin wordLimit end (end+c+d))
-          in if end+c+d >= literalLimit || mapSize live > 0 then Nothing else
-             case assemble first header out of
+          in if end+c+d >= literalLimit then outOf CodeSize
+             else if mapSize live > 0 then broken "X86.assembleRoutine.labels"
+             else case assemble first header out of
                Pieces piece more -> case glue piece more of
                  Assembly (Stream zero text rels) (Stream middle others links) (Sites _ _ masks) ->
                    if zero == 0 && middle == end
-                   then Just [(0,0,11,max 1 width:append text others),
-                              (0,0,12,append rels links),(0,0,13,reverse masks)]
-                   else Nothing
+                   then Right [(0,0,11,max 1 width:append text others),
+                               (0,0,12,append rels links),(0,0,13,reverse masks)]
+                   else broken "X86.assembleRoutine.size"
 
 -- Definitions only refer to earlier definitions. Visit them backwards
 -- starting at the entry, skipping components outside its dependency set.
@@ -949,9 +951,9 @@ reachable ((i,uses,c):xs) live =
 -- Number bodies before scheduling. Group similar amounts of work so
 -- that a single long job rarely holds up a batch of short ones. Put
 -- the rows back in number order before serializing the object.
-assembleOne env (i,Job _ c) = fmapMaybe (\rows -> (i,rows)) (assembleRoutine env c)
+assembleOne env (i,Job _ c) = mapRight (\rows -> (i,rows)) (assembleRoutine env c)
 emitMeasured rows = case reverse rows of
-  [] -> (4,[])
+  [] -> broken "X86.emitMeasured"
   (_,uses,root):defs ->
     let called = reachable defs (callees uses)
         numbers = map (\i -> i+1) (indices (length called))
@@ -960,7 +962,6 @@ emitMeasured rows = case reverse rows of
         bucket i (Job k c) = (k,[(i,Job k c)])
         bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
         ordered = concat (mapValues bySize)
-    in case sequenceMaybe (map (assembleOne env) ordered) of
-      Nothing -> (4,[])
-      Just results -> (0,(0,0,10,[5,length tasks]):concat (mapValues (mapFromList compare results)))
+        object results = (0,0,10,[5,length tasks]):concat (mapValues (mapFromList compare results))
+    in mapRight object (sequenceEither (map (assembleOne env) ordered))
 emitPlan plan = emitMeasured (measure plan)

@@ -21,7 +21,7 @@ checkSection entry earlier plans =
     Right pending ->
       let checked = append earlier pending
           known = mapFromList nameOrder (map (\m -> (ownerOf m,m)) checked)
-          source name = maybe (Left Limit) Right (lookupMap nameOrder name known)
+          source name = maybe (broken "Pipeline.checkSection") Right (lookupMap nameOrder name known)
           verify (ModulePlan _ _ origins,m) =
             mapLeft (\e -> (ownerOf m,e))
               (case proofRoots m of
@@ -33,7 +33,7 @@ checkSection entry earlier plans =
 checkBundle entry modules =
   let shipped (ParsedModule library _ _ _) = library
   in case reverse (planModules modules) of
-    [] -> Left (entry,Limit)
+    [] -> Left (entry,Internal atStart "Pipeline.checkBundle")
     root:rest -> case span (compose shipped planned) (reverse rest) of
       (library,local) ->
         bindRight (checkSection entry [] library) (\base ->
@@ -41,36 +41,26 @@ checkBundle entry modules =
 
 -- Each candidate needs its own specialization and termination proof.
 -- Keeping one call site also keeps the verifier and emitter shared.
-certify [] = Left Limit
+certify [] = broken "Pipeline.certify"
 certify (prepared:rest) =
   let build = specialize prepared
   in case bindRight (build []) (\initial -> verified initial build) of
     Left e -> if null rest then Left e else certify rest
     Right result -> Right result
 
-compileBundle emit mode selected name files = case loadModules name files of
-  Left issue -> reportIssue issue
-  Right modules -> compileModules emit mode selected (entryOf name modules) modules
+compileBundle emit mode selected name files =
+  respond (bindRight (loadModules name files) (\modules ->
+    compileModules emit mode selected (entryOf name modules) modules))
 
-compileModules emit mode selected entry modules = case checkBundle entry modules of
-  Left issue -> reportIssue issue
-  Right checked ->
-    let failure e = reportIssue (entry,e)
-        inspect world = case query mode selected entry modules checked world of
-          Left e -> failure e
-          Right rows -> (0,rows)
+compileModules emit mode selected entry modules = bindRight (checkBundle entry modules) (\checked ->
+  mapLeft (\e -> (entry,e)) (bindRight (link checked) (\world ->
+    let inspect _ = query mode selected entry modules checked world
+        build use = mapLeft (blameStep world) (bindRight (certify (schedules entry world)) use)
+        object program = emit (codeWork program) program
+        described rows code = append rows ((0,0,121,[]):code)
         metadata = mode == 3 || (mode >= 10 && mode <= 13) || mode == 16 || mode == 17
-        finish world program = if metadata then inspect world
-          else if mode == 14 || mode == 15 then case inspect world of
-            (0,rows) -> case emit (codeWork program) program of
-              (0,body) -> (0,append rows ((0,0,121,[]):body))
-              error -> error
-            error -> error
-          else emit (codeWork program) program
-    in case link checked of
-      Left e -> failure e
-      Right world -> if (metadata || mode == 15) && isNothing (target world "step") then inspect world
-        else
-          case certify (schedules entry world) of
-            Left e -> failure e
-            Right program -> finish world program
+        paired = mode == 14 || mode == 15
+    in if (metadata || mode == 15) && isNothing (target world "step") then inspect ()
+       else if metadata then bindRight (build Right) inspect
+       else if paired then build (\program -> bindRight (inspect ()) (\rows -> mapRight (described rows) (object program)))
+       else build object)))

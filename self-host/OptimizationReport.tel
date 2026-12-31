@@ -39,4 +39,4 @@ optimizationReport certified rules (body,functions,(kept,inputs)) helpers =
           compact (i,slots) = (i,0,129,slots)
           batch (i,j) = (i,j,126,[])
           rows = append (changes rules Nothing entry body) (concatMap (concatMap nested) functions)
-      in (0,(0,0,123,[helpers]):append rows (append (map compact inputs) (map batch kept)))
+      in (0,0,123,[helpers]):append rows (append (map compact inputs) (map batch kept))

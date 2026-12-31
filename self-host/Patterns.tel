@@ -37,7 +37,7 @@ ordinaryList (Applied (Known n) a) =
 ordinaryList t = t
 
 bind _ _ _ env _ [] st = Right (env,st)
-bind [] _ _ _ _ _ _ = Left Limit
+bind [] site _ _ _ _ _ = Left (Internal site "Patterns.bind")
 bind (_:fuel) site outer env seen ((PackFix (PVar p n),t):jobs) st =
   if elemBy sameText n seen then Left (Invalid p 13 n)
   else let next = if isJust (entry outer n) && not (sameText (take 1 n) "_") then shadow p n st else st
@@ -61,7 +61,8 @@ bind (_:fuel) site outer env seen ((pat,t):jobs) st = case describe outer pat of
     Right next -> bind fuel site outer env seen jobs next
 
 patternScope fuel site env pats ts st =
-  if length pats == length ts then bind fuel site env env [] (zip pats ts) st else Left Limit
+  if length pats == length ts then bind fuel site env env [] (zip pats ts) st
+  else Left (Internal site "Patterns.patternScope")
 
 -- Matrix specialization is independent of runtime encoding. A wildcard
 -- covers every field of a branch. Only split a column that the first row
@@ -131,7 +132,7 @@ advance env (row:rows) =
 
 cover _ _ [] = Right True
 cover _ _ ([]:_) = Right False
-cover [] _ _ = Left Limit
+cover [] _ _ = outOf MatchWork
 cover (_:fuel) env (rows:more) = case advance env rows of
   Left e -> Left e
   Right Full -> cover fuel env more
@@ -156,7 +157,7 @@ undo row (Taken pat n) =
 
 -- Give up when there are too many cases to prove each one impossible.
 missing _ _ _ [] found = Right (Just found)
-missing [] _ _ _ _ = Left Limit
+missing [] _ _ _ _ = outOf MatchWork
 missing (_:fuel) env room (Search width moves []:more) found =
   if room == 0 then Right Nothing
   else missing fuel env (room-1) more (foldl undo (replicate width wildcard) moves:found)

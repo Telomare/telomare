@@ -1,0 +1,8 @@
+-- expect-error: 90
+-- The guess that n > 1 proves the precondition, so only the loop is wrong.
+divide n x requires n > 1
+divide n x = x / n
+halves n [] = []
+halves n (x:xs) = divide n x : halves n xs
+loop x = loop x
+step (_, (s,i)) = (s,(halves 2 [1,2,spine i],loop i))

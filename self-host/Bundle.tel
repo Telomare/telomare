@@ -1,7 +1,8 @@
 -- Source selection and the dependency graph belong to the compiler.
 -- A source file carries its origin even if another file has the same name.
-export (File, FileText, Module, ParsedModule, Issue, Lexical, Syntactic, Invalid, Limit,
-        loadModules, moduleName, sourceName, entryOf, atStart, validateNames)
+export (File, FileText, Module, ParsedModule, Issue, Lexical, Syntactic, Invalid, Exhausted, Internal,
+        Resource, InferenceWork, SpecializationWork, FunctionCount, MatchWork, CodeSize,
+        outOf, broken, locate, budgetTag, loadModules, moduleName, sourceName, entryOf, atStart, validateNames)
 import Lexer
 import Parser
 import ReadModule
@@ -12,7 +13,33 @@ import Work
 
 data File = FileText Bool (List Nat) (List Nat)
 data Module = ParsedModule Bool (List Nat) (List Token) (List (Item (Fix Expr)))
-data Issue = Lexical Diagnostic | Syntactic ParseError | Invalid Pos Nat (List Nat) | Limit
+
+-- A valid program can run out of a budget. The passes that spend one don't
+-- know whose work it was, so whoever starts them locates the issue, which
+-- turns it into an ordinary source error. An internal issue is a bug in
+-- the compiler. It names the code that found the impossible state.
+data Resource = InferenceWork | SpecializationWork | FunctionCount | MatchWork | CodeSize
+data Issue = Lexical Diagnostic | Syntactic ParseError | Invalid Pos Nat (List Nat)
+           | Exhausted Resource | Internal Pos (List Nat)
+
+budgetTag InferenceWork = 44
+budgetTag SpecializationWork = 45
+budgetTag FunctionCount = 46
+budgetTag MatchWork = 47
+budgetTag CodeSize = 48
+outOf budget = Left (Exhausted budget)
+broken site = Left (Internal atStart site)
+
+-- Keep the innermost position, which is the most precise one.
+locate p name issue =
+  let known q = case q of
+        Pos 1 1 -> p
+        _ -> q
+  in case issue of
+    Exhausted budget -> Invalid p (budgetTag budget) name
+    Invalid q k payload -> Invalid (known q) k payload
+    Internal q site -> Internal (known q) site
+    _ -> issue
 
 moduleName (ParsedModule _ n _ _) = n
 -- The entry comes last. Its identity can differ from the requested name.
@@ -76,10 +103,10 @@ renamed _ item = item
 -- Publish a module after its last dependency. Shared descendants never
 -- run twice. Keep the requesting module on each edge for diagnostics.
 visit _ _ _ [] _ done = Right (reverse done)
-visit entry _ [] _ _ _ = Left (entry,Limit)
+visit entry _ [] _ _ _ = Left (entry,Internal atStart "Bundle.visit.work")
 visit entry sources (_:fuel) (Publish m:rest) (_:stack) done =
   visit entry sources fuel rest stack (m:done)
-visit entry _ _ (Publish _:_) [] _ = Left (entry,Limit)
+visit entry _ _ (Publish _:_) [] _ = Left (entry,Internal atStart "Bundle.visit.stack")
 visit entry _ _ (Visit caller site name Nothing:_) _ _ = Left (caller,Invalid site 54 name)
 visit entry sources (_:fuel) (Visit caller site name (Just (Found key bundled src)):rest) stack done =
   if elemBy sameText key stack then Left (caller,Invalid site 53 name)

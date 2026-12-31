@@ -62,7 +62,7 @@ sameHead (Known a) (Known b) = sameText a b
 sameHead (Applied a b) (Applied c d) = sameHead a c && sameHead b d
 sameHead _ _ = False
 
-layerOf 0 _ _ _ _ = Left Limit
+layerOf 0 _ _ _ _ = outOf InferenceWork
 layerOf n st (Meta i) args original = case cell st i of
   Just (Link t) -> layerOf (n-1) st t args original
   _ -> Right original
@@ -71,16 +71,18 @@ layerOf n st (Known name) args original =
   let key = append name ":Layer"
   in if sameText name "Fix" then case args of
        [f] -> Right f
-       _ -> Left Limit
+       _ -> broken "InferTypes.layerOf"
      else if isJust (lookupBy sameText key (domainKinds st)) then Right (foldl Applied (Known key) args)
      else Left (Invalid atStart 64 key)
 layerOf _ _ _ _ original = Right original
 
-follow 0 _ _ = Left Limit
+-- The occurs check keeps links acyclic, so no chain can be longer than
+-- the number of variables.
+follow 0 _ _ = broken "InferTypes.follow.cycle"
 follow n st (Meta i) = case cell st i of
   Just (Link t) -> follow (n-1) st t
   Just (Free _ _) -> Right (Meta i)
-  Nothing -> Left Limit
+  Nothing -> broken "InferTypes.follow.variable"
 follow n st (Applied (Known key) t) =
   let ty = Applied (Known key) t
   in if sameText key "@layer" then case layerOf (limitOf st) st t [] ty of
@@ -89,6 +91,7 @@ follow n st (Applied (Known key) t) =
   else Right ty
 follow _ _ t = Right t
 resolve st t = follow (mark st + 1) st t
+resolveBoth st a b = bindRight (resolve st a) (\x -> mapRight (\y -> (x,y)) (resolve st b))
 
 -- Lower the levels of all free variables reachable from a solution.
 -- Otherwise a let could generalize a variable owned by an outer lambda.
@@ -96,7 +99,7 @@ resolve st t = follow (mark st + 1) st t
 static (64:name) = not (sameText name "layer")
 static name = sameText name "->"
 inspect _ _ _ _ [] st = Right st
-inspect 0 _ _ _ _ _ = Left Limit
+inspect 0 _ _ _ _ _ = outOf InferenceWork
 inspect fuel p skip level ((restricted,t):todo) st = case resolve st t of
   Left e -> Left e
   Right (Meta i) ->
@@ -105,7 +108,7 @@ inspect fuel p skip level ((restricted,t):todo) st = case resolve st t of
       Just (Free k dataOnly) ->
         let next = change st i (Free (min level k) (restricted || dataOnly))
         in inspect (fuel-1) p skip level todo next
-      _ -> Left Limit
+      _ -> broken "InferTypes.inspect"
   Right (Applied f x) ->
     let require = case f of
           Known n -> restricted || not (static n)
@@ -128,7 +131,7 @@ solveVar p i t st =
   else case cell st i of
     Just (Free level restricted) ->
       mapRight (\next -> change next i (Link t)) (inspect (limitOf st) p (Just i) level [(restricted,t)] st)
-    _ -> Left Limit
+    _ -> broken "InferTypes.solveVar"
 
 -- Unifying f a with a saturated application splits off its final
 -- argument. That argument must be an ordinary type, not a constructor.
@@ -145,14 +148,14 @@ pairStep p (Known a) (Known b) rest st =
   if sameText a b then Right (rest,st) else Left (Invalid p 60 (append a (32:b)))
 pairStep p (ChildType a) (ChildType b) rest st = if a == b then Right (rest,st) else mismatch p
 pairStep p (Rigid a) (Rigid b) rest st = if a == b then Right (rest,st) else mismatch p
-pairStep p (Applied a b) (Applied c d) rest st = case (resolve st a,resolve st c) of
-  (Right x,Right y) ->
+pairStep p (Applied a b) (Applied c d) rest st = case resolveBoth st a c of
+  Left e -> Left e
+  Right (x,y) ->
     let allowed = case (x,y) of
           (Meta _,_) -> ordinary st y
           (_,Meta _) -> ordinary st x
           _ -> True
     in if allowed then Right ((a,c):(b,d):rest,st) else mismatch p
-  _ -> Left Limit
 pairStep p _ _ _ _ = mismatch p
 
 -- Two stuck projections become the same after their carriers unify.
@@ -162,20 +165,20 @@ sameProjection st a b = case (generalize st (mark st) a,generalize st (mark st) 
 
 solve fuel _ _ _ decreasing fuel
 solve _ _ [] st = Right st
-solve 0 _ _ _ = Left Limit
-solve fuel p ((a,b):rest) st = case (resolve st a,resolve st b) of
-  (Right x,Right y) ->
+solve 0 _ _ _ = outOf InferenceWork
+solve fuel p ((a,b):rest) st = case resolveBoth st a b of
+  Left e -> Left e
+  Right (x,y) ->
     let defer = (stuck x || stuck y) && not (unknown x || unknown y)
     in if defer then solve (fuel-1) p rest (if sameProjection st x y then st else withPairs st ((p,x,y):pending st))
        else case pairStep p x y rest st of
          Left e -> Left e
          Right (todo,next) -> solve (fuel-1) p todo next
-  _ -> Left Limit
 
 unknown (Meta _) = True
 unknown _ = False
 
-resolveLayers 0 _ = Left Limit
+resolveLayers 0 _ = outOf InferenceWork
 resolveLayers n st = case pending st of
   [] -> Right st
   (p,a,b):more ->
@@ -192,11 +195,11 @@ unify p a b st = solve (limitOf st) p [(a,b)] st
 -- this level become slots numbered in order of first occurrence.
 data TypeAction = VisitType Ty | ApplyType
 closeType _ _ _ _ [] [t] _ bs = Right (Scheme (reverse bs) t)
-closeType _ _ _ _ [] _ _ _ = Left Limit
-closeType 0 _ _ _ _ _ _ _ = Left Limit
+closeType _ _ _ _ [] _ _ _ = broken "InferTypes.closeType.result"
+closeType 0 _ _ _ _ _ _ _ = outOf InferenceWork
 closeType fuel st level n (ApplyType:rest) (x:f:stack) env bs =
   closeType (fuel-1) st level n rest (Applied f x:stack) env bs
-closeType _ _ _ _ (ApplyType:_) _ _ _ = Left Limit
+closeType _ _ _ _ (ApplyType:_) _ _ _ = broken "InferTypes.closeType.stack"
 closeType fuel st level n (VisitType t:rest) stack env bs = case resolve st t of
   Left e -> Left e
   Right (Applied a b) -> closeType (fuel-1) st level n (VisitType a:VisitType b:ApplyType:rest) stack env bs
@@ -206,7 +209,7 @@ closeType fuel st level n (VisitType t:rest) stack env bs = case resolve st t of
       else case lookup i env of
         Just slot -> closeType (fuel-1) st level n rest (Slot slot:stack) env bs
         Nothing -> closeType (fuel-1) st level (n+1) rest (Slot n:stack) ((i,n):env) (restricted:bs)
-    _ -> Left Limit
+    _ -> broken "InferTypes.closeType.variable"
   Right x -> closeType (fuel-1) st level n rest (x:stack) env bs
 
 generalize st level t = closeType (limitOf st) st level 0 [VisitType t] [] [] []

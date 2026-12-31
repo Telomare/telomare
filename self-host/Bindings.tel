@@ -44,7 +44,7 @@ finish index name = case lookupMap nameOrder name index of
   Just (Partial p (Just ar) (row:rows) sig header) ->
     Right (Binding p name ar (reverse (row:rows)) sig header)
   Just (Partial p _ _ _ _) -> Left (Invalid p 57 name)
-  Nothing -> Left Limit
+  Nothing -> broken "Bindings.finish"
 
 groupDeclarations ds = case collect emptyMap [] ds of
   Left e -> Left e
@@ -70,7 +70,7 @@ local env (Contract _ _ _ pat cs) = [Scope env [pat] (map snd cs)]
 local _ (Signature _ _ _) = []
 
 walkUses _ _ [] out = Right out
-walkUses _ [] _ _ = Left Limit
+walkUses _ [] _ _ = broken "Bindings.walkUses"
 walkUses constructors (_:fuel) (Scope env [] xs:jobs) out =
   walkUses constructors fuel (foldr (\x rest -> Body env x:rest) jobs xs) out
 walkUses constructors (_:fuel) (Scope env (PackFix pat:ps) xs:jobs) out =
