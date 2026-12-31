@@ -79,7 +79,7 @@ invokeBody entering (Here owner env) (Binding p n ar bodies sig hdr) args later 
       Right (pre,post,next) ->
         let finish = if null post then rest else append post (Continue p later:rest)
             outstanding = if null post then later else []
-            body = Rows p home ar bodies args outstanding total
+            body = matching p home ar bodies args outstanding total
         in stepOn (append pre (Do body:finish)) vs next plan rank
 
 -- Section 10.4c. Count new peaks for the same lexical definition on

@@ -54,7 +54,7 @@ lawNames _ = []
 -- can discard an unused premise or close a reflexive goal.
 checkGuarded theories env (Theorem (Equation p n _ (_:_) _)) =
   let name = lawName n
-      invalid = Left (Invalid p 99 name)
+      invalid = Left (Invalid p 99 n)
   in case entry env name of
     Just (Entry _ _ (Scheme _ ty)) ->
       case partition (witness theories) (argumentTypes ty) of
@@ -101,7 +101,7 @@ checkBodies fuel owner main shipped initial env items shapes theories localShape
       witnesses = append (map (providerEntry owner) providers) (concatMap (derived env) items)
       signatures = concat [concatMap entries localShapes,concatMap own localTheories,witnesses]
       names = map (\(p,n,_) -> (p,n)) signatures
-      proofs = concatMap (providerLaws theories) providers
+      proofs = concatMap (providerLaws owner theories) providers
       -- Inherited equations are additional source for this module.
       -- A short implementation can instantiate a large ancestor theory.
       budget = workList (workLimit fuel + 256 * length proofs)
@@ -194,7 +194,9 @@ moduleEnv known (ModulePlan m direct origins) =
 space (Token _ (Str xs)) n = n + 1 + length xs
 space _ n = n + 1
 inferIn main shipped owner size items (ModuleEnv scope prelude shapes theories) =
-  let base = layerProvider shipped owner (overlay prelude builtins)
+  let helper env e = if elemBy sameText (symbol e) helperSymbols then define env (symbol e) e else env
+      helpers = foldl helper prelude (mapMaybe (entry prelude) ["id","compose"])
+      base = layerProvider shipped owner (overlay helpers builtins)
   in checkDeclarations (workList size) owner main shipped (overlay scope base) items shapes theories
 
 inferModule entryName known plan = case planned plan of
@@ -220,4 +222,5 @@ inferWaves entryName known done failure (wave:rest) =
 inferAll entryName earlier plans =
   inferWaves entryName (registry earlier) [] Nothing (moduleWaves plans)
 
-inferBundle entryName files = bindRight (loadModules entryName files) (compose (inferAll entryName []) planModules)
+inferBundle name files = bindRight (loadModules name files) (\modules ->
+  inferAll (entryOf name modules) [] (planModules modules))

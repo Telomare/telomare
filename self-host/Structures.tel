@@ -98,13 +98,14 @@ description fuel env (Algebraic p n vs cs) = case describe fuel env p n vs cs of
 description _ _ _ = Right []
 
 shapeName name = append "structure " name
+shapeType key = Applied (Known "@shape") (Known key)
 entries (Description p name key ks cs) =
   let counts = map (compose length snd) cs
       result = domainType key (indices ks)
       branch (i,(c,ts)) =
         let sig = Scheme (map not ks) (arrows ts result)
         in (p,c,Entry (localSymbol key c) (Constructor i counts) sig)
-      shape = Entry (append "@shape:" key) Shape (mono (Applied (Known "@shape") (Known key)))
+      shape = Entry (append "@shape:" key) Shape (mono (shapeType key))
   in (p,shapeName name,shape):map branch (numbered 0 cs)
 
 addEntries env [] = Right env

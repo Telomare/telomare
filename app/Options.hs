@@ -99,9 +99,12 @@ compileOptions args = do
     Just "native-cost" -> Right EmitNativeCost
     Just other -> Left ("unknown --emit target " ++ other ++ " (expected exe, obj, native-time, native-cost, or native-span)")
   let name = lookup "--name" opts
+      out = lookup "-o" opts
+  -- A typo here could replace the program with its own executable.
+  if fmap takeExtension out == Just ".tel" then Left "refusing to write compiled output to a .tel file" else pure ()
   if name /= Nothing && emit /= EmitObj
     then Left "--name is only supported with --emit obj"
-    else pure (file, emit, lookup "-o" opts, name)
+    else pure (file, emit, out, name)
 
 optionalLimit :: Options -> String -> Int -> Int -> Either String (Maybe Int)
 optionalLimit opts name low high = case lookup name opts of

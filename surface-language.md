@@ -361,8 +361,12 @@ compiler can load the bundled `Semigroup`, `Monoid`, `Commutative`,
 `FunctionalLaws`, `Composition`, `Recursion`, `Order`, `OrderInstances`,
 `Parsing`, `Terminal`, `Boundary` and the
 [collection modules](prelude.md#collections) `Map`, `Set`, `Queue`,
-`Array`, `Bytes` and `Graph`. Every file has its own
-scope. Cyclic imports and ambiguous imported names are errors. Without
+`Array`, `Bytes` and `Graph`. A bundled module only
+imports other bundled ones, so your own `Map.tel` cannot break `Set`. A
+program can use both. Diagnostics and `graph` call a sibling `./Map` if a
+bundled module has the same name. Files that start with a dot are ignored,
+and a sibling that cannot be read as UTF-8 is skipped with a message. Every
+file has its own scope. Cyclic imports and ambiguous imported names are errors. Without
 an export list, local declarations, constructors, descriptions and
 definitions are public, except for the named handlers of `derive`.
 An explicit export list may also name an imported interface. Its
@@ -410,6 +414,12 @@ is nonempty when `b` is true. The guard in `use` discharges it. Passing
 `first` to `map` requires a list of nonempty lists. The
 [lists example](examples/surface/Lists.tel) also shows `Positive`
 as the divisor domain of `%`, `/`, `mod` and `div`.
+
+A parameter without a type gets the refinement that its use needs, so
+`d a b = a / b` takes a `Positive` divisor and each caller has to prove
+it. In `if a % b == 0 then b else a`, the result can be zero while `b`
+cannot. Then `b` is a plain `Nat` and the division is checked at each use
+instead.
 
 `types` shows `pick : Bool -> List a -> a -> a [checked at use]`.
 Only explicit contracts appear in the interface. A client can import

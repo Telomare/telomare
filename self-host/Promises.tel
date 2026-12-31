@@ -8,6 +8,7 @@ import Bundle
 import CheckModules
 import Closures
 import ClosedPromise
+import Compute
 import Emit
 import Environment
 import Equations
@@ -130,6 +131,12 @@ checkCases test shapes args (values,w) =
           let more = nested shapes cs w
           in if null more || length more > 64 then Left e else check more
 
+-- The index only keeps inherited laws of the same name apart.
+lawLabel n =
+  let body = drop (length (lawName [])) n
+      other c = c /= 46
+  in append (takeWhile other body) (dropWhile other (drop 1 (dropWhile other body)))
+
 check world evidence models theories shapes (Request why owner ty (Binding p n ar rows sig hdr)) =
   let d = Binding p n ar rows sig hdr
       law = case why of
@@ -158,17 +165,26 @@ check world evidence models theories shapes (Request why owner ty (Binding p n a
             Right (program,_) -> if byEquations theories args (concat (zipWith ground args vs)) program then Right () else Left e
             _ -> Left e
         else Left e
-      test (vs,w) =
+      -- Run a law without inputs before proving it, since a proof by cases
+      -- can be far longer. Most constants have a short proof, so run them
+      -- only if that fails. A failed run says nothing. An equation has
+      -- abstract maps in its proof, but not here.
+      closed () = case specializePromise (if law then evidence else context) owner d [] law (Writer 0 []) [] of
+        Right (program,_) -> computes program
+        Left _ -> False
+      test (vs,w) = if law && null args && closed () then Right () else
         let build = specializePromise context owner d vs law w
         in case build [] of
           Left e -> Left e
           Right initial -> case verified initial build of
-            Left e -> retry e
+            Left e -> if not law && null args && closed () then Right () else retry e
             Right _ -> Right ()
       inputs = if law then numbered 0 (argumentTypes (proofType (scope owner) shapes ty)) else args
       arbitraryInputs = arguments theories (law,rank) inputs (Writer 0 [])
-  in if law && not valid then Left (Invalid p 99 n)
-     else if law then checkCases test shapes inputs arbitraryInputs
+      explain (Invalid q 99 []) = Invalid q 99 (lawLabel n)
+      explain e = e
+  in if law && not valid then Left (Invalid p 99 (lawLabel n))
+     else if law then mapLeft explain (checkCases test shapes inputs arbitraryInputs)
      else test arbitraryInputs
 
 -- Only the module under test and its imports can provide evidence.

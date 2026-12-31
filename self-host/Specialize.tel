@@ -100,22 +100,28 @@ locals p (Here owner env) ((_,ds):groups) body args rest vs w =
   let local = Here owner (localBindings owner (captures bodyWork ds env) ds env)
   in stepOn (LocalGroups p local groups body args:rest) vs w
 
-rows p local ar [] values later total rest vs w plan rank =
-  let next = if total then w else emit (Impossible p) w
-  in deliver (embed Unreachable) rest vs next plan rank
-rows p (Here owner env) ar ((pat,x):more) values later total rest vs w plan rank =
+rows p (Here owner env) ar arms values later Claimable rest vs w plan rank =
+  let patterns = map (compose (unpackParameters ar) fst) arms
+      begin next = stepOn (Do (Rows p (Here owner env) ar arms values later Partial):rest) vs next plan rank
+  in bindRight (exhausted bodyWork p (scope owner) ar patterns values w) begin
+rows p _ _ [] _ _ _ rest vs w plan rank =
+  deliver (embed Unreachable) rest vs (emit (Impossible p) w) plan rank
+rows p (Here owner env) ar ((pat,x):more) values later coverage rest vs w plan rank =
   let patterns = unpackParameters ar pat
   in case matchRow bodyWork p (scope owner) patterns values env w of
     Left e -> Left e
     Right (test,inside,next) ->
       let yes = Eval (Here owner inside) x later
-          no = Rows p (Here owner env) ar more values later total
-      in if total && null more then stepOn (Do yes:rest) vs next plan rank
+          no = Rows p (Here owner env) ar more values later coverage
+          final = case coverage of
+            Total -> null more
+            _ -> False
+      in if final then stepOn (Do yes:rest) vs next plan rank
          else fork test yes no rest vs next plan rank
 
 act world (Eval local (PackFix (Indexed i x)) args) = readExpr world local i x args
 act world (Use p v args) = use world p v args
-act world (Rows p local ar arms args later total) = rows p local ar arms args later total
+act world (Rows p local ar arms args later coverage) = rows p local ar arms args later coverage
 
 move world (Do action) rest vs w plan rank = act world action rest vs w plan rank
 move world (ApplyArg local f args) rest (x:vs) w plan rank =
@@ -126,7 +132,7 @@ move world (Decide p yes no) rest (v:vs) w plan rank = case runtime p v of
   Left e -> Left e
   Right x -> fork x yes no rest vs w plan rank
 move world (CaseArms p local arms args total) rest (v:vs) w plan rank =
-  rows p local 1 arms [v] args total rest vs w plan rank
+  stepOn (Do (matching p local 1 arms [v] args total):rest) vs w plan rank
 move world (SecondArm test no outer) rest (v:vs) (Writer i yes) plan rank =
   stepOn (Do no:Join test outer yes v:rest) vs (Writer i []) plan rank
 move world (Join test outer yes a) rest (b:vs) (Writer i no) plan rank =

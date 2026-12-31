@@ -66,13 +66,13 @@ write (_:fuel) (Pat (PackFix node):rest) out = case node of
   PCon (Pos l c) w args ->
     write fuel (foldr (\x xs -> Pat x:xs) rest args) ((l,c,18,length args:w):out)
   PWild -> write fuel rest ((0,0,2,[]):out)
-  -- Only the resolver produces a parameter shared by several clauses.
-  PAliases _ -> (4,[])
   PNat _ n -> write fuel rest ((0,0,17,[n]):out)
   PPair _ a b -> write fuel (Pat a:Pat b:rest) ((0,0,3,[]):out)
   PUnit (Pos l c) -> write fuel rest ((l,c,4,[]):out)
   PNil (Pos l c) -> write fuel rest ((l,c,10,[]):out)
   PCons (Pos l c) x xs -> write fuel (Pat x:Pat xs:rest) ((l,c,11,[]):out)
+  -- The parser never produces the patterns of later passes.
+  _ -> (4,[])
 write (_:fuel) (Exp (PackFix node):rest) out = case node of
   EAnn (Pos l c) x t -> write fuel (Exp x:Dom t:rest) ((l,c,19,[]):out)
   ENat (Pos l c) n -> write fuel rest ((l,c,16,[n]):out)

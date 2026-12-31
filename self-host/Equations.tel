@@ -1,6 +1,6 @@
 -- Recognize algebraic laws by their operands, including the identity
 -- of the operation. A spelling of a law carries no evidence.
-export (LawTerm, LawVar, LawApp, LawOther, same, term, laws, carrierMethod, layerMethod, layerMapping, cancels, methodResult, methodTypes, orderOp, unital, mapping, validateTheory)
+export (LawTerm, LawVar, LawApp, LawOther, same, term, laws, carrierMethod, layerMethod, layerMapping, cancels, methodResult, methodTypes, orderOp, unital, mapping, helperSymbols, validateTheory)
 import Bundle
 import Environment
 import InferTypes
@@ -70,7 +70,11 @@ unital theories theory =
                     then fmapMaybe (\e -> (n,e,any (associative n) rules,any (commutes n) rules)) (find (unitOf n) units) else Nothing
   in headMaybe (mapMaybe check ops)
 
-identityMap op (Equation _ _ [(_,x)] [] goal) = matches goal (both op (LawVar "id") (LawVar x)) (LawVar x)
+-- A law refers to its helpers by symbol. Any other id proves nothing.
+identitySymbol = localSymbol "Prelude" "id"
+compositionSymbol = localSymbol "Prelude" "compose"
+helperSymbols = [identitySymbol,compositionSymbol]
+identityMap op (Equation _ _ [(_,x)] [] goal) = matches goal (both op (LawVar identitySymbol) (LawVar x)) (LawVar x)
 identityMap _ _ = False
 -- The two applications fix the roles of the three quantified names,
 -- regardless of the order in which the law introduces them.
@@ -78,7 +82,7 @@ compositionMap op (Equation _ _ params [] (EqualTo a b)) =
   let check (LawApp (LawApp (LawVar m) (LawVar g)) (LawApp (LawApp (LawVar n) (LawVar f)) (LawVar x))) other =
         sameText m op && sameText n op && length params == 3 &&
         all (\(_,v) -> elemBy sameText v [f,g,x]) params &&
-        same other (both op (both "compose" (LawVar g) (LawVar f)) (LawVar x))
+        same other (both op (both compositionSymbol (LawVar g) (LawVar f)) (LawVar x))
       check _ _ = False
   in check (term a) (term b) || check (term b) (term a)
 compositionMap _ _ = False

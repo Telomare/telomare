@@ -105,8 +105,11 @@ advance instances table paths (Path key env (task:todo) out) =
           0 -> Just (table,no:paths)
           4 -> Just (table,yes:no:paths)
           _ -> Just (table,yes:paths)
-      Impossible _ -> Nothing
+      Impossible _ -> Just (table,paths)
       Require _ Matches xs x -> require xs x
+      -- The code after a claim about a missing case never reads its
+      -- fields. Check it on a path of its own that ends there.
+      Require _ Covered xs x -> Just (table,next (schedule xs [Check x,Suppose zero]):next todo:paths)
       Require _ Nonempty xs x -> require xs x
       Require _ _ xs _ -> go (schedule xs todo)
       SetRank _ xs _ -> go (schedule xs todo)

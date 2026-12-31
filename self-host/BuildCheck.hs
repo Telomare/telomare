@@ -156,7 +156,7 @@ preparedChecks = do
 unitChecks :: IO ()
 unitChecks = do
   let request flag = checkBundle "Root"
-        [("Root","import Laws\nidentity x = x"),("Laws","law valid = flag")]
+        [("Root","import Laws\nidentity x = x"),("Laws","law valid n = if flag then n == n else False")]
         [("Prelude","flag = " ++ flag)]
       run cache input =
         let visit kind i args compute = do
@@ -512,6 +512,90 @@ queryChecks run = do
   forM_ ["alpha","zeta"] $ \n -> do
     hidden <- rows 13 (unlines ["middle " ++ n ++ " = " ++ n ++ " + 1",n ++ " = 3"])
     unless ([decodeText x | (119,x) <- hidden] == [n]) (fail ("shadow warning depends on order: " ++ n))
+  let outcome local shipped = do
+        reply <- run (checkBundle "Root" local shipped)
+        pure (if isZero (fstV reply) then Nothing
+              else Just (fst (row (last (fromListV (sndV reply))))))
+      modules label local shipped wanted = do
+        found <- outcome local shipped
+        unless (found == wanted) (fail (label ++ ": " ++ show found))
+  -- An interface fixes the helpers of its laws where it is declared. An
+  -- implementation cannot supply another id that hides a wrong map.
+  let functor = unlines
+        [ "id x = x", "compose f g x = f (g x)", "interface Functor f where"
+        , "  fmap :: (a -> b) -> f a -> f b", "  law identity xs = fmap id xs === xs"
+        , "  law composition p q xs = fmap q (fmap p xs) === fmap (compose q p) xs" ]
+      shadowed = ["id :: Unit -> Unit","id x = x"
+                 ,"compose :: (Unit -> Unit) -> (Unit -> Unit) -> Unit -> Unit","compose f g x = f (g x)"]
+      pairMap body = unlines (shadowed ++ ["data P a = P a a","implementation both :: Functor P where"
+                                          ,"  fmap f (P x y) = " ++ body])
+      ownHelper = unlines ["id x = x","interface Mapper f where","  over :: (a -> b) -> f a -> f b"
+                          ,"  law identity xs = over id xs === xs"]
+  modules "swapping map" [("Root",pairMap "P (f y) (f x)")] [("Prelude",functor)] (Just 99)
+  modules "lawful map" [("Root",pairMap "P (f x) (f y)")] [("Prelude",functor)] Nothing
+  modules "unknown identity" [("Root",ownHelper)] [("Prelude",functor)] (Just 68)
+  -- A client sees no more of a type through a second module.
+  let box = ("Box","export (Box, mk, unbox)\ndata Box = Box Nat\nmk x = Box x\nunbox (Box x) = x")
+      wrapper = ("Wrap","export (make, open)\nimport Box\nmake x = mk x\nopen b = unbox b")
+      leak = "law leak x = open (make x) == x"
+  modules "leak through a wrapper" [box,wrapper,("Root","import Wrap\n" ++ leak)] [("Prelude","")] (Just 99)
+  modules "leak with the name in scope" [box,wrapper,("Root","import Wrap\nimport Box\n" ++ leak)]
+    [("Prelude","")] (Just 99)
+  -- A shipped module keeps its own imports. A program can use both files.
+  let table n = "size _ = " ++ show (n :: Int)
+      set = ("Set","import Map\nlaw own x = size x == 1\ncount x = size x")
+  modules "sibling of a shipped import" [("Map",table 2),("Root","import Set\nlaw a = count 0 == 1")]
+    [("Prelude",""),("Map",table 1),set] Nothing
+  modules "both files" [("Map",table 2),("Root","import Set\nimport Map\nlaw a = count 0 + size 0 == 3")]
+    [("Prelude",""),("Map",table 1),set] Nothing
+  -- Reject a match by a missing case. The rows that fail before it must
+  -- not multiply the work, and the facts in scope can exclude the case.
+  let letters = "data D = A | B | C | E | F"
+      sparse = [letters,"f :: D -> D -> D -> D -> Nat","f a b c d = case (a,b,c,d) of"
+               ,"  (A,_,B,_) -> 0","  (_,B,C,_) -> 1","  (C,_,A,E) -> 2","  (_,E,E,_) -> 3"
+               ,"  (F,F,_,A) -> 4","  (_,A,_,C) -> 5"]
+      upTo n = ["g :: Nat -> Nat","g n = if n < " ++ show (n :: Int) ++ " then (case n of"
+               ,"  0 -> 7","  1 -> 8","  2 -> 9) else 1"]
+      tagged field = [letters ++ " Nat Nat","isF (F _ _) = True","isF _ = False","h :: D -> Nat"
+                     ,"h x = if isF x then (case x of " ++ field ++ ") else 0"]
+      clauses = ["data T = A | B | C | D | E | F | G | H | I | J"
+                ,"f (A,_,_,_) = 1","f (_,B,_,_) = 2","f (_,_,C,_) = 3","f (_,_,_,D) = 4"
+                ,"f (E,F,_,_) = 5","f (_,_,G,H) = 6","f _ = 7","testLast = f (J,J,J,J) == 7"]
+      match wanted source = modules (unlines source) [("Root",unlines source)] [("Prelude","")] wanted
+  match (Just 92) sparse
+  match Nothing (sparse ++ ["  _ -> 6"])
+  match Nothing (upTo 3)
+  match (Just 92) (upTo 4)
+  match Nothing (tagged "F a _ -> a")
+  match (Just 92) (tagged "E -> 1")
+  match Nothing clauses
+  -- A precondition can exclude the case that the clauses leave out.
+  let below n = ["small :: Nat -> Nat","small n requires n < " ++ show (n :: Int)
+                ,"small 0 = 5","small 1 = 6","testOne = small 1 == 6"]
+  match Nothing (below 2)
+  match (Just 92) (below 3)
+  -- Each clause must not add a case to the proof.
+  let digits n = ["digit :: Nat -> Nat","digit n requires n < " ++ show (n :: Int)]
+        ++ ["digit " ++ show i ++ " = " ++ show (i+1) | i <- [0 .. 39 :: Int]] ++ ["testOne = digit 39 == 40"]
+  match Nothing (digits 40)
+  match (Just 92) (digits 41)
+  -- One use of a parameter can ask for a positive number and another one
+  -- for any number. Then check the first use on each call.
+  let gcdStep = "f a b = let u = a % b in if u == 0 then b else a"
+      headOf = "first (x:_) = x\nf a xs = if a <= first xs then xs else a : xs"
+      positive = "first :: NonEmpty a -> a"
+  match Nothing [gcdStep,"testGood = f 7 2 == 7"]
+  match (Just 93) [gcdStep,"testBad = f 7 0 == 7"]
+  match Nothing [positive,headOf,"test a = nonempty (f a [1])"]
+  match (Just 94) [positive,headOf,"testBad = nonempty (f 1 [])"]
+  -- Compute a closed claim, including every obligation on the way.
+  let sums = ["sum [] = 0","sum (x:xs) = x + sum xs"]
+  match Nothing ["law remainder = 7 % 2 == 1"]
+  match (Just 99) ["law remainder = 7 % 2 == 2"]
+  match Nothing (sums ++ ["law total = sum [1,2,3] == 6","six = assert (\\n -> n == 6) (sum [1,2,3])"])
+  match (Just 99) (sums ++ ["law total = sum [1,2,3] == 7"])
+  match (Just 96) (sums ++ ["seven = assert (\\n -> n == 7) (sum [1,2,3])"])
+  match (Just 90) ["up 0 = 1","up n = up (n+1)","law stops = up 1 == 1"]
   -- The first error by position counts, even if a definition that depends
   -- on fewer others fails too.
   let failing = unlines ["helper = 1","zz = helper + True","user = missing",
@@ -645,6 +729,21 @@ nativeChecks run = do
   -- The output formatter borrows the size table for i, which survives
   -- as a child of the next state. Rotate it out and reuse its address.
   check "retained subtree sizes" $ do
+    -- A wide numeral can return the cell which the last step had noted as
+    -- garbage. A small step must not free it a second time.
+    let keepSource = unlines
+          [ "grow 0 = emptyTree","grow n = treeCons (natTree (n+5)) (grow (n-1))"
+          , "step (_, (s,i)) =","  let k = readNat 0 (firstTree i)"
+          , "  in if k == 0 then (s,treeCons s (grow 100)) else (grow k,emptyTree)" ]
+        wide = "(0, 100000000000000000000000000)"
+    kept :| keptBodies <- run (nativeBundle "Root" [("Root",keepSource)] libraryFiles) >>= either fail pure . decode
+    linked kept keptBodies $ \execute ->
+      forM_ [["(300,0)",wide,"(400,0)"],["(300,0)",wide,"(400,0)","(0, 5)"]
+            ,"(300,0)":replicate 3 wide ++ ["(0, 5)"]] $ \inputs -> do
+        serial <- execute ["--jobs","1"] (unlines inputs)
+        shared <- execute ["--jobs","2"] (unlines inputs)
+        unless (serial == shared && let (code,_,err) = serial in code == ExitSuccess && null err)
+          (fail ("wide numeral on an indexed state: " ++ show inputs))
     let rotateSource = "step ((s,_),(old,i)) = (treeCons i (firstTree old),(s,i))"
     rotate <- run (nativeBundle "Root" [("Root",rotateSource)] libraryFiles)
     rotating :| helpers <- either fail pure (decode rotate)
@@ -1367,6 +1466,20 @@ parallelChecks run = do
           (refused,none,why) <- deep "37"
           unless (refused /= ExitSuccess && null none && "StackExhausted" `isInfixOf` why)
             (fail ("stack limit: " ++ show (refused,none,why)))
+  -- A worker that waits for a task can run another one on its own stack.
+  -- That task needs a word more than the serial run, which is not counted.
+  check "stack of a task run in place" $ do
+    let source = unlines
+          [ "hits (PackFix []) = 0", "hits (PackFix (x:xs)) = hits x + hits (PackFix xs)"
+          , "step (_, (s,i)) = (s,hits (restTree i))" ]
+    root :| defs <- run (nativeBundle "Root" [("Root",source)] libraryFiles) >>= either fail pure . decodeNative "nl_main"
+    linked root defs $ \execute -> do
+      let tree = foldr (\_ t -> "(" ++ t ++ ", 3000)") "0" [1..10 :: Int]
+          input = "[" ++ intercalate ", " (replicate 8 tree) ++ "]\n"
+      forM_ (concat (replicate 5 ["1","2","4"])) $ \jobs -> do
+        (status,out,err) <- execute ["--jobs",jobs,"--stack","17","--parallel-stats"] input
+        unless (status == ExitSuccess && out == "0\n" && (jobs == "1" || "retries=0" `isInfixOf` err))
+          (fail ("task in place: " ++ show (jobs,status,out,err)))
   -- Each batch fits individually. The stream allocates almost ten
   -- arenas per record, retaining a wide accumulator across collections.
   check "collection and late refusal" $ do

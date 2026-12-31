@@ -1,4 +1,4 @@
-export (patternScope, covers, coversInputs, refineLists, shapeOf, ShapeOf, Wild, Literal, Branch)
+export (patternScope, covers, coversInputs, uncovered, refineLists, shapeOf, ShapeOf, Wild, Literal, Between, Branch)
 import Bindings
 import Bundle
 import Environment
@@ -7,11 +7,13 @@ import Recursion
 import Syntax
 import Tokens
 
-data ShapeOf = Wild | Literal Nat | Branch Nat (List Nat) (List (Fix Pattern))
+data ShapeOf = Wild | Literal Nat | Between Nat (Maybe Nat) | Branch Encoding Nat (List Nat) (List (Fix Pattern))
+encoding key = if elemBy sameText key ["True","False"] then AsBool
+             else if elemBy sameText key ["Nil","Cons"] then AsList else AsTagged
 constructor env p n args = case entry env n of
-  Just (Entry _ (Constructor i counts) sig) ->
+  Just (Entry key (Constructor i counts) sig) ->
     if maybe False (\k -> k == length args) (headMaybe (drop i counts))
-    then Right (Branch i counts args,sig)
+    then Right (Branch (encoding key) i counts args,sig)
     else Left (Invalid p 70 n)
   _ -> Left (Invalid p 71 n)
 
@@ -23,8 +25,10 @@ describe env (PackFix pat) = case pat of
   PPair _ a b ->
     let x = Slot 0
         y = Slot 1
-    in Right (Branch 0 [2] [a,b],Scheme [True,True] (arrows [x,y] (productType x y)))
+    in Right (Branch AsTagged 0 [2] [a,b],Scheme [True,True] (arrows [x,y] (productType x y)))
   PNat _ n -> Right (Literal n,mono nat)
+  PBetween low high -> Right (Between low high,mono nat)
+  PShape k i counts args -> Right (Branch k i counts args,mono unitType)
   _ -> Right (Wild,mono unitType)
 shapeOf env x = mapRight fst (describe env x)
 
@@ -41,10 +45,7 @@ bind (_:fuel) site outer env seen ((PackFix (PVar p n),t):jobs) st =
 bind (_:fuel) site outer env seen ((pat,t):jobs) st = case describe outer pat of
   Left e -> Left e
   Right (Wild,_) -> bind fuel site outer env seen jobs st
-  Right (Literal _,_) -> case unify site nat t st of
-    Left e -> Left e
-    Right next -> bind fuel site outer env seen jobs next
-  Right (Branch _ _ children,sig) -> case openType sig st of
+  Right (Branch _ _ _ children,sig) -> case openType sig st of
     (ty,opened) -> case unknowns (length children) opened of
       (args,allocated) -> case resolve allocated t of
         Left e -> Left e
@@ -55,37 +56,121 @@ bind (_:fuel) site outer env seen ((pat,t):jobs) st = case describe outer pat of
           in case unify site ty (arrows args result) allocated of
             Left e -> Left e
             Right next -> bind fuel site outer env seen (append (zip children args) jobs) next
+  Right _ -> case unify site nat t st of
+    Left e -> Left e
+    Right next -> bind fuel site outer env seen jobs next
 
 patternScope fuel site env pats ts st =
   if length pats == length ts then bind fuel site env env [] (zip pats ts) st else Left Limit
 
 -- Matrix specialization is independent of runtime encoding. A wildcard
--- covers every field of a branch. Natural literals need a default row.
-choose env [] = Right Wild
-choose env ((pat:_):rows) = case shapeOf env pat of
-  Left e -> Left e
-  Right Wild -> choose env rows
-  Right form -> Right form
-choose _ ([]:_) = Right Wild
+-- covers every field of a branch. Only split a column that the first row
+-- restricts. A matrix whose first row has no restriction left is covered,
+-- and the constructors that no row mentions all leave the same rows.
+wildcard = embed PWild
+unrestricted env pat = case shapeOf env pat of
+  Right Wild -> True
+  _ -> False
 
-specialize env selected count (pat:rest) = case shapeOf env pat of
-  Right Wild -> [append (replicate count (embed PWild)) rest]
-  Right (Branch i _ args) -> if maybe False (\k -> k == i) selected then [append args rest] else []
+tagOf env (pat:_) = case shapeOf env pat of
+  Right (Branch _ i _ _) -> [i]
+  Right (Literal n) -> [n]
   _ -> []
+tagOf _ [] = []
+
+specialize env selected count (pat:rest) =
+  let when i row = if maybe False (\k -> k == i) selected then [row] else []
+  in case shapeOf env pat of
+    Right Wild -> [append (replicate count wildcard) rest]
+    Right (Branch _ i _ args) -> when i (append args rest)
+    Right (Literal n) -> when n rest
+    _ -> []
 specialize _ _ _ [] = []
+
+-- The rows which are left for every one of some forms of the first column.
+-- Their fields take the given number of columns.
+data Part = Part (List (Fix Pattern)) Nat (List (List (Fix Pattern)))
+leftFor (Part _ _ rows) = rows
+data Step = Full | Turn (List (List (Fix Pattern))) | Split (List Part)
+
+branches env k counts rows =
+  let seen = concatMap (tagOf env) rows
+      form (i,n) = embed (PShape k i counts (replicate n wildcard))
+      part (i,n) = Part [form (i,n)] n (concatMap (specialize env (Just i) n) rows)
+      cases = partition (\(i,_) -> elem i seen) (numbered 0 counts)
+      absent = snd cases
+  in append (if null absent then [] else [Part (map form absent) 0 (concatMap (specialize env Nothing 0) rows)])
+            (map part (fst cases))
+
+-- The numbers which are not listed, as ranges. A claim about a range is a
+-- pair of bounds. A claim that a number differs from each literal would
+-- have two cases, less and greater, for every literal.
+gaps low [] = [embed (PBetween low Nothing)]
+gaps low (n:ns) =
+  let more = gaps (max low (n+1)) ns
+  in if low < n then embed (PBetween low (Just (n-1))):more else more
+
+-- The rows left for a literal include those for any other number.
+literals env rows =
+  let seen = concatMap (tagOf env) rows
+      part n = Part [embed (PNat atStart n)] 0 (concatMap (specialize env (Just n) 0) rows)
+  in Part (gaps 0 (sortBy compare seen)) 0 (concatMap (specialize env Nothing 0) rows):map part seen
+
+turn (x:xs) = append xs [x]
+turn [] = []
+advance env [] = Right (Split [])
+advance env (row:rows) =
+  if all (unrestricted env) row then Right Full
+  else case row of
+    pat:_ -> (case shapeOf env pat of
+      Left e -> Left e
+      Right Wild -> Right (Turn (map turn (row:rows)))
+      Right (Branch k _ counts _) -> Right (Split (branches env k counts (row:rows)))
+      Right _ -> Right (Split (literals env (row:rows))))
+    [] -> Right Full
 
 cover _ _ [] = Right True
 cover _ _ ([]:_) = Right False
 cover [] _ _ = Left Limit
-cover (_:fuel) env (([]:_):more) = cover fuel env more
-cover (_:fuel) env (rows:more) = case choose env rows of
+cover (_:fuel) env (rows:more) = case advance env rows of
   Left e -> Left e
-  Right (Branch _ counts _) ->
-    let split (i,n) rest = concatMap (specialize env (Just i) n) rows:rest
-    in cover fuel env (foldr split more (numbered 0 counts))
-  Right _ -> cover fuel env (concatMap (specialize env Nothing 0) rows:more)
+  Right Full -> cover fuel env more
+  Right (Turn next) -> cover fuel env (next:more)
+  Right (Split parts) -> cover fuel env (append (map leftFor parts) more)
 
 covers fuel env rows = cover fuel env [rows]
+
+-- List the cases that no row matches, as rows of disjoint patterns. Undo
+-- the steps that led to each empty matrix, latest first.
+data Move = Turned | Taken (Fix Pattern) Nat
+data Search = Search Nat (List Move) (List (List (Fix Pattern)))
+undo row Turned = case reverse row of
+  x:xs -> x:reverse xs
+  [] -> []
+undo row (Taken pat n) =
+  let filled = case pat of
+        PackFix (PShape k i counts fields) ->
+          embed (PShape k i counts (if n == 0 then fields else take n row))
+        _ -> pat
+  in filled:drop n row
+
+-- Give up when there are too many cases to prove each one impossible.
+missing _ _ _ [] found = Right (Just found)
+missing [] _ _ _ _ = Left Limit
+missing (_:fuel) env room (Search width moves []:more) found =
+  if room == 0 then Right Nothing
+  else missing fuel env (room-1) more (foldl undo (replicate width wildcard) moves:found)
+missing (_:fuel) env room (Search width moves rows:more) found = case advance env rows of
+  Left e -> Left e
+  Right Full -> missing fuel env room more found
+  Right (Turn next) -> missing fuel env room (Search width (Turned:moves) next:more) found
+  Right (Split parts) ->
+    let visit (Part forms n left) =
+          if length forms > 1 && either (const False) id (covers fuel env left) then []
+          else map (\pat -> Search (width+n-1) (Taken pat n:moves) left) forms
+    in missing fuel env room (append (concatMap visit parts) more) found
+
+uncovered fuel env width rows = missing fuel env 256 [Search width [] rows] []
 
 consAt i row = case drop i row of
   PackFix (PCons _ _ _):_ -> True
@@ -101,8 +186,7 @@ refineLists allow st rows (i,t) = case resolve st t of
 -- All other columns are wildcards. The ordinary matrix algorithm then
 -- checks the remaining cases, including nested patterns.
 coversInputs fuel env st args rows =
-  let wildcard = embed PWild
-      excluded (i,t) = case resolve st t of
+  let excluded (i,t) = case resolve st t of
         Right (Applied (Known key) _) ->
           if sameText key "NonEmpty" then
             [append (replicate i wildcard) (embed (PNil atStart):replicate (length args-i-1) wildcard)]

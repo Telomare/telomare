@@ -2,11 +2,18 @@
 -- happen in the compiled Telomare step.
 module SourceBundle (requestFiles, selectedTests, bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
 
-import Control.Monad (forM)
+import Control.Exception (try)
+import Control.Monad (filterM, forM)
+import qualified Data.ByteString as B
 import Data.Char (chr, ord)
-import Data.List (sort)
-import System.Directory (listDirectory)
+import Data.List (isPrefixOf, sort)
+import Data.Maybe (catMaybes)
+import qualified Data.Text as T
+import Data.Text.Encoding (decodeUtf8')
+import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>), takeBaseName, takeExtension)
+import System.IO (hPutStrLn, stderr)
+import System.IO.Error (ioeGetErrorString)
 import Runtime.Value
 import Runtime.Library (preludeSource, bundledSources)
 
@@ -34,10 +41,20 @@ requestFiles version name siblings libraries = pairV version (pairV (text name) 
 libraryFiles :: [(String,String)]
 libraryFiles = ("Prelude",preludeSource) : filter ((/= "Prelude") . fst) bundledSources
 
+-- Most siblings have nothing to do with the entry, so none of them can
+-- stop it. Editors keep hidden files such as the lock .#Main.tel. Sources
+-- are UTF-8 in any locale. A file we cannot read counts as missing.
 readSources :: FilePath -> IO [(String,String)]
 readSources dir = do
-  files <- sort . filter ((== ".tel") . takeExtension) <$> listDirectory dir
-  forM files $ \file -> (takeBaseName file,) <$> readFile (dir </> file)
+  let source file = takeExtension file == ".tel" && not ("." `isPrefixOf` file)
+  files <- filterM (doesFileExist . (dir </>)) . sort . filter source =<< listDirectory dir
+  fmap catMaybes $ forM files $ \file -> do
+    let skip reason = Nothing <$ hPutStrLn stderr ("ignoring " ++ dir </> file ++ ": " ++ reason)
+    bytes <- try (B.readFile (dir </> file))
+    case decodeUtf8' <$> bytes of
+      Left err -> skip (ioeGetErrorString err)
+      Right (Left _) -> skip "invalid UTF-8"
+      Right (Right text') -> pure (Just (takeBaseName file,T.unpack text'))
 
 row :: Val -> (Int,Val)
 row v = (fromIntegral (spineLen (fstV body)),sndV body)

@@ -59,7 +59,7 @@ walk world env (_:fuel) (job:rest) acc =
         PCons _ a b -> emit [11] (next locals (a:b:ps))
         PCon _ n args -> more (next locals (append args ps))
           (global world env n:TokenData [12,length args]:acc)
-        PAliases _ -> Left Limit
+        _ -> Left Limit
     Expression locals (PackFix (Indexed _ expr)) ->
       let child = Expression locals
           apply f a = emit [13] (child f:child a:rest)

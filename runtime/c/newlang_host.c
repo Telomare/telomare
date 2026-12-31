@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  bool any_failed = false;
+  bool any_failed = false, output_failed = false;
   uint64_t line_no = 0;
 
   for (;;) {
@@ -250,7 +250,12 @@ int main(int argc, char **argv) {
     if (st == NL_OK) {
       if (out_len > 0) fwrite(out_data, 1U, out_len, stdout);
       putchar('\n');
-      fflush(stdout);
+      /* The step is committed. Stop before another one if its reply is lost. */
+      if (fflush(stdout) != 0 || ferror(stdout)) {
+        fprintf(stderr, "cannot write output line %llu: %s\n", (unsigned long long)line_no, strerror(errno));
+        output_failed = true;
+        break;
+      }
     } else if (st == NL_ERR_INVALID_SYNTAX) {
       fprintf(stderr, "arena refused line %llu (InvalidSyntax)\n", (unsigned long long)line_no);
       free(buf);
@@ -265,7 +270,11 @@ int main(int argc, char **argv) {
     if (ch == EOF) break;
   }
 
+  if (!output_failed && ferror(stdin)) {
+    fprintf(stderr, "cannot read input\n");
+    any_failed = true;
+  }
   free(buf);
   nl_session_close(s);
-  return any_failed ? 1 : 0;
+  return any_failed || output_failed ? 1 : 0;
 }

@@ -357,6 +357,7 @@ match (PackFix node) t rest = case node of
   PPair p a b -> case t of
     TPair x y -> Right (Match a x:Match b y:rest)
     _ -> Left (ExpectedPair p t)
+  _ -> Left NoFuel
 
 -- Do not silently accept a body we had no argument types to check.
 -- Remove a definition from the pending list on its first call.

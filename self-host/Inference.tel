@@ -428,6 +428,14 @@ inferWaves check env done failure (wave:rest) =
       publish scope (_,(entries,_,_)) = foldl (\s (n,e) -> define s n e) scope entries
   in inferWaves check (foldl publish env finished) (append finished done) (settle results failure) rest
 
+-- A parameter without a type takes on the refinement that its use asks
+-- for, so that its callers have to prove it. Another use can rule that
+-- out. Then try once more with plain types and check each use instead, as
+-- under a condition. The order of the uses cannot matter.
+relaxed attempt = case attempt False of
+  Left (Invalid p 60 n) -> either (const (Left (Invalid p 60 n))) Right (attempt True)
+  result -> result
+
 -- All names of a module are in scope from the start, so that a warning
 -- about hiding one doesn't depend on the order. Nothing can use the type
 -- of a name before its component is published.
@@ -437,10 +445,10 @@ inferBindings fuel owner main env theories shapes overrides bindings =
       initial = State (beginStore (workLimit fuel) (map kinds (mapValues (domains env)))) [] []
       declare scope d = define scope (bindingName d) (Entry (bindingName d) Function (mono unitType))
       check scope component =
-        let root = Groups (Group owner main False) scope [component] ModuleEnd
+        let root guarded = Groups (Group owner main guarded) scope [component] ModuleEnd
             entries inner d = fmapMaybe (\e -> (bindingName d,e)) (entry inner (bindingName d))
         in mapRight (\(inner,goals,notes) -> (mapMaybe (entries inner) (flattenComponent component),goals,notes))
-                    (run fuel ctx (Next [root] initial))
+                    (relaxed (\guarded -> run fuel ctx (Next [root guarded] initial)))
   in case bindingWaves fuel bindings of
     Left e -> Left e
     Right (components,groups) ->

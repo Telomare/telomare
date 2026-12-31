@@ -7,6 +7,7 @@ import Environment
 import Graph
 import InferTypes
 import Map
+import Recursion
 import Source
 import Syntax
 import Tokens
@@ -41,8 +42,26 @@ selectMethod fuel owner env key v ks (p,n,ts) =
       let t = arrow (Applied (Known key) (Slot 0)) ty
       in Right (p,n,Entry (localSymbol owner n) Selector (Scheme slots t))
 
+-- An implementation can live where another definition has the name of a
+-- helper in the law. Fix each free name to the symbol which it has here.
+bodyNames (Define d) = [snd (declSite d)]
+bodyNames (Implementation _ n _ _ _) = [n]
+bodyNames (Builder _ n _ _) = [n]
+bodyNames _ = []
+resolveNames f (PackFix (EVar p n)) = embed (EVar p (f n))
+resolveNames f (PackFix (EApp g x)) = embed (EApp (resolveNames f g) (resolveNames f x))
+resolveNames f (PackFix (EIf p a b c)) = embed (EIf p (resolveNames f a) (resolveNames f b) (resolveNames f c))
+resolveNames _ x = x
+closeLaw resolve (Equation p n params guards goal) =
+  let bound = map snd params
+      go = resolveNames (\name -> if elemBy sameText name bound then name else resolve name)
+      sides (EqualTo a b) = EqualTo (go a) (go b)
+      sides (DistinctFrom a b) = DistinctFrom (go a) (go b)
+  in Equation p n params (map sides guards) (sides goal)
+closeLaw _ law = law
+
 unique xs x = if elemBy sameText x xs then xs else append xs [x]
-declare fuel owner env theories (p,n,v,ps,ms) =
+declare fuel owner env defined theories (p,n,v,ps,ms) =
   let parent name = case lookupTheory env theories name of
         Nothing -> Left (Invalid p 67 name)
         Just t -> if equalBy iff (kindsOf env name) (kindsOf env n) then Right t
@@ -57,19 +76,24 @@ declare fuel owner env theories (p,n,v,ps,ms) =
         in case traverseEither (selectMethod fuel owner env key v ks) (concatMap method ms) of
           Left e -> Left e
           Right methods ->
-            let t = Theory key n ancestors methods laws
-                methodNames = map (\(q,name,_) -> (q,name)) (members (t:theories) t)
+            let build = Theory key n ancestors methods
+                methodNames = map (\(q,name,_) -> (q,name)) (members (build []:theories) (build []))
+                resolve name =
+                  if elemBy sameText name (map snd methodNames) then name
+                  else if elemBy sameText name defined then localSymbol owner name
+                  else maybe name symbol (entry env name)
+                t = build (map (closeLaw resolve) laws)
             in bindRight (validateNames 63 [] methodNames) (\_ ->
                mapRight (\_ -> t:theories) (validateNames 68 [] (map lawSite laws)))
 
-buildTheory fuel owner env result (Acyclic row) =
-  bindRight result (\ts -> declare fuel owner env ts row)
-buildTheory _ _ _ _ (Cyclic ((p,n,_):_)) = Left (Invalid p 67 n)
-buildTheory _ _ _ _ (Cyclic []) = Left Limit
+buildTheory fuel owner env defined result (Acyclic row) =
+  bindRight result (\ts -> declare fuel owner env defined ts row)
+buildTheory _ _ _ _ _ (Cyclic ((p,n,_):_)) = Left (Invalid p 67 n)
+buildTheory _ _ _ _ _ (Cyclic []) = Left Limit
 
 readTheories fuel owner env others items =
   let groups = stronglyConnected nameOrder (concatMap interfaceRow items)
-  in case foldl (buildTheory fuel owner env) (Right others) groups of
+  in case foldl (buildTheory fuel owner env (concatMap bodyNames items)) (Right others) groups of
     Left e -> Left e
     Right all -> Right (take (length groups) all)
 

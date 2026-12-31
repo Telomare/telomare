@@ -822,6 +822,13 @@ together. A job waiting for a result runs no other task meanwhile.
 A steal can also split the deepest path, so a parallel run may
 succeed with less.
 
+A thread that reaches the join before its fork is stolen runs the task in
+place. The task is a new activation with its own mark, so it cannot
+extend a run of zero frames below, although the serial step could. All
+later pushes take the same words, so the difference is at most one word
+for each such task on the stack. The runtime raises the limit by one word
+while the task runs. The value of `S` then suffices for any number of workers.
+
 ### Roots in an active frame
 
 The [emitter](../self-host/X86.tel) keeps each frame access symbolic

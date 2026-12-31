@@ -131,9 +131,10 @@ checkRequests = do
       input = bundle "Root" [("Root",src)] [("Prelude","")]
       -- Generated provider equations and method bindings follow the
       -- ordinary source bindings, regardless of their source positions.
+      -- An inherited law fails because of the implementation, so report it there.
       expected = [(4,"signature"),(6,"header"),(8,"constant"),
                   (13,"boolean"),(14,"equation"),(20,"constant"),(21,"cycle"),
-                  (17,"provider"),(19,"method")]
+                  (18,"provider"),(19,"method")]
   result <- either fail pure (interp (cIR client) (boundary zeroV input))
   let reply = sndV result
       actual = [(line,decodeText reason) | (line,reason) <- map row (fromListV (sndV reply))]
@@ -146,9 +147,10 @@ main = do
   compiler <- loadStep "self-host/FrontMain.tel"
   options <- getArgs
   -- Importing the shipped Recursion module brings Layer into scope.
-  -- The small interface tests supply their own methods and laws.
+  -- The small interface tests supply their own methods and laws. A law of
+  -- a map refers to the two helpers of the Prelude.
   let input src = bundle "Root" [("Root",src),("Util","data Box a = Box a; wrap = Box")]
-                         [("Prelude",""),("Recursion","")]
+                         [("Prelude","id x = x; compose f g x = f (g x)"),("Recursion","")]
       runWith program x = do
         result <- either fail pure (interp program (boundary zeroV x))
         unless (not (isZero result) && isZero (fstV result)) (fail "bad compiler state")
@@ -327,8 +329,7 @@ main = do
                        "visit _ call (R (a,b)) arg = call a arg + call b arg",
                        "step ((n,m),_) = (total (Branch (Leaf n) (Leaf m)),0)"]) (pair 8 0)
       let action = unlines
-            [ "id x = x", "compose f g x = f (g x)"
-            , "interface Action t where", "  act :: (a -> b) -> t a -> t b"
+            [ "interface Action t where", "  act :: (a -> b) -> t a -> t b"
             , "  law noop v = v === act id v"
             , "  law through v g f = act (compose g f) v === act g (act f v)" ]
           tree left right = action ++ unlines

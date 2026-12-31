@@ -1,6 +1,8 @@
 #!/bin/sh
 # Run from the project root with a fresh output directory.
 set -eu
+# Stage one has to come from the embedded compiler.
+unset TELOMARE_COMPILER
 work=${1:?usage: self-host/rebuild.sh NEW_DIRECTORY}
 cli=${TELOMARE:-telomare}
 mkdir "$work"

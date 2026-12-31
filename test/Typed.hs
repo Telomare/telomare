@@ -77,6 +77,9 @@ typedCases observe dir = do
     "interface MonadPlus m extends Monad m, Alternative m"]
   api "lib/FunctionalInstances.tel" ["identityOps : IdentityOps Identity"]
   program (example "Traverse") "0\n1\n2\n" "(8, 0)\n(8, 3)\n(8, 6)\n"
+  let swapped body = ["id :: Unit -> Unit","id x = x",
+        "compose :: (Unit -> Unit) -> (Unit -> Unit) -> Unit -> Unit","compose f g x = f (g x)",
+        "data P a = P a a","implementation both :: Functor P where","  fmap f (P x y) = " ++ body]
   let functional body = "import Functional":body
   accept "Box" (functional ["data Box a = Box a",
     "implementation box :: Functor Box where","  fmap = deriveMap (structure Box)",
@@ -470,6 +473,8 @@ typedCases observe dir = do
     "  combine (Two x y) (Two u v) = let join = combine m in Two (join x u) (combine n y v)",
     "implementation closed :: Monoid (Two Nat Nat) where","  empty = Two 0 1",
     "  combine (Two x y) (Two u v) = Two (x+u) (y*v)"]
+  accept "ShadowedHelpers" (swapped "P (f x) (f y)")
+  reject 99 "ShadowedSwap" (swapped "P (f y) (f x)") "different symbolic"
   accept "HiddenPayload" ["export (Opaque, wrap, merge)","data Opaque a = Opaque a",
     "wrap = Opaque","merge m (Opaque x) (Opaque y) = Opaque (combine m x y)"]
   reject 99 "OpenPayload" ["import HiddenPayload","make :: Monoid a -> Monoid (Opaque a)",
@@ -761,6 +766,9 @@ typedCases observe dir = do
                    "both = (pick 1 2, pick True False)"]
   accept "Guard" ["quotient :: Nat -> Nat -> Nat", "quotient a b requires b > 0", "quotient a b = a / b"]
   api (scratch "Guard") ["quotient a b requires b > 0"]
+  accept "MixedUse" ["f a b = let u = a % b in if u == 0 then b else a","closed = f 7 2"]
+  api (scratch "MixedUse") ["f : Nat -> Nat -> Nat [checked at use]"]
+  reject 93 "MixedZero" ["f a b = let u = a % b in if u == 0 then b else a","closed = f 7 0"] "expected Positive"
   accept "Guarded" ["q :: Nat -> Nat", "q n = if n > 0 then 10 % n else 0"]
   accept "Conditional" ["first (x:_) = x","pick b xs d = if b then first xs else d",
                         "use xs d = pick (nonempty xs) xs d", "closed = pick False [] 0"]

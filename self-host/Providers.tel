@@ -108,23 +108,26 @@ declarations _ _ = []
 -- Check inherited laws at the concrete methods of this implementation.
 -- Locally bind each operation to the private definition with the builder
 -- arguments already supplied. The builder arguments are quantified too.
-providerLaws theories (ProviderInfo p n theory sig params fields) =
+providerLaws owner theories (ProviderInfo p n theory sig params fields) =
   -- Layer equations mention only conversions. Binding an unused static
   -- Functor here would generalize Layer t without its enclosing carrier.
   let operand m = not (any (compose layerMapping snd) (methodTypes m))
       ops = filter operand (members theories theory)
       reqs = concatMap axioms (mapMaybe (findTheory theories) (lineage theory))
       ref name = embed (EVar p name)
+      -- Within the owner of a helper, its local name orders the proofs.
+      prefix = localSymbol owner []
+      here name = if sameText (take (length prefix) name) prefix then drop (length prefix) name else name
       names = map (\(i,_) -> append "@input" (showNat i)) (numbered 0 params)
       inputs = map (\name -> (p,name)) names
       capture (_,m,_) =
         let applied = foldl (\f x -> embed (EApp f (ref x))) (ref (methodName n m)) names
         in Clause (Definition p m 0 (embed PWild) applied)
       body = map capture ops
-      replace (i,law) = case lawDecl law of
-        Clause (Definition q name ar pat result) ->
+      replace (i,law) = case lawDecl (closeLaw here law) of
+        Clause (Definition _ name ar pat result) ->
           let args = append (map binder inputs) (unpackParameters ar pat)
-              key = lawName (qualify n (qualify (showNat i) name))
-          in [Clause (Definition q key (length args) (pack q args) (embed (ELet p body result)))]
+              key = lawName (qualify n (qualify (showNat i) (drop (length (lawName [])) name)))
+          in [Clause (Definition p key (length args) (pack p args) (embed (ELet p body result)))]
         _ -> []
   in concatMap replace (numbered 0 reqs)

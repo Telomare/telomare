@@ -1,6 +1,6 @@
 -- Match a complete row, including all arguments and nested fields.
 -- A test and its projections are total even on a failing path.
-export (matchRow, shortInput)
+export (matchRow, exhausted, shortInput)
 import Bundle
 import Closures
 import Emit
@@ -32,22 +32,20 @@ check p env pat x test todo w = case shapeOf env pat of
   Right (Literal n) -> case prim EqNat x (Constant n) w of
     (matched,s) -> case both test matched s of
       (ok,next) -> Right (ok,todo,next)
-  Right (Branch i counts args) ->
-    let result = case pat of
-          PackFix (PPair _ _ _) -> (x,test,w)
-          PackFix (PCons _ _ _) -> case prim LtNat zero x w of
-            (matched,s) -> case both test matched s of
-              (ok,next) -> (x,ok,next)
-          PackFix (PNil _) -> case negateTest x w of
-            (matched,s) -> case both test matched s of
-              (ok,next) -> (x,ok,next)
-          PackFix (PCon _ name _) ->
-            if sameText name "True" || sameText name "False" then
-              case prim EqNat x (Constant i) w of
-                (matched,s) -> case both test matched s of
-                  (ok,next) -> (x,ok,next)
-            else selectTag counts i x test w
-          _ -> (x,test,w)
+  Right (Between low high) ->
+    let within (matched,s) t = both t matched s
+        above = if low == 0 then (test,w) else within (prim LtNat (Constant (low-1)) x w) test
+    in case (above,high) of
+      ((ok,next),Nothing) -> Right (ok,todo,next)
+      ((ok,next),Just n) -> case within (prim LtNat x (Constant (n+1)) next) ok of
+        (bounded,done) -> Right (bounded,todo,done)
+  Right (Branch kind i counts args) ->
+    let also (matched,s) = case both test matched s of
+          (ok,next) -> (x,ok,next)
+        result = case kind of
+          AsBool -> also (prim EqNat x (Constant i) w)
+          AsList -> also (if i == 0 then negateTest x w else prim LtNat zero x w)
+          AsTagged -> selectTag counts i x test w
     in case result of
       (payload,ok,next) -> case split args payload todo next of
         (more,done) -> Right (ok,more,done)
@@ -66,14 +64,16 @@ shortInput _ _ = False
 
 -- Arguments have run already. Reusing their fields preserves both
 -- the identity of captured children and checks on ignored values.
-inspect p env (PackFix (PNil _)) (PackFix (Runtime _ (Just _))) test todo w = Right (zero,todo,w)
-inspect p env (PackFix (PCons _ a b)) (PackFix (Runtime _ (Just (x,y)))) test todo w =
-  Right (test,(a,x):(b,y):todo,w)
-inspect p env (PackFix (PPair _ a b)) (PackFix (Runtime _ (Just (x,y)))) test todo w =
-  Right (test,(a,x):(b,y):todo,w)
-inspect p env pat value test todo w = case runtime p value of
-  Left e -> Left e
-  Right x -> check p env pat x test todo w
+inspect p env pat value test todo w =
+  let known = case value of
+        PackFix (Runtime _ fields) -> fields
+        _ -> Nothing
+      tested = \_ -> bindRight (runtime p value) (\x -> check p env pat x test todo w)
+  in case (known,shapeOf env pat) of
+    (Just (x,y),Right (Branch AsList i _ fields)) ->
+      if i == 0 then Right (zero,todo,w) else Right (test,append (zip fields [x,y]) todo,w)
+    (Just (x,y),Right (Branch AsTagged _ [2] fields)) -> Right (test,append (zip fields [x,y]) todo,w)
+    _ -> tested ()
 
 walk _ _ _ [] local test w = Right (test,local,w)
 walk [] _ _ _ _ _ _ = Left Limit
@@ -87,13 +87,10 @@ walk (_:fuel) p env ((pat,value):todo) local test w = case inspect p env pat val
 -- A typed sum starts with a pair even when its first tag is zero.
 -- A failing outer pattern may project an arbitrary value, so these
 -- facts apply only to whole arguments, never to speculative fields.
-paired env (PackFix (PCon _ name _)) =
-  case entry env name of
-    Just (Entry key (Constructor _ (_:_:_)) _) ->
-      not (elemBy sameText key ["True","False","Cons","Nil"])
-    _ -> False
-paired _ (PackFix (PPair _ _ _)) = True
-paired _ _ = False
+paired env pat = case shapeOf env pat of
+  Right (Branch AsTagged _ (_:_:_) _) -> True
+  Right (Branch AsTagged _ [n] _) -> n > 1
+  _ -> False
 shapeFact env (pat,PackFix (Runtime x _)) w = if paired env pat then emit (Assume [] x) w else w
 shapeFact _ _ w = w
 
@@ -101,3 +98,18 @@ matchRow fuel site env patterns args local w =
   let pairs = zip patterns args
   in if length patterns == length args then walk fuel site env pairs local truth (foldr (shapeFact env) w pairs)
      else Left Limit
+
+-- Before the first row, require that no case which the rows miss can
+-- occur. Each claim starts from the shape of one such case. The rows that
+-- failed would only offer a choice of reasons.
+exhausted fuel site env count rows args w =
+  let claim (Writer i xs) row = case matchRow fuel site env row args [] (Writer i []) of
+        Left e -> Left e
+        Right (test,_,inner) -> case negateTest test inner of
+          (Constant 1,Writer j _) -> Right (Writer j xs)
+          (absent,Writer j ys) -> Right (emit (Require site Covered (reverse ys) absent) (Writer j xs))
+      next acc row = bindRight acc (\s -> claim s row)
+  in case uncovered fuel env count rows of
+    Left e -> Left e
+    Right Nothing -> Right (oblige site Covered zero w)
+    Right (Just found) -> foldl next (Right w) found

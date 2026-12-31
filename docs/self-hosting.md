@@ -302,6 +302,26 @@ choices that the result is computed from. The search for nested orders
 splits the choices behind the arguments of a call and restores both cases
 of the conditions that lead to it.
 
+A match with missing cases needs a proof that none of them can occur.
+[Patterns](../self-host/Patterns.tel) lists them as disjoint patterns, and
+the match claims each one impossible before its first row. Until December
+2026 the claim came after the last row instead. It then had to rule out
+every way in which all rows can fail, and rejecting a match with six rows
+over four columns took over a minute. A missing case fixes the shape of
+each value, so its proof has nothing to choose. It fails at once unless
+the facts around the match exclude the case. For a natural it gives a
+range, such as "above 3" or "5 to 8". A claim that a number differs from
+every literal has two cases, less and greater, for each of them. With it,
+40 clauses under `requires n < 40` used up the prover's budget. More than
+256 missing cases count as a failure.
+
+A law without parameters is run before it is proved.
+[Compute](../self-host/Compute.tel) interprets the specialized program and
+checks every obligation on the way, including those in proof-only code. A
+run that ends is a proof by itself, for example of `sum [1,2,3] == 6`. It
+stops after 32,768 steps, which is a few hundred calls. A closed constant
+is run only if the prover rejects it.
+
 The recursion follows the program, so there is no work limit or depth to
 estimate. Several attempts led to this rule:
 

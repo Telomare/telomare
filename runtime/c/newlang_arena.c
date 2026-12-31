@@ -593,6 +593,14 @@ static void free_run(nl_session *s, int32_t first, int32_t last) {
   s->heap.run = first;
 }
 
+/* Free one cell while a record is still being read or run. A run noted for
+   the next small commit may already cover the cell, and the commit would
+   free it again. Drop the index, so that the commit collects instead. */
+static void release_cell(nl_session *s, int32_t i) {
+  s->indexed_live = 0;
+  free_run(s, i, i);
+}
+
 static const unsigned no_workers;
 static void go_serial(nl_session *s) {
   s->parallel = 0;
@@ -1376,8 +1384,7 @@ static void count_uses(nl_session *s, nl_val root) {
 }
 
 /* Only a newly computed sum owns its limbs. Numeral leaves and the
-   committed size are borrowed. Collection dropped the index of the state
-   before the retry, so we can return these limbs directly. */
+   committed size are borrowed. */
 static void consume_count(nl_session *s, nl_val v) {
   if (!is_ordinary(v)) return;
   int32_t a = addr_of(v);
@@ -1390,7 +1397,7 @@ static void consume_count(nl_session *s, nl_val v) {
   while (sum) {
     int32_t i = addr_of(sum);
     sum = s->vm.second[i];
-    free_run(s, i, i);
+    release_cell(s, i);
   }
 }
 
@@ -2154,7 +2161,9 @@ static void finish_serially(nl_session *s) {
 }
 
 /* Run a task on this thread. It keeps its own turn, so its tasks are the
-   ones it would make on any other thread. */
+   ones it would make on any other thread. Its first run of zero frames
+   cannot extend the one below it as in a serial step. Allow a word for
+   that, so that a stack bound for the serial step still suffices. */
 static nl_status run_here(nl_session *s, uint64_t site, const nl_task *t, nl_val *out) {
   int32_t local = x86_ctx(site).site;
   const nl_native_program *active = s->active, *owner = site_owner(s, &local);
@@ -2166,6 +2175,7 @@ static nl_status run_here(nl_session *s, uint64_t site, const nl_task *t, nl_val
   int64_t before = remaining(s);
   if (!begin_turn(s, before)) return NL_ERR_OOM;
   refill(s, before + t->internal);
+  ++s->frames_end;
   s->caller = &caller;
   s->vm.frame += caller.program->slots;
   s->active = s->module + t->target;
@@ -2186,6 +2196,7 @@ static nl_status run_here(nl_session *s, uint64_t site, const nl_task *t, nl_val
   s->offered = offered;
   s->call_depth = call_depth;
   s->frames_top = base;
+  --s->frames_end;
   s->active = active;
   s->inner = caller.inner;
   s->vm.frame = caller.frame;
@@ -2296,10 +2307,11 @@ static void *worker_main(void *arg) {
 
 /* An untouched page costs nothing, so give every job room for the
    deepest serial path. Popping a frame of zeros writes them above the
-   top, so leave room for the largest frame beyond the limit. */
+   top, so leave room for the largest frame beyond the limit. Every nested
+   task that runs in place raises the limit by one word. */
 static bool open_frames(nl_session *s) {
   size_t words = (size_t)(s->limits.stack ? s->limits.stack : 2 * (int64_t)s->limits.cells);
-  s->frames = s->frames_top = calloc(words + (size_t)s->slots, sizeof(nl_val));
+  s->frames = s->frames_top = calloc(words + NL_TASK_DEPTH + (size_t)s->slots, sizeof(nl_val));
   if (!s->frames) return false;
   s->frames_end = s->frames + words;
   return true;
@@ -2506,7 +2518,7 @@ nl_status nl_session_open_native(const nl_native_program *module, const nl_limit
   if (!out) return NL_ERR_INVALID_ARG;
   *out = NULL;
   nl_limits lim = limits ? *limits : nl_default_limits();
-  if (lim.cells < 0 || lim.bank_words < 1 || lim.instructions < 0 ||
+  if (lim.cells < 0 || lim.bank_words < 1 || lim.bank_words > INT32_MAX / 32 || lim.instructions < 0 ||
       lim.stack < 0 || lim.stack > PTRDIFF_MAX / 16) {
     return NL_ERR_INVALID_CAPACITY;
   }
@@ -2975,11 +2987,8 @@ static nl_status input_cons(nl_session *s, nl_val x, nl_val y, nl_val *out) {
     nl_val cur = y;
     while (cur != 0) {
       int32_t a = addr_of(cur);
-      nl_val next = s->vm.second[a];
-      set_run(s, a, a, s->heap.run);
-      s->heap.run = a;
-      s->vm.in_use--;
-      cur = next;
+      cur = s->vm.second[a];
+      release_cell(s, a);
     }
     return save_bank(s, make_ctx(CTX_LOADING), BANK_A, out);
   }

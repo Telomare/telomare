@@ -9,7 +9,7 @@ import System.Exit
 import System.FilePath ((</>), getSearchPath, searchPathSeparator)
 import System.IO
 import System.Info (arch, os)
-import System.Process (CreateProcess(..), StdStream(CreatePipe), proc,
+import System.Process (CreateProcess(..), StdStream(CreatePipe,UseHandle), proc,
                        readProcessWithExitCode, waitForProcess, withCreateProcess)
 import System.Timeout (timeout)
 
@@ -815,6 +815,30 @@ sourceTests dir = do
     writeFile file ("import Shared\n" ++ body ++ "\n")
     forM_ ["check","stream"] $ \command ->
       check [command,file] "0\n" failed "" ["Client:" ++ position,tag]
+  -- An editor can leave a dangling lock link. Neither that nor another
+  -- unusable sibling may stop a program that never imports it.
+  let source = "import Shared\nstep ((s,n),_) = (s,if n > 1 then scale n else n)\n"
+      broken = dir </> "Latin.tel"
+  writeFile file source
+  createFileLink "nobody@nowhere.1" (dir </> ".#Client.tel")
+  createDirectory (dir </> "Folder.tel")
+  check ["check",file] "" ExitSuccess "ok\n" []
+  withBinaryFile broken WriteMode (`hPutStr` "x = \233\n")
+  check ["check",file] "" ExitSuccess "ok\n" ["ignoring " ++ broken]
+  writeFile file ("import Latin\n" ++ source)
+  check ["check",file] "" failed "" ["ignoring " ++ broken,"Client:1:1","(54)"]
+  removeFile broken
+  -- The output cannot replace a source.
+  writeFile file source
+  check ["compile",file,"-o",file] "" failed "" ["refusing to write"]
+  unchanged <- readFile file
+  unless (unchanged == source) (fail "compile replaced its source")
+  -- A sibling with the name of a shipped module leaves the library alone.
+  writeFile (dir </> "Map.tel") "foo x = x + 1\n"
+  writeFile file "import Set\nimport Map\nstep ((s,n),_) = (s,foo n)\n"
+  check ["check",file] "" ExitSuccess "ok\n" []
+  writeFile (dir </> "Map.tel") "foo x = x + True\n"
+  check ["check",file] "" failed "" ["./Map:1:","(60)"]
 
 nativeTests :: FilePath -> IO ()
 nativeTests dir = do
@@ -834,6 +858,17 @@ nativeTests dir = do
   check (stream ++ ["--output-bytes","1"]) "1\n23\n1\n" (ExitFailure 1) "1\n2\n" ["line 2 (OutputLimit)"]
   check ["build",source,"-o",dir] "" ExitSuccess (unlines [step,cost]) []
   expect step ["--state","2"] "1\n" "3\n"
+  -- Report output that could not be written.
+  withFile "/dev/full" WriteMode $ \full -> do
+    let command = (proc step []) {std_in=CreatePipe,std_out=UseHandle full,std_err=CreatePipe}
+    withCreateProcess command $ \input _ err process -> case (input,err) of
+      (Just hin,Just herr) -> do
+        hPutStr hin "1\n" >> hClose hin
+        message <- hGetContents herr
+        unless ("cannot write output" `isInfixOf` message) (fail ("full disk: " ++ message))
+        status <- waitForProcess process
+        unless (status == ExitFailure 1) (fail ("full disk: " ++ show status))
+      _ -> fail "missing pipes"
   expect cost ["--state","2"] "1\n" "(1, 0, 4, 1)\n"
   withCurrentDirectory dir $ do
     writeFile "Identity.tel" "step (_, (s,i)) = (s,i)\n"

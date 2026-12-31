@@ -2,7 +2,7 @@
 module Surface.Typed.Check (definitions, definitionsUsing, boundary) where
 
 import Control.Monad (forM, forM_, foldM, unless, when, zipWithM)
-import Control.Monad.Except (MonadError, liftEither, catchError)
+import Control.Monad.Except (MonadError, liftEither, catchError, throwError)
 import Control.Monad.State.Strict (StateT(..), gets, runState)
 import Data.ByteString (ByteString)
 import qualified Data.Graph as G
@@ -365,9 +365,16 @@ definitionsUsing checker owner promises initial defs = foldM group (initial,[]) 
       Just (prefix,_) -> "@" ++ prefix ++ "." ++ n
     group (env,done) scc = do
       let ds = G.flattenSCC scc
-          check = inferGroup scc name promises env ds
+          check = attempt name promises env ds
+          -- A use can rule out the refinement that another one asks for.
+          -- Then infer plain types and check each use instead.
+          attempt rename types scope defs' = case owner of
+            Just _ | not (guarded scope) ->
+              inferGroup scc rename types scope defs' `catchError` \e ->
+                inferGroup scc rename types scope {guarded = True} defs' `catchError` const (throwError e)
+            _ -> inferGroup scc rename types scope defs'
       (bindings,bodies) <- case owner of
-        Just scope | Proof.enabled checker -> cachedGroup checker context scope promises env ds (inferGroup scc id) check
+        Just scope | Proof.enabled checker -> cachedGroup checker context scope promises env ds (attempt id) check
         _ -> infer check
       pure (extend env [(n,Entry (name n) sig Nothing) | (n,sig) <- bindings],done ++ bodies)
     inferGroup scc name promises env ds = do

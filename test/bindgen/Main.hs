@@ -20,6 +20,7 @@ import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
 import System.Process (readProcessWithExitCode)
+import qualified Rich
 import qualified TicTacToe as TTT
 
 withScratch :: (FilePath -> IO a) -> IO a
@@ -172,7 +173,24 @@ portableSessionTests = do
   aQuit <- run TTT.Quit
   unless (aQuit == [TTT.Print (T.pack "Goodbye!\n"), TTT.Exit 0]) (fail (show aQuit))
 
-  putStrLn "Haskell direct marshalling and TicTacToe bindings passed"
+  -- Every data type gets an encoder, so its fields must all compile, even
+  -- those that only occur in an output.
+  richSc <- schemaFile "test/bindgen/Rich.tel" >>= either fail pure
+  checkedRich <- readFile "test/bindgen/Rich.hs"
+  unless (checkedRich == generateHaskell "Rich" richSc) $
+    fail "test/bindgen/Rich.hs is out of sync with bindgen"
+  richProg <- Rich.loadProgram "test/bindgen/Rich.tel" >>= either fail pure
+  richSession <- Rich.open richProg
+  let text = T.pack "h\233\955\128578"
+      tree = Rich.Node (Rich.Node Rich.Leaf 10 Rich.Leaf) 20 Rich.Leaf
+      mirrored = Rich.Node Rich.Leaf 20 (Rich.Node Rich.Leaf 10 Rich.Leaf)
+      request mode = Rich.step richSession (Rich.Req mode True 'x' text tree [1,2,3])
+  echoed <- request Rich.Echo
+  unless (echoed == Right (Rich.Res True 'x' text mirrored 0 (0,4))) (fail (show echoed))
+  summed <- request Rich.SumTree
+  unless (summed == Right (Rich.Res False 'x' text tree 36 (30,6))) (fail (show summed))
+
+  putStrLn "Haskell direct marshalling, TicTacToe and rich schema bindings passed"
 
 cRuntimeAndBindingsTests :: IO ()
 cRuntimeAndBindingsTests = withScratch $ \dir -> do

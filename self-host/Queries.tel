@@ -76,7 +76,7 @@ interfaceRows env public defs modules name =
             template = not (sameText n "step") && nonempty (argumentTypes t) && later n
         in (flag template,0,111,length n:append n (length ks:append marks (typeCode t)))
       declarations (ParsedModule shipped owner _ items) =
-        let line tag (Pos l _) = (l,flag shipped,tag,owner)
+        let line tag (Pos l _) = (l,flag shipped,tag,sourceName owner)
             law (Axiom (Equation p _ _ _ _)) = [line 113 p]
             law (Axiom (Proposition p _ _ _)) = [line 113 p]
             law _ = []

@@ -1,7 +1,7 @@
 -- Source selection and the dependency graph belong to the compiler.
 -- A source file carries its origin even if another file has the same name.
 export (File, FileText, Module, ParsedModule, Issue, Lexical, Syntactic, Invalid, Limit,
-        loadModules, moduleName, atStart, validateNames)
+        loadModules, moduleName, sourceName, entryOf, atStart, validateNames)
 import Lexer
 import Parser
 import ReadModule
@@ -15,6 +15,8 @@ data Module = ParsedModule Bool (List Nat) (List Token) (List (Item (Fix Expr)))
 data Issue = Lexical Diagnostic | Syntactic ParseError | Invalid Pos Nat (List Nat) | Limit
 
 moduleName (ParsedModule _ n _ _) = n
+-- The entry comes last. Its identity can differ from the requested name.
+entryOf name modules = maybe name moduleName (headMaybe (reverse modules))
 atStart = Pos 1 1
 
 validateNames tag seen [] = Right ()
@@ -30,17 +32,31 @@ indexFiles (FileText bundled name src:rest) (local,library) =
   in if null name || isJust (lookupBy sameText name index) then Left (Invalid atStart 50 name)
      else indexFiles rest (if bundled then (local,added) else (added,library))
 
-selectFile entry name (local,library) =
+-- A sibling can share its name with a shipped module, and one program can
+-- need both. The path ./Map then identifies the sibling. Without this, its
+-- declarations could also pass for the ones the compiler knows by symbol.
+-- An entry called Prelude replaces the shipped one.
+localPath = "./"
+identity name bundled shipped =
+  if bundled || isNothing shipped || sameText name "Prelude" then name else append localPath name
+sourceName name = if sameText (take 2 name) localPath then drop 2 name else name
+
+-- The library only imports itself. A sibling cannot replace its parts.
+data Found = Found (List Nat) Bool (List Nat)
+selectFile inside entry name (local,library) =
   let sibling = lookupBy sameText name local
       shipped = lookupBy sameText name library
-  in if sameText name entry then
-       fmapMaybe (\src -> (maybe False (sameText src) shipped,src)) sibling
-     else if sameText name "Prelude" then fmapMaybe (\src -> (True,src)) shipped
+      found bundled src = Found (identity name bundled shipped) bundled src
+      ours = fmapMaybe (found True) shipped
+  in if inside then ours
+     else if sameText name entry then
+       fmapMaybe (\src -> found (maybe False (sameText src) shipped) src) sibling
+     else if sameText name "Prelude" then ours
      else case sibling of
-       Just src -> Just (False,src)
-       Nothing -> fmapMaybe (\src -> (True,src)) shipped
+       Just src -> Just (found False src)
+       Nothing -> ours
 
-readFile name (bundled,src) = case lexSource src of
+readFile (Found name bundled src) = case lexSource src of
   Left e -> Left (Lexical e)
   Right tokens -> case parseModule tokens of
     Left e -> Left (Syntactic e)
@@ -52,7 +68,10 @@ readFile name (bundled,src) = case lexSource src of
           Just (p,n) -> Left (Invalid p 52 n)
           Nothing -> Right (ParsedModule bundled name tokens items,imports)
 
-data Task = Visit (List Nat) Pos (List Nat) | Publish Module
+data Task = Visit (List Nat) Pos (List Nat) (Maybe Found) | Publish Module
+-- Later passes look up an import by the identity of the selected file.
+renamed find (Import p n) = Import p (maybe n (\(Found key _ _) -> key) (find n))
+renamed _ item = item
 
 -- Publish a module after its last dependency. Shared descendants never
 -- run twice. Keep the requesting module on each edge for diagnostics.
@@ -61,16 +80,18 @@ visit entry _ [] _ _ _ = Left (entry,Limit)
 visit entry sources (_:fuel) (Publish m:rest) (_:stack) done =
   visit entry sources fuel rest stack (m:done)
 visit entry _ _ (Publish _:_) [] _ = Left (entry,Limit)
-visit entry sources (_:fuel) (Visit caller site name:rest) stack done =
-  if elemBy sameText name stack then Left (caller,Invalid site 53 name)
-  else if any (\m -> sameText name (moduleName m)) done then visit entry sources fuel rest stack done
-  else case selectFile entry name sources of
-    Nothing -> Left (caller,Invalid site 54 name)
-    Just file -> case readFile name file of
-      Left e -> Left (name,e)
-      Right (m,imports) ->
-        let pending = foldr (\(p,n) xs -> Visit name p n:xs) (Publish m:rest) imports
-        in visit entry sources fuel pending (name:stack) done
+visit entry _ _ (Visit caller site name Nothing:_) _ _ = Left (caller,Invalid site 54 name)
+visit entry sources (_:fuel) (Visit caller site name (Just (Found key bundled src)):rest) stack done =
+  if elemBy sameText key stack then Left (caller,Invalid site 53 name)
+  else if any (\m -> sameText key (moduleName m)) done then visit entry sources fuel rest stack done
+  else case readFile (Found key bundled src) of
+    Left e -> Left (key,e)
+    Right (ParsedModule _ _ tokens items,imports) ->
+      -- The entry sees its siblings, even if it is a copy of a shipped file.
+      let find n = selectFile (bundled && nonempty stack) entry n sources
+          m = ParsedModule bundled key tokens (map (renamed find) items)
+          pending = foldr (\(p,n) xs -> Visit key p n (find n):xs) (Publish m:rest) imports
+      in visit entry sources fuel pending (key:stack) done
 
 -- Each file schedules one publish and at most one visit per available
 -- name. The first missing name stops the walk immediately.
@@ -78,8 +99,9 @@ loadModules :: List Nat -> List File -> Either (List Nat,Issue) (List Module)
 loadModules entry files = case indexFiles files ([],[]) of
   Left e -> Left (entry,e)
   Right sources ->
-    let n = length files
-        fuel = workList (3 + n * (n + 1))
-        main = [Visit entry atStart entry]
-        roots = if sameText entry "Prelude" then main else Visit entry atStart "Prelude":main
+    let count = length files
+        fuel = workList (3 + count * (count + 1))
+        root n = Visit entry atStart n (selectFile False entry n sources)
+        main = [root entry]
+        roots = if sameText entry "Prelude" then main else root "Prelude":main
     in visit entry sources fuel roots [] []

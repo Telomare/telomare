@@ -82,10 +82,12 @@ constructor key i counts =
 
 -- Imported helpers over an opaque domain cannot expose its representation
 -- to the client's proof. Preserve their identities as abstract functions.
+-- A domain is open only where its own structure is in scope. A client can
+-- reach one that it never names through the functions of another module.
 visibleModels shapes owner env (World globals values) =
-  let hidden (Description _ n k _ _) =
-        if maybe False (compose (sameText k) domainKey) (domain env n) &&
-           isNothing (entry env (shapeName n)) then [k] else []
+  let shapeOfKey k (Entry _ _ (Scheme _ t)) = sameTy t (shapeType k)
+      hidden (Description _ n k _ _) =
+        if maybe False (shapeOfKey k) (entry env (shapeName n)) then [] else [k]
       private = concatMap hidden shapes
       mask _ (Entry key Function (Scheme _ t)) m = case lookupMap nameOrder key globals of
         Just (Target origin _) ->

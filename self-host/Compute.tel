@@ -1,0 +1,77 @@
+-- Run a program without inputs. The prover reasons about every call of a
+-- function at once, so it cannot tell that sum [1,2,3] is 6. A run that
+-- ends has met each obligation at its only possible values, including the
+-- ones in proof-only code. It needs no induction and assumes nothing.
+export (computes)
+import IR
+import Map
+import Recursion
+import Tokens
+import Work
+
+data Task = Run (Fix Statement) | Alias Nat Atom | Holds Atom | Give Atom
+data Frame = Frame Nat (Map Nat (Fix List)) (List Task)
+
+get _ (Constant n) = Just (natTree n)
+get env (Register i) = lookupMap compare i env
+
+divided second a b = if b == 0 then Nothing else Just (if second then a % b else a / b)
+primitive op x y =
+  let a = spine x
+      b = spine y
+  in case op of
+    Add -> Just (natTree (a + b))
+    Sub -> Just (natTree (a - b))
+    Mul -> Just (natTree (a * b))
+    LtNat -> Just (boolTree (a < b))
+    EqNat -> Just (boolTree (a == b))
+    Same -> Just (boolTree (same x y))
+    Numeral -> Just (boolTree (same x (natTree a)))
+    DivMod -> bindMaybe (divided False a b) (\q ->
+      fmapMaybe (\r -> PackFix (natTree q:forest (natTree r))) (divided True a b))
+
+operation env op = case op of
+  Copy a -> get env a
+  PairOf a b -> bindMaybe (get env a) (\x -> fmapMaybe (\y -> PackFix (x:forest y)) (get env b))
+  Project second a -> fmapMaybe (if second then restTree else firstTree) (get env a)
+  Primitive p a b -> bindMaybe (get env a) (\x -> bindMaybe (get env b) (primitive p x))
+  _ -> Nothing
+
+schedule xs rest = foldr (\x more -> Run x:more) rest xs
+
+-- Each call has its own registers. Any failure, an unknown operation or
+-- too much work leaves the question to the prover.
+run _ _ _ [] _ = False
+run [] _ _ _ _ = False
+run (_:fuel) instances env (task:rest) frames =
+  let go tasks = run fuel instances env tasks frames
+      bind i v more = run fuel instances (insertMap compare i v env) more frames
+      store i v = case v of
+        Just x -> bind i x rest
+        Nothing -> False
+  in case task of
+    Alias i a -> store i (get env a)
+    Holds a -> if maybe False (\x -> spine x > 0) (get env a) then go rest else False
+    Give a -> (case (get env a,frames) of
+      (Just _,[]) -> True
+      (Just x,Frame i outer more:left) -> run fuel instances (insertMap compare i x outer) more left
+      _ -> False)
+    Run (PackFix stmt) -> case stmt of
+      Assign i (Invoke _ j args) ->
+        (case (find (\d -> instanceId d == j) instances,traverseMaybe (get env) args) of
+          (Just (Instance _ _ _ params (Block xs out) _),Just values) ->
+            run fuel instances (mapFromList compare (zip params values)) (schedule xs [Give out]) (Frame i env rest:frames)
+          _ -> False)
+      Assign i op -> store i (operation env op)
+      Choose i test yes a no b -> case get env test of
+        Just x -> go (if spine x > 0 then schedule yes (Alias i a:rest) else schedule no (Alias i b:rest))
+        Nothing -> False
+      Require _ _ xs x -> go (schedule xs (Holds x:rest))
+      Assume xs x -> go (schedule xs (Holds x:rest))
+      SetRank _ xs _ -> go (schedule xs rest)
+      Impossible _ -> False
+
+-- Enough for a few thousand calls within the ordinary compiler arena.
+runWork = workList 32768
+computes (Program instances (Block xs out)) =
+  run runWork instances emptyMap (schedule xs [Give out]) []

@@ -14,7 +14,13 @@ import Tokens
 data LexicalScope = Here ModuleInfo (List (List Nat,Fix Value))
 data Action = Eval LexicalScope (Fix Indexed) (List (Fix Value))
             | Use Pos (Fix Value) (List (Fix Value))
-            | Rows Pos LexicalScope Nat (List (Fix Pattern,Fix Indexed)) (List (Fix Value)) (List (Fix Value)) Bool
+            | Rows Pos LexicalScope Nat (List (Fix Pattern,Fix Indexed)) (List (Fix Value)) (List (Fix Value)) Coverage
+-- Before its first row, a match that misses some cases claims that none of
+-- them occurs. The claims need the facts of all earlier jobs, such as a
+-- precondition. After that the rows cannot run out.
+data Coverage = Total | Partial | Claimable
+matching p local ar arms values later total =
+  Rows p local ar arms values later (if total then Total else Claimable)
 data Check = Prove Claim | Suppose | Measure Bool
 data Job = Do Action | Continue Pos (List (Fix Value))
          | ApplyArg LexicalScope (Fix Indexed) (List (Fix Value))

@@ -49,27 +49,29 @@ certify (prepared:rest) =
     Left e -> if null rest then Left e else certify rest
     Right result -> Right result
 
-compileBundle emit mode selected entry files = case loadModules entry files of
+compileBundle emit mode selected name files = case loadModules name files of
   Left issue -> reportIssue issue
-  Right modules -> case checkBundle entry modules of
-    Left issue -> reportIssue issue
-    Right checked ->
-      let failure e = reportIssue (entry,e)
-          inspect world = case query mode selected entry modules checked world of
-            Left e -> failure e
-            Right rows -> (0,rows)
-          metadata = mode == 3 || (mode >= 10 && mode <= 13) || mode == 16 || mode == 17
-          finish world program = if metadata then inspect world
-            else if mode == 14 || mode == 15 then case inspect world of
-              (0,rows) -> case emit (codeWork program) program of
-                (0,body) -> (0,append rows ((0,0,121,[]):body))
-                error -> error
+  Right modules -> compileModules emit mode selected (entryOf name modules) modules
+
+compileModules emit mode selected entry modules = case checkBundle entry modules of
+  Left issue -> reportIssue issue
+  Right checked ->
+    let failure e = reportIssue (entry,e)
+        inspect world = case query mode selected entry modules checked world of
+          Left e -> failure e
+          Right rows -> (0,rows)
+        metadata = mode == 3 || (mode >= 10 && mode <= 13) || mode == 16 || mode == 17
+        finish world program = if metadata then inspect world
+          else if mode == 14 || mode == 15 then case inspect world of
+            (0,rows) -> case emit (codeWork program) program of
+              (0,body) -> (0,append rows ((0,0,121,[]):body))
               error -> error
-            else emit (codeWork program) program
-      in case link checked of
-        Left e -> failure e
-        Right world -> if (metadata || mode == 15) && isNothing (target world "step") then inspect world
-          else
-            case certify (schedules entry world) of
-              Left e -> failure e
-              Right program -> finish world program
+            error -> error
+          else emit (codeWork program) program
+    in case link checked of
+      Left e -> failure e
+      Right world -> if (metadata || mode == 15) && isNothing (target world "step") then inspect world
+        else
+          case certify (schedules entry world) of
+            Left e -> failure e
+            Right program -> finish world program

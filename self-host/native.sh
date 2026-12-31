@@ -33,7 +33,8 @@ elif [ ! -x "$cache/base" ]; then
   echo "No accepted compiler. Run self-host/native.sh --bootstrap once." >&2
   exit 1
 fi
-key=$(cat "$cache/base" self-host/*.tel lib/*.tel runtime/c/* | sha256sum | cut -c1-16)
+# The CLI decodes the reply and writes the object file.
+key=$(cat "$cache/base" "$(command -v "$TELOMARE")" self-host/*.tel lib/*.tel runtime/c/* | sha256sum | cut -c1-16)
 compiler="$cache/$key"
 [ -x "$compiler" ] || build "$compiler" --compiler "$cache/base" --compiler-cells 260000000
 echo "$(cd "$cache" && pwd)/$key"

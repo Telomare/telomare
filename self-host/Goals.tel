@@ -2,7 +2,7 @@
 -- is joined into one unknown result, so the code after a choice is walked
 -- once. If the facts are too weak, split a choice that the obligation
 -- depends on and walk again for that obligation alone.
-export (Context, Proving, Asked, Every, Only, Silent, Goal, Claimed, Unreachable, Entered,
+export (Context, Proving, Asked, Every, Only, Silent, Goal, Claimed, Entered,
         Path, Reached, Event, Unproved, Recursion, Walk, Walked, entryRows, factsOf, begin, walk,
         Splits, ByResult, ByConditions, prove, callPaths)
 import Bundle
@@ -23,12 +23,12 @@ reason AssertionHolds = 96
 reason Precondition = 97
 reason Postcondition = 98
 reason TheoremHolds = 99
+reason Covered = 92
 
 -- Statements that test the same atom share a goal. It then holds only if
 -- every one of them does.
-data Goal = Claimed Atom | Unreachable Pos | Entered Nat
+data Goal = Claimed Atom | Entered Nat
 sameGoal (Claimed a) (Claimed b) = sameAtom a b
-sameGoal (Unreachable (Pos a b)) (Unreachable (Pos c d)) = a == c && b == d
 sameGoal (Entered i) (Entered j) = i == j
 sameGoal _ _ = False
 
@@ -148,10 +148,15 @@ visit context marked picks (Walked paths events) (PackFix stmt) =
           let discharged = case claim of
                 Matches -> listsChecked
                 Nonempty -> listsChecked
+                Covered -> listsChecked
                 _ -> False
+              -- The rows themselves state what they rule out.
+              after = case claim of
+                Covered -> paths
+                _ -> accept x ps
               failed = if discharged || not (asks asked (Claimed x)) then []
                        else doubtful x ps
-          in Walked (accept x ps) (if null failed then fs else (Unproved (Claimed x) pos (reason claim),failed):fs)
+          in Walked after (if null failed then fs else (Unproved (Claimed x) pos (reason claim),failed):fs)
       Assume xs x -> case over xs paths events of
         Walked ps fs -> Walked (accept x ps) fs
       SetRank here xs x -> case over xs paths events of
@@ -159,9 +164,7 @@ visit context marked picks (Walked paths events) (PackFix stmt) =
           let save (Reached f a b js ks from) =
                 if here then Reached f (Just x) b js ks from else Reached f a (Just x) js ks from
           in Walked (map save ps) fs
-      Impossible p ->
-        Walked [] (if null paths || listsChecked || not (asks asked (Unreachable p)) then events
-                   else (Unproved (Unreachable p) p 92,paths):events)
+      Impossible _ -> Walked [] events
       Choose i test yes a no b -> case lookup i picks of
         Just True -> (case over yes (enter picks True test paths) events of
           Walked ps fs -> Walked (map (leave i a) ps) fs)

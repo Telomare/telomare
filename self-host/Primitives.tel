@@ -22,8 +22,13 @@ binary p n a b w =
   else if sameText n "<=" then case prim LtNat b a w of
     (x,next) -> Right (negateTest x next)
   else if elemBy sameText n ["/","%","div","mod"] then
-    case prim DivMod a b (oblige p Positive b w) of
-      (x,next) -> Right (projectField (elemBy sameText n ["%","mod"]) x next)
+    let second = elemBy sameText n ["%","mod"]
+        divide = \_ -> case prim DivMod a b (oblige p Positive b w) of
+          (x,next) -> Right (projectField second x next)
+    in case (a,b) of
+      (Constant x,Constant y) ->
+        if y > 0 then Right (Constant (if second then x % y else x / y),w) else divide ()
+      _ -> divide ()
   else if sameText n "same" || sameText n "@sides" then Right (prim Same a b w)
   else if sameText n "@apart" then case prim Same a b w of
     (x,next) -> Right (negateTest x next)

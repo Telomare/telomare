@@ -165,7 +165,9 @@ explicit promises independently of current callers.
      through layerOps even if Tree.Layer.functor remains private.
 
 13.5 An import selects the named sibling .tel file, falling back to
-     a bundled module if absent. Resolve each file in its own scope.
+     a bundled module if absent. A bundled module imports only bundled
+     modules. Declarations of a sibling and of a bundled module with the
+     same name are distinct. Resolve each file in its own scope.
      Reject import cycles and ambiguous imported names. The same checks
      apply to bundled and local definitions.
 
@@ -480,7 +482,9 @@ explicit promises independently of current callers.
 
      Recognize the operations by binding and the equations by shape.
      Names of methods, laws and binders, binder order and orientation
-     are immaterial. Use the checked prelude id and compose. Composition
+     are immaterial. Use the checked prelude id and compose. Resolve the
+     names in a law where the interface is declared, whatever they mean
+     at an implementation. Composition
      quantifies over independent types a, b and c, arbitrary total
      p : a -> b and q : b -> c, and xs : f a. Equality is at f c.
 

@@ -127,7 +127,10 @@ a module, including a library without a step. Success returns `(0,[])`.
 Names and source text are lists of Unicode scalar values. Origin 0
 means a sibling and 1 means a shipped module. Include the named entry
 among the siblings and Prelude among the shipped modules. A sibling
-wins an ordinary import. The implicit Prelude comes from the library.
+wins an ordinary import, except in a shipped module, which only sees
+the library. If a sibling shares its name with a shipped module, results
+and diagnostics identify it as `./Name`. The implicit Prelude comes from
+the library.
 Missing modules, cycles, conflicting imports and duplicate files within
 one origin give diagnostics.
 

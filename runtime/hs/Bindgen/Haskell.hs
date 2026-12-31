@@ -34,7 +34,7 @@ encExpr t x = case t of
   TText -> "encodeText " ++ x
   TAny -> x
   TList a -> "listV (map (\\el -> " ++ encExpr a "el" ++ ") " ++ x ++ ")"
-  TPair a b -> "pairV (" ++ encExpr a ("fst " ++ x) ++ ") (" ++ encExpr b ("snd " ++ x) ++ ")"
+  TPair a b -> "pairV (" ++ encExpr a ("(fst " ++ x ++ ")") ++ ") (" ++ encExpr b ("(snd " ++ x ++ ")") ++ ")"
   TData n -> "encode" ++ n ++ " " ++ x
 
 decExpr :: Type -> String -> String

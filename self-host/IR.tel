@@ -8,11 +8,12 @@ data Primitive = Add | Sub | Mul | LtNat | EqNat | DivMod | Same | Numeral
 data Operation = Copy Atom | PairOf Atom Atom | Project Bool Atom
                | Primitive Primitive Atom Atom | Abstract (List Nat) (List Atom) | Invoke Pos Nat (List Atom)
 data Claim = Matches | Positive | Nonempty | Unicode | AssertionHolds
-           | Precondition | Postcondition | TheoremHolds
+           | Precondition | Postcondition | TheoremHolds | Covered
 
 -- A condition binds the result of exactly one arm. Proof statements
 -- retain their own code so proof-only calls stay visible to termination
--- but disappear together at erasure.
+-- but disappear together at erasure. A match states before its first
+-- row that no uncovered case can occur, so Impossible needs no proof.
 data Statement r = Assign Nat Operation
                  | Choose Nat Atom (List r) Atom (List r) Atom
                  | Require Pos Claim (List r) Atom
