@@ -152,6 +152,6 @@ printf '0\n2\n' | telomare stream examples/surface/Composed.tel
 ```
 
 The client combines `List` and `Maybe`. The two results are
-`([1, 4], 5)` and `([3, 4], 7)`. The [CLI tests](test/cli/Typed.hs)
+`([1, 4], 5)` and `([3, 4], 7)`. The [CLI tests](test/compiler/Typed.hs)
 also reject a map that loses a layer and a product map that swaps
 fields of the same type.

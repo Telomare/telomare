@@ -32,10 +32,10 @@ The block is the function body.
 An implementation with no parameters still uses
 `implementation name :: Monoid Nat where`.
 
-The [checker](src/Surface/Typed/Interface.hs) requires one definition
+The [checker](self-host/Providers.tel) requires one definition
 for each declared and inherited method. It checks the full method
 signatures and verifies totality even when there are no callers. The
-[result proof](src/Surface/Typed/Product.hs) substitutes those actual
+[proof](self-host/Promises.tel) substitutes those actual
 methods into every law. Only the inputs supply assumptions. The new
 implementation cannot assume its own laws.
 
@@ -80,7 +80,7 @@ law unit m n p = combine (productMonoid m n) (empty (productMonoid m n)) p === p
 ```
 
 Changing the order of the arguments to just one occurrence invalidates
-that reasoning. The [CLI tests](test/cli/Typed.hs) exercise both cases.
+that reasoning. The [CLI tests](test/compiler/Typed.hs) exercise both cases.
 `UseBuilder` proves an identity using an imported builder, while
 `ReorderedBuilder` tries to combine the operation of one product with
 the unit of the reversed product and fails.

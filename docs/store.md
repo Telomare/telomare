@@ -4,19 +4,24 @@
 
 Use `telomare test` to run a module's Boolean examples. The compiler also
 checks the module's laws, even those that no test calls. The store
-can reuse work at nine levels.
+keeps results at these levels.
 
-| What can be reused? | What determines a hit? |
-| --- | --- |
-| [Test outcome](#content-addressed-tests) | The closed test program and evaluation convention |
-| [Compiled test image](#inspect-definition-identities) | The compiler image and the content ID of the test |
-| [Native routine](#native-builds) | The compiler image, assembly instance, lowered routine and the symbol numbers it reads |
-| [Lowered native body](#native-builds) | The compiler image, translation instance, scheduled body, register order, group labels and next resume label |
-| [Proof check](#proof-checks) | The compiler image, verifier instance, specialized proof program, initial facts and verification modes |
-| [Proof or entry specialization](#specialization) | The compiler image, instance, declaration, reachable definitions and contracts, inferred requirements and arguments |
-| [Module inference](#module-inference) | The compiler image, parsed declarations, module identity and role, work allowance and imported environment |
-| [Module verification](#module-verification) | The compiler image, inferred module, proof requests and transitive imported definitions |
-| [Checked plan, module check or native reply](#bundle-cache) | The compiler image, request, entry name and complete source bundle |
+| What can be reused? | What determines a hit? | Compiler |
+| --- | --- | --- |
+| [Test outcome](#content-addressed-tests) | The closed test program and evaluation convention | Any |
+| [Compiled test image](#inspect-definition-identities) | The compiler and the content ID of the test | Any |
+| [Native routine](#native-builds) | The compiler image, assembly instance, lowered routine and the symbol numbers it reads | Embedded |
+| [Lowered native body](#native-builds) | The compiler image, translation instance, scheduled body, register order, group labels and next resume label | Embedded |
+| [Proof check](#proof-checks) | The compiler image, verifier instance, specialized proof program, initial facts and verification modes | Embedded |
+| [Proof or entry specialization](#specialization) | The compiler image, instance, declaration, reachable definitions and contracts, inferred requirements and arguments | Embedded |
+| [Module inference](#module-inference) | The compiler image, parsed declarations, module identity and role, work allowance and imported environment | Embedded |
+| [Module verification](#module-verification) | The compiler image, inferred module, proof requests and transitive imported definitions | Embedded |
+| [Checked plan, module check or native reply](#bundle-cache) | The compiler, request, entry name and complete source bundle | Any |
+
+The middle six are [units](#compilation-units) of a request. Only the embedded
+compiler can reuse them, since the host interprets it. A native compiler
+needs less time for a whole small program than for looking them up. The
+examples below use `--compiler embedded` where they show units.
 
 **Choose a trusted local store.** Checksums detect accidental damage.
 Anyone with write access can influence proof acceptance and execution.
@@ -99,7 +104,7 @@ tests that compile to the same constant can share one result.
 
 The runner batches all missing images and shares the checked bundle
 between planning and compilation within a single invocation. Computing
-the graph can still cost more than recompiling small tests. See the [measurements](self-hosting.md#definition-graph-experiment).
+the graph can still cost more than recompiling small tests. See the [measurements](history.md#identifying-definitions).
 To run the store regression tests, use
 `cabal test cli-test --test-options=--content-store`.
 
@@ -111,7 +116,7 @@ the store.
 ## Compilation units
 
 On a bundle miss the embedded compiler can reuse six kinds of
-[compilation unit](self-hosting.md#incremental-compilation-units).
+[compilation unit](incremental.md#units).
 The counts describe work reached during this request. An exact bundle
 hit skips all six. The compiler image is part of every unit key.
 After upgrading to a different image, the first request starts cold.
@@ -129,7 +134,7 @@ The next build reports `store: modules 1 inferred, 2 reused`. It infers
 Counts again and reuses the entry's inferred types and obligations.
 The compiler links the new body before checking those obligations.
 
-The [module environment](self-hosting.md#module-environments) includes
+The [module environment](incremental.md#module-environments) includes
 the public names of direct imports and Prelude. It also includes data
 descriptions and interface declarations from transitive imports. Changing
 an inherited law can require new inference even when method types stay
@@ -152,10 +157,7 @@ transitive imports. A hit skips the module's specializations and proof
 checks. On a miss those smaller units can still hit. Source locations
 matter, so a comment that shifts declarations can cause a miss.
 
-Haskell clients using `CacheStats` should replace `dependenciesChecked`
-and `dependenciesReused` with `modulesVerified` and `verificationsReused`.
-They count modules with independent proofs. The next two fields,
-`modulesInferred` and `modulesReused`, count inference separately.
+The Haskell library returns the same counts in `CacheStats`.
 
 ## Specialization
 
@@ -195,7 +197,7 @@ are skipped and do not appear in these counts. Selecting and generating
 test images after planning also falls outside these counts.
 
 Proof keys retain diagnostic positions wherever they occur in the
-program. Shifting declarations can cause misses. The [verifier](self-hosting.md#reusing-individual-proofs)
+program. Shifting declarations can cause misses. The [verifier](incremental.md#proofs)
 derives its traversal depth from the specialized proof program.
 Adding a sibling file, appending a comment or adding an unused function
 can invalidate the bundle reply, but the size of the edit alone cannot
@@ -209,10 +211,10 @@ and proof to a later build. Try these commands on x86-64 Linux.
 ```sh
 work=$(mktemp -d)
 cp examples/surface/Incremental.tel examples/surface/Counts.tel "$work/"
-telomare check "$work/Incremental.tel" --store "$work/store"
-telomare build "$work/Incremental.tel" --store "$work/store"
-telomare compile "$work/Incremental.tel" --store "$work/store"
-echo 3 | telomare stream "$work/Incremental.tel" --store "$work/store"
+telomare check "$work/Incremental.tel" --store "$work/store" --compiler embedded
+telomare build "$work/Incremental.tel" --store "$work/store" --compiler embedded
+telomare compile "$work/Incremental.tel" --store "$work/store" --compiler embedded
+echo 3 | telomare stream "$work/Incremental.tel" --store "$work/store" --compiler embedded
 ```
 
 The first build reports `specializations 0 built, 1 reused` for `step`.
@@ -256,10 +258,10 @@ changing the imported implementation in a temporary copy.
 ```sh
 work=$(mktemp -d)
 cp examples/surface/Incremental.tel examples/surface/Counts.tel "$work/"
-telomare check "$work/Incremental.tel" --store "$work/store"
-telomare check "$work/Incremental.tel" --store "$work/store"
+telomare check "$work/Incremental.tel" --store "$work/store" --compiler embedded
+telomare check "$work/Incremental.tel" --store "$work/store" --compiler embedded
 sed 's/1 + tally xs/2 + tally xs/' examples/surface/Counts.tel > "$work/Counts.tel"
-telomare check "$work/Incremental.tel" --store "$work/store"
+telomare check "$work/Incremental.tel" --store "$work/store" --compiler embedded
 ```
 
 The second check prints `store: check [cached]`. The edit changes the
@@ -276,9 +278,7 @@ The [host](../self-host/CompilerCache.hs) hashes the exact request inputs,
 including sibling files and shipped modules. This lets the compiler keep
 sole ownership of import selection and proof dependencies. It also means
 an unrelated sibling edit invalidates the bundle reply. The inferred and verified
-modules, specializations and proofs can still be reused. Old seed entries
-cannot certify the self-hosted compiler's decisions. Existing stores
-can be left in place. The new keys start cold.
+modules, specializations and proofs can still be reused.
 
-Only the bundled compiler supports `--store`. To use a pinned
-compiler, omit `--store` and use `--compiler PATH`.
+The key also covers the compiler, by its contents if it was named with
+`--compiler`. Two compilers never share a reply.

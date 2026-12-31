@@ -42,6 +42,34 @@ exit. Other nonnumeric input becomes `BadInput`. As with generated
 [bindings](#host-bindings-haskell-and-c), the declared constructor order
 determines the wire tags.
 
+## Choosing a compiler
+
+Every command asks a compiler written in Telomare. The CLI takes the first of
+
+1. `--compiler PATH`, a trusted native compiler, or `--compiler embedded`,
+   which interprets the one built into the CLI;
+2. `TELOMARE_COMPILER`, with the same values;
+3. a native compiler for this version of the CLI, shipped in
+   `libexec/telomare` next to its `bin` or built by `telomare bootstrap`;
+4. the embedded one.
+
+```sh
+telomare bootstrap              # once per version, on x86-64 Linux
+telomare bootstrap -o compiler  # or keep the compiler somewhere else
+```
+
+The native compiler is about 50 times faster. A small program takes 0.07
+seconds to check instead of 3. On x86-64 Linux the CLI prints a reminder when
+it has to interpret. `telomare bootstrap` runs the embedded compiler on its
+own sources, which takes about eight minutes and 7 GB of memory. The result goes to
+`~/.cache/telomare`, or `XDG_CACHE_HOME`. Older versions stay there until you
+delete them.
+
+All of them give the same answers. Machine code runs on the host unchecked,
+so only name compilers you trust. `--compiler-cells N` limits the
+memory of a native compiler. The default is the largest arena there is, 268
+million cells or about 5 GB. It takes that memory only when it needs it.
+
 ## Raw value streams
 
 `telomare stream App.tel` compiles and links a temporary native step and
@@ -82,11 +110,8 @@ telomare compile examples/counter.tel -o "$work/counter"
 printf '2\n3\n5\n' | "$work/counter"
 ```
 
-For `.tel` input the default compiler is the bundled BuildMain.
-It emits an executable by default, an object with `--emit obj` or a
-forecast with `--emit native-time`, `--emit native-cost` or `--emit native-span`. Use
-[`--compiler PATH`](../self-host/README.md#using-the-cli) to pin a
-trusted BuildMain executable.
+The result is an executable by default, an object with `--emit obj` or a
+forecast with `--emit native-time`, `--emit native-cost` or `--emit native-span`.
 
 The self-hosted [x86-64 emitter](../self-host/X86.tel) shares named machine
 definitions, including recursive groups. After verification, recursive
@@ -98,7 +123,7 @@ captures and locals are direct frame reads without a skip charge.
 Rebuild forecasts alongside steps when upgrading. The compact
 [continuation stack](../proofs/native-recursion.md#fixed-frames-and-parallel-assignment) can change
 both cell counts and instruction debits.
-The collector uses [per-call root maps](self-hosting.md#active-frame-size-and-collection)
+The collector uses [per-call root maps](../proofs/native-recursion.md#roots-in-an-active-frame)
 to release dead values in active and suspended frames. Earlier collection
 can let a step fit a smaller arena than its conservative forecast.
 To inspect the generated instructions, run `objdump -dr` on the emitted object.
@@ -146,7 +171,7 @@ C initializers should use designated fields and set `body_count` to zero
 for a single function.
 
 Objects from the current compiler use a
-[register convention](self-hosting.md#a-register-convention-for-generated-code)
+[register convention](native-backend.md#the-register-convention)
 of their own and need the entry points in the matching runtime. An older
 runtime fails to link with them, while the current one still runs older
 objects. Always go through the descriptor. C can't call `<name>_dispatch`
@@ -220,7 +245,7 @@ restarts. `attempt_debits` counts discarded work in either recovery path.
 including the prefix before the first task. It can exceed
 `--cells` when storage is reused. The number of tasks is the same on every
 run unless space runs short. Steals vary.
-See the [measurements](../bench/native/README.md#parallel-records).
+See the [measurements](../bench/native/EXPERIMENTS.md#parallel-records).
 
 C hosts can call `nl_session_set_jobs` once after opening a native session
 and read `nl_session_parallel_stats` after a step. Rebuild the runtime
@@ -249,7 +274,7 @@ echo 24 | "$work/fib" --instructions 300099
 26 debits computing the cost of a step that spends 300,099. It solves
 a [recurrence](../proofs/native-recursion.md#countdown-equations) over
 the argument instead of visiting every recursive call. See the
-[benchmark instructions](../bench/native/README.md#instruction-prediction)
+[benchmark instructions](../bench/native/EXPERIMENTS.md#instruction-prediction)
 to measure both costs.
 
 The predictor works backwards from the next state and the cost of the
@@ -397,7 +422,7 @@ forecast against that newly expanded state could underestimate space.
 Start a fresh predictor with the same `--state` as the restarted step,
 or leave the option off if checkpoints can be reloaded independently.
 If a record fails, both streams must skip it or both must retry it.
-See the [duplication example](../bench/native/README.md#measuring-the-inherited-reserve-on-a-shared-tree).
+See the [duplication example](../bench/native/EXPERIMENTS.md#measuring-the-inherited-reserve-on-a-shared-tree).
 
 For [Fibonacci](../bench/native/Fib.tel), the forecast counts pending
 calls along the deepest path. Try running the step within those limits.
@@ -548,15 +573,15 @@ inherited values can still take time, even with a small instruction debit.
 For [binary sums](../proofs/native-recursion.md#summarizing-a-complete-fork-tree)
 like the one in [Fib.tel](../bench/native/Fib.tel), the forecast can
 compute an entire call tree's contribution in one pass over the ranks
-from zero to the argument. This also works [inside a map](../bench/native/README.md#predicting-parallelism-inside-a-map).
+from zero to the argument. This also works [inside a map](../bench/native/EXPERIMENTS.md#predicting-parallelism-inside-a-map).
 
 For a [dynamically selected tree](../bench/native/Subtree.tel), the predictor measures
 height as well as size. A balanced tree of 1,023 pairs and the numeral
 `1023` both cost 4,095 debits and expose 1,023 forks. Their spans are
 23 and 2,049. The predictor handles each numeric subtree as a chain of
-known length, even [inside an ordinary pair](../bench/native/README.md#predicting-tree-shapes).
+known length, even [inside an ordinary pair](../bench/native/EXPERIMENTS.md#predicting-tree-shapes).
 
-For [list lengths](../bench/native/README.md#predicting-list-lengths),
+For [list lengths](../bench/native/EXPERIMENTS.md#predicting-list-lengths),
 the predictor measures the right spine. A numeral represents a list
 of empty trees, so a trillion links can fit in one input word.
 
@@ -572,13 +597,13 @@ Both print `(1000000000003, 1000000000003, 0, 0, 1, 0, 4, 1)`.
 The compiler moves the increment into a tail loop in the first program.
 The second already carries its accumulator explicitly.
 
-[SumList](../bench/native/README.md#predicting-list-sums) also makes
+[SumList](../bench/native/EXPERIMENTS.md#predicting-list-sums) also makes
 one tail call per link. For `(7,1000000000000)` it adds seven once
 and zero a trillion times. With the same settings, its span forecast
 prints `(1000000000004, 1000000000004, 0, 0, 1, 0, 5, 1)`. The predictor
 skips the run of zeros even when the sum needs wide arithmetic.
 
-With a [right fold](../bench/native/README.md#predicting-right-folds),
+With a [right fold](../bench/native/EXPERIMENTS.md#predicting-right-folds),
 each link adds a resume that saves the head. A nonzero head takes two
 stack words and a run of zero heads takes one. For example,
 `foldr (flip extendTree) emptyTree (forest i)` needs one word on

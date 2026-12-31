@@ -41,7 +41,7 @@ The prelude proves the product laws once for arbitrary monoids.
 When the compiler can see a list of at least eight elements, it may
 split a `mapFold` into two independent reductions and combine the
 left result with the right. Associativity and identity justify the
-[split](bench/native/README.md#does-regrouping-a-lawful-fold-help).
+[split](bench/native/EXPERIMENTS.md#does-regrouping-a-lawful-fold-help).
 Element order stays fixed even for noncommutative operations. If you
 rely on tight native budgets, regenerate the forecast when rebuilding.
 

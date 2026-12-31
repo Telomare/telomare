@@ -24,12 +24,18 @@ export PATH="$PWD/result/bin:$PATH"
 telomare run examples/tictactoe.tel
 ```
 
+The first build takes about ten minutes, since the compiler has to compile itself.
+
 Choose squares with 1–9, enter 0 to restart, or type q to quit.
 For a smaller example, try `telomare run examples/hello.tel`.
 The [terminal interface](docs/execution.md#terminal-applications) handles
 prompts, text input and exit codes.
 
 ## Run a counter
+
+Without Nix, run `telomare bootstrap` once first. It builds a
+[native compiler](docs/execution.md#choosing-a-compiler), which is about 50
+times faster than the one that comes with the CLI.
 
 Native compilation and raw streams require **x86-64 Linux** and a C99
 compiler with pthreads. Set `CC` if the compiler is outside your path.
@@ -65,10 +71,12 @@ step, object file, time forecast or parallelism forecast.
 - [Testing and incremental compilation](docs/store.md)
 - [Inspecting definition identities](docs/store.md#inspect-definition-identities)
   with `telomare graph FILE.tel`
-- [Self-hosting](docs/self-hosting.md), [rebuild procedure](self-host/README.md)
-  and [native benchmarks](bench/native/README.md)
-- [Termination](proofs/termination.md), [proof obligations](proofs/obligations.md)
-  and [native recursion and accounting](proofs/native-recursion.md)
+- [How the compiler works](docs/compiler.md), [how it builds itself](docs/self-hosting.md)
+  and [how to work on it](self-host/README.md)
+- Why accepted programs are correct: [obligations](proofs/obligations.md),
+  [termination](proofs/termination.md) and [native code](proofs/native-recursion.md)
+- [Benchmarks](bench/native/README.md) and the [history](docs/history.md) of
+  experiments and decisions
 
 ## Migrating from newlang
 
@@ -90,22 +98,16 @@ to the [current language](surface-language.md).
 
 ## Development
 
-Run `sh self-host/verify.sh quick` for the dependency and regression checks
-used on pull requests. Run `sh self-host/verify.sh full` on x86-64 Linux
-to [rebuild and test the compiler](self-host/README.md#continuous-integration).
-To select individual suites, use Cabal directly.
+With GHC, Cabal and a C99 compiler:
 
 ```sh
 cabal build exe:telomare
 export PATH="$(dirname "$(cabal list-bin exe:telomare)"):$PATH"
-cabal test telomare-test obligation-test linear-test
-cabal test lexer-test parser-test resolver-test inference-test typecheck-test frontend-test
-cabal test build-test cli-test bindgen-test
+sh self-host/native.sh --bootstrap   # once, takes about eight minutes
+sh self-host/check.sh                # every test suite, about four minutes
 ```
 
-The last group builds and runs native code and takes substantially longer.
-The private [Haskell seed](self-host/seed/Seed.hs) translates the trusted
-[compiler source](self-host/BuildMain.tel) at build time. The
-[rebuild test](self-host/README.md) checks that the compiler accepts
-and reproduces itself. Every CLI command uses the self-hosted compiler to process
-source. No previously compiled Telomare executable is required.
+The compiler is written in Telomare. A small [Haskell seed](self-host/seed/Seed.hs)
+translates it when Cabal builds the CLI, so no earlier Telomare executable is
+needed. See [Working on the compiler](self-host/README.md) for selecting tests, the
+rebuild that checks that the compiler reproduces itself, and CI.

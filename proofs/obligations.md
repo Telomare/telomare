@@ -1,644 +1,392 @@
-# Soundness of surface obligations
+# Why an accepted program meets its obligations
 
-For a finite specialized program, suppose each assumption is justified
-at its point of use and recursive dependencies meet the
-[termination conditions](termination.md). A derivation by §12
-then establishes that the goal evaluates to a nonzero tree for every
-input satisfying the premises. In particular an unreachable branch
-requires premises with no concrete model. This is a partial correctness
-argument for the rules. It also describes the implementation checks
-needed to apply them. It is not a verification of the Haskell prover.
+This is a paper argument about the verifier in the compiler:
+[Verify](../self-host/Verify.tel), [Goals](../self-host/Goals.tel),
+[Symbolic](../self-host/Symbolic.tel) and the modules they use. It covers
+the first-order program that [Specialize](../self-host/Specialize.tel)
+produces. It assumes that inference and specialization preserve the
+meaning of the source. Nothing here is machine checked, and the
+[last section](#evidence-and-gaps) lists what supports it and what doesn't.
 
-## Reading the symbolic state
+**Claim.** Let a program be accepted. Then on every input
 
-Interpret a world by assigning finite trees to its unknowns. Each
-arithmetic variable is a natural. For a tree unknown the variable denotes
-its right-spine length. A binding is an equality of trees. A constraint
-is a linear expression at least zero. A folded call equates its result
-to the value of that specialized function on the recorded arguments.
-A product entry fixes a variable to the product of its operands. These
-last two equalities can be true semantically even when the arithmetic
-solver has no way to exploit them.
+1. no obligation evaluates to zero, and no `Impossible` is reached;
+2. every call returns.
 
-Each world also records pure primitive applications whose results use
-fresh unknowns. The recorded result denotes the operation on the full
-ordered operands. Equal spine lengths alone do not justify reusing a
-tree result. Resolve both operands under current bindings before reuse.
-When a later match permits exact computation, unify the earlier result
-with that value. Determinism justifies the equality. Forks inherit only
-the parent records, and an isolated lemma starts with an empty cache.
-No call-site checks are cached by this mechanism.
+The [termination argument](termination.md) derives the second part from the
+first. The claim concerns unbounded arithmetic and storage. A native run can
+still stop at a resource limit.
 
-The invariant is coverage. Every concrete execution reaching this point
-has an extension to at least one current world that agrees with the
-computed variables. Conversely a world may admit more assignments than
-can occur. This direction matters when discarding information.
+## What has to be proved
 
-### Boundary sizes
+[IR](../self-host/IR.tel) keeps proof code next to the code it is about.
 
-At the entry to `step`, §8.4 identifies each supplied size with the
-logical node count of the corresponding tree. When the proof uses that
-number, record it against the tree's unknown in the current world.
-Omitting the relationship for an unused size only weakens the premises.
-An arbitrary input to a signature proof receives no such association.
-
-Write N for node count and L for right-spine length. A numeral has
-N = L. A pair has N = 1 + N(left) + N(right) and L = 1 + L(right).
-Hence N ≥ L for every tree, and L = 0 implies N = 0. Give each measured
-unknown a distinct count variable and the inequality N ≥ L. When a
-binding reveals a numeral, pair or alias, equate the old count with
-that of the revealed value before waking calls. A shared subtree uses
-the same count variable at each occurrence. The pair equation adds
-both occurrences even if they are identical.
-
-To refute a proposed branch, include its inequalities with the connected
-path constraints. For each measured variable in the query, try adding
-L ≥ 1. If this is infeasible, every concrete execution on that branch
-has N = 0 for that tree. Conjoin the inferred zero counts and check
-again. For example, a zero sum of two spine lengths forces both counts
-to zero, contradicting a positive sum of counts. These consequences
-apply only under the proposed inequalities. The opposite branch must
-derive its own. This is a sufficient test and can miss implications.
-
-## Rules 1–3
-
-1. Computing a known expression substitutes an equal value. Pairing a
-   zero with a numeral is numeral successor. Projecting zero gives zero.
-   Projecting a positive numeral gives zero and its predecessor. Unknown
-   calls can be represented by fresh results as above. Equal calls can
-   share a result by purity, though the caller must still justify any
-   preconditions. Unfolding replaces an equality by the defining body.
-   When a deferred result is unified with a newly computed value, the
-   real evaluation satisfies that equality. For a pair equal to numeral
-   n this requires n positive, a zero head and tail n−1. A proof that
-   Nat holds permits identifying the tree with its length as a numeral.
-2. An unknown tree is either zero or a pair of fresh components. In the
-   pair case the length is one plus the tail length. An integer test
-   L ≥ 0 splits into L ≥ 0 and −1−L ≥ 0. These alternatives cover every
-   valuation. An obligation must hold in every possible branch. A fact
-   from just one of several surviving branches cannot be exported.
-3. A branch test justifies its own outcome. A formal precondition is
-   available because it is an obligation at each entry. An assertion
-   becomes available only after proof. A constant nonzero result still
-   requires checking obligations inside its computation. In particular
-   erasing an annotation is justified only after checking its predicate.
-
-Induction over the statements of a block now preserves coverage provided
-the remaining rules justify calls and arithmetic. A failed proof can be
-assumed for diagnostic recovery only if the failure prevents acceptance
-of that verification. A retry under caller facts must independently
-establish the obligations under those facts.
-
-Verification reuses the first pass when no instances need caller facts.
-The second pass would have the same verification context. Retain every
-failure as well as the finished lemmas. Both main and standalone
-instance verification discard their final results. Inline evaluation,
-induction and state invariant checking still need the original results.
-The full program still supplies termination dependencies and runtime code.
-
-### Direct proof of a slice
-
-When the set of caller-dependent instances is empty, first try the
-reduced block without inferred shape or spine claims and without
-searching for new induction lemmas. A folded result still represents
-every possible return consistent with the explicit assumptions. Equal
-calls can share it and evaluation can resume when their inputs change.
-Omitting proved facts enlarges the set of possibilities. Every remaining
-obligation, including nested checks and decreases, must hold throughout
-that set. Each callee still needs its own verification.
-
-Accept this attempt only if it finishes within its statement budget
-and records no failure.
-Ending a branch on a missed obligation records a failure even inside a
-predicate. If any condition fails, start the ordinary proof of the same
-slice from the incoming state. Discard trial worlds, diagnostics and
-budget consumption. When a callee needs caller facts, go straight to
-the ordinary proof so every required call site is checked.
-
-### Demand and interval reasoning in step
-
-For the first attempt, work backwards from the checks in the main block.
-The induction invariant for a block is that inputs agreeing on the
-requested observations encounter the same checks and give equal requested
-observations of the result. A binding may require no observation, just
-the right-spine length, or the whole tree. The maximum of all uses,
-including those in alternative arms, covers each use.
-
-* The synthetic entry for a signature introduces arbitrary inputs with
-  `SUniversal`. Each introduces a fresh tree with no assumptions or
-  checks. Retain the binding if any remaining statement or the requested
-  result observes the tree. Otherwise all assignments to it give the same
-  observations. Removing that binding preserves the set of cases for
-  every other input.
-* A pair's length is one plus its tail length. Replacing its head by
-  zero preserves this observation. Taking a first projection requires
-  the whole input. A second projection needs only length when the result
-  needs only length, including projection from zero.
-* All current arithmetic operations use only the length of the right
-  operand. Multiplication and comparisons also need only the left
-  length. Addition, monus and division can retain parts of the left
-  tree, so a whole result requires the whole left input.
-* Length determines a conditional's zero test. Discard a conditional
-  only when both transformed arms contain no remaining statements and
-  its result is unused. Keep all calls with whole arguments, assumptions,
-  decrease checks, failure statements and obligations, including those
-  that occur while computing an otherwise discarded head. This preserves
-  call and predicate inputs needed by induction. The main output has no
-  verification demand.
-
-On this transformed block, a second argument establishes **coverage**.
-A conditional with two statement-free numeral literals may return a
-fresh unknown numeral between the endpoints. Each concrete run supplies
-an assignment to that variable. A comparison immediately feeding such
-a choice may similarly use a fresh flag between zero and one. Retaining
-that flag for later uses covers the actual result. Forgetting the
-correlation between guard and literal adds possibilities. Proving the
-goal for all of them suffices. This applies only during main verification.
-Function verification and predicate replay retain their existing rules.
-
-If the ordinary proof of the slice fails or runs out of statements,
-discard its entire state and repeat with the original proof prefix and
-exact branching. All attempts start with the same completed instance proofs,
-empty world and fresh budgets. No trial lemma can justify the retry.
-The prefix drops only a final sequence of pure bindings without calls
-or checks, inspecting both arms of each conditional.
-
-### Demand in recursive instances
-
-For standalone verification the result has no demand. A postcondition
-that examines it supplies its own demand through an explicit obligation.
-Apply the same backwards rules with exact branching and two additional
-ways to discharge work.
-
-* A block returning a positive literal satisfies a nonzero goal. A
-  conditional that returns such a result in both arms also satisfies
-  it, by induction on its decision tree. Require every preceding
-  binding and each arm to be free of calls and proof statements. This
-  permits skipping some exhaustive match checks and assumptions without
-  losing any nested obligations or measure checks.
-* An unused call result can be discarded when the current pass has
-  no verification duty at that call. The first pass verifies each
-  specialized body separately. If any uncontracted body fails, the
-  second pass retains every call to such a body with its whole arguments
-  and the control flow reaching it. Otherwise the independent proof
-  suffices. The caller's explicit preconditions and decreases are
-  separate statements that remain subject to verification. This argument
-  depends on checking the original graph for termination, including
-  calls with discarded results.
-
-Thus the remaining checks occur on the same concrete paths under the
-same observations. In particular, keeping each decrease statement,
-both measures and the conditions controlling it preserves the strict
-comparison at each call. Dropping a computation can still remove a
-useful symbolic case split. If the ordinary proof of the slice fails or
-exhausts its budget, retry the original body from the same incoming
-lemma cache with a fresh world and budgets.
-
-Before either standalone or entry verification, scan both arms of every
-conditional for a remaining goal. These include calls to instances
-currently requiring caller facts, failure and decrease statements, and
-obligations outside the positive-literal rule above. An assumption only
-supplies facts to other checks. Recursively scan its computation for
-goals even when its value is unused. If there are no goals, no symbolic
-execution is needed.
-Rescan on each verification pass as new caller duties emerge. The entry
-uses the final set of duties. Independent instance failures still reject
-the program and the full graph still goes through termination checking.
-
-## Rule 4 and recursive dependencies
-
-For each component of the call graph, assume the contracts of already
-verified dependencies. Prove the contracts of all members simultaneously
-by induction on entry rank. At a recursive edge first establish the
-callee's precondition and strict descent. Structural descent may be
-certified by pattern origins. Only then is the induction hypothesis
-available for the result. Verify the postcondition on every return.
-This proves the induction step, including the base case where no smaller
-rank is possible.
-
-The graph here includes calls in proof blocks and calls whose values
-are discarded. In particular, the condition of `if f n then 1 else 1`
-may contribute an assumption even though the compiled value is always
-one. Checking only the optimized graph would allow f to justify its own
-false guarantee on unchanged arguments. The compiler now uses the
-unerased graph for verification and checks the execution graph separately
-during lowering. Removing edges can split a component but cannot create
-a new cycle. A sum bound for all child ranks remains valid for a subset
-because ranks are nonnegative.
-
-### Resuming folded calls
-
-A folded call records its last resolved arguments. A binding may
-refine them, for example by exposing a pair inside a list. In that
-case check again whether evaluation can proceed. Record the new
-arguments even if the current unfolding limit prevents evaluation.
-Returning from a recursive call can remove that limit without
-revealing anything about the suspended computation.
-
-Keeping the result abstract preserves every possible return value
-consistent with the existing facts. Resuming evaluates the same call
-under the current branch's refinements and equates its return value
-with the recorded result. This can rule out inconsistent branches.
-Neither choice discharges a safety obligation at a call site. Those
-checks still run when verifying the call, even on a shared result.
-
-### Zero results of folded calls
-
-[Surface.Shape](../src/Surface/Shape.hs) asks which arguments individually
-guarantee a nonzero result on successful return. If position `i` has this
-property, a zero result implies argument `i` is zero. If that argument
-is itself a folded result, apply the same rule to its inputs before
-unifying it with zero. Each step uses a checked implication for that
-particular call. This order preserves the evidence before unification
-wakes calls and replaces their symbolic results. The same rule applies
-when replaying a known zero result in a fresh induction proof.
-
-Translate each erased body to a sufficient condition for a nonzero
-value. A pair or positive numeral is certain. A projection, primitive
-or zero literal supplies no guarantee. Bindings preserve the condition
-for a value. A conditional has the sufficient condition
-`yes AND (test OR no)`. If the test is known nonzero, the first arm
-suffices. Otherwise both arms must establish the result. A call
-substitutes the actual argument conditions into its callee's summary.
-
-A summary is either unconditional or a set of sufficient positions.
-The unconditional claim also covers calls with every argument zero.
-Conjunction intersects the sets and disjunction takes their union.
-Within each recursive group, start with unconditional claims and
-intersect each proposal with the result of analyzing its body under the
-previous proposals. Every changing round removes an unconditional claim
-or at least one position. The full call graph orders the groups because
-erasure can only remove edges.
-
-Before using any proposal, replay every claim in the group with
-Booleans. Mark just the proposed input nonzero, or none for an
-unconditional claim. A failed replay discards the group's claims.
-Successful replay justifies them simultaneously by induction on the
-height of a finite evaluation tree. Each completed subcall in the group
-has a smaller tree, and calls outside the group use previously checked
-claims. The translation rules then establish a nonzero result under
-each proposed hypothesis. This proof concerns successful returns only.
-The original call-site checks, obligations, and termination requirements
-remain in force.
-
-For example, suppose a loop returns its accumulator on empty input and
-otherwise recurs with a pair as accumulator. The recursive call returns
-nonzero by the accumulator hypothesis. The base arm returns nonzero if
-the accumulator is nonzero. Thus either a nonempty input or a nonempty
-accumulator suffices. If the base arm discards the accumulator and returns
-zero, the accumulator hypothesis fails and later rounds can remove the
-input claim as well.
-
-### Affine spine lengths
-
-Let L be right-spine length. For a folded call on arguments x, look
-for an equation of the form `L(result) = c + Σ k_j L(x_j)`. A traversal
-that moves two cells to its accumulator for each input cell has
-coefficients 1 for the accumulator and 2 for the input. A capture used
-only to build elements has coefficient zero. The same equation covers
-addition, constant results and preservation of a single argument.
-
-The [prover](../src/Surface/Prove.hs) proposes a candidate on demand.
-Run the erased body with all arguments zero, then with a single
-argument set to the numeral one in turn. The first length suggests c.
-Subtract it from each later length to obtain the corresponding k.
-Each probe gets a fresh world and up to eight unfoldings. The probes
-share a budget of 512 statements. If they fail to give single constant
-lengths within budget, try the sum of all lengths and constant zero.
-
-The probes may miss behaviour on longer lists, nonzero elements or
-arguments outside the sample. They supply no facts to the proof.
-Check each candidate in a fresh world with arbitrary tree parameters.
-Require all free names in the erased body to be parameters. Disable
-unfolding and Boolean summaries. Calls in the group receive the
-current [induction hypotheses](#mutually-recursive-results). Other
-calls may use checked claims from earlier groups in callee-first
-order. The symbolic evaluator must establish both
-inequalities on every feasible return. An empty set of outcomes or
-exhaustion of the separate 512-statement check discards the candidate.
-
-Induction on the height of a successful evaluation justifies the
-hypothesis at each recursive call. Substitute the actual lengths for all
-parameter positions simultaneously. The result remains an unknown tree
-with one extra linear equality. In particular, nothing follows about
-the contents of its head. Ordinary call-site and termination checks
-still apply.
-
-### An unconditionally empty result
-
-An equation with zero constant and all coefficients zero says the
-result always has length zero. The same induction checks this case.
-
-For example, after specialization `filter (\_ -> False)` returns
-zero on an empty list and the recursive result on a cons. Induction
-on successful evaluation height gives zero in both cases. The
-hypothesis applies only to the recursive result. Returning the tail
-directly would fail the check because it may still have cells.
-The ordinary verifier still checks the predicate's obligations.
-
-### Bounding an argument from the result
-
-When a single function has no exact equation, check each argument
-independently. Let a be its spine length and r the result length.
-Try these inequalities in order, keeping the first one proved.
-
-| Claim | Consequence for a caller |
+| Statement | Meaning |
 | --- | --- |
-| `r <= a` | A result with at least n cells requires at least n input cells. |
-| `a + r >= 1` | A zero result requires a nonempty argument. |
+| `Require p claim xs a` | Running `xs` must give a nonzero `a` |
+| `Assume xs a` | Running `xs` gives a nonzero `a`, for a reason stated elsewhere |
+| `SetRank own xs a` | `a` is the stated measure of this call, or of the next call |
+| `Impossible p` | Control never gets here |
 
-Check the erased body on arbitrary parameters using the same budget
-and induction as for an exact equation. Only direct self-calls may
-use the candidate inequality, at the same argument position. Other
-callees may use checked claims from earlier groups. Require at least
-one feasible return and prove the inequality on every return.
+Values are finite trees. Write L for the length of the right spine and call
+a tree zero if L = 0. Every operation is a total function of its operands,
+except that [division](#division) needs a positive divisor.
 
-For example, `takeWhile` returns zero or one cell followed by the
-recursive result on the tail. The first inequality follows by adding
-one to both sides of the hypothesis. A function emitting two cells
-per input cell fails this check. The first inequality also holds for
-`any`, whose true result has length one. For `all`, the second
-inequality holds because the empty input returns true.
+### Where assumptions come from
 
-Assert the proved inequality when creating a folded result. A later
-test of that result can then establish an independent lower bound on
-the argument. The [callback induction](#rule-6) can keep that bound
-even if the predicate depends on another argument that changes.
+An `Assume` is safe because of a `Require` that runs earlier, or because the
+types leave no other case. The specializer emits it in these places only.
 
-### Preserving an empty argument
+| Assumption | Justification |
+| --- | --- |
+| The precondition, inside a recursive instance | Every call to the instance first requires it |
+| The postcondition, after a call to a recursive instance | Every return of the instance requires it |
+| The pattern of a header, inside an instance | Every call requires the match |
+| A `Positive` or `NonEmpty` parameter is nonzero | Inference puts a requirement on the argument, or the argument already has the type |
+| An argument matched against a type with several constructors is nonzero | Such a value is a pair of a tag and its fields |
+| A universally quantified `Positive` or `NonEmpty` input is nonzero | The theorem quantifies over such values |
 
-If neither inequality is proved for position k in a single function,
-try a weaker form of the first. If argument k is zero, the result is zero.
-This needs independent evidence. A
-nonzero argument implying a nonzero result does not establish it.
+A function that is expanded in place requires both its precondition and its
+postcondition, and nothing is assumed about it.
 
-Use the same bounded check on the erased body, fixing only parameter
-k to zero. On a direct self-call the hypothesis supplies a zero
-result length only after proving that the new argument at k is zero.
-For other callees use only checked claims from earlier groups.
-For example, in `concatMap (\_ -> [])`, the recursive result is empty
-by induction and the sum equation for `append` gives zero for
-`append [] result`.
+A match whose rows do not cover every case starts with one `Covered`
+obligation per missing case. It says that the case cannot occur. Each claim
+stands before the first row, so the facts around the match are available and
+the code behind the last row is unreachable once the claims hold.
 
-Require at least one feasible return and prove length zero on every
-return within the separate budget. The same induction on successful
-evaluation height applies. At a call with argument k known to be
-empty, the result length is at most zero and hence zero. The source
-obligations of the callback still have to hold.
+## The argument in one step
 
-### Mutually recursive results
+**Look at the first failure.** Suppose some run of an accepted program
+fails an obligation. Evaluation is sequential and deterministic, so there is
+a first failure, at some goal g. Only finitely many events come before it.
+All obligations before it held, including those in calls that have returned.
+So every `Assume` before it held as well.
 
-For a group with several members, propose an equation for each member
-in terms of its own parameters. On a call to g, substitute the actual
-arguments in g's order, even when the caller passes a permutation of its
-parameters. Check every proposed conclusion on its own body under the
-same collection of hypotheses. An unsupported claim moves to its next
-candidate or disappears. After **any** change check all remaining claims
-again. A branch previously excluded by a peer's claim may now be feasible.
-For instance, if f copies a cell and calls g, its length proof can pass
-under an invalid hypothesis that g copies every cell too.
+Now it suffices that the proof of g is valid for a run in which *everything
+before g went well*. This has three consequences.
 
-Keep the jointly established equations. For each remaining member
-try two lists of alternatives per argument. With a the argument length
-and r the result length, try `r <= a + d` and `r >= a - d` separately
-for d from zero through the number of other group members. For example,
-if f consumes one cell without emitting any, then g consumes one and
-emits two, `r <= a` for f and `r <= a + 1` for g are preserved together.
-The offset limit bounds search and may miss valid claims. The final
-alternatives are the empty-argument implication for the upper bound
-and `a + r >= 1` for the lower bound. Check conditional claims with
-their specified argument zero and apply them only when that premise
-holds on the actual arguments.
+* The proof of g may assume every other obligation it passes on the way. If
+  one of them were false, that one would have been the first failure.
+* It may use what is known about the result of a call, if that is a
+  property of *completed* calls whose obligations held. Such a property is
+  proved by [induction on evaluations](#facts-about-results).
+* No obligation needs the termination argument. If a call never returns,
+  there is no later goal to worry about.
 
-In each phase every failed round removes at least one alternative from
-finite lists. A successful round proves the conjunction by induction on
-successful evaluation height. At a leaf, no call in the group contributes
-a hypothesis. For a larger tree each such call has a strictly smaller
-evaluation tree, so all the claims used for that call are available
-by induction. This argument applies to the final round alone. A
-discarded hypothesis cannot justify a published claim. Proof of safety
-and termination remains separate.
+There is no circularity between a function and its callers. A caller uses
+a callee's postcondition only after the callee has returned, and a callee
+uses its precondition only after the caller has established it. Both times
+the obligation is earlier in the run.
 
-### Propagating caller facts
+The rest of this page shows that the walk through a block covers every
+such run.
 
-Start with the uncontracted instances that failed independent proof.
-Each call to one of these instances now carries a duty to prove its
-body safe under the facts at that call. A shared folded result alone
-cannot discharge that duty. The prover may have obtained it while
-evaluating a predicate with checks disabled.
+## Worlds
 
-Process components of the full graph in dependency order. In a component
-verify all remaining members with the current set of call-site duties.
-If an uncontracted member fails, add it to the set, discard the attempt's
-diagnostics and lemmas, and repeat for the remaining members. Each retry
-removes at least one member. Earlier components cannot call into this
-one, so their completed checks remain valid. A declared contract always
-requires independent verification. Keep every failure in the final
-attempt and check the entry block with the final set of duties.
+A state of the walk (`Facts`) gives each register a root, a linear
+expression for its length and what is known of its structure. It also has a
+list of rows, which are linear expressions that must be at least zero.
 
-## Rule 5
+A concrete environment **satisfies** the facts if there are natural numbers
+for the linear variables such that
 
-Lengths are naturals on every tree. On numerals they give the whole
-value. [Rule 3.3](../spec.txt) gives the operations on general trees as well. Addition prefixes zeros.
-Monus drops heads. Thus preserving only the exact result length is a safe
-weakening for unknown shape. For nonnumeric left operands the prover
-expands constant prefixes up to 4096 and uses length constraints beyond
-that. A larger positive addition also retains its first zero head.
-Narrowing the count to an Int could turn a positive prefix into zero.
+* all rows hold;
+* each register has the length that its expression gives;
+* registers with the same root hold the same tree;
+* each recorded meaning is true. For example, a register with the meaning
+  `Pair a b` holds the pair of `a` and `b`, one with `Comparison r` is
+  nonzero exactly if r ≥ 0, and one with origin `Child i n` lies strictly
+  inside parameter i, unless i, whose length is n, is zero.
 
-A product with a constant is linear. A fresh variable for the other
-products can be assigned the actual product, including when reused in
-opposite order. For a product variable in a query, try to refute
-`a ≤ 0` and `b ≤ 0` separately using the current world's constraints.
-If both refutations succeed, every concrete assignment has `a*b ≥ 1`,
-so the solver can use this extra linear inequality. Factor expressions
-can refer to earlier products. Their variables predate the fresh result,
-so induction in creation order justifies these bounds. The prover
-recomputes them for each query because guards can strengthen the facts
-after multiplication and different branches can have different bounds.
+The invariant is coverage: *the state of any run without an earlier failure
+satisfies the facts of at least one path*. Facts may describe states that
+never occur. Forgetting facts is therefore always allowed, and so is
+splitting a path into cases that cover it. Dropping a path is allowed only
+if its rows contradict each other.
 
-For positive divisor b, quotient q and remainder length r
-satisfy q ≤ a, r ≤ a and r < b, where a is the dividend length.
-For constant b also impose a = bq+r. Zero divisor returns (0,dividend).
-Comparison and numeric equality decide lengths, while structural equality
-can use reflexivity on identical trees.
+### Operations
 
-To prove L ≥ 0, refute its integer complement. The
-[linear arithmetic proof](linear-arithmetic.md) shows how exact equation
-elimination and finite boundary cases preserve integer feasibility. This
-decides the linear constraints of each world. Unfolding limits can still
-leave calls abstract and exhausted verification budgets must fail the check.
+Each assignment extends the environment by one register. It keeps the
+invariant if the new entry is true of the result.
 
-## Rule 6
+* **Copies and pairs.** The length of a pair is one more than that of its
+  second part. Projecting a known pair returns the same roots. Projecting
+  the same root twice returns the same register.
+* **Projection of an unknown tree.** The second part has length
+  max(0, L−1). Its origin is the child of a parameter if the operand is one,
+  or lies below one.
+* **Subtraction.** The result d of a−b is a new variable with the rows
+  d ≥ a−b and a ≥ d, unless the facts decide which side of zero it is on.
+  `measure` checks that again whenever the length is read, because a guard
+  can come after the subtraction.
+* **Multiplication.** A product with a constant is linear. Another product
+  is a new variable, at least as large as each factor when both are known to
+  be positive.
+* **Comparisons.** The result is a flag of length at most one that remembers
+  the rows it stands for. `Same` compares trees. It becomes a comparison of
+  lengths only if both operands are known numerals, and it is true if both
+  have the same root, equal parts, or equal [polynomials](#polynomials) of
+  lengths of numerals.
 
-Let A be the conjunction of selected facts on the arguments and P the
-requested property of the arguments and result. An independent lemma
-is universal over fresh arguments satisfying A. A caller can use it
-only if its arguments satisfy A. Repeated argument positions and all
-parameters of P must refer to those same arguments or the actual result.
-No unrelated caller facts may enter the fresh proof.
+<a id="division"></a>
+**Division.** The specializer requires a positive divisor before it emits
+`DivMod`. For quotient q and remainder r of a by b the walk adds q ≤ a and
+r < b, and with a constant b also 0 ≤ a − bq < b. Note that r < b is false
+for a zero divisor, so this rule depends on the obligation.
 
-Use independent lower and upper bounds on each argument's right spine.
-An upper bound of zero identifies the empty tree, even for an opaque
-result. Every pair has at least one cell. Install zero at that position
-in the fresh proof only when the bound is proved. Failure to prove
-nonemptiness is insufficient.
+### Tests
 
-A lower bound of one exposes a pair. In the fresh proof, give an
-arbitrary nonzero tree two fresh fields. For an argument also known
-to be a numeral, constrain its fresh length to be at least one.
+Entering an arm adds what the test says. For a positive test these are the
+rows of the comparison, for a negative one their complement over the
+integers. An equality that fails has two cases, less and greater. A product
+is nonzero if both factors are, and zero if either is, and a sum is zero if
+both terms are. These rules expand nested tests in at most 32 steps. When
+the steps run out, the tests that are left add nothing.
 
-When the caller proves a stronger lower bound on the right spine, keep
-it as a separate fact. For a constant length use the constant directly.
-Otherwise check feasibility with the implications available to this
-query before doubling the candidate bound from one until it fails.
-An inconsistent path would entail every bound.
+A path is dropped when [linear arithmetic](linear-arithmetic.md) refutes its
+rows. The solver only has to be right about refutations.
 
-To see why doubling stops, choose a satisfying assignment after adding
-the inferred zero counts. For each measured spine in the query that
-was not forced empty, also choose an assignment to the original rows
-in which that spine is positive. These witnesses can differ. Once the
-candidate exceeds the argument's length in all these finitely many
-assignments, adding the condition that the length is below the candidate
-preserves every witness. No new zero count is inferred, and the first
-assignment still satisfies the augmented rows. The candidate fails.
+### Runs of list tests
 
-Bisect the interval to find the strongest lower bound this test proves.
-Decreasing the candidate only restricts the rows further, so every
-inferred zero remains valid. Given the resulting bound n (zero if
-nonemptiness is unknown), check once whether the length is also at
-most n. Keep that upper bound only if proved.
-Together the two bounds give an exact length without specifying
-any element.
+Matching `[x,y]` tests the list, then its tail, then the tail of that.
+Treating these as unrelated tests would multiply the ways to fail.
+`SpineTest n k` stands for the whole run: with an open end it is true if the
+length n is at least k, and with a closed end if n equals k. A run grows
+only by a test of a value whose length is one less, cut off at zero, than
+the last one tested. While the tests succeed the last length is positive,
+so the subtraction is exact. The equations between the lengths are used only
+where the whole run succeeded.
 
-Equal actual arguments may give rise to separate facts at different
-positions. Check each bound at each position on every recursive call.
-Replacing a two-cell accumulator with a singleton preserves nonemptiness
-and the upper bound of two. Prepending a cell instead breaks only the
-upper bound. An unchanged capture can retain its exact length in either
-case.
+### Polynomials
 
-For a caller-dependent check, the attempt to verify the body on
-arbitrary inputs also suggests linear invariants. At each return take
-the inequalities recorded on that path. Keep an expression only if all
-its variables name the original formals' spine lengths. Replace those
-names by argument positions. This excludes local results and fresh
-fields of a match. For each expression L, try both L ≥ 0 and −L ≥ 0
-independently. For example, a test of x ≤ y suggests both directions
-of the equality that could make a swap safe.
+Two numerals are equal if their lengths are the same polynomial of the
+lengths of other registers. The check expands sums and products of at most
+64 monomials and compares them as multisets. It says nothing about trees
+that are not numerals, because their heads can differ.
 
-These are guesses. The path may even have assumed a failed assertion
-for diagnostic recovery. Substitute the actual argument lengths
-simultaneously in each expression and require entailment in the caller
-before adding it to A. At the header, interpret the selected expressions
-on the fresh parameters and fixed captures. On each edge back to the
-header, repeat the substitution with the new actuals and prove each
-inequality. If a direction fails, discard all conclusions of that
-attempt and repeat with the remaining hypotheses. Thus evidence for
-`x < y` can survive an update to `(x+1,y+1)` even when both initial
-upper bounds fail. Equal lengths alone never identify two trees.
+## Choices
 
-For a folded call, retain a result shape only when each input resolves
-to a candidate argument and the caller proves the result zero or nonzero
-by the same tests. Record the instance and the ordered argument positions.
-In the fresh proof replay that instance at those positions and constrain
-its result to the recorded shape. This does not assume anything about
-the inputs beyond what follows from the call. For example, a zero
-result for a filter is consistent with a nonempty input. At each recursive
-edge replay the call on the new arguments without the candidate induction
-hypothesis and require the recorded shape again. An unknown result
-cannot establish either shape.
+The walk follows the recursion of the code. It visits both arms of a choice
+with all paths at once and then the code behind it **once**, with the result
+of the choice joined into one register.
 
-A caller-dependent safety proof for a recursive group can instead fix
-part of the environment. [Surface.Transition](../src/Surface/Transition.hs)
-selects one parameter per member for each fixed value. On every edge the
-selected actual must be the selected formal of the source, passed verbatim.
-The [incoming edge search](termination.md) includes branches,
-repeated calls and calls in proof code. Induction on any sequence of edges
-then shows that the selected values are exactly those at entry. Equal
-arguments at entry alone give no such guarantee.
+* If both arms can return, the facts of both arms are dropped. The new
+  register keeps the length on which all ways out agree, or a lower bound
+  that holds for each and an upper bound if all of them are constants.
+* If one arm cannot return, every run that continues comes through the other
+  one, so its facts stay.
+* An arm that contains no goal of interest is not walked. The result is
+  joined from what its expressions say without it.
 
-Take a snapshot of the caller before using the call's result, without
-the caller's rank or child sum. Keep the selected values in that world.
-For example, a comparison between two captures still constrains them,
-even if neither has a known constant bound. Generalize the remaining
-parameters to fresh values and assume only their selected facts A.
-A fact about a folded call may use both kinds of parameters.
+In each case the state after the choice satisfies the facts, for a suitable
+number for the new variable. A register that exists only in one arm can
+appear in the joined length only if both arms agree on it, and that is
+impossible unless the register is irrelevant to the value.
 
-Cut the graph at the entry and at every member still on a cycle after
-removing the entry. Check each cut point in its own copy of the snapshot.
-Only the entry gets A. Between cuts, execute the acyclic calls on actual
-arguments. For example, a guard on every list element can justify a
-test in the second member of a mutually recursive traversal. At a cut,
-check A if returning to the entry, then represent the result as a
-folded call under rule 4. Thus an independently proved length bound
-can still justify an assertion after the call. The safety premise
-alone implies no result property. The surrounding obligations and
-strict decrease checks still apply.
-These premises prove safety simultaneously by well-founded induction.
-The conclusion is local to this caller. Neither it nor any nested lemma
-from the attempt is published to another caller.
+A failed equality on the way is treated the same way. Instead of two paths,
+less and greater, the walk keeps one with what both share: the test is zero.
 
-If induction fails, the first visit may have stronger facts than later
-ones. Check it once on the actual arguments with the ordinary verification
-rules, including checks at every call it makes. A comparison against the
-empty list can justify taking the head of an initial accumulator, while
-a nonempty update justifies subsequent visits. An empty update fails.
-The unfolding stack prevents repeating this retry on the same path.
-An exhausted statement budget cannot justify either proof.
+### Splitting on demand
 
-Verify the body under A. On a smaller invocation establish A again before
-using P. For each return prove P. Well-founded induction then proves
-the candidate. For a caller-dependent safety check the conclusion is
-simply that the body's obligations hold. If a recursive edge breaks a
-hypothesis, discard the attempted proof and retry from fresh arguments
-with that hypothesis removed. The new statement is stronger because it
-applies to more inputs. Each retry removes at least one fact, so there
-are finitely many retries. Only the final successful proof can justify
-the original use.
+These joins are often too weak. If g cannot be proved, `prove` walks again
+for g alone and **splits** a choice c: one walk considers only runs that take
+the first arm of c, the other only runs that take the second. A choice runs
+at most once per evaluation of its block, so each run is covered by one of
+the walks. A run that never reaches c is covered by both. Splitting a failed
+equality brings back its two cases within one walk.
 
-For arithmetic goals, evaluating a comparison may split the world and
-leave only zero or one. The fallback starts from the world before that
-split. It takes the value computation of the predicate and maps each
-free variable to the folded result or to an argument position by resolved
-symbolic identity. Matching lengths alone would be insufficient. A missing
-binding disqualifies the candidate. Constants in the expression stay fixed.
-The cache key includes both the expression and the binding map.
+The goal holds if every walk proves it, or drops all paths that lead to it.
+Which choice to split only affects how long the search takes. The compiler
+takes the nearest one that the goal is computed from, or one behind a
+condition on the path. If there is none, the obligation is reported.
 
-At an induction edge substitute the child arguments and its result.
-At a return substitute the current invocation's arguments and returned
-value. Thus a changing accumulator is rebound on every edge. The predicate
-itself runs without the candidate hypothesis. Replay admits primitive operations
-and the total prelude function `length`. The original verification pass
-remains responsible for obligations inside the predicate. In particular,
-proving its value nonzero cannot cancel a nested failure. The fallback
-does not start another expression induction inside an active lemma.
+Two statements that test the same atom are one goal. It is proved only if
+all of them are.
 
-In [Surface.Prove](../src/Surface/Prove.hs), a provisional lemma is
-available during the attempt. Nested results can depend on it. Restoring
-the incoming cache before publishing the outcome prevents such results
-escaping an abandoned attempt. When retrying with fewer hypotheses,
-the abandoned candidate is marked failed until the retry finishes.
-Even if no other obligation failed, a mutual call back to that candidate
-must produce a diagnostic. Recursive edges check the hypotheses without
-using the conclusion to prove them. The detailed correspondence of recursive
-cache hits, specialization, and caller-specific retries to the induction
-premises remains an implementation assumption.
+## Facts about results
 
-## Evidence and scope
+A walk treats a call as an unknown tree, unless a summary says more. A
+summary is a property of the arguments and the result of every call that
+*returns without a failed obligation*.
 
-Run `cabal test --offline` for the surface regressions. The cases
-`bad_add_overflow`, `bad_nested_annotation`, and `bad_erased_call`
-reproduce false acceptances found in the audit. `bad_proof_cycle` and
-`bad_branch_fact` check proof-only recursion and branch isolation.
+A candidate is proved by induction on the height of the evaluation. Walk
+the body on arbitrary arguments, use the candidate for calls to the same
+instance, and show it for the result on every path. Calls inside have
+smaller evaluations. If no path returns, the property holds trivially,
+because there are no completed calls. A candidate that fails is not used.
 
-Run `cabal test --offline obligation-test`.
-The generator combines eight guards, ten expressions and eight goals,
-plus 24 map cases. It runs accepted programs with obligations intact on
-all pairs of trees through three nodes and numerals 4, 7 and 8. A rejection
-may be conservative. These checks do not measure completeness.
+| Summary | Says | Found by |
+| --- | --- | --- |
+| `Exact c ps` | L(result) = c + the lengths of the arguments at positions ps | Trying c = 0 or 1 with sums of up to two arguments |
+| `AtMost k c` | L(result) ≤ c + L(argument k) | Trying c = 2 for a function of one argument that lacks a rank |
+| `ReturnsInput` | f x = x | One layer: f 0 = 0, and f (h:t) = h:t if f t = t |
+| `Reflexive` | f x x = 1 | One layer in the same way |
+| Depth relation | Which depths of the result go with which depths of the argument | [SpineFold](../self-host/SpineFold.tel) |
 
-The acceptance floor of §12.2 is a separate question. Bounded search,
-loss of shape information, the finite arithmetic procedure and restricted
-lemma templates can all prevent successful derivations. Neither the
-soundness argument nor these tests establish full coverage of that floor.
+`Exact` with no arguments describes a constant length. The one-layer proofs
+leave h and t arbitrary.
+
+**Depth** counts left turns, up to 3. A tree is a numeral exactly if its
+depth is at most 1, and a list of numerals if it is at most 2. For a
+function of one argument, start with the pair of depths for the empty list
+and add what one more element, of any depth, can do to a known pair. There
+are 16 pairs, so this ends. By induction on the spine every completed call
+has a pair in the closed set. If the body does anything that depths cannot
+follow, there is no summary.
+
+### Looking inside a call
+
+On known arguments `summarize` can evaluate a callee. It follows a choice
+only if the facts decide the test, and gives up after 96 steps. Everything it
+returns is a value of the caller. It skips proof statements, which are proved
+in the callee.
+
+For a theorem that fails otherwise, `layers` opens one level of the callees
+with the same rule. The calls inside stay opaque. Two opaque calls are equal
+if they have the same instance and the same argument roots, because
+functions are deterministic. The theorem itself is never among the facts.
+
+## Entry invariants
+
+Specialization can turn a captured value into a parameter. The precondition
+of a callback then depends on a comparison that only the caller knows. If a
+precondition fails, `Verify` tries strict comparisons between parameters and
+constants that occur in preconditions of the body.
+
+These rows are assumed on entry to the instance and become goals at **every**
+call to it, from outside, from its own body and from proof code. So this is
+one more precondition, and the first-failure argument applies. The final pass
+proves again every function that has or calls such an instance. If it fails,
+the original error is reported.
+
+## Coverage of lists
+
+Local facts can be too weak for a match in a helper that all callers use
+with enough elements. If such a claim fails,
+[SpineCases](../self-host/SpineCases.tel) runs the whole program on abstract
+lengths 0, 1, 2 and "3 or more".
+
+It keeps one row per function and vector of argument lengths, and every
+caller of that row receives every result found for it. The search ends when
+nothing new can be reached. By induction on the run, each concrete state has
+an abstract state in the search. The program is accepted for matches,
+nonempty lists and missing cases only if no reachable state violates such a
+claim. All other claims still need their own proofs. The search fails after
+24,000 steps.
+
+This result only speaks about calls reachable from the entry of the program
+being checked. That is enough, since a separate program is checked for each
+[declaration with its own promise](#declarations).
+
+## Runs without inputs
+
+A closed theorem such as `sum [1,2,3] == 6` can simply be run.
+[Compute](../self-host/Compute.tel) evaluates the block and checks every
+obligation, assumption and proof-only expression it meets. If the run ends,
+it was the only run there is. If it takes more than 32,768 steps, the
+ordinary proof decides.
+
+## Declarations
+
+A function without a signature or contract is checked where it is used.
+[ProofRoots](../self-host/ProofRoots.tel) lists the declarations that
+promise something by themselves: laws, methods, signatures, contracts and
+constants. [Promises](../self-host/Promises.tel) checks each one as a program
+of its own, whose inputs are arbitrary.
+
+* A data input is a new unknown tree. It is a numeral if its type is `Nat`,
+  at most 1 if it is `Bool`, and a pair of independent inputs if it is a product.
+* A function input is an opaque operation. The same arguments give the same
+  result. Nothing else is known about it.
+* A dictionary input has one opaque operation per method, with the
+  [laws](#laws) of its interface.
+
+If a law fails, each constructor of its first data argument is tried
+separately, with arbitrary fields, and then one level deeper. Every case has
+to succeed. The compiler stops at 64 cases.
+
+A module can use laws and definitions of the modules it imports, never of its
+siblings or clients. Imports have no cycles, so the evidence is well founded.
+
+### Laws
+
+A client can only receive a dictionary whose implementation has been checked,
+so the laws hold for the operations it stands for. The provider's own laws are
+proved with the actual methods, and those proofs assume nothing about them.
+The abstract values build some laws in:
+
+* The operations of a monoid are words over its inputs. Associativity means
+  that only the order of the letters matters, commutativity that not even
+  that does. If associativity is not a law of the interface, only the unit is
+  removed.
+* Maps over a functor compose, and mapping a function that returns its input
+  is the identity. The probe that stands for an element is fresh.
+* The two conversions between a type and its layer cancel.
+* A total order is represented by ranks, one order at a time. Any finitely many
+  values of an ordered type can be numbered in order, and the operations of the
+  interface see nothing else.
+* A function whose types mention a representation that the client cannot see is
+  opaque, so no proof depends on private code.
+
+**Structural maps.** A recursive function can be replaced by an abstract map in
+the proof of an equation if [Mapping](../self-host/Mapping.tel) recognizes it.
+Each clause has to rebuild its own constructor, apply the callback to the
+elements, and recurse with the same arguments on exactly the fields of the
+recursive type. Other fields are copied, or mapped with a dictionary that has
+the laws. By induction on the tree such a function preserves the identity and
+composition. Its termination and contracts are checked on the original code.
+
+If the abstract values fail to prove a law, [Rewrite](../self-host/Rewrite.tel)
+searches for a chain of equations. It instantiates only variables that a law
+quantifies over, matches only terms of the right type, and uses a guarded
+law only where its guards are among the known facts. Each step replaces equals
+by equals, so a chain that connects both sides proves the equation. The
+[guide to equations](../surface-equations.md) has examples.
+
+These interpretations exist only in proof programs. `Abstract` has no
+encoding in the output of the compiler, so none can reach a running program.
+
+## The checked program is the one that runs
+
+`verified` returns a `Certified` value with the program and its ranks. Only
+Verify can construct one, and the emitters accept nothing else. A failed
+proof can lead to a different specialization, which is then proved from the
+beginning. Nothing carries over except the list of functions to expand.
+
+Erasure removes `Require`, `Assume` and `SetRank` together with their code.
+This is safe because proof code has no effect on the values around it. All
+calls in it have been part of the check, so an erased assumption cannot have
+justified itself.
+
+## Evidence and gaps
+
+The argument has been checked against the code by reading. These tests look
+for counterexamples.
+
+* `test/corpus` has about 1,100 generated programs with the expected verdict.
+  Accepted ones run in an [independent interpreter](../test/oracle/Oracle.hs)
+  that checks every obligation and assumption on small inputs.
+* `test/cases/bad_*.tel` and the rejected programs in
+  [Typed](../test/compiler/Typed.hs) include false claims that earlier
+  versions accepted.
+* `build-test --native` compares compiled programs with the interpreter.
+
+```sh
+self-host/check.sh corpus cases typed native
+```
+
+The verifier is **incomplete**. The corpus marks 66 programs with `gap`. Each
+is correct on all inputs tested, and the verifier rejects it. The usual
+reasons are
+
+* a fact about a result that is not one of the summaries above. Examples are
+  that `any p xs` is false for an empty list, that `drop n xs` is no longer
+  than `xs`, or that a result is twice as long as an argument;
+* an invariant of a loop that no precondition states, such as x < y when both
+  grow by one;
+* arithmetic that the linear solver does not refute;
+* the sizes that `step` receives, which the proof treats as unrelated to the
+  trees they describe.
+
+A contract usually closes the gap. An unproved obligation is always reported
+and never guessed.

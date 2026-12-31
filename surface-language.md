@@ -23,7 +23,9 @@ printf '3\n1\n' | "$compiler" stream examples/surface/Tree.tel
 The comparison returns `(False, True)`, `(False, False)` and `(True, True)`.
 The host prints their tree encodings `2`, `1` and `(1, 1)`. A pair
 `(0,n)` is the numeral `n+1`. The tree program prints `(2, 1)` and
-`(2, 0)`. The build writes `Main.step` and `Main.cost`.
+`(2, 0)`. The build writes `Main.step` and `Main.cost`. Without a
+[native compiler](docs/execution.md#choosing-a-compiler) each command takes
+a few seconds.
 
 `types` shows the public interface. The marker `[checked at use]` means
 the function has an inferred type without an explicit promise that
@@ -694,5 +696,5 @@ when it lacks a necessary fact. Independent callback answers can lose
 correlations between repeated calls.
 
 The [specification](spec.txt) explains which observations an interface
-allows. The [CLI tests](test/cli/Typed.hs) exercise the implemented
-language on both backends.
+allows. The [typed suite](test/compiler/Typed.hs) exercises the implemented
+language.

@@ -1,123 +1,84 @@
-# The self-hosted Telomare compiler
+# Working on the compiler
 
-[BuildMain](BuildMain.tel) turns a source bundle into native code or a
-diagnostic. [FrontMain](FrontMain.tel) exposes the verified first-order
-program for tests. See the [implementation guide](../docs/self-hosting.md).
+[BuildMain](BuildMain.tel) turns a source bundle into native code, a schema or
+a diagnostic. [FrontMain](FrontMain.tel) stops after the verified first-order
+program. How the parts fit together is described in the
+[compiler guide](../docs/compiler.md) and in [self-hosting](../docs/self-hosting.md).
 
-## Checking an edit
+## Testing
 
 ```sh
-sh self-host/native.sh --bootstrap      # once per checkout, over ten minutes
+sh self-host/native.sh --bootstrap      # once per checkout, takes about eight minutes
 sh self-host/check.sh native queries    # selected suites
-sh self-host/check.sh native:forecast   # matching native checks
-sh self-host/check.sh                   # every suite
+sh self-host/check.sh native:forecast   # matching checks of one suite
+sh self-host/check.sh                   # every suite, before a commit
 ```
 
-[check.sh](check.sh) runs suites at once against a native build of the
-edited compiler. [native.sh](native.sh) makes that build with an accepted
-base compiler, which takes about a minute. The embedded compiler runs in an
-interpreter and is roughly 20 times slower. After a
-[rebuild](rebuild.sh), replace the base with
-`sh self-host/native.sh --accept "$work/stages/three"`. Only accept a
-compiler that passed its checks, since every later edit trusts it. Do this
-when the compiler sources start using a feature the base lacks.
+[check.sh](check.sh) builds a native compiler from the edited sources and runs
+the suites with it. The list of [suites](../docs/compiler.md#checking-the-compiler)
+says what each compares. All of them together take about four minutes on 16
+cores and up to 14 GB of memory. Suites that use every core take turns.
 
-These checks do not establish the three-stage fixed point. Setting
-`TELOMARE_COMPILER` to a trusted native compiler makes the CLI and Haskell
-library use it wherever they would interpret the embedded image. Requests
-with `--store` ignore it and an explicit `--compiler` takes precedence.
-
-## Continuous integration
-
-The [Bootstrap workflow](../.github/workflows/bootstrap.yml) runs two
-independent checks on pull requests and pushes to `master`. To reproduce
-them locally, run these commands from the repository root on x86-64 Linux
-with GHC, Cabal, jq and a C99 compiler available.
+[native.sh](native.sh) makes the compiler, with an accepted **base** compiler
+in `.telomare/native`. It takes 20 seconds and is skipped if nothing changed.
+After a [rebuild](#rebuilding), replace the base with stage three:
 
 ```sh
-sh self-host/verify.sh quick
-sh self-host/verify.sh full
+sh self-host/native.sh --accept "$work/stages/three"
 ```
 
-**Bootstrap quick** checks the [allowed dependencies](boundary.jq)
-against Cabal's resolved build plan. Only the bootstrap library can use
-the seed in a production build. The Haskell reference checker stays
-outside the production dependency graph. This job also runs the reference
-regressions, proof and linear solver checks, embedded compiler queries
-and the CLI content store suite.
+Only accept a compiler that passed its checks, since every later edit trusts
+it. Do this when the sources start to use a feature that the base lacks.
 
-**Bootstrap full** runs the [three-stage rebuild](rebuild.sh) and all
-[bundle checks](#bundle-checks) against stage three. It deletes its scratch
-directory on exit. Use the manual commands below to retain the binaries
-for investigation.
-
-To block merges on failures, require both check names in the repository's
-branch rules.
-
-## Using the CLI
-
-From the repository root on x86-64 Linux, with Cabal, GHC and a C99
-compiler available, run the following commands.
-
-```sh
-cabal build exe:telomare test:build-test
-export PATH="$(dirname "$(cabal list-bin exe:telomare)"):$PATH"
-work=$(mktemp -d)
-sh self-host/rebuild.sh "$work/stages"
-compiler="$work/stages/three"
-telomare check examples/surface/SumList.tel --compiler "$compiler"
-telomare build examples/surface/SumList.tel --compiler "$compiler" -o "$work"
-```
-
-[rebuild.sh](rebuild.sh) requires a fresh directory and several GiB of
-memory. It copies the sources, builds three generations, compares the
-linked executables and tests an edited compiler diagnostic in the
-scratch copy. It also checks stateful builds and resumed forecasts from
-stages two and three. The embedded compiler checks its own
-sources as it builds stage one. The Haskell seed trusts those sources
-when creating the embedded image.
-The next stages use `--compiler-cells 260000000` for the large bundle.
-Ordinary requests default to 3,000,000 cells. The compiler's capacity
-is independent of the application's `--cells`.
-
-Only run trusted compilers. The host validates row counts, slots, masks
-and relocations. It cannot determine whether arbitrary machine code is safe.
-
-## Bundle checks
+Set `COMPILER` to test an executable that already exists. The test programs
+also run without the script:
 
 ```sh
 tests=$(cabal list-bin test:build-test)
-"$tests" --compiler "$compiler" --queries
-"$tests" --compiler "$compiler" --native
-"$tests" --compiler "$compiler" --cases
-"$tests" --compiler "$compiler" --typed "$work/typed"
-"$tests" --native-examples "$compiler"
+"$tests" --compiler "$compiler" --native "filtered pair"
+"$tests" --compiler "$compiler" --cases ok_layer_state
+"$tests" --compiler "$compiler" --typed "$(mktemp -d)"
+"$tests" --queries        # interprets the embedded compiler
 ```
 
-The query suite checks metadata, portable code, schema-only libraries and
-verification failures across requests. The native suite checks the paired build, arithmetic, recursion, parallel
-execution, forecasts, tight limits and retries. The fixture and typed
-suites compare diagnostics, output and committed state against the Haskell reference
-while the relevant siblings are in scope. Append fixture names without
-extensions to `--cases` for a subset. The example suite runs application
-streams with a resumed state. See [BuildCheck](BuildCheck.hs) and
-[TypedParity](TypedParity.hs). The CLI suite has one program for each
-kind of outcome and leaves the language cases to the typed suite.
+| File | Contents |
+| --- | --- |
+| [test/cases](../test/cases) | Small programs with `-- expect-error: (N)` and the diagnostic number, or pairs of `-- input: ` and `-- output: `. A case name starts with a lowercase letter, the name of an imported module with an uppercase one. State carries over between steps |
+| [test/corpus](../test/corpus) | Generated programs, each with a [verdict](../test/compiler/Corpus.hs). A `gap` is a correct program that the verifier rejects. If a change closes one, change it to `accept` |
+| [test/compiler](../test/compiler) | The suites. [Checks](../test/compiler/Checks.hs) runs named checks on every core, prints their times and lists all failures at the end |
+| [test/oracle](../test/oracle) | The interpreter that says what a program should do |
 
-The native suite consists of independent [named checks](Checks.hs), run on
-every core. It prints the time each one took and lists every failure at
-the end. Append any part of a name to select checks, as in
-`--native "filtered pair"`, or pass `+RTS -N1` to run them in order. A
-check builds its own programs so that it can run alone.
+## Rebuilding
 
-Running `cabal test build-test` exercises the queries and native emission
-through the portable evaluator directly.
+Do this for major milestones, and after changes to the seed. It needs x86-64
+Linux, a C99 compiler, about 7 GB of memory and ten minutes.
 
-Both runners use [Fixtures](../test/Fixtures.hs) to read `test/cases`.
-Start case names with a lowercase letter and imported module names with
-an uppercase letter. Give each case either one `-- expect-error: ` substring
-or one or more `-- input: ` and `-- output: ` pairs. The runners pair the
-directives in order and carry state between steps.
+```sh
+cabal build exe:telomare
+work=$(mktemp -d)
+TELOMARE=$(cabal list-bin exe:telomare) sh self-host/rebuild.sh "$work/stages"
+COMPILER="$work/stages/three" sh self-host/check.sh
+```
+
+[rebuild.sh](rebuild.sh) requires a fresh directory. It copies the sources,
+builds three generations, compares the executables and checks that an edited
+diagnostic reaches a running compiler. It also checks stateful builds and
+resumed forecasts from stages two and three.
+
+## Continuous integration
+
+The [Bootstrap workflow](../.github/workflows/bootstrap.yml) runs two checks
+on pull requests and pushes to `master`. Both also run locally, with `jq`.
+
+* `sh self-host/verify.sh quick` checks the
+  [allowed dependencies](boundary.jq) in Cabal's build plan. Only the
+  bootstrap library may use the seed in a production build. It then runs the
+  queries and the store tests with the embedded compiler, which the other
+  check does not cover.
+* `sh self-host/verify.sh full` runs the rebuild and then every suite with
+  stage three.
+
+To block merges on failures, require both check names in the branch rules.
 
 ## Bundle protocol
 
@@ -143,7 +104,7 @@ termination, match coverage, refinements, contracts and laws.
 Tag 91 identifies a callback that keeps growing during recursive
 specialization. Its payload names the called function.
 
-Request 18 reports [native optimizations](../docs/self-hosting.md#executable-optimization).
+Request 18 reports [native optimizations](../docs/optimizer.md).
 Row `(0,0,123,[helpers])` precedes one `(instance,before,122,after:rule)`
 per direct target of the entry block. A change inside another function
 adds `(instance,before,124,caller:after:rule)`. Counts are static and
@@ -280,9 +241,9 @@ adds shadow warnings as rows with tag 119, source position and name.
 | 17 | With zero state, checked test names (110) in declaration order followed by their graph. With a nonempty list of distinct test names as state, request 10 streams for just those tests in declaration order. |
 
 Request 17 returns zero successor state in both cases. The embedded
-host fixes the input bundle and varies the state to [share the bundle
-check](../docs/self-hosting.md#definition-graph-experiment). A standalone
-compiler can take the same selection via `--state`.
+host fixes the input bundle and varies the state to share the bundle
+check. A native
+compiler takes the same selection via `--state`.
 
 In request 16 each header `(n,0,123,label ++ key)` starts a node. The
 first `n` scalars carry its entry-module label, empty for dependencies.
@@ -420,7 +381,6 @@ applications, wildcards and natural patterns use line and column zero in this en
 | 12 | Case with arm count | Scrutinee, then pattern and body of each arm |
 | 13 | Let with binding count | Local definitions in source order, then body |
 | 14 | Local definition with name | Right-hand side |
-| 15 | A schema with native code after separator 121 for C bindings. Libraries without a step return the schema alone. |
 | 15 | Lambda at the backslash, with arity | Packed parameter pattern and body |
 | 16 | Natural literal with its value | None |
 | 17 | Natural pattern with its value | None |
@@ -449,207 +409,3 @@ it needed another expression.
 Status 3 reports a recognized unsupported token. It makes no claim about the
 validity of the rest of the source. Status 4 with no records would
 indicate that the adapter exhausted its tree traversal bound.
-
-## Resolving names
-
-[Resolve.tel](Resolve.tel) collects all top-level names before
-resolving any bodies. Each local use carries
-the position of its binder and a path from the root of the argument.
-For `step (_, (s, i)) = (i, s)`, the path to `i` is second then second.
-The path to `s` is second then first. Binding the whole argument gives
-an empty path. Wildcards and unit bind nothing.
-
-The resolver groups equations in source order, even across intervening
-definitions. A natural, empty list or cons pattern in the first equation
-selects one argument for a single `case`. In a binary function the
-other argument must be a variable or wildcard in every equation.
-Each row binds both patterns together, so a duplicate name within a row
-is an error. The scrutinee uses the first definition's position and the
-path to the selected argument. Each arm keeps its own names for the
-other argument, including when the caller passes a static callback.
-
-The resolver visits the pattern from left to right before checking the
-body. Parameters shadow top-level definitions, which shadow the
-primitives. Each definition gets a fresh parameter scope. Each case
-arm adds its own bindings after the scrutinee has been resolved. A
-pattern can shadow an outer name but cannot bind it twice. A `let`
-introduces all its names together. They shadow outer names throughout
-the block, including every right-hand side. There are
-no imports or implicit prelude names.
-
-```sh
-printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step (x,x) = x")' |
-  cabal run -v0 telomare -- stream self-host/ResolveMain.tel
-cabal test resolver-test --test-show-details=direct
-```
-
-The [adapter](ResolveMain.tel) emits each definition record followed
-by its resolved body in preorder. It omits the pattern from this test
-encoding. Pair and unit records keep tags 6 and 7. Tag 5 carries the
-binder line and column followed by the path, with 0 for first and 1 for
-second. Tag 8 denotes the definition itself. Tag 9 carries the side of a
-kernel projection. Tag 10 denotes `extendTree` and tag 11 an application.
-Tag 12 carries another definition's line, column and name.
-Tags 13–16 denote `fewerChildren`, a Boolean literal (payload 0 or 1),
-`emptyTree` and a conditional in guard, then, else order.
-Tag 17 carries the case or lambda position, binder position and
-projection path for a name introduced by that pattern. Tags 18 and
-19 denote `forest` and `PackFix`.
-Tag 20 carries the arm count and precedes the scrutinee and arm bodies.
-Tag 21 carries the local binding count and precedes the right-hand
-sides and body. Tag 22 carries the line and column of a local definition.
-Tag 23 carries the lambda arity and precedes its body. Tag 24 denotes `trimTree`.
-Tags 25 and 26 denote `flip` and `foldl`. Tag 27 carries the side of a
-list projection, 0 for `firstOrLeaf` and 1 for `tailOrEmpty`.
-Tag 28 carries the list test, 0 for `null` and 1 for `nonempty`.
-Tag 29 carries the partial list projection, 0 for `head` and 1 for `tail`.
-Tags 30 through 34 denote `map`, `reverse`, `foldr`, `Cons` and `Nil`.
-Tags 35 through 37 denote `append`, `concat` and `concatMap`.
-Tags 38 through 45 denote `filter`, `any`, `all`, `takeWhile`, `dropWhile`,
-`span`, `break` and `not`.
-Tags 46 through 48 denote a natural literal (value), numeric operator
-(spelling) and `length` respectively.
-Tags 49 through 51 denote `elem`, `elemBy` and `equalBy`.
-Each reference record starts at the use position.
-
-On a duplicate, status 2 with tag 13 points to the second binder and
-carries the first binder's line and column followed by the name. Tag 14
-points to an unbound use and carries the name. For repeated local names
-and top-level equations outside the grouping rule, status 3 with tag 25
-reports the conflicting definition and carries the first location and name. The traversal consumes
-one unit per pattern or expression node from a shared budget per definition.
-The parser adapter supplies two units per token plus four per decoded
-string character. A short budget returns status 4 and no partial records.
-
-## Checking a step
-
-[TypeCheck.tel](TypeCheck.tel) publishes a `CheckedStep` only after
-both elaboration and verification succeed. The type, error and operand
-constructors live in [FirstOrder.tel](FirstOrder.tel). Internal
-clients inspecting them should import `FirstOrder` alongside `TypeCheck`.
-The request and reply formats are unchanged.
-
-1. [Elaborate](Elaborate.tel) specializes helpers and callbacks, checks
-   argument types, and turns patterns and conditionals into decisions.
-   It emits saturated operations and a separate trace of the obligations
-   they incurred. An unused binding, an empty traversal or a discarded
-   branch still contributes its checks.
-2. [Obligations](Obligations.tel) translates the first-order operands
-   of tests, partial operations and recursive calls to spine measures.
-   It can see through a helper without inspecting the helper's syntax.
-3. [ProofCore](ProofCore.tel) verifies the trace. It tracks the
-   lower and upper bounds of each input field and keeps inequalities
-   local to their branch. Each new assumption replays earlier comparisons
-   once. This handles either order of `n > 0` and `length xs >= n`.
-   It is a bounded analysis and can miss consequences requiring more
-   propagation.
-
-Elaboration starts at `step`, which takes
-one argument of type `((Nat,Nat),(Fix List,Fix List))`. The checker visits
-every field in a pattern, including unused ones. A pair pattern needs
-a pair type and a unit pattern needs `Unit`. Helpers can receive unit
-even though the entry boundary has no unit fields.
-
-For each local use, the checker follows the binder's path through the
-input type. Unit expressions have type `Unit`, and a pair combines its
-children's types. The result of `step` must be a pair, which can come directly
-from a local. For example, `step (sizes,_) = sizes` returns `(Nat,Nat)`.
-
-A numeric operator takes two `Nat` arguments. Arithmetic produces a
-`Nat`, with subtraction stopping at zero. Comparisons produce a `Bool`.
-The checker accepts `length` on any list, including the empty literal.
-For example, `step ((n,m),_) = (n * m, map ((+) n) [m,1])` returns
-`(Nat,List Nat)`. The bootstrap keeps a literal as a single node because
-it only needs the natural interpretation of the seed's `@literal` call.
-
-Division and remainder require a positive divisor. The checker uses
-the same lower bounds for a natural and for the length of a list.
-A literal, a comparison with a literal, or the nonempty list passed
-to `length` can supply the evidence. A sum is positive if either
-operand is positive, and a product if both are. The checker tests
-the divisor after accounting for `flip` and callback arguments.
-
-In a natural number match, literal arms must end with a variable or
-wildcard fallback. The checker visits the scrutinee once and tests
-each literal for equality in order. The first match wins, and every
-body is type checked. Matching `length xs` gives the same list evidence
-as testing equality in an `if`. For example,
-`case length xs of 0 -> i; _ -> head xs` proves the call to `head` safe.
-Nested literal patterns still require additional matching rules.
-
-The checker accepts `fst` and `snd` on pairs. Both `extendTree` and `trimTree`
-take two `Fix List` arguments and return `Fix List`. The comparison `fewerChildren` takes
-the same arguments and returns `Bool`. An `if` requires
-a `Bool` guard. Both arms must have the same type down to the last tuple
-field, even when the guard is a literal.
-The partial call `extendTree s` can be the callee in
-`(extendTree s) i`. Functions cannot be stored as data. On success,
-`checkModule` returns the entry position and a `CheckedStep` with a first-order body and its
-inferred result type. A projection extends a local path, selects
-a checked tuple field or stays attached to a conditional until type checking finishes.
-
-A definition without parameters is checked in its own scope at each
-use. This allows aliases such as `sameText = equalBy (==)` and gives
-each use of `empty = []` a fresh element type. A cycle through these
-definitions is unsupported. For `step = snd`, the checker applies the
-right-hand side to the boundary argument.
-
-Each helper call collects arguments until it reaches the definition's
-arity. The checker then binds the argument types and values, checks the
-helper body and substitutes the result at the call. A helper such as
-`keep x = x` can be used at different types in one module. Because
-checking starts from concrete calls, a helper unreachable from `step`
-is reported as unsupported. This avoids accepting an unchecked body.
-
-```sh
-printf '%s\n' '(1,"step (_, (s, i)) = (i, s)")' '(1,"step (_,a,b,c) = (a,b)")' |
-  cabal run -v0 telomare -- stream self-host/TypeMain.tel
-cabal test typecheck-test --test-show-details=direct
-```
-
-The [adapter](TypeMain.tel) returns one record at the definition
-with tag 0 and the result type in preorder. Codes 0–5 denote
-`Nat`, `Fix List`, `Unit`, pair, `Bool` and list. A list has one child, its
-element type. Code 6 marks a free type variable and is followed by
-its zero-based index in order of first occurrence. Swap returns `[0, [1, 1, 0, 3, 1, 1]]`
-for `(Fix List,Fix List)`. The second request tries to split the last raw input at
-the third comma. It returns `[2, [1, 12, 16, 1]]`.
-
-| Diagnostic tag | Location | Payload |
-| --- | --- | --- |
-| 15 | First definition in a module missing `step` | Name |
-| 16 | Comma or projection argument that needs a pair | Outer type code |
-| 17 | Unit pattern on a different type | Outer type code |
-| 18 | Non-pair result | Outer type code |
-| 19 | Function used as data | Name |
-| 20 | Local with an invalid projection path | Empty, indicates an inconsistent resolved tree |
-| 22 | Data value used or supplied as a function | Outer type code |
-| 23 | Argument to `extendTree`, `trimTree`, `fewerChildren` or `forest`, or initial accumulator for a tree operation with a type other than `Fix List` | Outer type code |
-| 26 | Wrong number of `step` parameters | Arity |
-| 31 | Non-Boolean guard or argument to `not` | Outer type code |
-| 32 | `if` or `case` whose arms differ in type | First incompatible type codes in source order |
-| 35 | List case, projection, test, traversal, `PackFix` or `Cons` requiring a list | Outer type code |
-| 37 | Tail call or fold changing a parameter type, list element of the wrong type or non-Boolean predicate result | Expected and actual type codes at the first mismatch |
-| 43 | Binding a type variable to a type containing itself | Empty |
-
-Unsupported status 3 includes recursion outside the traversal rule (tag 24 at
-the callee), unreachable helpers (27 with the name) and unsupported
-function uses (28 with the function name). These include passing a
-named helper to another user-defined function and returning arbitrary closures.
-Helpers and lambdas can take and return the same tree operations and
-partially applied folds that locals can bind. A lambda
-uses the backslash as its diagnostic name. Tag 36 covers patterns that require
-additional matching or proof rules, including partial list matches.
-Tag 41 points to a `let` whose local values depend on each other cyclically.
-Tag 42 points to a call to `head` or `tail` without a known nonempty argument.
-Tag 44 reports division or remainder without a known positive divisor.
-
-The checker spends one unit per pattern node, expression node,
-combination, local binding, guard check and helper return. Comparing the types of two
-arms also costs one unit per pair of type nodes visited. Binding a
-type variable costs one unit plus the nodes visited by the occurs check.
-The adapter gives checking a limit of twice the parser's tree budget for a single
-definition and eight times that budget when helpers can expand the tree. The latter is
-a work limit, since repeated calls can grow exponentially. Encoding
-the result type allows seven type nodes per unit. Exhaustion returns
-status 4 with no partial output.

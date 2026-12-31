@@ -920,7 +920,7 @@ earlier. The allocation bound remains conservative. Physical frame
 storage is accounted for separately by the module's slot counts.
 
 A function can return immediately above 100 and otherwise branch on
-`n-1` and `n-2`. At `n = 2^64` the first guard suffices. The [regression](../self-host/BuildCheck.hs)
+`n-1` and `n-2`. At `n = 2^64` the first guard suffices. The [regression](../test/compiler/BuildCheck.hs)
 checks the direct return under a small budget and forces a refusal and
 rollback on a later branching input.
 
@@ -1258,7 +1258,7 @@ In the four boundary slots each size precedes its payload by two slots.
 Local bindings shift both indices equally. For other trees the predictor
 uses the runtime node counter. Both paths count shared subtrees once per
 occurrence and compressed numerals by their logical size. The
-[native tests](../self-host/BuildCheck.hs) check the emitted references
+[native tests](../test/compiler/BuildCheck.hs) check the emitted references
 to the counter as well as the resulting predictions.
 
 #### Reusing a boundary size
@@ -1338,7 +1338,7 @@ factor or empty residual tree gives the offset alone. For other trees
 emit at most one residual call, one product and one addition.
 
 For `1 + 2*F(left) + F(right)`, duplicating a child twice yields
-`4 + 9*F(x)`. The [native tests](../self-host/BuildCheck.hs) check
+`4 + 9*F(x)`. The [native tests](../test/compiler/BuildCheck.hs) check
 35 debits on three eight-node inputs while retaining both constructed
 pairs as state. On `8`, `[7]` and `[1,2,2]` the previous compiler
 used 143 debits and 7, 8 and 11 stack words respectively. The new
@@ -1394,7 +1394,7 @@ sharing.
 The step pays one entry debit for the whole record. Charging it in each
 equation would double count it for `fib n + fib (n+1)`. Conversely,
 restricting equations to the final output call lost the shortcut even
-for `1 + fib n`. The [measurements](../bench/native/README.md#instruction-prediction)
+for `1 + fib n`. The [measurements](../bench/native/EXPERIMENTS.md#instruction-prediction)
 show both cases.
 
 After sharing, the step is a framed expression. Calls occur as bindings
@@ -1487,7 +1487,7 @@ more too high when saved fields are zero.
 For immediate results with `L = 0` the calls need no cells of their
 own. With multiple workers the two
 children can be live together, so use `I` plus the cumulative bound.
-The [measurements](../bench/native/README.md#serial-peak-space) exercise
+The [measurements](../bench/native/EXPERIMENTS.md#serial-peak-space) exercise
 the serial bound under collection. An occupied-cell counter in an
 arena without collection would include unreachable frames.
 
@@ -1725,7 +1725,7 @@ predictor skips the threshold loop altogether.
 
 Pricing every trip at the final width would overcount. For example,
 starting at `2^64-8` and adding five twice gives a first sum with
-one limb and a second with two. The [native checks](../self-host/BuildCheck.hs)
+one limb and a second with two. The [native checks](../test/compiler/BuildCheck.hs)
 also exercise wide decrements, long runs under collection and an
 update that adds to the wrong parameter.
 
@@ -1886,7 +1886,7 @@ counter and accumulator survive that transfer. The retained allowance
 covers the incoming accumulator while the temporary allowance covers
 all additions and calls of one iteration. Multiplying the peak by
 `k` would charge discarded frames again. The
-[native checks](../self-host/BuildCheck.hs) exercise a wide accumulator,
+[native checks](../test/compiler/BuildCheck.hs) exercise a wide accumulator,
 distinct calls and updates that violate the partition condition.
 
 ## Independent calls

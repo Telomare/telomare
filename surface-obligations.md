@@ -101,27 +101,24 @@ F (G q) (F (G p) xs)
 Identity works from the inside out. `G id` acts as the identity at every
 input. `F id` then eliminates the remaining map. This is why a proof
 system for higher-order code needs to reason about equality under a
-callback. The [mapping checker](src/Surface/Typed/Mapping.hs) applies
+callback. The [checker](self-host/Symbolic.tel) applies
 a function to a fresh opaque argument and compares the symbolic result.
 It never compares closure representations.
 
 ### How the provider earns the laws
 
-The checker examines the actual resolved `fmap` methods, following simple
-aliases to their definitions. It tries an opaque input first, which can
-be enough for a method such as `fmap = fmap listOps`. For induction it
-builds each constructor with fresh symbols for its fields. It records
-the order of applications such as `q (p x)`. Repeated applications
-to the same symbolic argument agree. An attempted inspection of an opaque
-field stops the proof.
+A law of an implementation is proved with its actual `fmap`, for arbitrary
+callbacks and values. A method such as `fmap = fmap listOps` uses the law of
+`listOps`. For a recursive one the [compiler](self-host/Mapping.tel) checks the
+shape of the definition. Each clause has to rebuild the constructor that it
+matches. It copies a field, applies the callback to it, maps it with a checked
+implementation, or calls itself on it. The last is allowed only for a field of
+the same type, and with the same arguments.
 
-For the `Trees` example in the [CLI tests](test/cli/Typed.hs),
-the leaf case reduces to a single field. In `Fork l r` the two children
-are distinct arbitrary trees. The checker may apply the two induction
-hypotheses on `l` and on `r` independently. For example, two successive
-maps on `l` may be combined by the composition hypothesis on `l`.
-The root cannot use that hypothesis. The ordinary compiler separately
-checks that the implementation terminates.
+By induction on the tree, a function of this shape satisfies both laws. For the
+`Trees` example in the [typed tests](test/compiler/Typed.hs), the two children of
+`Fork l r` are such fields. The compiler separately checks that the
+implementation terminates.
 
 The same procedure checks `List`, `Maybe` and `Either e` in the prelude
 and `Identity` in [FunctionalInstances](lib/FunctionalInstances.tel).
@@ -166,24 +163,22 @@ equations. An arbitrary Boolean callback would provide no basis for
 commutativity or associativity.
 
 For `ascending` and the [alternative orders](lib/OrderInstances.tel) the
-[interface checker](src/Surface/Typed/Interface.hs) generates ordinary
+[checker](self-host/Promises.tel) generates ordinary
 Boolean proof obligations for arbitrary arguments. It compares the
 results of `le` as Booleans. Antisymmetry compares the original values
 using equality at the carrier type.
 
-For the abstract client the [equation checker](src/Surface/Typed/Equation.hs)
-considers every way the inputs could coincide. For each partition it
-enumerates all predicate tables on the distinct values. It keeps a table
-only if every declared and inherited axiom holds for every assignment
-on those values. The client conclusion must hold whenever its premises
-do. With `PartialOrder`, two distinct incomparable inputs give a
-counterexample to `symmetric`. Each call selects its second argument.
-Adding totality rules out that table.
+For the abstract client the compiler replaces the values by their **ranks**,
+arbitrary natural numbers compared with `<=`. Any finitely many values of an
+ordered type can be numbered this way, and a client can only compare its
+inputs and select among them. So an equation that holds for all ranks holds for
+every total order. The ordinary arithmetic rules then prove `symmetric`: if
+neither input is less than the other, they are equal.
 
-This check is exhaustive. Any counterexample on a larger domain would
-still be a counterexample on the inputs alone. Selection cannot produce
-a fresh carrier value, and restricting predicates preserves universal
-axioms. The same argument would fail if the client could do arithmetic.
+This works for one total order at a time. An interface is recognized as one by
+its laws, not by its name. With `PartialOrder` two distinct inputs can be
+incomparable. Each call then selects its second argument, and the law fails.
+The same argument would not hold if the client could do arithmetic on values.
 
 The same abstract derivation links with ascending and descending
 natural orders. Picking the lesser of `x` and `2` yields the numeric
@@ -192,8 +187,8 @@ chooses which order is conventional.
 
 ## Running the regression checks
 
-Run `cabal test cli-test` from the repository root. The
-[typed CLI suite](test/cli/Typed.hs) runs [Lawful.tel](examples/surface/Lawful.tel)
+Run `sh self-host/check.sh typed` from the repository root. The
+[typed suite](test/compiler/Typed.hs) runs [Lawful.tel](examples/surface/Lawful.tel)
 on four inputs with both natural orders. It also checks the diagnostics
 for invalid implementations and client claims.
 
@@ -210,30 +205,17 @@ for invalid implementations and client claims.
 
 ## Current limits
 
-* For unconditional client equalities the [equational calculus](surface-equations.md)
-  can combine laws from distinct implementations, including carrier and
-  mapping laws in one proof. For instance, `fmap m (combine n (empty n)) === id`
-  uses left identity for `n` and mapping identity for `m`.
-* Constructor interfaces can declare either or both mapping equations.
-  Recognition uses their shape, the polymorphic method signature and
-  the prelude `id` and `compose`. The interface, method, binders and
-  labels can have other names. There is no generic proof rule for
-  `bind` or `traverse`.
-* A mapping proof uses unconditional equality. Delegation to a checked
-  map can work on an opaque input. Structural induction needs a visible
-  data description or the built-in list shape. The checker can follow
-  aliases and reduce constructors, clauses, cases and lambdas. A callback
-  must reduce to a sequence of actions on its input. Opaque inspection
-  and exhaustion of the symbolic budget fail the proof. Each case has
-  a limit of 4,096 evaluation steps and 4,096 result nodes per side.
-* Predicate interfaces use one carrier, and every method returns `Bool`.
-  Generic clients use one abstract implementation. The search allows
-  up to four carrier variables, twelve table entries and an estimated
-  one million axiom evaluations. A binary order fits for three variables.
-  Exceeding a limit rejects the proof.
-
-* Open carrier implementations support unconditional equalities. Products
-  and visible single-constructor payloads can have independent proofs
-  for their fields. Each scalar proof can use one input implementation.
+* An unconditional equation can combine laws of several implementations. See
+  the [guide to equations](surface-equations.md).
+* Mapping laws are recognized by their shape, the type of the method and the
+  prelude `id` and `compose`. Interface, method and binders can have other names.
+  There is no rule for `bind` or `traverse`.
+* A recursive map must have the shape described above. One that uses an
+  accumulator, or that computes a field in another way, is rejected even if it
+  satisfies the laws.
+* Laws about the results of predicates are proved with ranks for a single total
+  order, and otherwise by search among the laws of the interface.
+* If an arbitrary input is not enough, the compiler tries each constructor of the
+  first data argument, and then of its fields. It stops at 64 cases.
 
 See [spec sections 9.10–9.16](spec.txt) for the boundary rules.

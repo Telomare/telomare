@@ -1,115 +1,73 @@
-# Exact linear arithmetic for §12.2 rule 5
+# Linear arithmetic
 
-[Surface.Linear](../src/Surface/Linear.hs) decides whether a finite
-conjunction of inequalities over naturals has a solution. Coefficients
-and constants are arbitrary integers. Under unbounded computation the
-procedure terminates and gives the correct answer in both directions.
+The verifier asks one question: do these inequalities over natural numbers
+contradict each other? [Linear](../self-host/Linear.tel) answers "yes" or
+"don't know". This page shows that a "yes" is right. A wrong "don't know" can
+only cause a valid program to be rejected.
 
-At the interface, refuting premises together with −1−L ≥ 0 proves
-L ≥ 0. Equalities use both directions. Splitting tests reduces Boolean
-combinations to conjunctions. The symbolic executor also splits truncated
-subtraction at zero. Multiplication by a constant is linear. Division
-by a fixed positive constant k can use a = kq + r with 0 ≤ r < k.
-A product of two unknowns or division by an unknown uses weaker facts.
-The theorem concerns the linear system actually supplied by the prover.
-Proving that a particular surface program generates sufficient facts is a
-separate question.
+A row is a linear expression c + Σ kᵢxᵢ with integer coefficients and states
+that it is at least zero. All variables are natural numbers. To prove a goal
+r ≥ 0 from some rows, the verifier adds −1 − r ≥ 0 and asks for a
+contradiction. This is exact, because r is an integer.
 
-## Domain and normalization
+## Differences
 
-Add x ≥ 0 for every original variable exactly once. All subsequent
-variables range over signed integers. Changing coordinates can turn
-an originally nonnegative coordinate into a negative one. Its original
-domain remains enforced by transforming the domain row with all others.
+Most rows compare two lengths, or one length with a constant. They have the
+form y ≥ x + d, with a vertex for each variable and a vertex 0 that is fixed
+at zero. The solver keeps the least value of each vertex that satisfies all
+rows so far.
 
-For A·x + c ≥ 0 with nonempty coefficients divide A by the positive
-gcd g and replace c by floor(c/g). The new variable part is integral,
-so this is an equivalence, including for negative c. Among rows with
-identical coefficients retain the least constant. Constant rows check
-directly. If all remaining constants are nonnegative the zero vector
-works. Opposite rows with constants c,d require c+d ≥ 0. Equality forces
-both rows tight. Every nonconstant normalized row has coprime coefficients.
+A new row adds an edge from x to y. If y is too small it is raised to x + d,
+and then the vertices that depend on y, until nothing changes.
 
-## Eliminating a primitive equation
+* Every raise is forced. By induction, each value is a lower bound in every
+  solution.
+* If nothing is left to raise, the values themselves satisfy all rows. So
+  the rows are consistent, and the answer "no contradiction" is exact here.
+* If vertex 0 has to be raised, there is no solution.
+* Every raise goes back to the new edge. If it reaches x, there is a cycle
+  of rows which says that x is greater than itself. There is no solution.
 
-Take a forced equation or one of the boundary equations below. Its
-coefficients have gcd one. Choose the smallest absolute nonzero
-coefficient k and orient the equation positively at that variable x.
+After 512 raises for one row, or at the first row of another form, the solver
+switches to elimination. All original rows are still there.
 
-For k = 1 substitute the exact integer solution for x by subtracting
-each row's x coefficient times the equation. All remaining assignments
-extend uniquely. For k > 1 write the equation as
+## Elimination
 
-    kx + kQ(y) + R(y) = 0
+To eliminate x, take every row where x has a positive coefficient, a·x + L ≥ 0,
+and every row where it has a negative one, −b·x + U ≥ 0. Add x ≥ 0 to the
+first kind. Each pair implies
 
-by dividing every other coefficient and the constant by k with floor
-rounding. Replace the old x by x′ − Q(y) in every row and in the equation.
-This is an integer bijection. The new equation is kx′ + R(y) = 0.
-Every other variable coefficient lies in [0,k−1], and at least one
-is nonzero by coprimality. The gcd stays one because adding multiples
-of k preserves common divisors. The minimum pivot strictly decreases,
-so the unit substitution is eventually reached. This avoids losing
-divisibility by treating a rational solution as integral.
+    b·L + a·U ≥ 0
 
-## Projecting inequalities
+without x. Every solution of the old rows satisfies the new ones. So if the
+new rows are contradictory, the old ones were too. A row whose constant is
+negative and that has no positive coefficient is a contradiction, since the
+variables are natural numbers.
 
-For the chosen x write each lower row as p = ax + L and upper row as
-n = −bx + U, with a,b positive. Keep rows independent of x. Every
-feasible assignment satisfies all pairwise bounds
+Before that, each row is divided by the greatest common divisor of its
+coefficients, and its constant is rounded down. The variable part is an
+integer, so the row says the same as before over the integers. This is how
+2x = 1 is refuted.
 
-    bp + an = bL + aU ≥ 0.
+The converse does not hold. Rows can have a rational solution but no integer
+one, and elimination does not see this in general. The solver also gives up
+if a step has more than 512 pairs of rows or leaves more than 512 rows.
 
-These are precisely the conditions for the rational interval in x to
-be nonempty. If either side has only unit coefficients, that endpoint
-is integral. If a side is absent, an integer can always be chosen far
-enough in the unbounded direction. Thus ordinary projection is exact in
-these cases. In general an infeasible projection refutes the original.
+## Small ranges
 
-For a sufficient test strengthen each pairwise bound to
+Before it reports a claim, the verifier tries one more thing. A row such as
+c − Σ kᵢxᵢ ≥ 0 with positive kᵢ bounds each xᵢ by c/kᵢ. If the smallest such
+bound is below 32, it substitutes every value in the range. The rows
+are contradictory if they are for each of them.
 
-    bL + aU ≥ (a−1)(b−1).
+## What the rows leave out
 
-Given a solution of this projection, round the greatest lower endpoint
-up to an integer x. Its attaining lower row has 0 ≤ p ≤ a−1. If some
-upper row failed, n ≤ −1 would give bp + an ≤ b(a−1)−a, one less than
-the strengthened bound. Thus the rounded integer satisfies every row.
+A product of two unknowns is a new variable. The rows know that it is at
+least as large as each factor if both are positive. For a division by an
+unknown they know that the quotient is at most the dividend and the remainder
+less than the divisor. Equality of [polynomials](obligations.md#polynomials)
+is decided separately.
 
-If neither test decides, fix any feasible values of the other variables.
-The least feasible integer x has some lower row with slack p in [0,a−1],
-since otherwise x−1 works. Dually the greatest feasible integer has some
-upper row with slack n in [0,b−1]. Either family covers every feasible
-projection. Choose the cheaper family and try each slack value as an
-equation with all rows retained. Opposite rows sum to c+d, so neither
-slack can exceed that width. Each equation has primitive coefficients
-because only the constant changed. A successful branch gives a witness,
-and failure of all branches proves impossibility.
-
-Before enumerating slacks, the solver may choose a smaller exhaustive
-range. For Σ aᵢxᵢ ≤ c with c ≥ 0 and positive coefficients, explicit
-nonnegative bounds for every involved coordinate imply
-0 ≤ xᵢ ≤ floor(c/aᵢ). Each candidate is a unit equation. The solver
-compares the number of values to the number of slack equations. This
-alternative requires the sign evidence even after coordinate changes.
-
-Every recursive projection removes a variable. Each boundary branch
-removes a variable after finitely many equation reductions. Branching
-is finite. This proves termination by induction on variable count.
-The proof gives no small complexity bound. Projection can multiply
-row counts, and boundary enumeration can grow with coefficient values.
-
-## Connected constraints and testing
-
-The prover adds constraints only after checking consistency. Previously
-accepted disconnected components have solutions independent of the new
-constraint or goal. Their assignments can be combined with any solution
-of the connected component. This justifies the variable-closure filter
-in `cone`. The argument requires the invariant that existing arithmetic
-constraints are jointly satisfiable in every surviving world.
-
-Run `cabal test --offline linear-test` for a deterministic comparison
-against exhaustive enumeration in boxes of dimension one through four,
-large integer cases and lists exceeding the old cutoff. Run
-`cabal test --offline obligation-test` for [surface checks](../test/proofs/Completeness.hs)
-against exact arithmetic and affine induction results. These checks support the
-implementation audit. The mathematical argument is independent of the
-finite test ranges.
+`FrontCheck.checkDifferenceBounds` tests the incremental solver, including
+the switch to elimination. The arithmetic goals in
+`test/corpus` compare complete programs with their results on small inputs.

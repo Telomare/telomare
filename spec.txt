@@ -517,11 +517,10 @@ explicit promises independently of current callers.
      the same result in either argument order. Under a partial order,
      incomparable arguments cause each call to select its second input.
 
-     For this fragment, enumerate partitions of the inputs by equality
-     and predicate tables satisfying all laws on each partition. This
-     suffices because restriction preserves universal laws and selection
-     introduces no fresh carrier value. Exceeding the search budget fails
-     the proof.
+     Under a total order, prove a client's law for natural numbers compared
+     by <=. This suffices because finitely many values can be numbered in
+     order and selection introduces no fresh carrier value. Other
+     predicate laws use the equations of the interface as in 9.16.
 
 9.15 Building implementations. A builder establishes a new interface
      under the assumptions of its parameters. For example,
@@ -589,8 +588,7 @@ explicit promises independently of current callers.
 
      The equational calculus works on typed variables, constants and
      applications. It can unfold simple local definitions and reduce
-     saturated prelude id and compose. Replay a certificate against the
-     fixed assumptions using these rules.
+     saturated prelude id and compose. It uses these rules.
 
        a. Identical terms after reduction are equal.
        b. Applications are equal when both functions and both arguments
@@ -664,11 +662,11 @@ explicit promises independently of current callers.
      Rebuilding a parent or recovering a child's ordinary value does
      not confer permission to recurse on that value.
 
-     A result field can carry a suffix of an input along its right
-     spine, possibly conditional on a constructor test. Once a call
-     has been justified by strict descent, its suffix relationship
-     may be used by induction to justify subsequent calls. Every
-     return under the stated condition must establish the relationship.
+     A recursive call can take its argument from the result of an
+     earlier one, as in a parser that returns the rest of its input.
+     The compiler may bound the length of a result by the length of the
+     argument if every return establishes the bound. Once a call has
+     been justified, its bound may be used to justify later calls.
 
 11.3 Measured descent. A natural-valued expression can supply the rank.
 
@@ -749,8 +747,8 @@ explicit promises independently of current callers.
      with distinct unknown fields. If a pattern inspects a child, split
      the immediate recursive fields by constructor as well. Leave payloads
      and deeper subtrees arbitrary. Every alternative must succeed.
-     Allow 64 cases per split and 4,096 symbolic evaluation ticks per
-     case. Unsupported operations or exhausted limits fail the proof.
+     Allow 64 cases per split. Unsupported operations or exhausted
+     limits fail the proof.
 
 12.3 A programmer can supply a stronger contract or make a test explicit.
      Inside the true branch of if p x then ... else ..., p x is a fact.

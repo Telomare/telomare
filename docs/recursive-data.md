@@ -51,7 +51,7 @@ distinct, so passing a `Tree Nat` directly to `explicit` is a type error.
 ### Write a layer for variable numbers of children
 
 A compiler needs this shape for [constructor patterns](../self-host/Syntax.tel)
-and [type applications](../src/Surface/Typed/Types.hs). The author chooses
+and [type applications](../self-host/InferTypes.tel). The author chooses
 the name of a handwritten layer.
 
 ```haskell
@@ -272,12 +272,11 @@ alone, `fixWriter` works even without a map.
 
 Check both directions on the actual resolved methods of one
 implementation. At the provider, first try an arbitrary opaque input.
-Where the representation is visible, the [provider checker](../src/Surface/Typed/LayerLaws.hs)
+Where the representation is visible, the [provider checker](../self-host/Promises.tel)
 can split on the root and then its immediate recursive fields. Every
 alternative must pass with distinct unknowns for the payloads and
-remaining subtrees. Each split allows 64 cases and each case allows
-4,096 symbolic evaluation ticks. Unsupported proof steps and exhausted
-budgets reject the claim.
+remaining subtrees. Each split allows 64 cases. Unsupported proof steps and
+exhausted budgets reject the claim.
 
 A caller may use a round-trip equation only for the same implementation
 and the same ordered implementation arguments, including through

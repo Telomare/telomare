@@ -4,9 +4,10 @@
 mention any well-typed inputs.** This one change admits useful mixed
 equations while keeping two implementations of the same type distinct.
 
-The [compiler](src/Surface/Typed/Calculus.hs) checks unconditional
-client equalities using the [proof checker](src/Surface/Typed/Proof.hs)
-in [spec section 9.16](spec.txt). Try the [monoid](examples/surface/Monoids.tel)
+The compiler first evaluates both sides with abstract operations that have
+some laws [built in](proofs/obligations.md#laws). If that fails, it
+[searches](self-host/Rewrite.tel) for a chain of equations as in
+[spec section 9.16](spec.txt). Try the [monoid](examples/surface/Monoids.tel)
 and [nested mapping](examples/surface/Lawful.tel) examples.
 
 ## Two monoids, one assumption
@@ -124,34 +125,25 @@ such as `productMonoid m n`, the builder name and ordered implementation
 arguments identify the result. Its public type must fix the carrier
 once the arguments are known. The proof uses only its published laws.
 
-Local helpers with one clause, variable parameters and no contract can
-unfold when supplied with all their arguments. Selected methods can
-stay partially applied. For example, `fmap m (combine n (empty n)) === id`
-first needs a proof that `combine n (empty n) === id`. It obtains that
-proof pointwise, then uses the identity law of `m`.
+Search works from both ends of the goal. Each step replaces a subterm by an
+instance of a law, preferring the direction that does not make it larger. A law
+with a guard applies only if the guards are among the known facts. Terms of more
+than 64 nodes are dropped, and the search ends after 96 of them. So a failed
+search can mean that it ran out of moves.
 
-Search works from either end, preferring the smaller side as the
-result of a scalar rewrite. A failed search can mean the strategy
-ran out of moves. Replay uses the same fixed rules as search. The
-compiler discards certificates before specialization. The existing
-carrier, product and mapping checkers can still establish equations
-independently. Providers, structural induction, predicates, guards and
-inequalities keep their existing checks.
-
-The [proof checker](src/Surface/Typed/Proof.hs) limits each side to
-512 syntax nodes and 8,192 nodes across the attached types. The
-compiler gives search 512 goals and replay accepts at most 512 proof
-nodes.
+The search reads only straight-line proofs: applications of the methods to the
+inputs of the law. Anything else has to be proved by evaluation. Mapping laws,
+products and laws of a provider are proved that way.
 
 ## Check the examples
 
 ```sh
 telomare check examples/surface/Monoids.tel
 telomare check examples/surface/Lawful.tel
-cabal test cli-test
+sh self-host/check.sh typed
 ```
 
-The [typed CLI tests](test/cli/Typed.hs) accept `twoUnits`, `twoSteps`
+The [typed CLI tests](test/compiler/Typed.hs) accept `twoUnits`, `twoSteps`
 and the partially applied identity `combine m (empty m) === id`.
 They also reject a unit from the wrong monoid, a builder with reversed
 arguments and a composition that mixes two mapping implementations.
