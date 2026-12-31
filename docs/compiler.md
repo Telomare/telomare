@@ -14,7 +14,7 @@ the reply and links the result.
 | Loop fusion and field selection | [Optimizer](optimizer.md) |
 | Machine code, frames, forks and forecasts | [Native backend](native-backend.md) and its [argument](../proofs/native-recursion.md) |
 | Requests, replies and diagnostics | [Protocol](../self-host/README.md#bundle-protocol) |
-| Reusing results | [Store](store.md), [units](incremental.md) |
+| Reusing results | [Store](store.md) |
 | What was tried before | [History](history.md) |
 
 ## Passes
@@ -55,6 +55,24 @@ Specialization starts at `step` and makes one first-order loop for `sum` and
 one for `map (readNat 0)`. The verifier shows that both terminate. Fusion
 combines them, so the running step builds no intermediate list. The laws
 leave no code behind.
+
+## Modules
+
+[CheckModules](../self-host/CheckModules.tel) infers one module at a time. It
+sees the public scopes of its direct imports, in source order so that a
+conflict points to the second one. Transitive imports only contribute their
+data descriptions and interface declarations, which inferred types and
+inherited methods can need. The bodies of imported functions are out of reach.
+
+[ProofRoots](../self-host/ProofRoots.tel) then lists what the module has to
+prove, and [Promises](../self-host/Promises.tel) links it with its transitive
+imports. No sibling can supply a definition, an equation or a witness. The
+whole bundle is linked only for queries and for the check of `step`.
+
+[Pipeline](../self-host/Pipeline.tel) does this for the shipped modules, then
+for the other dependencies and last for the entry. Within a section all
+inference comes before any proof. So a failed proof in a dependency is
+reported before a type error in the entry.
 
 ## Checking in waves
 

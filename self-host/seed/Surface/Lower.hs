@@ -1,9 +1,8 @@
 -- | Elaboration of the erased compiler sources to first-order IR.
 --
 -- This is specialization (spec item 10) done as partial evaluation: function
--- values exist only here, at compile time. Recursive definitions and
--- the explicit unit boundaries get one instance per shape of their
--- function-valued arguments (10.5). Pattern matching becomes zero or
+-- values exist only here, at compile time. A recursive definition
+-- gets one instance per shape of its function-valued arguments (10.5). Pattern matching becomes zero or
 -- equality tests. The self-hosted compiler checks its own sources, so a
 -- failed match has no code here.
 module Surface.Lower (lower) where
@@ -74,7 +73,7 @@ data ES = ES
   , esDepth :: !Int
   , esPos :: Pos
   , esFv :: M.Map Pos (S.Set String)
-  , esSeparate :: S.Set Pos
+  , esRecursive :: S.Set Pos
   }
 
 type M = StateT ES (Either String)
@@ -505,12 +504,12 @@ bindPat env (pt, v) = case pt of
 -- definitions without parameters are evaluated once, here (13.8).
 bindStore :: Env -> [Def] -> M Env
 bindStore outer defs = do
-  separate <- gets esSeparate
+  recursive <- gets esRecursive
   let funs = [ d | d <- defs, defArity d > 0 ]
       nulls = [ d | d <- defs, defArity d == 0 ]
   ids <- mapM (const freshInt) nulls
   let env' = M.union
-               (M.fromList ([ (defName d, BDef (DefRef d env' (defPos d `S.member` separate))) | d <- funs ]
+               (M.fromList ([ (defName d, BDef (DefRef d env' (defPos d `S.member` recursive))) | d <- funs ]
                   ++ [ (defName d, BVal i (VUnset (defName d))) | (d, i) <- zip nulls ids ]))
                outer
       -- order the nullary definitions by what they need
@@ -706,21 +705,19 @@ createInst r args shape depth = do
     errAt (defPos d) ("the recursive function " ++ defName d ++ " returns a function")
   ra <- toAtom res
   body <- gets (reverse . esBlock)
-  let inst = Inst iid (defName d) (defPos d) (rbParams rb) (Block body ra)
+  let inst = Inst iid (defName d) (rbParams rb) (Block body ra)
   modify (\s -> s { esBlock = esBlock saved, esOverride = esOverride saved
                   , esMatched = esMatched saved
                   , esPos = esPos saved, esGrowth = esGrowth saved
                   , esInsts = IM.insert iid inst (esInsts s) })
   pure iid
 
--- | Lower the step of a closed set of definitions. The embedded compiler
--- needs calls at explicit unit boundaries even when the defining function
--- would normally be inlined.
-lower :: S.Set Pos -> [Def] -> [Def] -> Either String Program
-lower keep prelude defs = do
+-- | Lower the step of a closed set of definitions.
+lower :: [Def] -> [Def] -> Either String Program
+lower prelude defs = do
   (r, st) <- runStateT run (ES 0 [] IM.empty M.empty M.empty IM.empty M.empty 0 noPos M.empty
-                               (S.union keep (recursiveDefs prelude defs)))
-  pure (Program (esInsts st) (Block (reverse (esBlock st)) r) ("in_ns", "in_ni", "in_s", "in_i") noPos)
+                               (recursiveDefs prelude defs))
+  pure (Program (esInsts st) (Block (reverse (esBlock st)) r) ("in_ns", "in_ni", "in_s", "in_i"))
   where
     inp = VAtom . AVar
     pr a b = VPair a b Nothing

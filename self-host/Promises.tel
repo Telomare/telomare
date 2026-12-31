@@ -7,7 +7,6 @@ import Bindings
 import Bundle
 import CheckModules
 import Closures
-import ClosedPromise
 import Compute
 import Emit
 import Environment
@@ -19,6 +18,7 @@ import ProofRoots
 import Providers
 import Recursion
 import Rewrite
+import Specialize
 import Structures
 import Theories
 import Tokens
@@ -161,7 +161,7 @@ check world evidence models theories shapes (Request why owner ty (Binding p n a
       ground (_,t) (PackFix (Runtime (Register i) _)) = [([0,i],t)]
       ground _ _ = []
       retry e = if law then case arguments theories (False,Nothing) args (Writer 0 []) of
-          (vs,w) -> case specializePromise evidence owner d vs True w [] of
+          (vs,w) -> case promise evidence owner d vs True w [] of
             Right (program,_) -> if byEquations theories args (concat (zipWith ground args vs)) program then Right () else Left e
             _ -> Left e
         else Left e
@@ -169,11 +169,11 @@ check world evidence models theories shapes (Request why owner ty (Binding p n a
       -- can be far longer. Most constants have a short proof, so run them
       -- only if that fails. A failed run says nothing. An equation has
       -- abstract maps in its proof, but not here.
-      closed () = case specializePromise (if law then evidence else context) owner d [] law (Writer 0 []) [] of
+      closed () = case promise (if law then evidence else context) owner d [] law (Writer 0 []) [] of
         Right (program,_) -> computes program
         Left _ -> False
       test (vs,w) = if law && null args && closed () then Right () else
-        let build = specializePromise context owner d vs law w
+        let build = promise context owner d vs law w
         in case build [] of
           Left e -> Left e
           Right initial -> case verified initial build of

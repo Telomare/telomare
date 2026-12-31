@@ -1,7 +1,6 @@
 {-# LANGUAGE DeriveAnyClass #-}
-module Runtime.Image (Image, resolve, evaluate, executable, runImage, prepareInput, prepareWith, snapshot) where
+module Runtime.Image (Image, resolve, evaluate, executable, runImage, prepareInput, snapshot) where
 
-import Data.Functor.Identity (runIdentity)
 import Data.Binary (Binary, decode, encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
@@ -37,7 +36,7 @@ executable program = trimmed {progInsts = live}
         in visit seen' (IS.union rest next)
 
 resolve :: Program -> Image
-resolve (Program insts root (a,b,s,i) _) = Image (IM.map function insts) entry
+resolve (Program insts root (a,b,s,i)) = Image (IM.map function insts) entry
   where
     function inst = block (instParams inst) (instBody inst)
     entry = block [a,b,s,i] root
@@ -123,66 +122,25 @@ resume (Ready v) _ = v
 resume (Await f) state = f state
 
 prepareInput :: B.ByteString -> Val -> Val -> Val
-prepareInput bytes input = runIdentity (prepareWith IM.empty (\_ _ _ -> id) bytes input)
-
--- Only the strict ancestors of selected calls need the memoizing
--- interpreter. A unit may itself call other units. A leaf unit runs
--- its whole implementation in the ordinary interpreter.
-callers :: IM.IntMap Expr -> IS.IntSet -> IS.IntSet
-callers bodies targets = visit IS.empty (IS.toList targets)
-  where
-    incoming = IM.foldlWithKey' (\acc i body -> edges i body acc) IM.empty bodies
-    -- Operands in a resolved block are atoms. Calls and branches occur
-    -- only on the right of bindings.
-    edges i (Bind x rest) = edges i x . edges i rest
-    edges i (Branch _ a b) = edges i a . edges i b
-    edges i (Call j _) = IM.insertWith (++) j [i]
-    edges _ _ = id
-    visit seen [] = seen
-    visit seen (j:js) =
-      let more = IS.difference (IS.fromList (IM.findWithDefault [] j incoming)) seen
-      in visit (IS.union seen more) (IS.toList more ++ js)
-
--- On a hit the supplied computation, including child lookups, is skipped.
-prepareWith :: Monad m => IM.IntMap k -> (k -> Int -> [Val] -> m Val -> m Val)
-            -> B.ByteString -> Val -> m (Val -> Val)
-prepareWith units memo bytes =
+prepareInput bytes =
   let Image bodies root = decode (L.fromStrict bytes)
       run = interpreter bodies
-      routes = callers bodies (IM.keysSet units)
-      values env s = map (\v -> resume v s) env
-      prefix env (Bind x rest) = do
-        value <- prefix env x
-        case value of
-          Ready v -> prefix (Ready v:env) rest
-          Await f -> pure (Await (\s -> let !v = f s in run rest (v:values env s)))
-      prefix env (Branch c yes no) = do
-        test <- prefix env c
-        case test of
-          Ready v -> prefix env (if isZero v then no else yes)
-          Await f -> pure (Await (\s -> run (if isZero (f s) then no else yes) (values env s)))
+      values env s = map (`resume` s) env
+      prefix env (Bind x rest) = case prefix env x of
+        Ready v -> prefix (Ready v:env) rest
+        Await f -> Await (\s -> let !v = f s in run rest (v:values env s))
+      prefix env (Branch c yes no) = case prefix env c of
+        Ready v -> prefix env (if isZero v then no else yes)
+        Await f -> Await (\s -> run (if isZero (f s) then no else yes) (values env s))
       prefix env expr
-        | all (known env) (operands expr) =
-            let fixed = values env zeroV
-                answer = run expr fixed
-            in case expr of
-              Call j args ->
-                let actuals = map (\a -> run a fixed) args
-                    compute
-                      | IS.member j routes =
-                          (\result -> resume result zeroV) <$> prefix (map Ready actuals) (bodies IM.! j)
-                      | otherwise = pure answer
-                    apply = case IM.lookup j units of
-                      Nothing -> id
-                      Just kind -> memo kind j actuals
-                in Ready <$> apply compute
-              _ -> pure (Ready answer)
-        | otherwise = pure (Await (\s -> run expr (values env s)))
+        | all (known env) (operands expr) = Ready (run expr (values env zeroV))
+        | otherwise = Await (run expr . values env)
       known env (Slot k) = case env !! k of
         Ready _ -> True
         Await _ -> False
       known _ (Literal _) = True
       known _ _ = False
+      -- Operands in a resolved block are atoms.
       operands (Pair a b) = [a,b]
       operands (Op _ a b) = [a,b]
       operands (First x) = [x]
@@ -191,4 +149,4 @@ prepareWith units memo bytes =
       operands x = [x]
       slots input = boundarySlots (Await (N . nodeCount),Ready (N (nodeCount input)))
                                   (Await id,Ready input)
-  in \input -> resume <$> prefix (slots input) root
+  in \input -> let !fixed = prefix (slots input) root in resume fixed

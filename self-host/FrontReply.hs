@@ -69,7 +69,7 @@ decodeProgram v
   | fstV v /= zeroV = Left (diagnostic v)
   | otherwise = traverse record (fromListV (sndV v)) >>= program IM.empty
   where
-    program defs ((pos,100,i:rank:slot:n:xs):rest) = do
+    program defs ((_,100,i:rank:slot:n:xs):rest) = do
       let (params,name) = splitAt (fromIntegral n) xs
           k = fromIntegral i
           validOrder = case rank of
@@ -79,9 +79,9 @@ decodeProgram v
       unless (IM.notMember k defs && length params == fromIntegral n &&
               validOrder && all (<= 0x10ffff) name) (Left "invalid instance header")
       (body,ys) <- block [] rest
-      let inst = Inst k (map (chr . fromIntegral) name) pos (map reg params) body
+      let inst = Inst k (map (chr . fromIntegral) name) (map reg params) body
       program (IM.insert k inst defs) ys
-    program defs ((pos,109,[]):rest) = do
+    program defs ((_,109,[]):rest) = do
       (body,ys) <- block [] rest
       unless (null ys) (Left "trailing records")
       let validate args b@(Block ss _) = do
@@ -93,5 +93,5 @@ decodeProgram v
           check _ = pure ()
       mapM_ (\i -> validate (instParams i) (instBody i)) defs
       validate (map reg [0..3]) body
-      pure (Program defs body (reg 0,reg 1,reg 2,reg 3) pos)
+      pure (Program defs body (reg 0,reg 1,reg 2,reg 3))
     program _ _ = Left "expected instance or entry"

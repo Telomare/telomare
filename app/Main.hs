@@ -149,9 +149,9 @@ command args = case args of
       rawSystem path opts >>= exitWith
   "check" : rest -> do
     Program file choice <- orDie (checkOptions rest)
-    (warnings,stats) <- checkFile choice file >>= orDie
+    (warnings,hit) <- checkFile choice file >>= orDie
     mapM_ (hPutStrLn stderr) warnings
-    mapM_ (\_ -> reportCache (hPutStrLn stderr) "check" stats) (store choice)
+    mapM_ (\_ -> reportCache (hPutStrLn stderr) "check" hit) (store choice)
     putStrLn "ok"
   ["types",file] -> typesFile file >>= orDie >>= mapM_ putStrLn
   ["graph",file] -> do

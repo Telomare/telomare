@@ -1,16 +1,11 @@
-{-# LANGUAGE DeriveLift #-}
 -- Trusted source translator for the one compiler shipped with the host.
 -- It checks nothing and cannot accept a user entry point.
-module Seed (compilerImage, UnitKind(..)) where
+module Seed (compilerImage) where
 
-import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import Data.List (nub)
-import qualified Data.IntMap as IM
 import qualified Data.Map.Strict as M
-import Language.Haskell.TH.Syntax (Lift)
 import qualified Runtime.Image as Image
-import Surface.IR (progInsts, instPos)
 import Surface.Encoding
 import Surface.Lower
 import Surface.Parser
@@ -19,19 +14,8 @@ import Surface.Resolve (patVars, reachableDefs)
 import Surface.Sources
 import Surface.Syntax
 
--- These are the application combinators in CompilationUnit.tel.
--- Only the bootstrap needs to know how they are spelled. Positions
--- identify declarations before specialization and all their instances.
-data UnitKind = Verification | Inference | Specialization | Proof | Lowering | Routine
-  deriving (Eq,Ord,Show,Lift)
-
-units :: [(String,UnitKind)]
-units = [("moduleVerification",Verification), ("moduleInference",Inference),
-         ("specializationUnit",Specialization),
-         ("proofUnit",Proof), ("nativeBody",Lowering), ("nativeRoutine",Routine)]
-
--- The image, its compilation units and the names of the modules it came from.
-compilerImage :: IO (Either String (ByteString,[(Int,UnitKind)],[String]))
+-- The image and the names of the modules it came from.
+compilerImage :: IO (Either String (ByteString,[String]))
 compilerImage = do
   sources <- loadSources "self-host/BuildMain.tel"
   pure $ do
@@ -40,14 +24,8 @@ compilerImage = do
     primitives <- kernel
     let defs = link (M.insert "Prelude" pre modules)
         used = reachableDefs defs ["step"]
-        boundaries = M.fromList [(defPos d,kind) | (name,kind) <- units,
-                       Just d <- [M.lookup ("@CompilationUnit." ++ name) defs]]
-    program <- lower (M.keysSet boundaries) primitives (M.elems (M.restrictKeys defs used))
-    let executable = Image.executable program
-        table = IM.mapMaybe (\inst -> M.lookup (instPos inst) boundaries) (progInsts executable)
-        missing = [name | (name,kind) <- units, kind `notElem` IM.elems table]
-    unless (null missing) (Left ("missing compilation units: " ++ unwords missing))
-    pure (Image.snapshot (Image.resolve executable), IM.toList table, [n | (n,m) <- M.toList modules, not (bundled m)])
+    program <- lower primitives (M.elems (M.restrictKeys defs used))
+    pure (Image.snapshot (Image.resolve (Image.executable program)), [n | (n,m) <- M.toList modules, not (bundled m)])
 
 -- Resolve source names before flattening the import graph. Each constructor
 -- carries its branch and the number of alternatives for pattern erasure.

@@ -8,27 +8,18 @@ import Store.Artifact
 import Runtime.Value (Val(..),zeroV)
 import Options (Program(..), testOptions)
 import Runtime.Image (snapshot, evaluate)
-import Telomare (CacheStats(..), Settings(..), testFile)
+import Telomare (Settings(..), testFile)
 
-reportCache :: (String -> IO ()) -> String -> CacheStats -> IO ()
-reportCache write label stats = do
-  write ("store: " ++ label ++ if cacheHit stats then " [cached]" else " [miss]")
-  let report kind action checked reused = when (checked + reused > 0) $
-        write ("store: " ++ kind ++ " " ++ show checked ++ " " ++ action ++ ", " ++ show reused ++ " reused")
-  report "modules" "inferred" (modulesInferred stats) (modulesReused stats)
-  report "module proofs" "verified" (modulesVerified stats) (verificationsReused stats)
-  report "specializations" "built" (specializationsBuilt stats) (specializationsReused stats)
-  report "proofs" "checked" (proofsChecked stats) (proofsReused stats)
-  report "native bodies" "lowered" (bodiesLowered stats) (bodiesReused stats)
-  report "native routines" "emitted" (routinesEmitted stats) (routinesReused stats)
+reportCache :: (String -> IO ()) -> String -> Bool -> IO ()
+reportCache write label hit = write ("store: " ++ label ++ if hit then " [cached]" else " [miss]")
 
 testCommand :: [String] -> IO ()
 testCommand args = do
   Program file choice <- either die pure (testOptions args)
   let cache = store choice
       using action = maybe (pure Nothing) (fmap Just . action) cache
-  (tests,stats,compiled) <- testFile choice file >>= either die pure
-  _ <- using (\_ -> reportCache putStrLn "tests" stats)
+  (tests,hit,compiled) <- testFile choice file >>= either die pure
+  _ <- using (\_ -> reportCache putStrLn "tests" hit)
   let reused = length tests - compiled
   _ <- using (\_ -> putStrLn ("store: " ++ show compiled ++ " compiled, " ++
                         show reused ++ (if reused == 1 then " image reused" else " images reused")))

@@ -4,17 +4,16 @@ export (compileBundle)
 import Bindings
 import Bundle
 import CheckModules
-import ClosedPromise
-import CompilationUnit
 import Link
 import Map
 import Promises
 import ProofRoots
 import Queries
 import SourceRequest
+import Specialize
 import Verify
 
--- These barriers preserve error order. The unit of reuse is one module.
+-- These barriers preserve error order.
 checkSection _ earlier [] = Right earlier
 checkSection entry earlier plans =
   case inferAll entry earlier plans of
@@ -28,7 +27,7 @@ checkSection entry earlier plans =
               (case proofRoots m of
                 Left e -> Left e
                 Right [] -> Right ()
-                Right roots -> bindRight (traverseEither source origins) (moduleVerification (verifyModule m roots)))
+                Right roots -> bindRight (traverseEither source origins) (verifyModule m roots))
       in mapRight (const checked) (sequenceEither (map verify (zip plans pending)))
 
 checkBundle entry modules =
@@ -44,7 +43,7 @@ checkBundle entry modules =
 -- Keeping one call site also keeps the verifier and emitter shared.
 certify [] = Left Limit
 certify (prepared:rest) =
-  let build = specializeEntry prepared
+  let build = specialize prepared
   in case bindRight (build []) (\initial -> verified initial build) of
     Left e -> if null rest then Left e else certify rest
     Right result -> Right result

@@ -17,33 +17,39 @@ import Data.List.NonEmpty (NonEmpty(..))
 import BundledCompiler (compilerImage, compilerKey, compilerSources, nativeKey)
 import CompilerHost (Compiler, Selection(..), compilerReply, session)
 import NativeReply (decodeNative)
-import Runtime.Image (runImage)
+import Runtime.Image (prepareInput)
 import Runtime.Value
 import SourceBundle (diagnostic, libraryFiles, nativeBundle)
 import Store.Artifact
 
 data Choice = Choice
   { identity :: IO Digest          -- ^ Covers everything that determines a reply.
-  , answer :: Val -> Compiler      -- ^ The state comes first.
+  , answer :: Val -> Compiler
+    -- ^ The request, then the state. The interpreter shares the work on one
+    -- request between several states.
   , missingNative :: Bool          -- ^ Running the interpreter for lack of an installed build.
   }
 
 interpreted :: Choice
-interpreted = Choice (pure compilerKey) (\state -> compilerReply . step . boundary state) False
-  where step = runImage compilerImage
+interpreted = Choice (pure compilerKey) (\input -> compilerReply . prepared input) False
+  where prepared = prepareInput compilerImage
 
 -- An explicit selection wins, then TELOMARE_COMPILER, then the native build
 -- installed for this version of the compiler.
 choose :: Maybe Selection -> IO Choice
 choose (Just Embedded) = pure interpreted
-choose (Just (Native path cells)) = Choice (contents path) <$> session path cells <*> pure False
-  where contents file = (\bytes -> artifactKey ("compiler/1/" <> bytes) []) <$> B.readFile file
+choose (Just (Native path cells)) = Choice (contents path) <$> request path cells <*> pure False
+  where
+    contents file = (\bytes -> artifactKey ("compiler/1/" <> bytes) []) <$> B.readFile file
 choose Nothing = lookupEnv "TELOMARE_COMPILER" >>= \selected -> case selected of
   Just "embedded" -> choose (Just Embedded)
   Just path | not (null path) -> choose (Just (Native path Nothing))
   _ -> installed >>= \found -> case found of
-    Just path -> Choice (pure nativeKey) <$> session path Nothing <*> pure False
+    Just path -> Choice (pure nativeKey) <$> request path Nothing <*> pure False
     Nothing -> pure interpreted {missingNative = supported}
+
+request :: FilePath -> Maybe Int -> IO (Val -> Compiler)
+request path cells = flip <$> session path cells
 
 supported :: Bool
 supported = arch == "x86_64" && os == "linux"
@@ -74,7 +80,7 @@ buildNative choice path
       if directory then die (path ++ " is a directory") else pure ()
       _ <- findCCompiler >>= either die pure
       createDirectoryIfMissing True (takeDirectory path)
-      reply <- answer choice zeroV (nativeBundle "BuildMain" compilerSources libraryFiles)
+      reply <- answer choice (nativeBundle "BuildMain" compilerSources libraryFiles) zeroV
       if not (isZero reply) && isZero (fstV reply) then pure () else die (diagnostic reply)
       entry :| bodies <- either die pure (decodeNative "nl_main" reply)
       -- Another process may be looking for this file already.

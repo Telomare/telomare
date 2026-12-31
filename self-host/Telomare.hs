@@ -2,12 +2,11 @@
 -- Public portable compiler API. Only the bootstrap component sees the seed.
 module Telomare
   ( Compiled, compileFile, compileSources, inspectFile, optimizationFile, terminalFile, cBindings, typesFile, schemaFile, schemaSources
-  , Definition(..), graphFile, Settings(..), defaults, CacheStats(..), checkFile, testFile, compilerFor
+  , Definition(..), graphFile, Settings(..), defaults, checkFile, testFile, compilerFor
   ) where
 
 import Control.Monad.Except (liftEither, runExceptT, throwError)
-import Control.Monad (unless, when)
-import Data.Maybe (isNothing)
+import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.Binary (decodeOrFail)
 import qualified Data.Map.Strict as M
@@ -20,7 +19,7 @@ import Data.List.NonEmpty (NonEmpty)
 import Backend.X86.ELF (ElfInput)
 import Bindgen.Schema (Schema(..))
 import NativeReply (decodeNative)
-import CompilerCache (CacheStats(..), emptyStats, Session(..), prepare, cached)
+import CompilerCache (cached)
 import CompilerChoice (Choice(..), choose)
 import CompilerHost (Compiler, Selection)
 import FrontReply (decodeProgram)
@@ -47,40 +46,37 @@ checkedReply reply
   | not (isZero (fstV reply)) = Left (diagnostic reply)
   | otherwise = Right reply
 
-sessionStats :: Maybe Session -> CacheStats
-sessionStats = maybe (emptyStats {cacheHit = True}) runStats
-
 message :: Int -> String -> Files -> Val
 message mode name files = requestFiles (N (fromIntegral mode)) name files libraryFiles
 
--- Report the reuse of a successful request, if there is a store.
-compilerFor :: Settings -> (CacheStats -> IO ()) -> Compiler
+-- If there is a store, report whether a successful reply came from it.
+compilerFor :: Settings -> (Bool -> IO ()) -> Compiler
 compilerFor settings report input = do
-  (reply,stats) <- ask settings input
+  (reply,hit) <- ask settings input
   case (store settings,checkedReply reply) of
-    (Just _,Right _) -> report stats
+    (Just _,Right _) -> report hit
     _ -> pure ()
   pure reply
 
-ask :: Settings -> Val -> IO (Val,CacheStats)
+ask :: Settings -> Val -> IO (Val,Bool)
 ask settings input = do
   choice <- choose (compiler settings)
   case store settings of
-    Nothing -> (,emptyStats) <$> answer choice zeroV input
+    Nothing -> (,False) <$> answer choice input zeroV
     Just dir -> do
       key <- identity choice
-      fmap sessionStats <$> cached choice key dir input
+      cached key dir input (answer choice input zeroV)
 
-query :: Settings -> Int -> String -> Files -> IO (Either String Val,CacheStats)
+query :: Settings -> Int -> String -> Files -> IO (Either String Val,Bool)
 query settings mode name files = do
-  (reply,stats) <- ask settings (message mode name files)
-  pure (checkedReply reply,stats)
+  (reply,hit) <- ask settings (message mode name files)
+  pure (checkedReply reply,hit)
 
 request :: Settings -> Int -> FilePath -> (Files -> Val -> Either String a)
-        -> IO (Either String (a,CacheStats))
+        -> IO (Either String (a,Bool))
 request settings mode path decode = withSources path $ \name files -> do
-  (reply,stats) <- query settings mode name files
-  pure ((,stats) <$> (reply >>= decode files))
+  (reply,hit) <- query settings mode name files
+  pure ((,hit) <$> (reply >>= decode files))
 
 withSources :: FilePath -> (String -> Files -> IO (Either String a)) -> IO (Either String a)
 withSources path use = do
@@ -92,7 +88,7 @@ withSources path use = do
       use (takeBaseName path) files
 
 -- | Check a file and return its warnings.
-checkFile :: Settings -> FilePath -> IO (Either String ([String],CacheStats))
+checkFile :: Settings -> FilePath -> IO (Either String ([String],Bool))
 checkFile settings file = request settings 13 file $ \_ -> traverse warning . fromListV . sndV
   where
     warning v | (119,n) <- row v =
@@ -172,17 +168,18 @@ schemaSources name files = do
 
 -- A plan hit and an image hit are independent. A missing image, including
 -- one discarded after a checksum failure, goes back through the compiler.
-testFile :: Settings -> FilePath -> IO (Either String ([(String,Compiled)],CacheStats,Int))
+testFile :: Settings -> FilePath -> IO (Either String ([(String,Compiled)],Bool,Int))
 testFile settings file | Nothing <- store settings =
-  fmap (\(tests,stats) -> (tests,stats,length tests)) <$> request settings 10 file (const testPrograms)
+  fmap (\(tests,hit) -> (tests,hit,length tests)) <$> request settings 10 file (const testPrograms)
 testFile settings file = withSources file $ \owner files -> runExceptT $ do
   let dir = maybe "" id (store settings)
       input = message 17 owner files
   choice <- liftIO (choose (compiler settings))
   key <- liftIO (identity choice)
-  -- The same closure serves the plan and every missing image. Its checked
-  -- world lives only for this invocation, even if the plan is persisted.
-  (reply,session) <- liftIO (cached choice key dir input)
+  -- The same closure serves the plan and every missing image, so the
+  -- interpreter checks the bundle once.
+  let run = answer choice input
+  (reply,hit) <- liftIO (cached key dir input (run zeroV))
   plan <- liftEither (checkedReply reply >>= testPlan key)
   let keys = M.fromList plan
       unique = M.fromList [(key,n) | (n,key) <- plan]
@@ -190,17 +187,14 @@ testFile settings file = withSources file $ \owner files -> runExceptT $ do
   let known = M.mapMaybe id stored
       missing = M.difference unique known
       selected = [n | (n,key) <- plan, M.lookup key missing == Just n]
-  (programs,active) <- if null selected then pure ([],session) else do
-    run <- liftIO (maybe (prepare choice key dir input) pure session)
-    body <- liftIO (runSession run (selectedTests selected))
-    compiled <- liftEither (checkedReply body >>= testPrograms)
-    when (isNothing session) (liftIO (publishResults run))
-    pure (compiled,Just run)
+  programs <- if null selected then pure [] else do
+    body <- liftIO (run (selectedTests selected))
+    liftEither (checkedReply body >>= testPrograms)
   unless (map fst programs == selected) (throwError "unexpected test selection")
   let fresh = M.fromList [(keys M.! n,image) | (n,image) <- programs]
       images = M.union known fresh
   liftIO $ mapM_ (\(key,image) -> storeArtifact dir key (snapshot image)) (M.toList fresh)
-  pure ([(n,images M.! key) | (n,key) <- plan],sessionStats active,length selected)
+  pure ([(n,images M.! key) | (n,key) <- plan],hit && null selected,length selected)
 
 loadImage :: FilePath -> Digest -> IO (Maybe Image)
 loadImage dir key = do

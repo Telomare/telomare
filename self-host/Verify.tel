@@ -1,7 +1,6 @@
 -- Check proof-only code in the same control flow as executable code.
 -- Every incoming path must justify the same order on a recursive group.
 export (verify, verifyWith, verified, Certified, inspectCertified, codeWork)
-import CompilationUnit
 import Bundle
 import Descent
 import IR
@@ -294,8 +293,7 @@ verifyPasses nested facts (Program instances main) (guards,results) (pass:rest) 
       other -> other
 
 verifyMode nested facts program =
-  let check p = verifyPasses nested facts p ([],[]) [Start,Coverage,Entry,Coverage]
-  in proofUnit check program
+  verifyPasses nested facts program ([],[]) [Start,Coverage,Entry,Coverage]
 verifyWith = verifyMode True
 verify program = verifyWith (initial [0,1,2,3]) program
 

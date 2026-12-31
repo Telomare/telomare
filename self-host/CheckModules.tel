@@ -3,7 +3,6 @@
 import Arguments
 import Bindings
 import Bundle
-import CompilationUnit
 import DomainCheck
 import Environment
 import Exports
@@ -201,8 +200,8 @@ inferIn main shipped owner size items (ModuleEnv scope prelude shapes theories) 
 
 inferModule entryName known plan = case planned plan of
   ParsedModule shipped owner tokens items ->
-    let infer = inferIn (sameText entryName owner) shipped owner (128 + 12 * foldr space 0 tokens) items
-    in bindRight (moduleEnv known plan) (moduleInference infer)
+    bindRight (moduleEnv known plan)
+      (inferIn (sameText entryName owner) shipped owner (128 + 12 * foldr space 0 tokens) items)
 
 moduleWaves plans =
   let row (ModulePlan m direct origins) =

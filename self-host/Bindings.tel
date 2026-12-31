@@ -1,7 +1,7 @@
 -- Form declaration groups before inference. A definition can be used
 -- before its first clause. Only an actual cycle forces monomorphism.
 export (Binding, constructor Binding, ContractInfo, Header, bindingName, bindingPos,
-        groupDeclarations, bindingComponents, bindingWaves, checkProviders, contractNames, bindingUses, captures, unpackParameters, nameOrder)
+        groupDeclarations, bindingComponents, bindingWaves, checkProviders, contractNames, captures, unpackParameters, nameOrder)
 import Bundle
 import Graph
 import Map
@@ -69,11 +69,11 @@ local env (Clause (Definition _ _ _ pat x)) = [inside env (pat,x)]
 local env (Contract _ _ _ pat cs) = [Scope env [pat] (map snd cs)]
 local _ (Signature _ _ _) = []
 
-walkUses _ _ _ [] out = Right out
-walkUses _ _ [] _ _ = Left Limit
-walkUses collectIndex constructors (_:fuel) (Scope env [] xs:jobs) out =
-  walkUses collectIndex constructors fuel (foldr (\x rest -> Body env x:rest) jobs xs) out
-walkUses collectIndex constructors (_:fuel) (Scope env (PackFix pat:ps) xs:jobs) (out,indices) =
+walkUses _ _ [] out = Right out
+walkUses _ [] _ _ = Left Limit
+walkUses constructors (_:fuel) (Scope env [] xs:jobs) out =
+  walkUses constructors fuel (foldr (\x rest -> Body env x:rest) jobs xs) out
+walkUses constructors (_:fuel) (Scope env (PackFix pat:ps) xs:jobs) out =
   let more = case pat of
         PVar _ n -> Scope (n:env) ps xs
         PCons _ a b -> Scope env (a:b:ps) xs
@@ -83,33 +83,28 @@ walkUses collectIndex constructors (_:fuel) (Scope env (PackFix pat:ps) xs:jobs)
       names = case pat of
         PCon _ n _ -> if constructors then n:out else out
         _ -> out
-  in walkUses collectIndex constructors fuel (more:jobs) (names,indices)
-walkUses collectIndex constructors (_:fuel) (Body env (PackFix (Indexed i x)):jobs) (names,previous) =
+  in walkUses constructors fuel (more:jobs) names
+walkUses constructors (_:fuel) (Body env (PackFix (Indexed _ x)):jobs) out =
   let child = Body env
-      indices = collectIndex i previous
-      out = (names,indices)
   in case x of
-    EVar _ n -> walkUses collectIndex constructors fuel jobs (if elemBy sameText n env then names else n:names,indices)
-    EUnit _ -> walkUses collectIndex constructors fuel jobs out
-    ENat _ _ -> walkUses collectIndex constructors fuel jobs out
-    EPair a b -> walkUses collectIndex constructors fuel (child a:child b:jobs) out
-    EApp f a -> walkUses collectIndex constructors fuel (child f:child a:jobs) out
-    EIf _ c a b -> walkUses collectIndex constructors fuel (child c:child a:child b:jobs) out
-    EAnn _ a _ -> walkUses collectIndex constructors fuel (child a:jobs) out
-    ELambda _ _ pat body -> walkUses collectIndex constructors fuel (inside env (pat,body):jobs) out
-    ECase _ a arms -> walkUses collectIndex constructors fuel (child a:append (map (inside env) arms) jobs) out
+    EVar _ n -> walkUses constructors fuel jobs (if elemBy sameText n env then out else n:out)
+    EUnit _ -> walkUses constructors fuel jobs out
+    ENat _ _ -> walkUses constructors fuel jobs out
+    EPair a b -> walkUses constructors fuel (child a:child b:jobs) out
+    EApp f a -> walkUses constructors fuel (child f:child a:jobs) out
+    EIf _ c a b -> walkUses constructors fuel (child c:child a:child b:jobs) out
+    EAnn _ a _ -> walkUses constructors fuel (child a:jobs) out
+    ELambda _ _ pat body -> walkUses constructors fuel (inside env (pat,body):jobs) out
+    ECase _ a arms -> walkUses constructors fuel (child a:append (map (inside env) arms) jobs) out
     ELet _ ds body ->
       let localEnv = foldr (\d ns -> snd (declSite d):ns) env ds
-      in walkUses collectIndex constructors fuel (append (concatMap (local localEnv) ds) (Body localEnv body:jobs)) out
+      in walkUses constructors fuel (append (concatMap (local localEnv) ds) (Body localEnv body:jobs)) out
 
-uses constructors fuel jobs = mapRight fst (walkUses (\_ _ -> ()) constructors fuel jobs ([],()))
+uses constructors fuel jobs = walkUses constructors fuel jobs []
 
 bindingJobs (Binding _ _ _ rows _ header) =
   let jobs = maybe [] (\h -> [headerJobs [] h]) header
   in append jobs (map (inside []) rows)
-
--- Specialization consults both named terms and occurrence-specific facts.
-bindingUses fuel d = walkUses Cons True fuel (bindingJobs d) ([],[])
 
 edges fuel d = mapRight (\ns -> (d,bindingName d,ns)) (uses False fuel (bindingJobs d))
 

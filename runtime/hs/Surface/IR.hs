@@ -12,7 +12,6 @@ import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
 import Runtime.Primitive (Prim, primName)
-import Runtime.Location (Pos)
 
 type Name = String
 
@@ -38,7 +37,6 @@ data Block = Block [Stmt] Atom
 data Inst = Inst
   { instId :: Int
   , instName :: String
-  , instPos :: Pos
   , instParams :: [Name]
   , instBody :: Block
   } deriving Show
@@ -48,7 +46,6 @@ data Program = Program
   , progMain :: Block
     -- ^ free variables: the four parts of the boundary value (8.2)
   , progInputs :: (Name, Name, Name, Name)  -- ^ |s|, |i|, s, i
-  , progStepPos :: Pos
   }
 
 -- | Dead code elimination. Everything is pure and total, so any unused

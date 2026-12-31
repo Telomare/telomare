@@ -4,7 +4,6 @@
 -- Assign homes from the top, which fixes the size of every instruction.
 -- Finally write the bytes from the right.
 export (emitMeasured, emitPlan)
-import CompilationUnit
 import MachineCode
 import Map
 
@@ -919,9 +918,8 @@ parameters (Framed (Stacked n extra) _) = n+length extra+1
 parameters (Framed Boundary _) = length boundaryFields
 parameters _ = 0
 
--- Each routine is assembled against only the symbols it reads. Keep
--- numbering of the routine itself outside this call so rows can move.
-assembleRoutine code symbols = case routine (mapFromList compare symbols) code of
+-- The numbering of the routine itself stays outside, so rows can move.
+assembleRoutine symbols code = case routine symbols code of
   (before,body) -> case analyse body emptyMap emptyMap of
     (inside,loop) -> case analyse (join charge before) emptyMap inside of
       (live,entry) -> case (place (Layout 0 0 0 emptyMap) entry,place (Layout 0 0 0 emptyMap) loop) of
@@ -941,8 +939,8 @@ assembleRoutine code symbols = case routine (mapFromList compare symbols) code o
 -- Definitions only refer to earlier definitions. Visit them backwards
 -- starting at the entry, skipping components outside its dependency set.
 -- The leaves of a routine estimate the work of emitting it.
-data Job = Job Nat (List Nat) Routine
-jobOf uses c = Job (leaves uses) (symbols uses) c
+data Job = Job Nat Routine
+jobOf uses = Job (leaves uses)
 reachable [] _ = []
 reachable ((i,uses,c):xs) live =
   if memberMap compare i live then (i,jobOf uses c):reachable xs (unionMap compare (callees uses) live)
@@ -951,9 +949,7 @@ reachable ((i,uses,c):xs) live =
 -- Number bodies before scheduling. Group similar amounts of work so
 -- that a single long job rarely holds up a batch of short ones. Put
 -- the rows back in number order before serializing the object.
-assembleOne env (i,Job _ reads c) =
-  let resolve k = fmapMaybe (\j -> (k,j)) (lookupMap compare k env)
-  in fmapMaybe (\rows -> (i,rows)) (nativeRoutine (assembleRoutine c) (mapMaybe resolve reads))
+assembleOne env (i,Job _ c) = fmapMaybe (\rows -> (i,rows)) (assembleRoutine env c)
 emitMeasured rows = case reverse rows of
   [] -> (4,[])
   (_,uses,root):defs ->
@@ -961,7 +957,7 @@ emitMeasured rows = case reverse rows of
         numbers = map (\i -> i+1) (indices (length called))
         env = mapFromList compare (zip (map fst called) numbers)
         tasks = jobOf uses root:map snd called
-        bucket i (Job k reads c) = (k,[(i,Job k reads c)])
+        bucket i (Job k c) = (k,[(i,Job k c)])
         bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
         ordered = concat (mapValues bySize)
     in case sequenceMaybe (map (assembleOne env) ordered) of

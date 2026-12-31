@@ -1,7 +1,6 @@
 -- A recursive component gets one loop. A tick executes a whole basic
 -- block, then jumps to another member, resumes a caller or finishes.
 export (nativePlan)
-import CompilationUnit
 import Bulk
 import IR
 import MachineCode
@@ -128,19 +127,13 @@ translate group env (Decide (SiteOf i live _) test yes no rest) labels =
           (names,captured) -> case translate group names rest m of
             (suffix,n) -> save tailCall captured suffix (ChooseTail p (tick a) (tick b)) n
 
-lowerBody group params n =
-  nativeBody (\body -> translate group params body (Labels n []))
+straight params body = asValue (fst (translate [] params body (Labels 0 [])))
 
-straight params body = asValue (fst (lowerBody [] params 0 body))
-
--- A member needs the first free resume label, but never reads blocks
--- emitted by earlier members. Keep them outside its translation.
-pieces group (Labels n entries) (Optimized inst body _ initial) =
+-- The resume blocks of a member go in front of its own label.
+pieces group labels (Optimized inst body _ initial) =
   let i = routineId inst
-  in case lowerBody group (append (formals inst) (map fst initial)) n body of
-    (result,Labels m resumes) ->
-      let label = fromMaybe 0 (lookup i group)
-      in Labels m ((label,result):append resumes entries)
+  in case translate group (append (formals inst) (map fst initial)) body labels of
+    (result,Labels n entries) -> Labels n ((fromMaybe 0 (lookup i group),result):entries)
 
 -- Every label in a component uses the same physical frame. The first
 -- width slots hold arguments (or one returned value), followed by the

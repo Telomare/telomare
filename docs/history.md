@@ -20,7 +20,7 @@ doing other work, so compare them only within one entry.
 
 Keeping the seed for incremental checks would leave two compilers
 deciding which programs pass. The host caches successful bundle replies
-and [dependency checks](store.md#module-verification). The self-hosted
+and [dependency checks](#dropping-the-unit-cache). The self-hosted
 compiler determines import order and which proofs must hold.
 
 A single local timing of `telomare check examples/hello.tel` on x86-64
@@ -76,7 +76,13 @@ its tests had to be kept running.
 
 ## Incremental compilation
 
-### Is the unit cache worth it?
+### Dropping the unit cache
+
+The store used to keep intermediate results too: the inferred types and the
+proofs of each module, specialized programs, verifier results, lowered bodies
+and machine code. The host interpreted the embedded compiler and watched for
+calls to six functions that marked these *units*. It looked each call up by
+its arguments. A native compiler has no such calls, so it could not use them.
 
 Checking the compiler's own sources, in seconds:
 
@@ -86,10 +92,15 @@ Checking the compiler's own sources, in seconds:
 | Warm store, one line changed | 224 | 4.3 |
 | Warm store, nothing changed | 0.7 | 0.7 |
 
-For a small program the embedded compiler takes 3.0 seconds, 2.4 with a warm
-store after an edit, and the native one 0.07. The CLI now uses a native
-compiler by default, so units only serve the embedded one. The reply cache
-works with both.
+For a small program the embedded compiler took 3.0 seconds, 2.4 with a warm
+store after an edit, and the native one 0.07. When the CLI began to use a native
+compiler by default, units only served platforms without one, and saved them
+little. They cost about 350 lines with their tests, constrained how the compiler could be
+written, and needed tests for stale results. We removed them in December 2026.
+The generated code of every example stayed the same.
+
+The sections below describe experiments with units. The definition IDs and the
+shared prefix of [tests](store.md#content-addressed-tests) are still in use.
 
 ### Identifying definitions
 

@@ -65,19 +65,15 @@ loopKey i = 33 + 2*i
 -- skips over the incoming argument list. Frame reads need no skip.
 skipDebit k = if k < 2 then 0 else k
 
--- One walk counts expression leaves for scheduling, and collects direct
--- callees and offers. Offers are optional. They never make a routine
--- reachable, but its assigned symbol, when present, changes the bytes of
--- the caller.
-data Uses = Uses Nat (Map Nat ()) (List Nat)
-leaf (Uses n called offered) = Uses (n+1) called offered
-callOf i (Uses n called offered) =
-  if memberMap compare i called then Uses n called offered else Uses n (insertMap compare i () called) offered
-offer (Offer i _ _ _) (Uses n called offered) = Uses n called (i:offered)
-offer Joined uses = uses
+-- One walk counts expression leaves for scheduling and collects direct
+-- callees. An offer is optional, so it never makes a routine reachable.
+data Uses = Uses Nat (Map Nat ())
+leaf (Uses n called) = Uses (n+1) called
+callOf i (Uses n called) =
+  if memberMap compare i called then Uses n called else Uses n (insertMap compare i () called)
 
 walkCode (Use i) m = leaf (if i < 6 || i == 17 then m else callOf i m)
-walkCode (Before e x) m = walkCode x (offer e m)
+walkCode (Before _ x) m = walkCode x m
 walkCode (LetSlot a b) m = walkCode a (walkCode b m)
 walkCode (Fan a b) m = walkCode a (walkCode b m)
 walkCode (DivPart _ a b) m = walkCode a (walkCode b m)
@@ -86,7 +82,7 @@ walkCode (Seq a b) m = walkCode a (walkCode b m)
 walkCode (Test p a b) m = walkCode p (walkCode a (walkCode b m))
 walkCode _ m = leaf m
 walkFlow (Finish x) m = walkCode x m
-walkFlow (Notify e x) m = walkFlow x (offer e m)
+walkFlow (Notify _ x) m = walkFlow x m
 walkFlow (Restart x) m = walkCode x m
 walkFlow (Recur args) m = foldr walkCode m args
 walkFlow (Local x y) m = walkCode x (walkFlow y m)
@@ -97,14 +93,12 @@ walkFlow (Pop _ _ y) m = walkFlow y m
 walkFlow (Pending _ a b) m = walkFlow a (walkFlow b m)
 walkFlow (Branch p a b) m = walkCode p (walkFlow a (walkFlow b m))
 
-noUses = Uses 0 emptyMap []
+noUses = Uses 0 emptyMap
 routineUses (Straight x) = walkCode x noUses
 routineUses (Recursive x body) = walkCode x (walkFlow body noUses)
 routineUses (Framed _ body) = walkFlow body noUses
-callees (Uses _ called _) = called
-leaves (Uses n _ _) = n
--- A routine reads the numbers of both, in order of their keys.
-symbols (Uses _ called offered) = mapKeys (foldr (\i -> insertMap compare i ()) called offered)
+callees (Uses _ called) = called
+leaves (Uses n _) = n
 hasCalls x = mapSize (callees (walkCode x noUses)) > 0
 
 -- Between the passes a plan is one list of routines in dependency order,

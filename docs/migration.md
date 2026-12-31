@@ -13,6 +13,7 @@ and saved state stays valid.
 | `TELOMARE_COMPILER` ignored with `--store` | Always used, unless `--compiler` is given |
 | `--compiler-cells` defaults to 3,000,000 | Defaults to the largest arena |
 | `Telomare.checkFileWithStats`, `testFileWithStats` and similar functions | Every function takes `Settings`. Pass `defaults`, or name a compiler and a store |
+| `--store` reuses inferred modules, proofs and specializations, with counts in `CacheStats` | It keeps test outcomes, test images and whole replies. `checkFile`, `testFile` and `compilerFor` report a hit as a `Bool`. Old entries are never read again, so delete the store directory to reclaim the space |
 | Cabal library `telomare:reference`, suites `telomare-test`, `obligation-test`, `linear-test`, `resolver-test`, `typecheck-test` | Removed. The [suites](compiler.md#checking-the-compiler) test the shipped compiler |
 | `import Surface.Prove` and other checker modules | No replacement. Use the queries of the public library |
 
