@@ -5,7 +5,8 @@
 
   outputs = { self, nixpkgs }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      # Native execution needs x86-64 Linux. The others interpret.
+      systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       forAllSystems = f:
         nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       # Only the files the build needs, so that editing docs or examples
@@ -14,7 +15,6 @@
         root = ./.;
         fileset = nixpkgs.lib.fileset.unions [
           ./telomare.cabal
-          ./src
           ./app
           ./self-host
           ./test
@@ -23,7 +23,20 @@
           ./examples
         ];
       };
-      telomareFor = pkgs: pkgs.haskellPackages.callCabal2nix "telomare" src { };
+      library = pkgs: pkgs.haskellPackages.callCabal2nix "telomare" src { };
+      # The suites need the scripts in self-host, which run them in turn
+      # with a native build of the compiler. See self-host/README.md.
+      telomareFor = pkgs:
+        let
+          cli = pkgs.haskell.lib.compose.dontCheck (library pkgs);
+        in
+        if pkgs.stdenv.hostPlatform.system != "x86_64-linux" then cli
+        else pkgs.haskell.lib.compose.overrideCabal (old: {
+          # The CLI looks for libexec/telomare/compiler-KEY next to bin.
+          postInstall = (old.postInstall or "") + ''
+            XDG_CACHE_HOME=$out/libexec $out/bin/telomare bootstrap
+          '';
+        }) cli;
     in
     {
       packages = forAllSystems (pkgs: rec {
@@ -44,7 +57,7 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.haskellPackages.shellFor {
-          packages = _: [ (telomareFor pkgs) ];
+          packages = _: [ (library pkgs) ];
           nativeBuildInputs = [ pkgs.cabal-install pkgs.haskellPackages.haskell-language-server ];
         };
       });

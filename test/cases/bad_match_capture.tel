@@ -1,4 +1,4 @@
--- expect-error: cannot bound the recursion of loop
+-- expect-error: 90
 -- The empty field is a child of visit's argument. Capturing its value
 -- in loop gives no evidence that loop's own argument gets smaller.
 visit (PackFix (_:_:xs)) = visit (PackFix xs)

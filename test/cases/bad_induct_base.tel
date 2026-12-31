@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 96
 ones [] = 0
 ones (_ : xs) = ones xs
 step (_, (s, i)) = (s, assert (\r -> r == 1) (ones (forest i)))

@@ -1,2 +1,2 @@
--- expect-error: unknown or private name foo
+-- expect-error: 14
 step (_, (s, i)) = (s, foo i)

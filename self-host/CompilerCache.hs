@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
--- Memoize complete applications of the bundled compiler.
-module CompilerCache (CacheStats(..), emptyStats, compilerKey, Session(..), prepare, cached) where
+-- Reuse replies of any compiler. The embedded one can also reuse complete
+-- applications within a request.
+module CompilerCache (CacheStats(..), emptyStats, Session(..), prepare, cached) where
 
 import Control.Monad (when)
 import Control.Monad.State.Strict (StateT, gets, liftIO, modify', runStateT)
@@ -11,14 +12,12 @@ import Data.Binary.Put (putWord8, runPut)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
 
-import BundledCompiler (compilerImage, compilerUnits, UnitKind(..))
+import BundledCompiler (compilerImage, compilerKey, compilerUnits, UnitKind(..))
+import CompilerChoice (Choice(..))
 import CompilerHost (Compiler, compilerReply)
 import Runtime.Image (prepareWith)
 import Runtime.Value
 import Store.Artifact
-
-compilerKey :: Digest
-compilerKey = artifactKey compilerImage []
 
 -- Values in the store are trees. A byte encodes a small numeral or
 -- introduces a pair or a large numeral. No host-side type knowledge.
@@ -97,23 +96,25 @@ data Session = Session
   }
 
 -- Publish intermediate results only after the enclosing request succeeds.
-prepare :: FilePath -> Val -> IO Session
-prepare dir input = do
-  (apply,results) <- runStateT (prepareWith compilerUnits (memo dir) compilerImage input)
-                               (Results M.empty M.empty)
-  let publish (key,(_,value)) = storeArtifact dir key (packTree value)
-  pure (Session (compilerReply . apply) (mapM_ publish (M.toList (pending results))) (summarize results))
+prepare :: Choice -> Digest -> FilePath -> Val -> IO Session
+prepare choice key dir input
+  | key /= compilerKey = pure (Session (\state -> answer choice state input) (pure ()) emptyStats)
+  | otherwise = do
+      (apply,results) <- runStateT (prepareWith compilerUnits (memo dir) compilerImage input)
+                                   (Results M.empty M.empty)
+      let publish (unit,(_,value)) = storeArtifact dir unit (packTree value)
+      pure (Session (compilerReply . apply) (mapM_ publish (M.toList (pending results))) (summarize results))
 
 -- The wire request covers the emission mode, entry, all siblings and
 -- library files. Native symbol names are supplied later by the linker.
-cached :: FilePath -> Val -> IO (Val,Maybe Session)
-cached dir input = do
-  let key = artifactKey ("bundle/3/" <> packTree input) [compilerKey]
+cached :: Choice -> Digest -> FilePath -> Val -> IO (Val,Maybe Session)
+cached choice compiler dir input = do
+  let key = artifactKey ("bundle/3/" <> packTree input) [compiler]
   stored <- loadSharedArtifact dir key
   case stored >>= unpackTree of
     Just reply -> pure (reply,Nothing)
     Nothing -> do
-      run <- prepare dir input
+      run <- prepare choice compiler dir input
       reply <- runSession run zeroV
       when (not (isZero reply) && isZero (fstV reply)) $ do
         publishResults run

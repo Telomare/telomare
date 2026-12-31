@@ -1,4 +1,4 @@
--- expect-error: area argument 1 expects Shape
+-- expect-error: 60
 data Shape = Circle Nat | Rect Nat Nat
 area :: Shape -> Nat
 area (Circle r) = 3 * r * r

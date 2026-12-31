@@ -22,12 +22,12 @@ data Expr = Slot !Int | Literal !Natural | Bind Expr Expr
   deriving (Generic, Binary)
 
 executable :: Program -> Program
-executable program = erased {progInsts = live}
+executable program = trimmed {progInsts = live}
   where
-    erased = eraseProgram program
-    insts = progInsts erased
-    root = progMain erased
-    -- Functions called exclusively by proofs disappear with their callers.
+    trimmed = program { progInsts = IM.map (\i -> i {instBody = dce (instBody i)}) (progInsts program)
+                     , progMain = dce (progMain program) }
+    insts = progInsts trimmed
+    root = progMain trimmed
     live = IM.restrictKeys insts (visit IS.empty (blockCalls root))
     visit seen pending = case IS.minView pending of
       Nothing -> seen
@@ -53,12 +53,11 @@ resolve (Program insts root (a,b,s,i) _) = Image (IM.map function insts) entry
           rhs (RPair x y) = Pair (atom x) (atom y)
           rhs (RPrim p x y) = Op p (atom x) (atom y)
           rhs (RIf c yes no) = Branch (atom c) (go depth env yes) (go depth env no)
-          rhs (RCall j args _) = Call j (map atom args)
+          rhs (RCall j args) = Call j (map atom args)
       in case stmts of
           [] -> atom result
           SLet name op : rest -> Bind (rhs op)
             (go (depth+1) (M.insert name depth env) (Block rest result))
-          _ -> error "unexpected proof statement in erased program"
 
 snapshot :: Image -> B.ByteString
 snapshot = L.toStrict . encode

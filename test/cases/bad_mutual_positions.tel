@@ -1,4 +1,4 @@
--- expect-error: no argument gets structurally smaller
+-- expect-error: 90
 -- Both calls descend, but they force different parameters of f for
 -- either choice of parameter of g.
 f (PackFix (a:_)) (PackFix (b:_)) = g a b + g b a

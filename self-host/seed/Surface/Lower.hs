@@ -1,11 +1,12 @@
--- | Elaboration of the surface language to first-order IR.
+-- | Elaboration of the erased compiler sources to first-order IR.
 --
 -- This is specialization (spec item 10) done as partial evaluation: function
 -- values exist only here, at compile time. Recursive definitions and
--- explicit boundaries kept by the bootstrap get one instance per shape
--- of their function-valued arguments (10.5). Pattern matching becomes
--- zero or equality tests, and contracts become proof obligations in the IR (item 9).
-module Surface.Lower (lower, lowerKeeping, Shape(..), Unfold(..)) where
+-- the explicit unit boundaries get one instance per shape of their
+-- function-valued arguments (10.5). Pattern matching becomes zero or
+-- equality tests. The self-hosted compiler checks its own sources, so a
+-- failed match has no code here.
+module Surface.Lower (lower) where
 
 import Control.Monad
 import Control.Monad.State.Strict
@@ -13,7 +14,7 @@ import Data.List (findIndex, sortOn)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import qualified Data.Map as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Set as S
 import Numeric.Natural (Natural)
 
@@ -28,7 +29,6 @@ import Surface.Syntax
 data V
   = VAtom Atom
   | VEmpty Name  -- known zero, with its scrutinee still available for calls
-  | VJoin Name Int V V  -- emitted conditional, number of leaves and arm results
   | VPair V V (Maybe Name)
     -- ^ a pair whose parts are known; perhaps already built in a variable
   | VFun Code [V]                 -- ^ a function with some arguments applied
@@ -38,25 +38,23 @@ data V
 
 data Code
   = CDef DefRef
-  | CLam Pos LambdaMatch Env [Pat] Expr
+  | CLam Pos Env [Pat] Expr
   | COp String
   | CProj Bool
-  | CCon String Natural Int Bool
   | CSusp Pos Env Expr            -- ^ a conditional whose branches are functions
 
-data DefRef = DefRef { drDef :: Def, drEnv :: Env, drSeparate :: Bool, drIsNat :: Bool }
+data DefRef = DefRef { drDef :: Def, drEnv :: Env, drSeparate :: Bool }
 
 data Binding
   = BVal Int V
   | BDef DefRef
-  | BCon String Natural Int Bool  -- ^ name, tag, arity, bare numeral (9.3b)
 
 type Env = M.Map String Binding
 
 data Shape = SDyn | SConst Natural | SSeen Int | SFun CodeKey [Shape] [Shape]
   deriving (Eq, Ord)
 
-data CodeKey = KDef Pos | KLam Pos | KOp String | KProj Bool | KCon String | KSusp Pos
+data CodeKey = KDef Pos | KLam Pos | KOp String | KProj Bool | KSusp Pos
   deriving (Eq, Ord)
 
 -- Deepest callback and number of increases along the active chain of
@@ -65,37 +63,18 @@ data Growth = Growth !Int !Int
 
 -- Monad ----------------------------------------------------------------------
 
--- Shared by every helper and branch of the final retry. Only statements
--- emitted while expanding a helper count against the size limit.
-data Unfold = Unfold
-  { unfoldTargets :: S.Set Shape
-  , callsLeft :: !Int
-  , stmtsLeft :: !Int
-  , expanding :: Bool
-  }
-
 data ES = ES
-  { esProof :: Bool
-  , esNext :: !Int
+  { esNext :: !Int
   , esBlock :: [Stmt]                    -- ^ current block, reversed
-  , esRetry :: S.Set Shape              -- ^ specializations selected for a retry
-  , esMatches :: IS.IntSet              -- ^ instances with an immediate match to split
-  , esUnfold :: Maybe Unfold
-  , esCanSplit :: Bool                  -- ^ in a retried body, outside another split
   , esInsts :: IM.IntMap Inst
-  , esRanks :: IM.IntMap [Name]          -- ^ eligible projections after flattening callbacks
   , esKeys :: M.Map Shape Int
   , esGrowth :: M.Map Pos Growth
   , esOverride :: IM.IntMap V
   , esMatched :: M.Map Name (V,V)       -- ^ children in the current nonzero match arms
-  , esCur :: Maybe (Int, Maybe Atom)     -- ^ instance being built, its measure
   , esDepth :: !Int
   , esPos :: Pos
   , esFv :: M.Map Pos (S.Set String)
   , esSeparate :: S.Set Pos
-  , esModules :: M.Map String Module
-  , esModEnvs :: M.Map String (Maybe Env)
-  , esPrelude :: Env
   }
 
 type M = StateT ES (Either String)
@@ -114,20 +93,10 @@ freshName base = do
   n <- freshInt
   pure (base ++ "_" ++ show n)
 
-emit :: Stmt -> M ()
-emit s = do
-  st <- get
-  let push = st { esBlock = s : esBlock st }
-  case esUnfold st of
-    Just u | expanding u -> do
-      when (stmtsLeft u == 0) (err "callback expansion too large")
-      put push { esUnfold = Just u { stmtsLeft = stmtsLeft u - 1 } }
-    _ -> put push
-
 emitLet :: Rhs -> M Atom
 emitLet rhs = do
   x <- freshName "v"
-  emit (SLet x rhs)
+  modify (\s -> s { esBlock = SLet x rhs : esBlock s })
   pure (AVar x)
 
 -- Propagate a dynamic choice through nested pattern tests until the
@@ -146,9 +115,9 @@ suspendChoice choice suspend = do
 saveChoice :: Pos -> Env -> V -> (Expr -> Expr) -> [V] -> M V
 saveChoice p env test rebuild args = do
   i <- freshInt
-  let env' = M.insert "%choice" (BVal i (plain test)) env
+  let env' = M.insert "%choice" (BVal i (test)) env
       code = CSusp p env' (rebuild (EVar p "%choice"))
-  pure (VFun code (map plain args))
+  pure (VFun code (args))
 
 unresolvedChoice :: M a
 unresolvedChoice = err "a conditional chooses between functions where a runtime value is needed"
@@ -166,7 +135,6 @@ toAtom v = case v of
   VAtom a -> pure a
   VEmpty{} -> pure (ANat 0)
   VUnreachable -> pure (ANat 0)
-  VJoin n _ _ _ -> pure (AVar n)
   VPair _ _ (Just n) -> pure (AVar n)
   VPair a b Nothing -> do
     a' <- toAtom a
@@ -189,7 +157,6 @@ containsFun v = case v of
 bindVal :: V -> M V
 bindVal v = case v of
   VPending -> unresolvedChoice
-  VJoin{} -> pure (plain v)
   VPair a b Nothing | not (containsFun v) -> do
     at <- toAtom v
     pure (case at of
@@ -204,11 +171,6 @@ freshBinding v = do
   pure (BVal i v')
 
 -- | Run a computation in a block of its own.
-inBlock :: M V -> M ([Stmt], Either () Atom)
-inBlock m = do
-  (stmts,r,_) <- arm m
-  pure (stmts,r)
-
 arm :: M V -> M ([Stmt], Either () Atom, V)
 arm m = do
   saved <- gets esBlock
@@ -218,24 +180,6 @@ arm m = do
   stmts <- gets (reverse . esBlock)
   modify (\s -> s { esBlock = saved })
   pure (stmts, r, v)
-
--- Only direct consumption may move a binding. Lose that permission at
--- stores, captures and data fields. Ordinary atom uses are unchanged.
-plain :: V -> V
-plain (VJoin n _ _ _) = VAtom (AVar n)
-plain v = v
-
--- Bound copies of the consumer per match. Opaque leaves cannot expose
--- a constructor, so leave the conditional intact in that case.
-maxMatchLeaves :: Int
-maxMatchLeaves = 16
-
-matchLeaves :: V -> Int
-matchLeaves (VJoin _ w _ _) = w
-matchLeaves VPair{} = 1
-matchLeaves VEmpty{} = 1
-matchLeaves (VAtom (ANat _)) = 1
-matchLeaves _ = maxMatchLeaves + 1
 
 -- | Branch on a runtime value: first computation if it is nonzero.
 branchIf :: Atom -> M V -> M V -> M V
@@ -249,17 +193,7 @@ branchIf c mt me = do
     (_, Left ()) | VUnreachable <- t -> checks st [] >> retain se e
     (Right at, Right ae)
       | null st && null se && at == ae -> pure (VAtom at)
-      | otherwise -> do
-          a <- emitLet (RIf c (Block st at) (Block se ae))
-          -- Discover immediate matches on the first attempt. Retaining a
-          -- join until its first use does not move the consumer yet.
-          enabled <- gets (\s -> esCanSplit s || (S.null (esRetry s) && isJust (esCur s)))
-          let yes = runtime t
-              no = runtime e
-              w = matchLeaves yes + matchLeaves no
-          pure $ case a of
-            AVar n | enabled && w <= maxMatchLeaves -> VJoin n w yes no
-            _ -> VAtom a
+      | otherwise -> VAtom <$> emitLet (RIf c (Block st at) (Block se ae))
     _ -> do
       -- Building a function is eager even when it is never applied.
       -- Keep failures, assertions and calls under their original guards.
@@ -269,14 +203,9 @@ branchIf c mt me = do
   where
     checks yes no = unless (null yes && null no) $
       void (emitLet (RIf c (Block yes (ANat 0)) (Block no (ANat 0))))
-    -- The arm already charged these statements to the unfolding budget.
     retain stmts v = do
       modify (\s -> s { esBlock = reverse stmts ++ esBlock s })
       pure v
-    -- A data join must describe the actual atoms emitted into the IR.
-    runtime VUnreachable = natV' 0
-    runtime v = v
-
 -- Evaluation -----------------------------------------------------------------
 
 lookupVar :: Env -> Pos -> String -> M V
@@ -287,58 +216,38 @@ lookupVar env p x = case M.lookup x env of
       VUnset n -> errAt p ("definition " ++ n ++ " is used before it has a value (cyclic definitions)")
       v' -> pure v'
   Just (BDef r) -> pure (VFun (CDef r) [])
-  Just (BCon n tag ar bare)
-    | ar == 0 -> pure (conValue tag bare [])
-    | otherwise -> pure (VFun (CCon n tag ar bare) [])
   Nothing
     | x `elem` ["fst", "snd"] -> pure (VFun (CProj (x == "snd")) [])
     | x `elem` builtinNames -> pure (VFun (COp x) [])
     | otherwise -> errAt p ("unbound name " ++ x)
 
-conValue :: Natural -> Bool -> [V] -> V
-conValue tag bare args
-  | bare = natV' tag
-  | otherwise = VPair (natV' tag) (foldr (\a b -> VPair (plain a) b Nothing) (natV' 0) args) Nothing
-
 arity :: Code -> Int
 arity c = case c of
   CDef r -> defArity (drDef r)
-  CLam _ _ _ ps _ -> length ps
+  CLam _ _ ps _ -> length ps
   COp _ -> 2
   CProj _ -> 1
-  CCon _ _ n _ -> n
   CSusp {} -> 1  -- resume on any new argument, forwarding the full list
 
 eval :: Env -> Expr -> [V] -> M V
 eval env e args = case e of
-  EVar p "@universal" -> do
-    proof <- gets esProof
-    unless proof (errAt p "symbolic input outside an interface proof")
-    x <- freshName "arbitrary"
-    emit (SUniversal x)
-    apply (VAtom (AVar x)) args
   EVar p x -> do
     modify (\s -> s { esPos = p })
     v <- lookupVar env p x
     apply v args
   ENat n -> apply (natV' n) args
-  -- Only real branches can receive outstanding arguments.
-  EUnreachable -> pure VUnreachable
   EApp f a -> do
     av <- suspendChoice (eval env a []) unresolvedChoice
     eval env f (av : args)
-  ELambda p coverage ps b -> apply (VFun (CLam p coverage env ps b) []) args
+  ELam p ps b -> apply (VFun (CLam p env ps b) []) args
   ELet _ ds b -> do
-    env' <- bindStore env [] ds
+    env' <- bindStore env ds
     eval env' b args
+  EAnn _ x _ -> eval env x args
   EPair a b -> do
     av <- eval env a []
     bv <- eval env b []
-    apply (VPair (plain av) (plain bv) Nothing) args
-  EAnn p x pr -> do
-    v <- eval env x [] >>= bindVal
-    condition True p "the value must satisfy its annotation" (eval env pr [v])
-    apply v args
+    apply (VPair av bv Nothing) args
   EIf p c t el -> do
     cv <- eval env c []
     case cv of
@@ -353,11 +262,9 @@ eval env e args = case e of
         suspendChoice normal (saveChoice p env cv (\x -> EIf p x t el) args)
   ECase p s alts -> do
     v <- eval env s []
-    sv <- case v of VJoin{} -> pure v; _ -> bindVal v
+    sv <- bindVal v
     let rows = [ Row [pt] env (\env' as -> eval env' b as) | (pt, b) <- alts ]
-        failK = do
-          emit (SFail (Oblig p "no alternative of this case matches"))
-          pure (natV' 0)
+        failK = pure (natV' 0)
         normal = matchRows p [sv] rows failK args
     suspendChoice normal (saveChoice p env sv (\x -> ECase p x alts) args)
 
@@ -368,7 +275,7 @@ apply v args = case v of
   VFun code have ->
     let allArgs = have ++ args
         n = arity code
-    in if length allArgs < n then pure (VFun code (map plain allArgs))
+    in if length allArgs < n then pure (VFun code allArgs)
        else let (now, later) = splitAt n allArgs in reduce code now later
   _ -> err "a value that is not a function is applied to an argument"
 
@@ -385,15 +292,9 @@ deeper m = do
 
 reduce :: Code -> [V] -> [V] -> M V
 reduce code now later = case code of
-  CLam p coverage env ps body -> deeper $
+  CLam p env ps body -> deeper $
     -- An impossible encoding has no result to apply to later arguments.
-    -- Keep the normal matcher for binding fields.
-    let failed = case coverage of
-          Exhaustive -> pure VUnreachable
-          NeedsProof -> do
-            emit (SFail (Oblig p "the argument does not match the lambda's pattern"))
-            pure VUnreachable
-    in matchRows p now [Row ps env (\env' as -> eval env' body as)] failed later
+    matchRows p now [Row ps env (\env' as -> eval env' body as)] (pure VUnreachable) later
   CDef r -> callDef r now later
   COp op -> do
     r <- case now of
@@ -415,7 +316,6 @@ reduce code now later = case code of
     apply r later
     where
       project a = VAtom <$> emitLet (if second then RSnd a else RFst a)
-  CCon _ tag _ bare -> apply (conValue tag bare now) later
   CSusp _ env e -> eval env e (now ++ later)
 
 binop :: String -> V -> V -> M V
@@ -450,35 +350,16 @@ binop op a b = do
     "%" -> prim PDivmod x y >>= proj True
     _ -> err ("unknown operator " ++ op)
 
--- | Emit a condition as an obligation (True) or an assumption (False).
--- The code that computes it stays in a block of its own: it exists only
--- for the proof.
-condition :: Bool -> Pos -> String -> M V -> M ()
-condition prove p what m = do
-  (stmts, r) <- inBlock m
-  case r of
-    Left () -> errAt p "a contract evaluates to a function; it should be a condition"
-    -- A constant result can still have obligations in its computation.
-    Right (ANat n) | n > 0, null stmts -> pure ()
-    Right a -> emit (if prove then SOblig (Oblig p what) (Block stmts a) else SAssume (Block stmts a))
-
 -- Pattern matching -----------------------------------------------------------
 
 data Row = Row [Pat] Env (Env -> [V] -> M V)
 
 -- | Head-normal form of a pattern: variable, wildcard, zero or pair.
-headPat :: Env -> Pat -> M Pat
-headPat env p = case p of
-  PCheckedNat n -> headPat env (PNat n)
-  PNat n | n > 0 -> pure (PPair (PNat 0) (PNat (n - 1)))
-  PCon q c ps -> case M.lookup c env of
-    Just (BCon _ tag ar bare)
-      | length ps /= ar ->
-          errAt q ("constructor " ++ c ++ " takes " ++ show ar ++ " arguments")
-      | bare -> headPat env (PNat tag)
-      | otherwise -> pure (PPair (PNat tag) (foldr PPair (PNat 0) ps))
-    _ -> errAt q (c ++ " is not a constructor")
-  _ -> pure p
+headPat :: Pat -> Pat
+headPat p = case p of
+  PCheckedNat n -> headPat (PNat n)
+  PNat n | n > 0 -> PPair (PNat 0) (PNat (n - 1))
+  _ -> p
 
 refutable :: Pat -> Bool
 refutable p = case p of
@@ -503,23 +384,19 @@ withChildren n action = do
 -- After a successful row test only the paths to the binders matter.
 -- Keep their pair tests so direct descent can see each parent of a
 -- recursive argument, without having to reconstruct it from the Boolean.
-bindingPath :: Env -> Pat -> M Pat
-bindingPath env pat = case pat of
-  PVar{} -> pure pat
-  PPair a b -> do
-    l <- bindingPath env a
-    r <- bindingPath env b
-    pure $ case (l,r) of
-      (PWild,PWild) -> PWild
-      _ -> PPair l r
-  PCon{} -> headPat env pat >>= bindingPath env
-  _ -> pure PWild
+bindingPath :: Pat -> Pat
+bindingPath pat = case pat of
+  PVar{} -> pat
+  PPair a b -> case (bindingPath a,bindingPath b) of
+    (PWild,PWild) -> PWild
+    (l,r) -> PPair l r
+  _ -> PWild
 
 matchRows :: Pos -> [V] -> [Row] -> M V -> [V] -> M V
 matchRows p vs rows failK args = case rows of
   [] -> failK
   Row pats env body : later -> do
-    pats' <- mapM (headPat env) pats
+    let pats' = map headPat pats
     case findIndex refutable pats' of
       Nothing -> do
         env' <- foldM bindPat env (zip pats' vs)
@@ -538,9 +415,7 @@ matchRows p vs rows failK args = case rows of
                      , all (canMiss (pats !! c)) column
                      , and (zipWith dynamic pats vs) -> do
           let test = Row pats env (\_ _ -> pure (natV' 1))
-              yes = do
-                paths <- mapM (bindingPath env) pats
-                matchRows p vs [Row paths env body] (pure VUnreachable) args
+              yes = matchRows p vs [Row (map bindingPath pats) env body] (pure VUnreachable) args
               no = matchRows p vs later failK args
           flag <- matchRows p vs [test] (pure (natV' 0)) [] >>= toAtom
           case flag of
@@ -551,25 +426,6 @@ matchRows p vs rows failK args = case rows of
         VEmpty{} -> emptyCase c
         VAtom (ANat n) -> pairCase c (natV' 0) (natV' (n - 1))
         VPair a b _ -> pairCase c a b
-        v@(VJoin n _ _ _) -> do
-          st <- get
-          let resume x = matchRows p (setAt c x vs) rows failK args
-          if not (esCanSplit st) then do
-            case (esCur st,esBlock st) of
-              (Just (i,_),SLet x RIf{} : _) | x == n ->
-                put st { esMatches = IS.insert i (esMatches st) }
-              _ -> pure ()
-            resume (plain v)
-          else do
-            modify (\s -> s { esCanSplit = False })
-            result <- splitMatch resume v
-            case result of
-              -- A split consumes the scrutinee's binding. A suspended
-              -- case will need it again when the function is applied.
-              VPending -> put st >> resume (plain v)
-              _ -> do
-                modify (\s -> s { esCanSplit = True })
-                pure result
         VAtom a@(AVar n) -> do
           -- A helper such as tail may match a parameter already known
           -- to be a pair. Joining its result with the impossible zero
@@ -620,40 +476,21 @@ matchRows p vs rows failK args = case rows of
               eq <- emitLet (RPrim PEq a (ANat n))
               branchIf eq (yes n) no
     emptyCase c = do
-      rows' <- catMaybes <$> mapM (specZero c) rows
+      let rows' = mapMaybe (specZero c) rows
       matchRows p vs rows' failK args
     pairCase c a b = do
-      rows' <- catMaybes <$> mapM (specPair c) rows
+      let rows' = mapMaybe (specPair c) rows
       matchRows p (vs ++ [a, b]) rows' failK args
-    specZero c (Row pats env body) = do
-      pt <- headPat env (pats !! c)
-      pure (case pt of
-        PVar _ _ -> Just (Row pats env body)
-        PWild -> Just (Row pats env body)
-        PNat 0 -> Just (Row (setAt c PWild pats) env body)
-        _ -> Nothing)
-    specPair c (Row pats env body) = do
-      pt <- headPat env (pats !! c)
-      pure (case pt of
-        PVar _ _ -> Just (Row (pats ++ [PWild, PWild]) env body)
-        PWild -> Just (Row (pats ++ [PWild, PWild]) env body)
-        PPair l r -> Just (Row (setAt c PWild pats ++ [l, r]) env body)
-        PNat _ -> Nothing
-        PCheckedNat _ -> Nothing
-        PCon {} -> Nothing)
-
--- A final conditional can be opened without moving any intervening
--- checks. Reuse each arm's statements once, then continue its match.
-splitMatch :: (V -> M V) -> V -> M V
-splitMatch resume v@(VJoin n _ t e) = do
-  ss <- gets esBlock
-  case ss of
-    SLet x (RIf c (Block ts _) (Block es _)) : rest | n == x -> do
-      modify (\s -> s { esBlock = rest })
-      let extend stmts value = mapM_ emit stmts >> splitMatch resume value
-      branchIf c (extend ts t) (extend es e)
-    _ -> resume (plain v)
-splitMatch resume v = resume v
+    specZero c (Row pats env body) = case headPat (pats !! c) of
+      PVar _ _ -> Just (Row pats env body)
+      PWild -> Just (Row pats env body)
+      PNat 0 -> Just (Row (setAt c PWild pats) env body)
+      _ -> Nothing
+    specPair c (Row pats env body) = case headPat (pats !! c) of
+      PVar _ _ -> Just (Row (pats ++ [PWild, PWild]) env body)
+      PWild -> Just (Row (pats ++ [PWild, PWild]) env body)
+      PPair l r -> Just (Row (setAt c PWild pats ++ [l, r]) env body)
+      _ -> Nothing
 
 bindPat :: Env -> (Pat, V) -> M Env
 bindPat env (pt, v) = case pt of
@@ -666,21 +503,14 @@ bindPat env (pt, v) = case pt of
 
 -- | Bind the definitions of a store. Functions see each other (13.7);
 -- definitions without parameters are evaluated once, here (13.8).
-bindStore :: Env -> [DataDecl] -> [Def] -> M Env
-bindStore outer datas defs0 = do
+bindStore :: Env -> [Def] -> M Env
+bindStore outer defs = do
   separate <- gets esSeparate
-  let defs = defs0 ++ map dataDefs datas
-      cons = [ (c, BCon c tag (length fields) bare)
-             | d <- datas
-             , let bare = all (null . snd) (ddCons d)
-             , (tag, (c, fields)) <- zip [0 ..] (ddCons d) ]
-      funs = [ d | d <- defs, defArity d > 0 ]
+  let funs = [ d | d <- defs, defArity d > 0 ]
       nulls = [ d | d <- defs, defArity d == 0 ]
   ids <- mapM (const freshInt) nulls
-  let isNat d = defName d == "Nat" && posFile (defPos d) == "<prelude>"
-      env' = M.union
-               (M.fromList (cons
-                  ++ [ (defName d, BDef (DefRef d env' (defPos d `S.member` separate) (isNat d))) | d <- funs ]
+  let env' = M.union
+               (M.fromList ([ (defName d, BDef (DefRef d env' (defPos d `S.member` separate))) | d <- funs ]
                   ++ [ (defName d, BVal i (VUnset (defName d))) | (d, i) <- zip nulls ids ]))
                outer
       -- order the nullary definitions by what they need
@@ -699,9 +529,6 @@ bindStore outer datas defs0 = do
   forM_ ordered $ \(d, i) -> do
     modify (\s -> s { esPos = defPos d })
     v <- eval env' (clBody (head (defClauses d))) []
-    forM_ (defSig d) $ \sig -> case sig of
-      [pr] -> condition True (defPos d) (defName d ++ " must satisfy its signature") (eval env' pr [v])
-      _ -> pure ()
     v' <- bindVal v
     modify (\s -> s { esOverride = IM.insert i v' (esOverride s) })
   pure env'
@@ -723,7 +550,7 @@ capturedOf :: Code -> M [(Int, V)]
 capturedOf code = do
   r <- case code of
     CDef r -> evalStateT (capDef r) S.empty
-    CLam p _ env ps b -> do
+    CLam p env ps b -> do
       fv <- fvOf p (fvExpr (ELam p ps b))
       evalStateT (capNames env fv) S.empty
     CSusp p env e -> evalStateT (capNames env (fvExpr e)) (S.singleton p)
@@ -754,10 +581,9 @@ capturedOf code = do
 codeKey :: Code -> CodeKey
 codeKey c = case c of
   CDef r -> KDef (defPos (drDef r))
-  CLam p _ _ _ _ -> KLam p
+  CLam p _ _ _ -> KLam p
   COp o -> KOp o
   CProj b -> KProj b
-  CCon n _ _ _ -> KCon n
   CSusp p _ _ -> KSusp p
 
 data FS = FS
@@ -821,97 +647,8 @@ rebV captured v = case v of
     modify (\s -> s { rbParams = rbParams s ++ [p] })
     pure (VAtom (AVar p))
 
-headerEnv :: DefRef -> [V] -> M Env
-headerEnv r args = case defHeader (drDef r) of
-  Nothing -> pure (drEnv r)
-  Just h -> foldM bind (drEnv r) (zip (hdParams h) args)
-  where
-    bind env (pt, v) = case pt of
-      PVar _ _ -> bindPat env (pt, v)
-      PWild -> pure env
-      _ -> errAt (defPos (drDef r)) "the parameters of a contract must be variables"
-
-contractPre :: Bool -> Pos -> DefRef -> [V] -> M ()
-contractPre prove p r args = do
-  let d = drDef r
-      name = defName d
-  forM_ (defSig d) $ \sig ->
-    forM_ (zip3 [1 :: Int ..] (init sig) args) $ \(k, pr, a) ->
-      condition prove p ("argument " ++ show k ++ " of " ++ name ++ " must satisfy its signature")
-        (eval (drEnv r) pr [a])
-  forM_ (defHeader d >>= hdRequires) $ \req -> do
-    env <- headerEnv r args
-    condition prove p ("the precondition of " ++ name ++ " must hold") (eval env req [])
-
-contractPost :: Bool -> Pos -> DefRef -> [V] -> V -> M ()
-contractPost prove p r args res = do
-  let d = drDef r
-      name = defName d
-  forM_ (defSig d) $ \sig ->
-    condition prove p ("the result of " ++ name ++ " must satisfy its signature")
-      (eval (drEnv r) (last sig) [res])
-  forM_ (defHeader d >>= hdEnsures) $ \ens -> do
-    env <- headerEnv r args
-    condition prove p ("the postcondition of " ++ name ++ " must hold") (eval env ens [res])
-
-hasExplicitPre :: Def -> Bool
-hasExplicitPre d = isJust (defSig d) || isJust (defHeader d >>= hdRequires)
-
--- Coverage only tests patterns. Replaying binder paths here would add
--- unreachable zero leaves to otherwise obviously positive proof trees.
-coverageRows :: DefRef -> [Row]
-coverageRows r =
-  [ Row (map unbind (clPats c)) (drEnv r) (\_ _ -> pure (natV' 1))
-  | c <- defClauses (drDef r) ]
-  where
-    unbind PVar{} = PWild
-    unbind (PPair a b) = PPair (unbind a) (unbind b)
-    unbind (PCon p n ps) = PCon p n (map unbind ps)
-    unbind pat = pat
-
 clauseRows :: DefRef -> [Row]
 clauseRows r = [ Row (clPats c) (drEnv r) (\env as -> eval env (clBody c) as) | c <- defClauses (drDef r) ]
-
--- Keep the obligation at the call even if its result is unused. As for
--- a partial lambda, failure supplies no alternative to a returned function.
-failedClause :: Pos -> Def -> M V
-failedClause p d = do
-  emit (SFail (Oblig p ("no clause of " ++ defName d ++ " matches its arguments")))
-  pure VUnreachable
-
--- | 9.5: for a definition with no stated precondition, "the arguments match
--- one of the clauses" is an implicit precondition.
-coverCond :: Bool -> Pos -> DefRef -> [V] -> M ()
-coverCond prove p r args = unless (hasExplicitPre d || any catchAll (defClauses d)) $
-  condition prove p ("the arguments must match a clause of " ++ defName d)
-    (matchRows (defPos d) args (coverageRows r) (pure (natV' 0)) [])
-  where
-    d = drDef r
-    -- The type checker appends an impossible arm to exhaustive matches.
-    -- Keep their structural splits: the prover can need the resulting
-    -- shape facts, for example to establish NonEmpty after map and tail.
-    catchAll (Clause _ _ EUnreachable) = False
-    catchAll (Clause _ ps _) = all (not . refutable) ps
-
-measureOf :: DefRef -> [V] -> M (Maybe Atom)
-measureOf r args = case defHeader (drDef r) >>= hdDecreasing of
-  Nothing -> pure Nothing
-  Just m -> deeper $ do
-    env <- headerEnv r args
-    v <- eval env m []
-    Just <$> toAtom v
-
--- Inspect only the column scrutinized first. Elements may be dynamic.
--- A literal numeral represents a whole right spine of zero heads.
-shortInput :: Def -> [V] -> Bool
-shortInput d args = case defClauses d of
-  c:_ | Just j <- findIndex refutable (clPats c), v:_ <- drop j args -> known 8 v
-  _ -> False
-  where
-    known _ VEmpty{} = True
-    known k (VAtom (ANat n)) = n <= k
-    known k (VPair _ t _) = k > 0 && known (k - 1) t
-    known _ _ = False
 
 callDef :: DefRef -> [V] -> [V] -> M V
 callDef r args later
@@ -921,63 +658,22 @@ callDef r args later
       unless (null later) $
         errAt p ("the recursive function " ++ defName d ++ " is applied to too many arguments \
                  \(recursive functions cannot return functions)")
-      saved <- get
       (shape, fs) <- runStateT (flatV False 0 (VFun (CDef r) args)) (FS IM.empty [] 0 0)
-      case esUnfold saved of
-        Just u | esCanSplit saved, S.member shape (unfoldTargets u), shortInput d args -> do
-          when (callsLeft u == 0) (err "callback expansion limit reached")
-          -- Arguments have already run. Discard only flatV's temporary
-          -- packing so the callback retains the caller's child origins.
-          put saved { esUnfold = Just u { callsLeft = callsLeft u - 1, expanding = True } }
-          res <- inline
-          modify (\s -> s { esUnfold = fmap (\v -> v { expanding = expanding u }) (esUnfold s) })
-          pure res
-        _ -> emitInstance p shape fs
+      keys <- gets esKeys
+      iid <- maybe (createInst r (map actual args) shape (fsDepth fs)) pure (M.lookup shape keys)
+      VAtom <$> emitLet (RCall iid (reverse (fsLeaves fs)))
   where
     d = drDef r
-    inline = deeper $ do
-      p <- gets esPos
-      contractPre True p r args
-      -- A clause match can choose a function just like an explicit case.
-      -- Keep the eager checks above and in the arms. A later application
-      -- resumes the definition with its already evaluated arguments.
-      res <- suspendChoice
-        (matchRows (defPos d) args (clauseRows r) (failedClause p d) later)
-        (pure (VFun (CDef r) (map plain (args ++ later))))
-      unless (isFun res) $
-        contractPost True (defPos d) r (take (defArity d) args) res
-      pure res
+    -- A clause match can choose a function just like an explicit case.
+    -- A later application resumes the definition with its already
+    -- evaluated arguments.
+    inline = deeper $ suspendChoice
+      (matchRows (defPos d) args (clauseRows r) (pure VUnreachable) later)
+      (pure (VFun (CDef r) (args ++ later)))
     -- flatV serializes an impossible runtime field as zero (toAtom).
-    -- Check exactly that argument at this call boundary. Matching the
-    -- sentinel directly would propagate it through even exhaustive
-    -- coverage tests, turning their result into a false obligation.
     actual VUnreachable = natV' 0
     actual (VPair a b v) = VPair (actual a) (actual b) v
     actual v = v
-    emitInstance p shape fs = do
-      let leaves = reverse (fsLeaves fs)
-          inputs = map actual args
-      keys <- gets esKeys
-      iid <- case M.lookup shape keys of
-        Just i -> pure i
-        Nothing -> createInst r inputs shape (fsDepth fs)
-      contractPre True p r inputs
-      coverCond True p r inputs
-      -- Establish descent before unfolding the call or assuming its
-      -- postcondition. Both rely on the induction hypothesis.
-      cur <- gets esCur
-      case cur of
-        Just (caller, callerM) -> do
-          m <- measureOf r inputs
-          case (m, callerM) of
-            (Just m', Just m0) -> emit (SDecr p caller iid m' m0)
-            _ -> pure ()
-        Nothing -> pure ()
-      res <- emitLet (RCall iid leaves (map (const Nothing) leaves))
-      let resV = VAtom res
-      contractPost False p r inputs resV
-      pure resV
-
 -- Count only new peaks on re-entry. A fixed callback (10.3) hits esKeys,
 -- and a finite change of callback can settle on an existing instance.
 -- Keep the history across mutual calls, but never across sibling calls.
@@ -1002,103 +698,34 @@ createInst r args shape depth = do
     VFun _ as -> pure as
     _ -> err "internal: rebuild"
   saved <- get
-  put saved { esBlock = [], esCanSplit = False, esMatched = M.empty
+  put saved { esBlock = [], esMatched = M.empty
             , esOverride = IM.union (rbOver rb) (esOverride saved)
-            , esCur = Nothing, esPos = defPos d, esGrowth = M.insert (defPos d) growth active }
-  -- retain the measure for dependency and decrease checks (11.3)
-  (mstmts, mres) <- inBlock (maybe (natV' 0) VAtom <$> measureOf r args')
-  let measureBlock = case (defHeader d >>= hdDecreasing, mres) of
-        (Just _, Right a) -> Just (Block mstmts a)
-        _ -> Nothing
-  -- the body
-  contractPre False (defPos d) r args'
-  coverCond False (defPos d) r args'
-  m0 <- measureOf r args'
-  modify (\s -> s { esCur = Just (iid, m0), esCanSplit = shape `S.member` esRetry s })
-  res <- matchRows (defPos d) args' (clauseRows r) (failedClause (defPos d) d) []
+            , esPos = defPos d, esGrowth = M.insert (defPos d) growth active }
+  res <- matchRows (defPos d) args' (clauseRows r) (pure VUnreachable) []
   when (isFun res) $
     errAt (defPos d) ("the recursive function " ++ defName d ++ " returns a function")
   ra <- toAtom res
-  modify (\s -> s { esPos = defPos d, esCanSplit = False })
-  contractPost True (defPos d) r args' res
   body <- gets (reverse . esBlock)
-  let inst = Inst iid (defName d) (defPos d) (rbParams rb) (Block body ra) measureBlock (drIsNat r)
-               (defName d == "same" && posFile (defPos d) == "<prelude>")
-               (isJust (defSig d) || isJust (defHeader d >>= hdRequires) || isJust (defHeader d >>= hdEnsures))
-  let ranks = [x | (k,VAtom (AVar x)) <- zip [0..] args', k `elem` defRankArgs d]
-  modify (\s -> s { esBlock = esBlock saved, esCanSplit = esCanSplit saved, esOverride = esOverride saved
+  let inst = Inst iid (defName d) (defPos d) (rbParams rb) (Block body ra)
+  modify (\s -> s { esBlock = esBlock saved, esOverride = esOverride saved
                   , esMatched = esMatched saved
-                  , esCur = esCur saved, esPos = esPos saved, esGrowth = esGrowth saved
-                  , esInsts = IM.insert iid inst (esInsts s)
-                  , esRanks = IM.insert iid ranks (esRanks s) })
+                  , esPos = esPos saved, esGrowth = esGrowth saved
+                  , esInsts = IM.insert iid inst (esInsts s) })
   pure iid
 
--- Modules --------------------------------------------------------------------
-
-moduleEnv :: Pos -> String -> M Env
-moduleEnv p name = do
-  envs <- gets esModEnvs
-  case M.lookup name envs of
-    Just (Just env) -> pure env
-    Just Nothing -> errAt p ("modules import each other in a cycle through " ++ name)
-    Nothing -> do
-      mods <- gets esModules
-      m <- maybe (errAt p ("unknown module " ++ name)) pure (M.lookup name mods)
-      modify (\s -> s { esModEnvs = M.insert name Nothing (esModEnvs s) })
-      pre <- gets esPrelude
-      imported <- forM (modImports m) $ \(ip, i) -> do
-        ienv <- moduleEnv ip i
-        im <- maybe (errAt ip ("unknown module " ++ i)) pure (M.lookup i mods)
-        let own = S.fromList (map defName (modDefs im) ++ map ddName (modData im)
-                              ++ [ c | dd <- modData im, (c, _) <- ddCons dd ])
-        pure (M.restrictKeys ienv own)
-      env <- bindStore (M.unions (imported ++ [pre])) (modData m) (modDefs m)
-      modify (\s -> s { esModEnvs = M.insert name (Just env) (esModEnvs s) })
-      pure env
-
--- Resolution is common to all attempts. Only the reference checker
--- requests retries based on the results of descent analysis.
-type Attempt = S.Set Shape -> Maybe Unfold ->
-  Either String (Program,M.Map Shape Int,IS.IntSet,IM.IntMap [Name])
-
-lower :: Bool -> Maybe String -> Module -> M.Map String Module -> String ->
-  Either String (Attempt,[String])
-lower = lowerKeeping S.empty
-
--- The embedded compiler needs calls at explicit unit boundaries even
--- when the defining function would normally be inlined.
-lowerKeeping :: S.Set Pos -> Bool -> Maybe String -> Module -> M.Map String Module -> String ->
-  Either String (Attempt,[String])
-lowerKeeping keep proof test prelude mods mainName = do
-  let res = resolveProgram prelude mods mainName
-  unless (null (resErrors res)) $ Left (unlines (resErrors res))
-  let entry = fromMaybe "step" test
-      stepPos = case [ defPos d | Just m <- [M.lookup mainName mods], d <- modDefs m, defName d == entry ] of
-        p : _ -> p
-        [] -> noPos
-      st0 targets budget = ES proof 0 [] targets IS.empty budget False IM.empty IM.empty M.empty M.empty IM.empty
-               M.empty Nothing 0 noPos M.empty (S.union keep (resRecursive res)) mods M.empty M.empty
-      run = do
-        penv <- bindStore M.empty (modData prelude) (modDefs prelude)
-        modify (\s -> s { esPrelude = penv })
-        env <- moduleEnv noPos mainName
-        case test of
-          Just name -> lookupVar env stepPos name >>= toAtom
-          Nothing -> host env
-      host env = do
-        stepV <- case M.lookup "step" env of
-          Just _ -> lookupVar env noPos "step"
-          Nothing -> lift (Left (mainName ++ ": the program does not define step (spec 13.10)"))
-        let inp n = VAtom (AVar n)
-            pr a b = VPair a b Nothing
-            boundary = pr (pr (inp "in_ns") (inp "in_ni")) (pr (inp "in_s") (inp "in_i"))
-        unless (isFun stepV) $ lift (Left "step must be a function of the boundary value (spec 8.2)")
-        modify (\s -> s { esPos = stepPos })
-        r <- apply stepV [boundary]
-        toAtom r
-      attempt targets budget = do
-        (a, st) <- runStateT run (st0 targets budget)
-        let raw = Program (esInsts st) (Block (reverse (esBlock st)) a)
-                    ("in_ns", "in_ni", "in_s", "in_i") stepPos
-        pure (raw,esKeys st,esMatches st,esRanks st)
-  pure (attempt,resWarnings res)
+-- | Lower the step of a closed set of definitions. The embedded compiler
+-- needs calls at explicit unit boundaries even when the defining function
+-- would normally be inlined.
+lower :: S.Set Pos -> [Def] -> [Def] -> Either String Program
+lower keep prelude defs = do
+  (r, st) <- runStateT run (ES 0 [] IM.empty M.empty M.empty IM.empty M.empty 0 noPos M.empty
+                               (S.union keep (recursiveDefs prelude defs)))
+  pure (Program (esInsts st) (Block (reverse (esBlock st)) r) ("in_ns", "in_ni", "in_s", "in_i") noPos)
+  where
+    inp = VAtom . AVar
+    pr a b = VPair a b Nothing
+    boundary = pr (pr (inp "in_ns") (inp "in_ni")) (pr (inp "in_s") (inp "in_i"))
+    run = do
+      env <- bindStore M.empty prelude >>= (`bindStore` defs)
+      step <- lookupVar env noPos "step"
+      apply step [boundary] >>= toAtom

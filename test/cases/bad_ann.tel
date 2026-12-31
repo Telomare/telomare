@@ -1,2 +1,2 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 96
 step (_, (s, i)) = (s, assert isNumeral i)

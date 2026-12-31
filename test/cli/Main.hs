@@ -3,7 +3,7 @@ module Main (main) where
 import Control.Exception (bracket)
 import Control.Monad (forM_, replicateM, unless, when)
 import Data.List (intercalate, isInfixOf, isPrefixOf, sort)
-import System.Environment (getArgs, setEnv)
+import System.Environment (getArgs, lookupEnv, setEnv, unsetEnv)
 import System.Directory
 import System.Exit
 import System.FilePath ((</>), getSearchPath, searchPathSeparator)
@@ -236,8 +236,6 @@ entryStore dir = do
   mutual "1" "" "(3, 1)" "native bodies 3 lowered, 2 reused"
   mutual "2" "" "(3, 2)" "native bodies 1 lowered, 4 reused"
   mutual "2" " + 1" "(6, 4)" "native bodies 2 lowered, 3 reused"
-  forM_ ["build","compile","stream"] $ \cmd ->
-    check (args cmd ++ ["--compiler","unused"]) "" (ExitFailure 1) "" ["only supports the bundled compiler"]
 
 proofStore :: FilePath -> IO ()
 proofStore dir = do
@@ -764,7 +762,7 @@ nativeTimeTests compile = do
     , "step (_, (s,i)) = (s,f (readNat 0 i))" ] "50000"
 
 -- The external compiler owns the check. An invalid source distinguishes
--- its answer from a silent fallback to the seed.
+-- its answer from a silent fallback to the embedded compiler.
 compilerTests :: FilePath -> IO ()
 compilerTests dir = do
   let source = dir </> "Invalid.tel"
@@ -776,12 +774,13 @@ compilerTests dir = do
       selected = ["check",source,"--compiler",exe]
       bad args msg = check args "" (ExitFailure 1) "" [msg]
   writeFile source "law broken = False\n"
+  -- The reply (0,[]) is a success without warnings.
   script "echo 1"
   check selected "" ExitSuccess "ok\n" []
   script "echo 1; echo 1"
   bad selected "expected one compiler reply"
   script "echo 0"
-  bad selected "invalid check reply"
+  bad selected "empty compiler reply"
   script "echo invalid"
   bad selected "invalid compiler reply"
   script "echo 1; echo failed >&2; exit 7"
@@ -793,8 +792,8 @@ compilerTests dir = do
   forM_ ["--backend","--model","--seed","--proof-opt","--checked"] $ \flag ->
     bad ["stream",source,flag] ("unknown option " ++ flag)
 
--- One program for each way the CLI can answer. build-test --typed checks
--- the language itself against the reference compiler.
+-- One program for each way the CLI can answer. build-test covers the
+-- language itself.
 sourceTests :: FilePath -> IO ()
 sourceTests dir = do
   let file = dir </> "Client.tel"
@@ -884,6 +883,9 @@ main = do
   -- stops working once a check changes to its scratch directory.
   path <- getSearchPath >>= mapM makeAbsolute
   setEnv "PATH" (intercalate [searchPathSeparator] path)
+  -- Without a native compiler, say so explicitly to avoid the hint.
+  selected <- lookupEnv "TELOMARE_COMPILER"
+  when (selected == Nothing) (setEnv "TELOMARE_COMPILER" "embedded")
   args <- getArgs
   case args of
     ["--content-store"] -> storeTests
@@ -899,16 +901,57 @@ preludeExamples =
     (code,out,err) <- readProcessWithExitCode "telomare" ["test",file,"--no-cache"] ""
     unless (code == ExitSuccess) (fail (file ++ "\n" ++ out ++ err))
 
+-- Only the embedded compiler splits a request into units, so these tests
+-- choose it whatever the caller selected.
 storeTests :: IO ()
-storeTests = do
+storeTests = withCompiler (Just "embedded") $ do
   withScratch contentStore
   when (arch == "x86_64" && os == "linux") (withScratch entryStore)
+
+withCompiler :: Maybe String -> IO a -> IO a
+withCompiler choice action = bracket (lookupEnv name) set (const (set choice >> action))
+  where
+    name = "TELOMARE_COMPILER"
+    set = maybe (unsetEnv name) (setEnv name)
+
+-- An explicit choice wins over the environment, and the environment over an
+-- installed build. Suggest installing one only when nothing was chosen.
+choiceTests :: FilePath -> IO ()
+choiceTests dir = do
+  let source = dir </> "Good.tel"
+      exe = dir </> "always"
+      cache = dir </> "cache"
+      args = ["check",source]
+      slow = "Run `telomare bootstrap` once"
+  writeFile source "x = 1\n"
+  writeFile exe "#!/bin/sh\nread -r request\necho failed >&2; exit 7\n"
+  getPermissions exe >>= \p -> setPermissions exe p {executable=True}
+  withCompiler (Just exe) $ do
+    check args "" (ExitFailure 1) "" ["status 7"]
+    check (args ++ ["--compiler","embedded"]) "" ExitSuccess "ok\n" []
+  withCompiler (Just "embedded") (check args "" ExitSuccess "ok\n" [])
+  withCompiler Nothing $ bracket (lookupEnv "XDG_CACHE_HOME") (maybe (unsetEnv "XDG_CACHE_HOME") (setEnv "XDG_CACHE_HOME")) $ \_ -> do
+    setEnv "XDG_CACHE_HOME" cache
+    check args "" ExitSuccess "ok\n" [slow]
+
+-- Whole replies can be reused with any compiler. The key covers its bytes.
+externalStore :: FilePath -> IO ()
+externalStore dir = do
+  let source = dir </> "Good.tel"
+      args = ["check",source,"--store",dir </> "store"]
+  writeFile source "x = 1\n"
+  check args "" ExitSuccess "ok\n" ["check [miss]"]
+  check args "" ExitSuccess "ok\n" ["check [cached]"]
+  writeFile source "x = 1 + True\n"
+  check args "" (ExitFailure 1) "" ["(60)"]
 
 allTests :: IO ()
 allTests = do
   withScratch compilerTests
   withScratch terminalTests
   storeTests
+  when (arch == "x86_64" && os == "linux") (withScratch choiceTests)
+  withScratch externalStore
   preludeExamples
   when (arch == "x86_64" && os == "linux") $ do
     withScratch proofStore

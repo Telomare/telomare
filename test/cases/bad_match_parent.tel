@@ -1,4 +1,4 @@
--- expect-error: no argument gets structurally smaller
+-- expect-error: 90
 -- One arm returns the whole input under the same tag as a child.
 data View = Done | More (Fix List)
 view t = case t of

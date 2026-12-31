@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 96
 -- Structural descent needs a retry. The assertion must still be rejected.
 data View = Stop | More (Fix List)
 view (PackFix []) = Stop

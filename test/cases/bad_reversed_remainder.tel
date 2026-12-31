@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 96
 multiple x y = x % y == 0
 step (_, (s, i)) =
   let a = spine i + 1

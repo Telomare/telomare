@@ -1,4 +1,4 @@
--- expect-error: cannot bound the recursion of
+-- expect-error: 90
 -- Only one of the two results of the choice is smaller.
 f m n = if n == 0 then 0 else f m (if m == 1 then n else n-1)
 step (_, (s,i)) = (s, natTree (f (readNat 0 s) (readNat 0 i)))

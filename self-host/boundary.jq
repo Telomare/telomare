@@ -1,9 +1,9 @@
 # Allowed direct edges within the package. Check every production component
-# so an indirect dependency cannot bring the reference checker into the host.
+# so an indirect dependency cannot bring the seed or the tests into the host.
 {
   "exe:telomare": ["lib", "lib:portable"],
   "lib": ["lib:bootstrap", "lib:portable"],
-  "lib:bootstrap": ["lib:seed"],
+  "lib:bootstrap": ["lib:portable", "lib:seed"],
   "lib:seed": ["lib:portable"],
   "lib:portable": []
 } as $allowed |

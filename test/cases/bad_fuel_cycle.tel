@@ -1,4 +1,4 @@
--- expect-error: cyclic dependency in the measure
+-- expect-error: 89
 f n decreasing g n
 f 0 = 0
 f n = f (n - 1)

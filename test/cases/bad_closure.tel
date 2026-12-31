@@ -1,4 +1,4 @@
--- expect-error: 10.4c
+-- expect-error: 91
 go k [] = k []
 go k (x : xs) = go (\r -> k (x : r)) xs
 step (_, (s, i)) = (s, go id (forest i))

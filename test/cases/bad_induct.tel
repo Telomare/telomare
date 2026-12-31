@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 96
 step (_, (s, i)) =
   let xs = forest i
   in if all isNumeral xs then (s, assert (all isNumeral) (map (\x -> PackFix [x,x]) xs)) else (s, [])

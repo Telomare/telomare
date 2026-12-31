@@ -1,4 +1,4 @@
--- expect-error: the measure must decrease
+-- expect-error: 90
 gcd a b decreasing a
 gcd a 0 = a
 gcd a b = gcd b (a mod b)

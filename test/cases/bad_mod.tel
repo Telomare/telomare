@@ -1,2 +1,2 @@
--- expect-error: expected Positive
+-- expect-error: 93
 step (_, (s, i)) = (s, 10 mod (spine i))

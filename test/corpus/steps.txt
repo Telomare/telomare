@@ -1,0 +1,1519 @@
+-- Small steps over the types, scopes and list operations of the language. See Corpus.hs.
+=== accept
+-- A running total: the state is the sum of the inputs so far.
+step (_, (s, i)) = (extendTree s i, extendTree s i)
+=== accept
+-- The same running total as counter.tel, with a two-argument helper.
+step (_, (s, i)) = (total s i, total s i)
+
+total state input = extendTree state input
+=== accept
+-- Add positive inputs to the running total. Zero resets the counter.
+step (_, (s, i)) =
+  if fewerChildren emptyTree i
+  then (extendTree s i, extendTree s i)
+  else (emptyTree, emptyTree)
+=== accept
+-- Local definitions share a scope, including references to later values.
+step (_, (s,i)) =
+  let total = extendTree previous i
+      previous = if fewerChildren emptyTree i then s else emptyTree
+  in (total,total)
+=== accept
+-- Save the head and return the tail. Empty input preserves the state.
+step (_, (s,i)) = case forest i of
+  [] -> (s,emptyTree)
+  x:xs -> (x,PackFix xs)
+=== accept
+step (_, (s,i)) = (s, total (forest i) emptyTree)
+
+total xs acc = case xs of
+  [] -> acc
+  x:rest -> total rest (extendTree acc x)
+=== accept
+-- Save the last element and return its predecessor. Pad short inputs
+-- on the left with the saved state.
+step (_, (s,i)) = (\(a,b) -> (b,a)) (lastPair (forest i) (s,s))
+
+lastPair xs (a,b) = case xs of
+  [] -> (a,b)
+  x:ys -> lastPair ys (b,x)
+=== accept
+-- Remember the last item. Report the previous state and the item
+-- before the last one, filling missing items with the previous state.
+step (_, (s,i)) = (case lastPair (forest i) (s,s) of
+  (a,b) -> remember b a) s
+
+remember next previous saved = (next,(saved,previous))
+
+lastPair xs (a,b) = case xs of
+  [] -> (a,b)
+  x:ys -> lastPair ys (b,x)
+=== accept
+-- input: []
+-- output: 0
+-- input: [3]
+-- output: 3
+-- input: [1,2]
+-- output: 1
+-- input: []
+-- output: 4
+-- The inner 'in' closes the case and its let. The next binding
+-- still belongs to the outer let.
+step (_, (s,i)) =
+  let next =
+        let x = case forest i of
+              [] -> s
+              a:_ -> a
+        in extendTree s x
+      out = trimTree next s
+  in (next,out)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in (nonempty xs && fewerChildren (head xs) i,null ys || fewerChildren s (head ys))
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in (null xs || nonempty ys && fewerChildren s i,(null xs || nonempty ys) && fewerChildren s i)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty xs && nonempty ys then (head xs,head ys) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if null xs || null ys then (s,i) else (head xs,head ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if not (null xs || null ys) then (head xs,head ys) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if not (nonempty xs && nonempty ys) then (s,i) else (head xs,head ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty xs && nonempty (tail xs) then (s,map (\_ -> head (tail xs)) ys) else (s,ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty (reverse xs)) then (s,map (\_ -> head (tail xs)) ys) else (s,ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty xs && null (tail xs) then (s,map (\_ -> case xs of [x] -> x) ys) else (s,ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if null xs || nonempty (tail xs) then (s,i) else (s,case xs of [x] -> x)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty xs && nonempty (tail xs) then pick xs else (s,i)
+pick (x:y:_) = (x,y)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty xs) then let zs = tail xs in (s,head zs) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty xs) && null (tail (tail xs)) then (s,case xs of [a,b] -> b) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty xs) && null (tail (tail xs)) then (s,map (\_ -> case xs of [a,b] -> b) ys) else (s,ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty xs) && null (tail (tail xs)) then (s,map (pick xs) ys) else (s,ys)
+pick [a,b] _ = b
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty xs && nonempty ys && fewerChildren (head xs) (head ys) then (head xs,head ys) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if any (fewerChildren i) xs then (s,head xs) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if all (fewerChildren i) xs then (s,i) else (s,head xs)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if any (fewerChildren i) xs then (s,map (\_ -> head xs) ys) else (s,ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if all (fewerChildren i) xs then (s,ys) else (s,map (\_ -> head xs) ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (dropWhile (fewerChildren i) xs) then (s,map (\_ -> head xs) ys) else (s,ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty (takeWhile (fewerChildren i) xs)) then (s,map (\_ -> head (tail xs)) ys) else (s,ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in if nonempty (tailOrEmpty (filter (fewerChildren i) xs)) then (s,map (\_ -> head (tail xs)) ys) else (s,ys)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in case takeWhile (fewerChildren i) xs of [] -> (s,i); _:_ -> (s,head xs)
+=== accept
+step (_, (s,i)) = let xs = forest s; ys = forest i in (s,filter (\x -> nonempty (forest x) && fewerChildren x i || null xs) ys)
+=== accept
+step (_, (s,i)) =
+  let xs = forest i
+  in if nonempty xs then
+       let f = (\(x:_) -> extendTree x) xs
+       in (s,f s)
+     else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (\(x:ys) -> (x,PackFix ys)) xs
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then pick xs else none xs s
+pick (x:ys) = (x,PackFix ys)
+none [] a = (a,a)
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (\[] -> (s,s)) xs else (\a (x:_) -> (a,x)) s xs
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else pick xs (s,i) xs
+pick (x:_) (a,b) (_:ys) = (extendTree a x,PackFix ys)
+=== accept
+step (_, (s,i)) = case forest i of [] -> (s,i); xs -> (\ys -> (head ys,PackFix (tail ys))) xs
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then forward xs else (s,i)
+forward ys = pick ys
+pick (x:zs) = (x,PackFix zs)
+=== accept
+step (_, (s,i)) =
+  let xs = forest i
+  in if null xs then (s,i) else
+       let f = add xs
+       in (s,f s)
+add (x:_) = extendTree x
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,add xs s) else (s,i)
+add (x:_) = extendTree x
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,(\(x:_) -> extendTree x) xs s) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (\(x:_) -> (x,head xs)) xs else (s,i)
+=== accept
+step (_, (s,i)) =
+  let xs = forest i
+  in if null xs then (s,i) else
+       let f = case xs of x:_ -> extendTree x
+       in (s,f s)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (case xs of x:ys -> (x,PackFix ys)) else (case xs of [] -> (s,i))
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,(case xs of x:_ -> trimTree x) s)
+=== accept
+step (_, (s,i)) = case forest i of [] -> (s,i); xs -> case xs of x:ys -> (x,PackFix ys)
+=== accept
+step (_, (s,i)) = case forest i of x:_ -> (x,i); xs -> case xs of [] -> (s,s)
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (i,s) else case xs of ys -> (head ys,PackFix (tail ys))
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if null xs then a else case xs of x:ys -> f ys (extendTree a x)
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if nonempty xs then (case xs of x:ys -> f (trimTree a x) ys) else (case xs of [] -> a)
+=== accept
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if n < length xs then keep n (tail xs) else xs
+=== accept
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if length xs <= n then xs else keep n (tail xs)
+=== accept
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if length xs > n then keep n (tailOrEmpty xs) else xs
+=== accept
+step ((n,_),(_,i)) = ((),keep (forest i) n)
+keep xs n = if length xs > n then keep (tail xs) (n+1) else xs
+=== accept
+step ((_,_),(s,i)) = ((),keep (forest i) (forest s))
+keep xs ys = if length xs > length ys then keep (tail xs) ys else xs
+=== accept
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if n >= length xs then xs else case xs of _:ys -> keep n ys
+=== accept
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if limit n < length xs then keep n (tail xs) else xs
+limit n = n + 1
+=== accept
+step ((n,m),_) = if n < m then (n / m,n % m) else (m,n)
+=== gap 93
+step ((n,m),_) = if n >= m then ([],[]) else (map (flip (/) m) [n,m],map (flip (%) m) [m,n])
+=== accept
+step ((n,_),(s,i)) = let xs = forest i in if n < length xs then (s,map (extendTree (head xs)) (forest s)) else (s,[])
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs >= 1 then f (tail xs) else xs
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs > 1 then f (tail xs) else xs
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs > 1 then f (tail (tail xs)) else xs
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs > 2 then f (tail (tail (tail xs))) else xs
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = case xs of [] -> []; _:ys -> f (tailOrEmpty ys)
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs < 2 then xs else f (tail xs)
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs == 2 then f (tail xs) else xs
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if length xs /= 1 then xs else f (tail xs)
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if 0 == length xs then xs else f (tail xs)
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = case xs of [] -> xs; _:ys -> f ys
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = case xs of [] -> xs; rest -> f (tail rest)
+=== accept
+step (_,(_,i)) = ((),f (forest i))
+f xs = if nonempty xs then f (tail xs) else xs
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if length xs > 1 then f (tail xs) (head (tail xs)) else a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if length xs >= 2 then f (tail xs) (extendTree a (head xs)) else a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if length xs == 2 then f (tail xs) (case xs of [_,x] -> x) else a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if length xs < 2 then a else case xs of _:ys -> f ys (head ys)
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if 2 > length xs then a else f (head (tail xs)) (tail xs)
+=== accept
+step ((n,m),_) = (n + m * 2 - 1, n - m - 1)
+=== accept
+step ((n,m),_) = (n * m, n == m)
+=== accept
+step ((n,_),_) = (n / 5,n % 5)
+=== accept
+step ((n,m),_) = (n / 5 * m % 3,n % 4 / 2 + m)
+=== accept
+step ((n,m),_) = (n / (m + 1),n % (1 + m))
+=== accept
+step ((n,m),_) = (case m of 0 -> n; _ -> n / m, m)
+=== gap 93
+step ((n,m),_) = if m == 0 then ([],[]) else (map (flip (/) m) [n,m],map (flip (%) m) [m,n])
+=== accept
+step ((n,m),_) = if 0 < m then (map (divide m) [n,m],m) else ([],m)
+divide d x = x / d
+=== accept
+step ((n,m),(_,i)) = let xs = forest i in if nonempty xs then (n / length xs,m % length xs) else (n,m)
+=== accept
+step ((n,m),_) = (case n of 0 -> 9; 1 -> 8; x -> x,m)
+=== accept
+f 0 = 7; step ((n,m),_) = (map f [n,m,0,1],map f []); f 0 = 3; f n = n
+=== accept
+step (_, (s,i)) = (s,f (forest i)); f [] = emptyTree; f (x:_) = x
+=== accept
+step ((n,m),_) = (f n m,f m n); f 1 x = x; f x y = x + y
+=== accept
+step (_, (s,i)) = (s,f (forest i) s); f [] x = x; f (x:xs) a = if fewerChildren a x then f xs x else f xs a
+=== accept
+step (_, (s,i)) = (s,f s (forest i)); f a [] = a; f a (x:xs) = if fewerChildren x a then x else f a xs
+=== accept
+step ((n,m),_) = (f n [], f n [m]); f a [] = a; f n (x:xs) = if x == 0 then f n xs else x
+=== accept
+step (_, (s,i)) = (s,f extendTree (forest i) s i); f op [] = op; f x (_:_) = x
+=== accept
+step (_, (s,i)) = (s,f extendTree (forest i)); f op [] = op emptyTree emptyTree; f x (y:_) = x y y
+=== accept
+step (_, (s,i)) = (s,f (forest i) trimTree); f [] _ = emptyTree; f (x:_) op = op x x
+=== accept
+step (_, (s,i)) = let xs = forest i in (s,case length xs of 0 -> i; _ -> head xs)
+=== accept
+step (_, (s,i)) = let xs = forest i in (s,case length xs of 1 -> (case xs of [x] -> x); _ -> i)
+=== accept
+step ((n,m),_) = (n <= m && n /= 0, n > m || n >= 3 && m < 2)
+=== accept
+step ((n,m),_) = (foldl (+) 0 [n,m,1], map (flip (-) 2) [n,m])
+=== accept
+step ((n,m),_) = (foldr (-) 1 [n,m], map ((+) n) [1,m])
+=== accept
+step (_, (s,i)) = (length (forest i),length [s,i])
+=== accept
+step _ = (32,65535)
+=== accept
+step _ = ("", "λ\n\"\\")
+=== accept
+step _ = (length "abcdefghijklmnopqrstuvwxyz", ["let","in",""])
+=== accept
+step ((n,m),_) = (elem n [0,m,3],elemBy (<) m [n])
+=== accept
+step _ = (equalBy (==) "" "",equalBy (==) "x" "")
+=== accept
+step ((n,_),_) = (map (equalBy (==) [n]) [[],[1],[n]],equalBy (\x y -> n + x == y) [1] [3])
+=== accept
+step (_, (s,i)) = (equalBy fewerChildren (forest s) (forest i),elemBy fewerChildren s (forest i))
+=== accept
+step _ = (keyword "if",keyword "i")
+keyword w = elemBy sameText w names
+sameText = equalBy (==)
+names = ["in","if"]
+=== accept
+step = snd
+=== accept
+step = swap; swap (_, (s,i)) = (i,s)
+=== accept
+step _ = (1:empty,True:empty); empty = []
+=== accept
+step x = (elem x,equalBy x); elem x = x; equalBy _ = ()
+=== accept
+step ((n,m),_) = (n + 1:m:[],length [])
+=== accept
+step (_, (s,i)) = let xs = forest i in (s,if length xs >= 2 then head (tail xs) else s)
+=== accept
+step (_, (s,i)) = let xs = forest i in (s,if length (tailOrEmpty xs) >= 1 then head (tail xs) else s)
+=== accept
+step (_, (s,i)) = let xs = forest i in (s,if length xs <= 1 then s else head (tail xs))
+=== accept
+step (_, (s,i)) = let xs = forest i in (s,if length xs /= 0 then head xs else s)
+=== accept
+step (_, (s,i)) = let xs = forest s in (s,if length xs > 0 && length xs < 2 then map (pick xs) (forest i) else forest i)
+pick [x] _ = x
+=== accept
+step (_, (s,i)) = let xs = forest s in (s,if 1 == length (reverse xs) then map (pick xs) (forest i) else forest i)
+pick [x] _ = x
+=== accept
+step (_, (s,i)) = let xs = forest s in (s,if length xs /= 1 then forest i else map (pick xs) (forest i))
+pick [x] _ = x
+=== accept
+step (_, (s,i)) = let xs = forest s in (s,if length (filter (\x -> fewerChildren x i) xs) > 1 then map (pick xs) (forest i) else forest i)
+pick (_:x:_) _ = x
+=== accept
+step (_, (s,i)) = let xs = forest s in (s,if 1 < length xs then map (pick xs) (forest i) else forest i)
+pick (_:x:_) _ = x
+=== accept
+step (_, (s,i)) = let xs = [s] in (s,map (\_ -> case xs of [x] -> x) (forest i))
+=== accept
+step (_, (s,i)) = let xs = [s] in (s,map (pick xs) (forest i))
+pick [x] _ = x
+=== accept
+step (_, (s,i)) = (s,case filter (\_ -> False) (forest i) of [] -> s)
+=== accept
+step (_, (s,i)) = (s,case takeWhile (\_ -> False) (forest i) of [] -> s)
+=== accept
+step (_, (s,i)) = (s,case dropWhile (\_ -> True) (forest i) of [] -> s)
+=== accept
+step (_, (s,i)) = (s,case concatMap (\_ -> []) (forest i) of [] -> s)
+=== accept
+step (_, (s,i)) = (s,case foldr (\_ _ -> []) [] (forest i) of [] -> s)
+=== accept
+step (_, (s,i)) = (s,case foldl (\_ _ -> []) [] (forest i) of [] -> s)
+=== accept
+step (_, (s,i)) = (s,case foldr (\_ xs -> xs) [] (forest i) of [] -> s)
+=== accept
+step (_, (s,i)) = let xs = [s] in (s,case xs of [x] -> map (\_ -> x) (forest i))
+=== accept
+step (_, (s,i)) = (s,Nil)
+=== accept
+step (_, (s,i)) = (s,dup [])
+dup x = (x,x)
+=== accept
+step (_, (s,i)) = let xs = [] in (xs,xs)
+=== accept
+step (_, (s,i)) = let xs = [] in (s:xs,True:xs)
+=== accept
+step (_, (s,i)) = ([s,i],[(s,i),(i,s)])
+=== accept
+step (_, (s,i)) = (s,[[],[s],i:[]])
+=== accept
+step (_, (s,i)) = ([[],[]],[[s],[]])
+=== accept
+step (_, (s,i)) = (s,if fewerChildren s i then [] else [i])
+=== accept
+step (_, (s,i)) = (s,head (tail (reverse [s,i])))
+=== accept
+step (_, (s,i)) = (s,case reverse [s,i] of [x,y] -> y)
+=== accept
+step (_, (s,i)) = select [s,i]
+select [x,y] = (y,x)
+=== accept
+step (_, (s,i)) = (s,case map forest [] of [] -> i)
+=== accept
+step (_, (s,i)) = (s,map forest [])
+=== accept
+step (_, (s,i)) = (s,map (\(a,b) -> a) [])
+=== accept
+step (_, (s,i)) = (s,PackFix [])
+=== accept
+step (_, (s,i)) = (s,foldr Cons [] (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl (\ys x -> x:ys) [] (forest i))
+=== accept
+step (_, (s,i)) = (s,foldr extendTree i [])
+=== accept
+step (_, (s,i)) = (s,append (forest s) (forest i))
+=== accept
+step (_, (s,i)) = (s,concatMap forest (forest i))
+=== accept
+step (_, (s,i)) = (s,case [] of [] -> s)
+=== accept
+step (_, (s,i)) = (s,append [] [])
+=== accept
+step (_, (s,i)) = (s,append [s,i] (forest s))
+=== accept
+step (_, (s,i)) = (s,append (map (\x -> (s,x)) (forest s)) [(s,i)])
+=== accept
+step (_, (s,i)) = (s,flip append (forest s) (forest i))
+=== accept
+step (_, (s,i)) = (s,map (flip append [s]) (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,head (append (forest i) (append (forest s) [s])))
+=== accept
+step (_, (s,i)) = (s,head (tail (append (s:forest i) (i:forest s))))
+=== accept
+step (_, (s,i)) = (s,case append [s] [i] of [x,y] -> y)
+=== accept
+step (_, (s,i)) = (s,foldl append [] (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,foldr append [] (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,concat [])
+=== accept
+step (_, (s,i)) = (s,concat [[s],[i],forest s])
+=== accept
+step (_, (s,i)) = (s,concat (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,concatMap (\x -> [s,x]) (forest i))
+=== accept
+step (_, (s,i)) = (s,concatMap (double s) (forest i))
+double a x = [a,x]
+=== accept
+step (_, (s,i)) = (s,concatMap (\x -> [(x,s),(i,x)]) (forest i))
+=== accept
+step (_, (s,i)) = (s,concatMap (append [s]) [[i],[],[s,i]])
+=== accept
+step (_, (s,i)) = (s,concatMap (\x -> concatMap (\y -> [s,x,y]) (forest x)) (forest i))
+=== accept
+step (_, (s,i)) = (s,head (tail (concatMap (\x -> [s,x]) (s:forest i))))
+=== accept
+step (_, (s,i)) = (s,case concatMap forest [] of [] -> i)
+=== accept
+step (_, (s,i)) = (s,append s i)
+append x y = trimTree x y
+=== accept
+step (concat,concatMap) = (concatMap,concat)
+=== accept
+step (_, (s,i)) = let xs = s:i:forest i in (s,let x = head (tail xs) in map (\_ -> x) (forest s))
+=== accept
+step (_, (s,i)) = let xs = s:i:forest i in (s,map (\_ -> head (tail xs)) (forest s))
+=== accept
+step (_, (s,i)) = let xs = reverse (s:i:forest i) in (s,let x = head (tail xs) in map (\_ -> x) (forest s))
+=== accept
+step (_, (s,i)) = let xs = reverse (s:i:forest i) in (s,map (\_ -> head (tail xs)) (forest s))
+=== accept
+step (_, (s,i)) = (s,Cons i (forest s))
+=== accept
+step (_, (s,i)) = (s,s:i:forest s)
+=== accept
+step (_, (s,i)) = (s,trimTree i s:forest i)
+=== accept
+step (_, (s,i)) = (s,foldr (\x xs -> x:s:xs) (forest s) (forest i))
+=== accept
+step (_, (s,i)) = (s,s:if fewerChildren s i then forest i else i:forest s)
+=== accept
+step (_, (s,i)) = let xs = s:i:forest s in (head xs,head (tail xs))
+=== accept
+step (_, (s,i)) = (s,head (tailOrEmpty (s:i:forest i)))
+=== accept
+step (_, (s,i)) = (s,case s:i:forest i of _:xs -> head xs)
+=== accept
+step (_, (s,i)) = (s,reverse (i:s:forest s))
+=== accept
+step (_, (s,i)) = (s,foldr Cons (forest s) (forest i))
+=== accept
+step (_, (s,i)) = (s,foldr Cons (foldr Cons (forest s) (forest i)) (forest s))
+=== accept
+step (_, (s,i)) = (s,foldl (flip Cons) (forest s) (forest i))
+=== accept
+step (_, (s,i)) = (s,foldr (\x a -> Cons (trimTree s x) a) (forest s) (forest i))
+=== accept
+step (_, (s,i)) = (s,map (Cons s) (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,map (foldr Cons (forest s)) (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,foldr Cons (map forest (forest s)) (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,head (reverse (Cons s (forest i))))
+=== accept
+step (_, (s,i)) = (s,head (tail (reverse (s:s:forest i))))
+=== accept
+step (_, (s,i)) = (s,head (tailOrEmpty (reverse (s:s:forest i))))
+=== accept
+step (_, (s,i)) = (s,head (tail (tail (reverse (i:s:s:forest i)))))
+=== accept
+step (_, (s,i)) = (s,head (tail (map (extendTree i) (tail (reverse (s:i:s:forest i))))))
+=== accept
+step (_, (s,i)) = case tail (reverse (i:s:forest i)) of x:xs -> (x,PackFix xs)
+=== accept
+step (_, (s,i)) = case Cons s (forest i) of x:xs -> (x,PackFix xs)
+=== accept
+step (_, (s,i)) = pick (Cons i (forest s))
+pick (x:xs) = (x,PackFix xs)
+=== accept
+step (_, (s,i)) = foldr (\x (a,_) -> (x,a)) (s,s) (forest i)
+=== accept
+step (_, (s,i)) = (s,foldr trimTree s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldr (flip trimTree) s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldr (if fewerChildren s i then flip trimTree else extendTree) s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldr first s (forest i))
+first x _ = x
+=== accept
+step (_, (s,i)) = (s,foldr (pick s) i (forest i))
+pick limit x a = if fewerChildren limit x then x else a
+=== accept
+step (_, (s,i)) = (s,foldr (\x a -> trimTree x (extendTree s a)) i (forest i))
+=== accept
+step (_, (s,i)) = let f = foldr trimTree s in (f (forest i),f (forest s))
+=== accept
+step (_, (s,i)) = (s,map (foldr trimTree s) (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,foldr (\x a -> if x then a else s) i (map (fewerChildren s) (forest i)))
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldr (\_ _ -> head xs) s xs) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,foldr (pick xs) s (forest s)) else (s,i)
+pick [] x _ = x
+=== accept
+step (_, (s,i)) = (s,foldr trimTree s (forest emptyTree))
+=== accept
+step (foldr,i) = (i,foldr)
+=== accept
+step (_, (s,i)) = (s,foldr s i)
+foldr x y = trimTree y x
+=== accept
+step (_, (s,i)) = let adjust = (if fewerChildren s i then extendTree else trimTree) s in (s,adjust i)
+=== accept
+step (_, (s,i)) = let f = (case forest i of [] -> trimTree; _ -> extendTree) s in (f i,f s)
+=== accept
+step (_, (s,i)) = (apply extendTree s i,apply trimTree i s)
+apply f x y = f x y
+=== accept
+step (_, (s,i)) = (s,twice (trimTree s) i)
+twice f x = f (f x)
+=== accept
+step (_, (s,i)) = (\x f (y,z) -> (f x y,z)) s (flip trimTree) (i,s)
+=== accept
+step (_, (s,i)) = (\f g -> (g i,f s)) (extendTree i) (trimTree s)
+=== accept
+step (_, (s,i)) = (\f -> (\x -> (f x,x)) i) (extendTree s)
+=== accept
+step (_, (s,i)) = (s,forward s i fewerChildren)
+forward a b op = test op (a,b)
+test f (x,y) = if f x y then y else x
+=== accept
+step (_, (s,i)) = (s,run (foldl trimTree s) (forest i))
+run f xs = f xs
+=== accept
+step (_, (s,i)) = (s,reduce (flip trimTree) s (forest i))
+reduce f a xs = foldl f a xs
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else use (trimTree s) xs
+use f (x:ys) = (f x,PackFix ys)
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (\(x:_) f -> (s,f x)) xs (extendTree s)
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,i) else (s,apply ((\(x:_) -> trimTree x) xs) s)
+apply f a = f a
+=== accept
+step (_, (s,i)) = let f = choose trimTree i in (s,f s)
+choose op a = op a
+=== accept
+step (_, (s,i)) = (s,ignore extendTree i)
+ignore _ x = x
+=== accept
+step (_, (s,i)) = (s,run (if fewerChildren s i then extendTree else trimTree) s i)
+run f a b = f a b
+=== accept
+step (_, (s,i)) = (s,reduce (if fewerChildren s i then flip trimTree else extendTree) s (forest i))
+reduce f a xs = foldl f a xs
+=== accept
+step (_, (s,i)) =
+  let xs = forest i
+  in if null xs then (let f = pick xs in (s,f s s)) else (s,i)
+pick [] = extendTree
+=== accept
+step (_, (s,i)) =
+  let xs = forest i
+  in if null xs then (let f = pick extendTree xs in (s,f s s)) else (s,i)
+pick op [] = op
+=== accept
+step (_, (s,i)) = (s,foldl (\a b -> a) s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl (\a x -> trimTree a x) s (forest i))
+=== accept
+step (_, (s,i)) = foldl (\(a,b) x -> (x,a)) (s,i) (forest i)
+=== accept
+step (_, (s,i)) = (i,foldl (\a x -> if fewerChildren a x then s else x) i (forest s))
+=== accept
+step (_, (s,i)) = let delta = trimTree i s in (s,foldl (\a x -> extendTree a delta) s (forest i))
+=== accept
+step (_, (s,i)) = let f = trimTree (extendTree s i) in (s,foldl (\a x -> f x) s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl ((\y a x -> trimTree y x) s) i (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl (\a x -> fewerChildren s x) True (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl (\a x -> foldl (\b y -> extendTree b x) a (forest x)) s (forest i))
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (\_ _ -> head xs) s xs) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (\_ _ -> head xs) s (forest s)) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (let h = head xs in (s,foldl (\_ _ -> h) s xs)) else (s,i)
+=== accept
+step (_, (s,i)) = (s,foldl (\a x -> extendTree a (f x)) s (forest i))
+f x = trimTree x x
+=== accept
+step (_, (s,i)) = (s,foldl add s (forest i))
+add a x = extendTree a x
+=== accept
+advance (a,_) x = (x,a)
+step (_, (s,i)) = foldl advance (s,s) (forest i)
+=== accept
+step (_, (s,i)) = (s,foldl (use (trimTree i s)) s (forest i))
+use limit a x = if fewerChildren limit x then a else x
+=== accept
+step (_, (s,i)) = (s,foldl (use (flip trimTree)) s (forest i))
+use f a x = f a x
+=== accept
+step (_, (s,i)) = (s,foldl (use (if fewerChildren s i then trimTree else extendTree)) s (forest i))
+use f a x = f a x
+=== accept
+step (_, (s,i)) = (s,foldl count True (forest i))
+count b x = if b then null (forest x) else False
+=== accept
+step (_, (s,i)) = (s,foldl visit s (forest i))
+visit a x = foldl add a (forest x)
+add a x = extendTree a x
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,foldl (pick xs) s (forest s)) else (s,i)
+pick (x:_) a y = extendTree a x
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,foldl (pick xs) s (forest s)) else (s,i)
+pick [] _ x = x
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,foldl lastChild s (forest s)) else (s,i)
+lastChild _ x = x
+=== accept
+step (_, (s,i)) = (s,filter (fewerChildren s) (forest i))
+=== accept
+step (_, (s,i)) = (s,takeWhile (fewerChildren s) (forest i))
+=== accept
+step (_, (s,i)) = (s,dropWhile (fewerChildren s) (forest i))
+=== accept
+step (_, (s,i)) = (s,span (fewerChildren s) (forest i))
+=== accept
+step (_, (s,i)) = (s,break (fewerChildren s) (forest i))
+=== accept
+step (_, (s,i)) = (s,any (fewerChildren s) (forest i))
+=== accept
+step (_, (s,i)) = (s,all (fewerChildren s) (forest i))
+=== accept
+step (_, (s,i)) = (s,filter keep (forest i))
+keep x = nonempty (forest x)
+=== accept
+step (_, (s,i)) = (s,filter not (map (fewerChildren s) (forest i)))
+=== accept
+step (_, (s,i)) = (s,filter not [])
+=== accept
+step (_, (s,i)) = (s,head (filter (\_ -> True) (s:forest i)))
+=== accept
+step (_, (s,i)) = (s,case takeWhile (fewerChildren s) [] of [] -> s)
+=== accept
+step (_, (s,i)) = (s,any (\x -> all (fewerChildren s) (forest x)) (forest i))
+=== accept
+step (_, (s,i)) = (s,all (\x -> x) [])
+=== accept
+step (_, (s,i)) = (s,map (filter (fewerChildren s)) (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,fst (span (\x -> fewerChildren x s) (reverse (forest i))))
+=== accept
+step (_, (s,i)) = (s,snd (break (fewerChildren s) (forest i)))
+=== accept
+step (_, (s,i)) = (s,span (\_ -> True) (forest i))
+=== accept
+step (_, (s,i)) = let xs = forest i in if not (null xs) then (s,head xs) else (s,i)
+=== accept
+step (filter,any) = (any,filter)
+=== accept
+step (_, (s,i)) = (s,span i)
+span x = forest x
+=== accept
+step (_, (s,i)) = (s,map (\x -> x) (forest i))
+=== accept
+step (_, (s,i)) = (s,PackFix (map (extendTree s) (forest i)))
+=== accept
+step (_, (s,i)) = (s,map (\x -> (s,x)) (forest i))
+=== accept
+step (_, (s,i)) = (s,map (fewerChildren s) (forest i))
+=== accept
+step (_, (s,i)) = (s,map forest (forest i))
+=== accept
+step (_, (s,i)) = (s,map fst (map (\x -> (x,s)) (forest i)))
+=== accept
+step (_, (s,i)) = (s,map (bump s) (forest i))
+bump y x = extendTree y x
+=== accept
+step (_, (s,i)) = (s,map (\x -> if fewerChildren x s then x else s) (forest i))
+=== accept
+step (_, (s,i)) = (s,map (map (extendTree s)) (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,foldl extendTree s (map (trimTree s) (forest i)))
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,map (\x -> extendTree (head xs) x) xs) else (s,xs)
+=== accept
+step (_, (s,i)) = let xs = map (extendTree s) (forest i) in (s,map (\x -> firstOrLeaf xs) (forest s))
+=== accept
+step (_, (s,i)) = (s,map (foldl trimTree s) (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,map inc (forest i))
+inc x = extendTree x x
+=== accept
+step (map,i) = (i,map)
+=== accept
+step (_, (s,i)) = (s,map s i)
+map x y = trimTree x y
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,map (pick xs) (forest s)) else (s,xs)
+pick [] x = x
+=== accept
+step (_, (s,i)) = let xs = forest i in if null (map forest xs) then (s,map (pick xs) (forest s)) else (s,xs)
+pick [] x = x
+=== accept
+step (_, (s,i)) = (s,map (choose (forest i)) (forest s))
+choose xs = case xs of [] -> trimTree emptyTree; x:_ -> extendTree x
+=== accept
+step (_, (s,i)) = let xs = forest i in case map (trimTree s) xs of [] -> (s,i); _:_ -> (s,head xs)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,head (map (trimTree s) (map (extendTree s) xs))) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,map (pick (map (trimTree s) xs)) (forest s)) else (s,xs)
+pick (x:_) _ = x
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty (map forest xs) then (s,head xs) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest i in if null (map forest xs) then (s,pick xs s) else (s,s)
+pick [] x = x
+=== accept
+step (_, (s,i)) = (s,map (\x -> (x,forest x)) (forest i))
+=== accept
+step (_, (s,i)) = (s,map (if fewerChildren s i then extendTree s else trimTree i) (forest s))
+=== accept
+step (_, (s,i)) = (s,map (\x -> map (\y -> trimTree x y) (forest x)) (forest i))
+=== accept
+step (_, (s,i)) = (s,map (\(x,y) -> trimTree x y) (map (\x -> (x,s)) (forest i)))
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,map (pick xs) (forest s)) else (s,xs)
+pick (x:_) _ = x
+=== accept
+step (_, (s,i)) = (s,reverse (forest i))
+=== accept
+step (_, (s,i)) = let xs = forest i in if null (reverse xs) then (s,map (pick xs) (forest s)) else (s,xs)
+pick [] x = x
+=== accept
+step (_, (s,i)) = let xs = forest i in if null (reverse xs) then (s,pick xs) else (s,i)
+pick [] = emptyTree
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,case reverse xs of y:_ -> y) else (s,i)
+=== accept
+step (_, (s,i)) = (s,PackFix (reverse (forest i)))
+=== accept
+step (_, (s,i)) = (s,reverse (reverse (forest i)))
+=== accept
+step (_, (s,i)) = (s,reverse (map (extendTree s) (forest i)))
+=== accept
+step (_, (s,i)) = (s,map reverse (map forest (forest i)))
+=== accept
+step (_, (s,i)) = (s,reverse (map (\x -> (x,s)) (forest i)))
+=== accept
+step (_, (s,i)) = (s,firstOrLeaf (reverse (forest i)))
+=== accept
+step (_, (s,i)) = (s,tailOrEmpty (reverse (forest i)))
+=== accept
+step (_, (s,i)) = (s,foldl trimTree s (reverse (forest i)))
+=== accept
+step (_, (s,i)) = (s,map (\x -> reverse (forest x)) (forest i))
+=== accept
+step (_, (s,i)) = (s,reverse (map (fewerChildren s) (forest i)))
+=== accept
+step (_, (s,i)) = (s,reverse (forest emptyTree))
+=== accept
+step (reverse,i) = (i,reverse)
+=== accept
+step (_, (s,i)) = (s,reverse i)
+reverse x = extendTree x x
+=== accept
+step (_, (s,i)) = case reverse (forest i) of [] -> (s,i); x:xs -> (x,PackFix xs)
+=== accept
+step (_, (s,i)) = let xs = forest i in (nonempty (reverse xs),null (reverse xs))
+=== accept
+step (_, (s,i)) = let xs = forest i in if null xs then (s,xs) else (s,reverse xs)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (s,head (reverse xs)) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty (reverse xs) then (s,head xs) else (s,i)
+=== gap 93
+step ((n,m),_) = if m > 0 then (map (\x -> x / m) [n],m) else ([],m)
+=== accept
+step (_, (s,i)) = let xs = map forest (forest i) in (s,case xs of [] -> s; y:_ -> if nonempty y then head y else s)
+=== accept
+step (_, (s,i)) = (s,case (if fewerChildren s i then forest i else forest s) of [] -> s; xs -> head xs)
+=== accept
+step (_, (s,i)) = (s,pick (filter (fewerChildren s) (forest i)) s)
+pick xs y = if nonempty xs then head xs else y
+=== accept
+step (_, (s,i)) = (s,pick (forest i) s)
+pick xs y = if nonempty xs then foldl (\a _ -> head xs) y xs else y
+=== accept
+step (_, (s, i)) = (i, s)
+=== accept
+step (_, (s,i)) = (s,map ((if fewerChildren s i then flip trimTree else extendTree) s) (forest i))
+=== accept
+step x = x
+=== accept
+step (_, (s,i)) = (plus s i,i); plus a = extendTree a
+=== accept
+step (sizes,_) = sizes
+=== accept
+step (_,dataPair) = dataPair
+=== accept
+step _ = ((),())
+=== accept
+step (step,_) = step
+=== accept
+step (fst,snd) = (snd,fst)
+=== accept
+step ((a,b),s,i) = (a,((),i),b,s)
+=== accept
+step (_, (σ,ι)) = (ι,σ)
+=== accept
+step x = fst x
+=== accept
+step x = snd x
+=== accept
+step x = (fst (snd x), snd (fst x))
+=== accept
+step x = snd ((),fst (x,()))
+=== accept
+step (extendTree,x) = (x,extendTree)
+=== accept
+step (_, (s,i)) = ((extendTree i) s,extendTree s (extendTree i s))
+=== accept
+step (_, (s,i)) = (trimTree s i,trimTree i s)
+=== accept
+step (flip,foldl) = (foldl,flip)
+=== accept
+step (_, (s,i)) = (flip fewerChildren s i,flip extendTree s i)
+=== accept
+step (_, (s,i)) = let f = flip trimTree s in (f i, f s)
+=== accept
+step (_, (s,i)) = (s,foldl extendTree s (forest i))
+=== accept
+step (_, (s,i)) = let f = foldl (flip trimTree) s in (f (forest i),f (forest s))
+=== accept
+step (_, (s,i)) = (s,foldl (if fewerChildren s i then flip trimTree else extendTree) s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl trimTree s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip trimTree))))))))))) s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip trimTree)))))))))))) s (forest i))
+=== accept
+step (_, (s,i)) = (s,foldl (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip (flip trimTree))))))))))))) s (forest i))
+=== accept
+step (_, (s,i)) = let f = trimTree s in (f i,f s)
+=== accept
+step (_, (s,i)) = let f = op i; op = fewerChildren in (f i,f s)
+=== accept
+step (_, (s,i)) = let op = if fewerChildren s i then extendTree else trimTree in (op s i,op i s)
+=== accept
+step (_, (s,i)) = let f = case forest i of [] -> extendTree s; x:_ -> trimTree x in (f s,f i)
+=== accept
+step (_, (s,i)) = let f = trimTree s in (\s -> (s,f s)) i
+=== accept
+step (_, (s,i)) = case forest (trimTree s i) of [] -> (i,s); x:xs -> (x,PackFix xs)
+=== accept
+step (_, (s,i)) = (extendTree (extendTree s s) i,extendTree i i)
+=== accept
+step x = ((),extendTree (fst (snd x)) (snd (snd x)))
+=== accept
+step (_, (s,i)) = fst ((s,i),extendTree s i)
+=== accept
+step x = fst x; fst x = x
+=== accept
+step x = let y = x in y
+=== accept
+step x = (\(a,b) -> (b,a)) x
+=== accept
+step x = (\a (b,c) d -> (d,c,b,a)) () x x
+=== accept
+step x = (\() _ -> x) () x
+=== accept
+step x = (\x -> (x,())) (snd x)
+=== accept
+step x = (\a -> (\b -> (b,a)) (snd x)) (fst x)
+=== accept
+step x = (let captured = snd x in \a -> (captured,a)) (fst x)
+=== accept
+step x = let y = (\v -> (v,z)) (); z = x in y
+=== accept
+step (_, (s,i)) = (\(a,b) -> (b,a)) (if fewerChildren s i then (s,i) else (i,s))
+=== accept
+step (_, (s,i)) = case forest i of [] -> (s,i); x:xs -> (\y -> (x,y)) (PackFix xs)
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; x:ys -> f ys ((\v -> extendTree a v) x)
+=== accept
+step x = let fst = snd x in (fst,fst)
+=== accept
+step x = (let y = x in (let y = () in y,y),x)
+=== accept
+step x = let a = b; b = c; c = snd x in (a,b)
+=== accept
+step x = let v1 = v2; v2 = v3; v3 = v4; v4 = v5; v5 = v6; v6 = v7; v7 = v8; v8 = v9; v9 = v10; v10 = v11; v11 = v12; v12 = v13; v13 = v14; v14 = v15; v15 = v16; v16 = snd x in (v1,v16)
+=== accept
+step x = let a = let c = b in c; b = x in a
+=== accept
+step x = let a = let b = () in b; b = a in (a,b)
+=== accept
+step x = let a = b; b = x; unused = () in (a,b)
+=== accept
+step x = let a = keep x; b = keep () in (a,b); keep y = let v = y in v
+=== accept
+step (_, (s,i)) = let xs = forest i in case xs of [] -> (i,s); x:ys -> let tail = PackFix ys in (x,tail)
+=== accept
+step (_, (s,i)) = let h = case forest i of [] -> s; x:_ -> x in (h,i)
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; x:ys -> f ys (let n = extendTree a x in n)
+=== accept
+step (ab,ba) = (ba,ab)
+=== accept
+keep x = x
+step (a,(_,b)) = (keep a, keep b)
+=== accept
+step x = pick x (wrap x); pick (x,_) y = (y,x); wrap y = (y,())
+=== accept
+step (s,i) = f (s,i); f (f,y) = (y,f)
+=== accept
+step x = h x; h a = twice (twice a); twice x = (x,x)
+=== accept
+step (_, (s,i)) = twice (s,i); twice (s,i) = (total s i, total s i); total a b = extendTree a b
+=== accept
+f a b c = (a,(c,b)); step (a,b) = f a b ()
+=== accept
+pick () (_,x) = x; step x = pick () x
+=== accept
+step (_, (s,i)) = (s,forest i)
+=== accept
+step (_, (s,i)) = (firstOrLeaf (forest i),tailOrEmpty (forest s))
+=== accept
+step (_, (s,i)) = let xs = tailOrEmpty (forest i) in (firstOrLeaf xs,PackFix (tailOrEmpty xs))
+=== accept
+step (_, (s,i)) = (s,firstOrLeaf (forest (if fewerChildren s i then i else s)))
+=== accept
+step (_, (s,i)) = (firstOrLeaf (forest emptyTree),tailOrEmpty (forest emptyTree))
+=== accept
+step (firstOrLeaf,tailOrEmpty) = (tailOrEmpty,firstOrLeaf)
+=== accept
+step (head,tail) = (tail,head)
+=== accept
+step (_, (s,i)) = let xs = forest i in if nonempty xs then (head xs,PackFix (tail xs)) else (s,i)
+=== accept
+step (_, (s,i)) = let xs = forest s in if null xs then (i,s) else (head xs,PackFix (tail xs))
+=== accept
+step (_, (s,i)) = case forest i of [] -> (s,i); ys -> (head ys,PackFix (tail ys))
+=== accept
+step (_, (s,i)) = let xs = forest i in case xs of _:_ -> (head xs,PackFix (tail xs)); _ -> (i,s)
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; ys -> f (tail ys) (extendTree a (head ys))
+=== accept
+step (null,nonempty) = (nonempty,null)
+=== accept
+step (_, (s,i)) = (nonempty (forest s),null (forest i))
+=== accept
+step (_, (s,i)) = let xs = tailOrEmpty (forest i) in (null xs,nonempty xs)
+=== accept
+step (_, (s,i)) = if null (forest i) then (s,i) else (i,s)
+=== accept
+step (_, (s,i)) = if nonempty (forest s) then (i,s) else (s,i)
+=== accept
+step (_, (s,i)) = (s,nonempty i); nonempty x = x
+=== accept
+step (_, (s,i)) = (PackFix (forest s),PackFix (forest i))
+=== accept
+step (_, (s,i)) = case forest i of [] -> (s,forest s); x:xs -> (x,xs)
+=== accept
+step x = case x of ((_,n),s,i) -> (i,(s,n))
+=== accept
+step x = case ((),x) of ((),y) -> y
+=== accept
+step x = case () of () -> x
+=== accept
+step x = case snd x of _ -> x
+=== accept
+step (_, (s,i)) = case forest i of xs -> (s,PackFix xs)
+=== accept
+step x = (case x of (_,x) -> x, x)
+=== accept
+step x = (case x of (_,x) -> \y -> (x,y)) (fst x)
+=== accept
+step (_, (s,i)) = case (if fewerChildren s i then (s,i) else (i,s)) of (x,y) -> (y,x)
+=== accept
+step (_, (s,i)) = case forest i of [] -> (s,i); x:xs -> case (x,xs) of (s,ys) -> (s,PackFix ys)
+=== accept
+step (_, (s,i)) = (s,(case f (forest i) (s,s) of (a,_) -> extendTree a) i)
+f xs (a,b) = case xs of [] -> (a,b); x:ys -> f ys (b,x)
+=== accept
+step (_, (s,i)) = case forest i of x:xs -> (x,PackFix xs); [] -> (i,s)
+=== accept
+step (_, (s,i)) = case forest i of s:i -> (s,PackFix i); _ -> (s,i)
+=== accept
+step (_, (s,i)) = case forest i of [] -> (i,s); xs -> (s,PackFix xs)
+=== accept
+step (_, (s,i)) = case forest i of [] -> (i,s); forest:_ -> (forest,s)
+=== accept
+step (_, (s,i)) = case forest i of
+  [] -> (i,s)
+  x:xs -> case xs of
+    [] -> (s,x)
+    y:ys -> (x,extendTree y (PackFix ys))
+=== accept
+step (_, (s,i)) = case forest (extendTree s i) of [] -> (i,s); x:xs -> (x,PackFix xs)
+=== accept
+step (_, (s,i)) = case forest (if fewerChildren i s then s else i) of [] -> (i,s); x:xs -> (x,PackFix xs)
+=== accept
+step (_, (s,i)) = first s (forest i)
+first d ys = case ys of [] -> (d,d); x:_ -> (d,x)
+=== accept
+tail xs = case xs of [] -> xs; _:ys -> ys
+step (_, (s,i)) = (s,tail (forest i))
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of x:xs -> f xs (extendTree a x); [] -> a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; rest -> f (tailOrEmpty rest) (extendTree a (firstOrLeaf rest))
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = case xs of [] -> a; xs -> f (firstOrLeaf xs) (tailOrEmpty xs)
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = case xs of [] -> a; x:ys -> f x ys
+=== accept
+step (_, (s,i)) = f (forest i) (s,i)
+f xs (a,b) = case xs of [] -> (a,b); x:ys -> f ys (b,x)
+=== accept
+step (_, (s,i)) = (i,snd (f (forest i) s))
+f xs a = case xs of [] -> (a,a); x:ys -> f ys (extendTree a x)
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; x:ys -> f ys (greatest a x)
+greatest a b = if fewerChildren a b then b else a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; x:ys -> f ys (g (forest x) a)
+g xs a = case xs of [] -> a; x:ys -> g ys (extendTree a x)
+=== accept
+step x = if True then (True,False) else (False,True)
+=== accept
+step x = if False then ((),x) else ((),x)
+=== accept
+step (_, (s,i)) = (fewerChildren s i,fewerChildren i s)
+=== accept
+step (_, (s,i)) = if fewerChildren s i then (i,s) else (s,i)
+=== accept
+step x = if fewerChildren (fst (snd x)) (snd (snd x)) then x else x
+=== accept
+step (_, (s,i)) = (if fewerChildren s i then s else i, if fewerChildren i s then i else s)
+=== accept
+step (_, (s,i)) = if if fewerChildren s i then True else False then (s,i) else (i,s)
+=== accept
+step (_, (s,i)) = if fewerChildren i s then (s,i) else if fewerChildren s i then (i,s) else (emptyTree,emptyTree)
+=== accept
+step (_, (s,i)) = pick (if fewerChildren s i then (s,i) else (i,s)); pick (a,b) = (b,a)
+=== accept
+step x = snd (fst (if fewerChildren emptyTree (snd (snd x)) then (x,()) else ((fst x,(emptyTree,emptyTree)),())))
+=== accept
+step (_, (s,i)) = choose (fewerChildren s i) (s,i) (i,s); choose b x y = if b then x else y
+=== accept
+step (_, (s,i)) = (extendTree s if fewerChildren s i then i else s, emptyTree)
+=== accept
+step x = if fewerChildren x then x else x; fewerChildren _ = False
+=== accept
+step (_, (s,i)) = (total s i,total i s); total a b = extendTree a b
+=== accept
+step x = (x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,(x,x))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+=== accept
+step ((ns,ni),(s,i)) = (ns,ns)
+=== accept
+step ((ns,ni),(s,i)) = (ns,ni)
+=== accept
+step ((ns,ni),(s,i)) = (ns,s)
+=== accept
+step ((ns,ni),(s,i)) = (ns,i)
+=== accept
+step ((ns,ni),(s,i)) = (ni,ns)
+=== accept
+step ((ns,ni),(s,i)) = (ni,ni)
+=== accept
+step ((ns,ni),(s,i)) = (ni,s)
+=== accept
+step ((ns,ni),(s,i)) = (ni,i)
+=== accept
+step ((ns,ni),(s,i)) = (s,ns)
+=== accept
+step ((ns,ni),(s,i)) = (s,ni)
+=== accept
+step ((ns,ni),(s,i)) = (s,s)
+=== accept
+step ((ns,ni),(s,i)) = (s,i)
+=== accept
+step ((ns,ni),(s,i)) = (i,ns)
+=== accept
+step ((ns,ni),(s,i)) = (i,ni)
+=== accept
+step ((ns,ni),(s,i)) = (i,s)
+=== accept
+step ((ns,ni),(s,i)) = (i,i)
+=== accept
+step (_, (s,i)) = let fst = trimTree s in (fst i,firstOrLeaf (forest i))
+=== accept
+step (_, (s,i)) = let snd = trimTree s in (snd i,PackFix (tailOrEmpty (forest i)))
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; rest -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf rest))
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; _ -> f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; _ -> f (tail xs) (extendTree a (head xs))
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = case xs of x:_ -> f (trimTree a x) (tailOrEmpty xs); [] -> a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if nonempty xs then f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs)) else a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if null xs then a else f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if length xs >= 1 then f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs)) else a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if length xs == 0 then a else f (tailOrEmpty xs) (extendTree a (firstOrLeaf xs))
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if nonempty xs then f (trimTree a (firstOrLeaf xs)) (tailOrEmpty xs) else a
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if null xs then a else f (trimTree a (firstOrLeaf xs)) (tailOrEmpty xs)
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if length xs >= 1 then f (trimTree a (firstOrLeaf xs)) (tailOrEmpty xs) else a
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if length xs == 0 then a else f (trimTree a (firstOrLeaf xs)) (tailOrEmpty xs)
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if nonempty xs then f (tail xs) (extendTree a (head xs)) else a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if null xs then a else f (tail xs) (extendTree a (head xs))
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if length xs >= 1 then f (tail xs) (extendTree a (head xs)) else a
+=== accept
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = if length xs == 0 then a else f (tail xs) (extendTree a (head xs))
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if nonempty xs then f (trimTree a (head xs)) (tail xs) else a
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if null xs then a else f (trimTree a (head xs)) (tail xs)
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if length xs >= 1 then f (trimTree a (head xs)) (tail xs) else a
+=== accept
+step (_, (s,i)) = (s,f s (forest i))
+f a xs = if length xs == 0 then a else f (trimTree a (head xs)) (tail xs)
+=== reject 14
+other x = x
+=== reject 60
+step (((a,b),_),_) = ((),())
+=== reject 60
+step (_,((s,i),j)) = (s,j)
+=== reject 60
+step (_,a,b,c) = ((),())
+=== reject 60
+step ((),_) = ((),())
+=== reject 60
+step (((),_),_) = ((),())
+=== reject 60
+step (_,(_,())) = ((),())
+=== reject 60
+step _ = (False + 1,())
+=== reject 60
+step ((n,m),_) = (n / True,m)
+=== reject 60
+step ((n,m),_) = (case True of 1 -> n; _ -> 0,m)
+=== reject 60
+step ((n,m),_) = (f n,f m); f 0 = 2; f _ = True
+=== reject 60
+step ((n,m),_) = (f n [m],m); f a [] = a; f n (x:xs) = if x == 0 then f n xs else True
+=== reject 60
+step ((n,m),_) = (f n [m],m); f a [] = a; f n (x:xs) = if x == 0 then f True xs else n
+=== reject 61
+step (_, (s,i)) = (s,f extendTree (forest i)); f op [] = op; f x (_:_) = x
+=== reject 60
+step (_, (s,i)) = (s == i,())
+=== reject 60
+step _ = (length True,())
+=== reject 60
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if length xs > True then keep n (tail xs) else xs
+=== reject 60
+step ((n,_),(_,i)) = ((),keep n (forest i))
+keep n xs = if xs > 1 then keep n (tail xs) else xs
+=== reject 60
+step _ = (elem True [],())
+=== reject 60
+step _ = (equalBy (+) [] [],())
+=== reject 60
+step _ = (equalBy (==) [False] [],())
+=== reject 60
+step = ((),())
+=== reject 60
+step _ = (foldl (+) 1 [True],())
+=== reject 60
+step ((n,_),_) = n
+=== reject 60
+step (_,(_,i)) = ((i))
+=== reject 60
+step _ =
+  ()
+=== reject 60
+step _ = fst
+=== reject 60
+step _ = step
+=== reject 61
+step _ = ((),snd)
+=== reject 61
+step _ = (step,())
+=== reject 61
+step x = (extendTree,())
+=== reject 61
+step (_, (s,i)) = (extendTree s, i)
+=== reject 60
+step (_, (s,i)) = (extendTree s i i,s)
+=== reject 60
+step (extendTree,x) = extendTree x
+=== reject 60
+step ((n,_),_) = (extendTree n n,())
+=== reject 60
+step (_, (s,i)) = (extendTree s (),s)
+=== reject 60
+step (_, (s,i)) = (s,firstOrLeaf i)
+=== reject 60
+step (_, (s,i)) = (s,head i)
+=== reject 60
+step (_, (s,i)) = (s,tailOrEmpty s)
+=== reject 60
+step (_, (s,i)) = (s,nonempty i)
+=== reject 60
+step (_, (s,i)) = (s,null s)
+=== reject 61
+step (_, (s,i)) = (s,nonempty)
+=== reject 60
+step (_, (s,i)) = (s,reverse i)
+=== reject 61
+step (_, (s,i)) = (s,reverse)
+=== reject 60
+step (_, (s,i)) = (s,map reverse (forest i))
+=== reject 60
+step (_, (s,i)) = (s,PackFix (reverse (map (fewerChildren s) (forest i))))
+=== reject 60
+step (_, (s,i)) = (s,map s (forest i))
+=== reject 60
+step (_, (s,i)) = (s,map (trimTree s) i)
+=== reject 60
+step (_, (s,i)) = (s,map fst (forest i))
+=== reject 61
+step (_, (s,i)) = (s,map extendTree (forest i))
+=== reject 60
+step (_, (s,i)) = (s,PackFix (map (fewerChildren s) (forest i)))
+=== reject 60
+step (_, (s,i)) = (s,firstOrLeaf (map (fewerChildren i) (forest i)))
+=== reject 60
+step (_, (s,i)) = (s,foldl trimTree s (map (fewerChildren s) (forest i)))
+=== reject 61
+step (_, (s,i)) = (s,map (\x -> trimTree x) (forest i))
+=== reject 60
+step (_, (s,i)) = (s,map (\() -> i) (forest s))
+=== reject 60
+step (_, (s,i)) = (s,map (\x -> trimTree x ()) (forest emptyTree))
+=== reject 60
+step (_, (s,i)) = (s,null (map (\x -> trimTree x ()) (forest i)))
+=== reject 61
+step (_, (s,i)) = (s,firstOrLeaf)
+=== reject 61
+step (_, (s,i)) = (s,tailOrEmpty)
+=== reject 60
+step (_, (s,i)) = (s,flip () s i)
+=== reject 61
+step (_, (s,i)) = bad trimTree s
+bad f x = (x,f)
+=== reject 60
+step (_, (s,i)) = (s,(\f -> f ()) (trimTree i))
+=== reject 60
+step (_, (s,i)) = (s,Cons False (forest i))
+=== reject 60
+step (_, (s,i)) = (s,append s [i])
+=== reject 60
+step (_, (s,i)) = (s,append [i] s)
+=== reject 60
+step (_, (s,i)) = (s,append [s] [True])
+=== reject 60
+step (_, (s,i)) = (s,concat [s,i])
+=== reject 60
+step (_, (s,i)) = (s,concatMap (extendTree s) [])
+=== reject 60
+step (_, (s,i)) = (s,concatMap forest i)
+=== reject 60
+step (_, (s,i)) = (s,filter (extendTree s) [])
+=== reject 60
+step (_, (s,i)) = (s,any forest (forest i))
+=== reject 60
+step (_, (s,i)) = (s,all i [])
+=== reject 60
+step (_, (s,i)) = (s,span (fewerChildren s) i)
+=== reject 60
+step (_, (s,i)) = (s,not i)
+=== reject 60
+step (_, (s,i)) = (s,s || True)
+=== reject 60
+step (_, (s,i)) = (s,False && i)
+=== reject 60
+step (_, (s,i)) = (s,True || s)
+=== reject 60
+step (_, (s,i)) = (s,[s,False])
+=== reject 60
+step (_, (s,i)) = (s,[[],[s],[True]])
+=== reject 60
+step (_, (s,i)) = (s,[(s,False),(i,s)])
+=== reject 60
+step (_, (s,i)) = (s,g [])
+g xs = (emptyTree:xs,False:xs)
+=== reject 43
+step (_, (s,i)) = (s,map (\x -> x:x) [])
+=== reject 43
+step (_, (s,i)) = (s,foldl (\a _ -> [a]) [] (forest i))
+=== reject 60
+step (_, (s,i)) = (s,Cons (s,False) (map (\x -> (s,x)) (forest i)))
+=== reject 61
+step (_, (s,i)) = (s,Cons trimTree (forest i))
+=== reject 60
+step (_, (s,i)) = (s,Cons i s)
+=== reject 60
+step (_, (s,i)) = (s,s:i)
+=== reject 60
+step (_, (s,i)) = (s,True:forest s)
+=== reject 60
+step (_, (s,i)) = (s,foldr Cons s (forest i))
+=== reject 60
+step (_, (s,i)) = (s,foldr Cons (forest s) (map (fewerChildren s) (forest i)))
+=== reject 60
+step (_, (s,i)) = (s,foldr trimTree s i)
+=== reject 60
+step (_, (s,i)) = (s,foldr bad s (forest i))
+bad x a = fewerChildren x a
+=== reject 61
+step (_, (s,i)) = (s,foldr trimTree s)
+=== reject 60
+step (_, (s,i)) = (s,foldl fewerChildren s (forest i))
+=== reject 60
+step (_, (s,i)) = (s,foldl trimTree () (forest i))
+=== reject 60
+step (_, (s,i)) = (s,foldl trimTree s i)
+=== reject 60
+step (_, (s,i)) = (s,foldl bad s (forest i))
+bad a x = fewerChildren a x
+=== reject 60
+step (_, (s,i)) = (s,foldl bad s (forest i))
+bad () x = x
+=== reject 60
+step (_, (s,i)) = (s,foldl (\a x -> fewerChildren a x) s (forest i))
+=== reject 60
+step (_, (s,i)) = (s,foldl (\a x -> extendTree a x) s i)
+=== reject 60
+step (_, (s,i)) = (s,foldl (\a x -> (x,())) (s,s) (forest i))
+=== reject 61
+step (_, (s,i)) = let f = trimTree s in (f, i)
+=== reject 60
+step (_, (s,i)) = let f = trimTree s in (s, f ())
+=== reject 60
+step (_, (s,i)) = let f = trimTree () in (s,i)
+=== reject 60
+step (_, (s,i)) = let f = if True then extendTree else fewerChildren in (s,i)
+=== reject 60
+step x = (fst (),x)
+=== reject 60
+step x = (\() -> x) x
+=== reject 60
+step x = (\(a,b) -> x) ()
+=== reject 60
+step x = (\a -> forest a) x
+=== reject 60
+step x = (\a b -> a) x
+=== reject 60
+step x = let unused = forest x in x
+=== reject 60
+step x = let y = () in fst y
+=== reject 60
+step x = let y = () in y
+=== reject 60
+step x = let z = y; y = () in (x,forest z)
+=== reject 61
+step x = (fst ((), extendTree),x)
+=== reject 60
+step (_, (s,i)) = extendTree i s
+=== reject 60
+step a b = (a,b)
+=== reject 60
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; x:ys -> f ys ()
+=== reject 60
+step (_, (s,i)) = case i of [] -> (i,s); x:xs -> (x,s)
+=== reject 60
+step x = case x of (_,(_,())) -> x
+=== reject 60
+step x = case () of (a,b) -> x
+=== reject 61
+step x = case fst of _ -> x
+=== reject 60
+step x = (case x of y -> y) x
+=== reject 60
+step x = case x of [] -> x
+=== reject 60
+step (_, (s,i)) = case forest i of [] -> (s,s); x:xs -> (x,xs)
+=== reject 60
+step (_, (s,i)) = case forest i of [] -> (s,s); ():_ -> (s,s)
+=== reject 60
+step x = (x,PackFix x)
+=== reject 60
+step x = (forest (),x)
+=== reject 60
+step x = if () then x else x
+=== reject 60
+step x = if emptyTree then x else x
+=== reject 60
+step x = if fewerChildren then x else x
+=== reject 60
+step x = if True then x else (fst x,(emptyTree,False))
+=== reject 60
+step x = if True then x else (fst x,())
+=== reject 60
+step x = if True then x else fewerChildren () ()
+=== reject 60
+step x = (fewerChildren emptyTree True,x)
+=== reject 61
+f x y = x; step x = (f x,())
+=== reject 60
+step x = (f (),x); f (x,y) = y
+=== reject 60
+step x = (f (),x); f y = extendTree y y
+=== reject 60
+f x = x; step x = (f x x,x)
+=== reject 60
+step (s,i) = (f s i,()); f a b = extendTree a b
+=== reject 90
+step (_, (s,i)) = (s,f (forest i) s)
+f xs a = case xs of [] -> a; x:ys -> f xs (extendTree a x)

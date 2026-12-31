@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 93
 -- The check inside the arm holds. Its result can still be zero.
 step (_, (s,i)) =
   let n = readNat 0 i

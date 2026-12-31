@@ -1,18 +1,17 @@
 #!/bin/sh
 # Run from the project root with a fresh output directory.
 set -eu
-# Stage one has to come from the embedded compiler.
-unset TELOMARE_COMPILER
 work=${1:?usage: self-host/rebuild.sh NEW_DIRECTORY}
 cli=${TELOMARE:-telomare}
 mkdir "$work"
 mkdir "$work/src"
 cp self-host/*.tel "$work/src/"
 source_file="$work/src/BuildMain.tel"
-"$cli" compile "$source_file" -o "$work/one" +RTS -A64m -M24G -K1G
+# Stage one has to come from the embedded compiler.
+"$cli" compile "$source_file" --compiler embedded -o "$work/one" +RTS -A128m
 rebuild() {
-  "$cli" compile "$source_file" --compiler "$work/$1" --compiler-cells 260000000 \
-    -o "$work/$2" +RTS -A128m -M8G -K1G
+  "$cli" compile "$source_file" --compiler "$work/$1" \
+    -o "$work/$2" +RTS -A128m
 }
 rebuild one two
 rebuild two three

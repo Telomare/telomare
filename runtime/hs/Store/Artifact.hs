@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE DeriveLift, OverloadedStrings #-}
 -- | Atomic records for a trusted local compiler cache.
 module Store.Artifact (Digest, artifactKey, storeArtifact, loadArtifact,
                        storeSharedArtifact, loadSharedArtifact) where
@@ -8,13 +8,14 @@ import Control.Monad (guard)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (intToDigit)
+import Language.Haskell.TH.Syntax (Lift)
 import System.Directory (createDirectoryIfMissing, removeFile, renameFile)
 import System.FilePath ((</>), takeDirectory)
 import System.IO (openBinaryTempFile, hClose)
 import System.IO.Error (catchIOError, isDoesNotExistError)
 import Store.SHA256 (sha256)
 
-newtype Digest = Digest B.ByteString deriving (Eq,Ord)
+newtype Digest = Digest B.ByteString deriving (Eq,Ord,Lift)
 
 instance Show Digest where
   show (Digest bs) = concatMap hex (B.unpack bs)

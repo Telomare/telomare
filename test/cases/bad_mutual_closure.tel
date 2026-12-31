@@ -1,4 +1,4 @@
--- expect-error: 10.4c
+-- expect-error: 91
 -- The partially applied callback grows once per trip around the cycle.
 left f z [] = z
 left f z (x:xs) = right (flip f) (f z x) xs

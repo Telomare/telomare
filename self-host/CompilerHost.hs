@@ -1,5 +1,5 @@
 -- Host adapter for the source-bundle protocol used by BuildMain.
-module CompilerHost (Compiler, Selection(..), maxCells, load, fromStep, compilerReply, sources, check, build, native, forecast, profile, time) where
+module CompilerHost (Compiler, Selection(..), maxCells, load, session, fromStep, compilerReply, sources, check, build, native, forecast, profile, time) where
 
 import Control.Concurrent (forkFinally, killThread, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, finally, throwIO)
@@ -16,23 +16,30 @@ import Data.List.NonEmpty (NonEmpty)
 import NativeReply (decodeNative, decodeBuild)
 import SourceBundle (diagnostic, readSources, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles)
 
-data Selection = Selection FilePath (Maybe Int)
+-- The embedded compiler runs in an interpreter. A native one is the same
+-- compiler built by an earlier one.
+data Selection = Embedded | Native FilePath (Maybe Int)
 type Compiler = Val -> IO Val
 
 -- The standalone host limits both arena cells and parse slots to INT32_MAX / 8.
+-- Its arrays start as untouched zero pages, so a large limit costs nothing.
 maxCells :: Int
 maxCells = 268435455
 
 -- A .core file is always data, even if the executable bit is set.
 -- Resolve the exact file the user selected, without searching PATH.
-load :: Selection -> IO Compiler
-load (Selection path cells) = do
+load :: FilePath -> Maybe Int -> IO Compiler
+load path cells = ($ zeroV) <$> session path cells
+
+-- The first argument is the state, which selects the tests to compile.
+session :: FilePath -> Maybe Int -> IO (Val -> Compiler)
+session path cells = do
   exec <- (executable <$> getPermissions path)
     `catchIOError` (die . ("cannot access compiler: " ++) . show)
   if exec && takeExtension path /= ".core"
     then do
       absolute <- makeAbsolute path
-      pure (fromExecutable absolute (maybe 3000000 id cells))
+      pure (fromExecutable absolute (maybe maxCells id cells))
     else die "--compiler requires a native executable"
 
 sources :: (String -> [(String,String)] -> [(String,String)] -> Val) -> FilePath -> IO Val
@@ -51,16 +58,16 @@ compilerReply result =
   if isZero result || not (isZero (fstV result)) then die "invalid compiler state"
     else pure (sndV result)
 
-fromExecutable :: FilePath -> Int -> Compiler
-fromExecutable path cells input = do
-  -- The standalone host adds the size header and initial zero state.
+fromExecutable :: FilePath -> Int -> Val -> Compiler
+fromExecutable path cells state input = do
+  -- The standalone host adds the size header.
   -- showVal uses only ASCII, and each parse slot needs at least one byte.
   -- The caller's stdin is reserved for the application.
   let request = B.pack (showVal input)
       bytes = B.length request
       args = ["--cells",show cells,"--instructions","1000000000000",
               "--input-bytes",show bytes,"--parse-slots",show (min maxCells bytes),
-              "--output-bytes","268435456"]
+              "--output-bytes","268435456","--state",showVal state]
       command = (proc path args) {std_in=CreatePipe, std_out=CreatePipe}
   out <- withCreateProcess command (exchange request)
     `catchIOError` (die . ("cannot run compiler: " ++) . show)

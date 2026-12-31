@@ -1,14 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 module StoreHost (testCommand, reportCache) where
 
-import Control.Monad (forM, when)
+import Control.Monad (forM, join, when)
 import System.Exit (die,exitFailure)
 
 import Store.Artifact
 import Runtime.Value (Val(..),zeroV)
-import Options (storeOptions)
+import Options (Program(..), testOptions)
 import Runtime.Image (snapshot, evaluate)
-import Telomare (CacheStats(..), testFileWithStats)
+import Telomare (CacheStats(..), Settings(..), testFile)
 
 reportCache :: (String -> IO ()) -> String -> CacheStats -> IO ()
 reportCache write label stats = do
@@ -24,16 +24,18 @@ reportCache write label stats = do
 
 testCommand :: [String] -> IO ()
 testCommand args = do
-  (file,dir,cache) <- either die pure (storeOptions args)
-  (tests,stats,compiled) <- testFileWithStats (if cache then Just dir else Nothing) file >>= either die pure
-  when cache (reportCache putStrLn "tests" stats)
+  Program file choice <- either die pure (testOptions args)
+  let cache = store choice
+      using action = maybe (pure Nothing) (fmap Just . action) cache
+  (tests,stats,compiled) <- testFile choice file >>= either die pure
+  _ <- using (\_ -> reportCache putStrLn "tests" stats)
   let reused = length tests - compiled
-  when cache (putStrLn ("store: " ++ show compiled ++ " compiled, " ++
+  _ <- using (\_ -> putStrLn ("store: " ++ show compiled ++ " compiled, " ++
                         show reused ++ (if reused == 1 then " image reused" else " images reused")))
   results <- forM tests $ \(name,term) -> do
     let image = snapshot term
         result = artifactKey ("test/3/image/zero/bool/" <> image) []
-    stored <- if cache then loadArtifact dir result else pure Nothing
+    stored <- join <$> using (`loadArtifact` result)
     (passed,hit) <- case stored of
       Just "true" -> pure (True,True)
       Just "false" -> pure (False,True)
@@ -42,7 +44,7 @@ testCommand args = do
           N 1 -> pure True
           N 0 -> pure False
           _ -> die (name ++ " returned an invalid Boolean")
-        when cache (storeArtifact dir result (if ok then "true" else "false"))
+        _ <- using (\dir -> storeArtifact dir result (if ok then "true" else "false"))
         pure (ok,False)
     putStrLn ((if passed then "PASS " else "FAIL ") ++ name ++
               (if hit then " [cached] " else " [ran] ") ++ show result)

@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 93
 -- The numbers differ, but either one can be larger.
 step (_, (s,i)) =
   let n = readNat 0 i

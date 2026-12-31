@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 93
 -- The result is at most four, so the difference can be zero.
 step (_, (s,i)) =
   let u = if readNat 0 i == 3 then 1 else 4

@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 93
 -- One arm can return zero even though the other is positive.
 step (_, (s,i)) =
   let u = if readNat 0 i == 3 then 0 else 4

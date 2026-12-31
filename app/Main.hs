@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty(..))
 import System.Directory (copyFile, createDirectoryIfMissing)
@@ -15,7 +15,8 @@ import Backend.X86.ELF (ElfInput(..), buildElfModule)
 import Bindgen.C (defaultPrefix, generateC)
 import Bindgen.Haskell (defaultModuleName, generateHaskell)
 import Bindgen.Schema (Schema(..))
-import Telomare (Definition(..), graphFile, bundled, cachedCompiler, checkFileWithStats, typesFile, inspectFile, optimizationFile, schemaFile, cBindings)
+import Telomare (Definition(..), Settings(..), checkFile, compilerFor, graphFile, typesFile, inspectFile, optimizationFile, schemaFile, cBindings)
+import CompilerChoice (buildNative, choose, installPath, missingNative)
 import qualified CompilerHost as Host
 import Options
 import StoreHost (testCommand, reportCache)
@@ -31,25 +32,31 @@ usage = unlines
   , "  telomare build FILE.tel [-o DIR]         native NAME.step and NAME.cost"
   , "  telomare compile FILE.tel [-o PATH] [--emit exe|obj|native-time|native-cost|native-span]"
   , "    --name NAME                            exported prefix for obj"
-  , "  telomare check FILE.tel [--store DIR]    check source and optionally reuse verified bundles"
-  , "    check, build, compile and stream accept --store DIR with the bundled compiler."
-  , "    check, build, compile and stream accept --compiler PATH [--compiler-cells N]"
-  , "    to select a trusted compiler executable."
+  , "  telomare check FILE.tel                  check source"
   , "  telomare types FILE.tel                  print the public interface"
   , "  telomare graph FILE.tel                  print definition IDs and dependencies"
   , "  telomare optimizations FILE.tel          inspect native fold and sharing decisions"
   , "  telomare ir FILE.tel                     inspect verified first-order code"
-  , "  telomare test FILE.tel [--store DIR] [--no-cache]"
+  , "  telomare test FILE.tel [--no-cache]"
   , "  telomare bindgen FILE.tel --lang haskell|c [-o DIR] [--name NAME]"
+  , "  telomare bootstrap [-o PATH]             build the native compiler once per user"
+  , ""
+  , "  check, build, compile, stream and test accept --store DIR to reuse results and"
+  , "  --compiler PATH|embedded [--compiler-cells N] to choose a trusted compiler."
   ]
 
 orDie :: Either String a -> IO a
 orDie = either die pure
 
-select :: String -> Program -> IO Host.Compiler
-select label input = case programStore input of
-  Just dir -> pure (cachedCompiler dir (reportCache (hPutStrLn stderr) label))
-  Nothing -> maybe (pure bundled) Host.load (compiler input)
+select :: String -> Program -> Host.Compiler
+select label input = compilerFor (settings input) (reportCache (hPutStrLn stderr) label)
+
+-- The embedded compiler gives the same answers, only slowly.
+hint :: IO ()
+hint = do
+  slow <- missingNative <$> choose Nothing
+  when slow $ hPutStrLn stderr
+    "telomare: interpreting the compiler. Run `telomare bootstrap` once to make it about 50 times faster."
 
 object :: NonEmpty ElfInput -> BS.ByteString
 object (entry :| bodies) = buildElfModule entry bodies
@@ -66,11 +73,21 @@ main :: IO ()
 main = getArgs >>= \args -> case args of
   [] -> putStr usage
   ["--help"] -> putStr usage
+  "bootstrap" : rest -> do
+    (choice,output) <- orDie (bootstrapOptions rest)
+    path <- maybe installPath pure output
+    selected <- choose (compiler choice)
+    buildNative selected path
+    putStrLn path
+  _ -> unless ("--compiler" `elem` args) hint >> command args
+
+command :: [String] -> IO ()
+command args = case args of
   "test" : rest -> testCommand rest
   "build" : rest -> do
     (input,output) <- orDie (buildOptions rest)
-    selected <- select "build" input
-    let file = programFile input
+    let selected = select "build" input
+        file = programFile input
         dir = maybe (takeDirectory file) id output
         base = dir </> takeBaseName file
     (step,cost) <- Host.build selected file
@@ -82,8 +99,8 @@ main = getArgs >>= \args -> case args of
       mapM_ (\name -> copyFile (tmp </> name) (base <.> name) >> putStrLn (base <.> name)) ["step","cost"]
   "compile" : rest -> do
     (input,emit,outOpt,nameOpt) <- orDie (compileOptions rest)
-    selected <- select "compile" input
-    let file = programFile input
+    let selected = select "compile" input
+        file = programFile input
         base = takeDirectory file </> takeBaseName file
         prefix = maybe (X86.defaultSymbolPrefix (takeBaseName file)) id nameOpt
         (generate,symbol,path) = case emit of
@@ -125,20 +142,16 @@ main = getArgs >>= \args -> case args of
   "run" : _ -> die "usage: telomare run FILE.tel (interactive terminal apps only)\nFor raw values and execution limits use telomare stream FILE [options]."
   "stream" : rest -> do
     (input,opts) <- orDie (streamOptions rest)
-    selected <- select "stream" input
-    fs <- Host.native selected (programFile input) "nl_main"
+    fs <- Host.native (select "stream" input) (programFile input) "nl_main"
     X86.withTempDir $ \tmp -> do
       let path = tmp </> "step"
       link path fs
       rawSystem path opts >>= exitWith
   "check" : rest -> do
-    Program file selected store <- orDie (checkOptions rest)
-    case selected of
-      Just choice -> Host.load choice >>= \c -> Host.check c file
-      Nothing -> do
-        (warnings,stats) <- checkFileWithStats store file >>= orDie
-        mapM_ (hPutStrLn stderr) warnings
-        mapM_ (\_ -> reportCache (hPutStrLn stderr) "check" stats) store
+    Program file choice <- orDie (checkOptions rest)
+    (warnings,stats) <- checkFile choice file >>= orDie
+    mapM_ (hPutStrLn stderr) warnings
+    mapM_ (\_ -> reportCache (hPutStrLn stderr) "check" stats) (store choice)
     putStrLn "ok"
   ["types",file] -> typesFile file >>= orDie >>= mapM_ putStrLn
   ["graph",file] -> do

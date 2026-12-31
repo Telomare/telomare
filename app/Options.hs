@@ -1,10 +1,11 @@
 module Options (Program(..), BindLang(..), EmitKind(..), streamOptions, buildOptions,
-                bindgenOptions, compileOptions, storeOptions, checkOptions) where
+                bindgenOptions, bootstrapOptions, compileOptions, testOptions, checkOptions) where
 
 import CompilerHost (Selection(..), maxCells)
 import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe)
 import System.FilePath (takeExtension)
+import Telomare (Settings(..))
 import Text.Read (readMaybe)
 
 data BindLang = BindHaskell | BindC deriving (Eq, Show)
@@ -30,34 +31,44 @@ options switches params = go Nothing []
       | Just _ <- file = Left ("unexpected argument " ++ arg)
       | otherwise = go (Just arg) opts rest
 
-data Program = Program { programFile :: FilePath, compiler :: Maybe Selection, programStore :: Maybe FilePath }
+data Program = Program { programFile :: FilePath, settings :: Settings }
 
 programOptions :: [String] -> [String] -> [String] -> Either String (Program,Options)
 programOptions switches params args = do
-  let capacity = "--compiler-cells"
-  (file,opts) <- options switches ("--store":"--compiler":capacity:params) args
+  (file,opts) <- options switches ("--store":compilerParams ++ params) args
   if takeExtension file /= ".tel" then Left "expected a .tel source file" else pure ()
-  selected <- case lookup "--compiler" opts of
-    Nothing | Just _ <- lookup capacity opts -> Left "--compiler-cells requires --compiler"
-            | otherwise -> pure Nothing
-    Just "" -> Left "empty compiler path"
-    Just path -> do
-      cells <- optionalLimit opts capacity 1 maxCells
-      pure (Just (Selection path cells))
-  case lookup "--store" opts of
-    Just "" -> Left "empty store directory"
-    Just _ | Just _ <- selected -> Left "--store only supports the bundled compiler"
-    dir -> pure (Program file selected dir,opts)
+  selected <- selection opts
+  if lookup "--store" opts == Just "" then Left "empty store directory" else pure ()
+  pure (Program file (Settings selected (lookup "--store" opts)),opts)
+
+compilerParams :: [String]
+compilerParams = ["--compiler","--compiler-cells"]
+
+selection :: Options -> Either String (Maybe Selection)
+selection opts = do
+  cells <- optionalLimit opts "--compiler-cells" 1 maxCells
+  case (lookup "--compiler" opts,cells) of
+    (Just "",_) -> Left "empty compiler path"
+    (Just "embedded",Nothing) -> pure (Just Embedded)
+    (Just path,_) | path /= "embedded" -> pure (Just (Native path cells))
+    (Nothing,Nothing) -> pure Nothing
+    _ -> Left "--compiler-cells requires --compiler with a native executable"
 
 checkOptions :: [String] -> Either String Program
 checkOptions = fmap fst . programOptions [] []
 
-storeOptions :: [String] -> Either String (String,FilePath,Bool)
-storeOptions args = do
-  (file,opts) <- options ["--no-cache"] ["--store"] args
-  let dir = fromMaybe ".telomare/store" (lookup "--store" opts)
-  if null dir then Left "empty store directory"
-    else pure (file,dir,lookup "--no-cache" opts == Nothing)
+testOptions :: [String] -> Either String Program
+testOptions args = do
+  (Program file (Settings selected dir),opts) <- programOptions ["--no-cache"] [] args
+  let cache = fromMaybe ".telomare/store" dir
+  pure (Program file (Settings selected (if lookup "--no-cache" opts == Nothing then Just cache else Nothing)))
+
+-- Build the native compiler here, or in the user's cache by default.
+bootstrapOptions :: [String] -> Either String (Settings,Maybe FilePath)
+bootstrapOptions args = do
+  (_,opts) <- options [] ("-o":compilerParams) ("BuildMain":args)
+  selected <- selection opts
+  pure (Settings (maybe (Just Embedded) Just selected) Nothing,lookup "-o" opts)
 
 buildOptions :: [String] -> Either String (Program,Maybe FilePath)
 buildOptions args = do

@@ -1,4 +1,4 @@
--- expect-error: the measure must decrease
+-- expect-error: 90
 -- The callee's impossible promise must not discharge its own descent.
 f n ensures \r -> False decreasing n
 f n = f n

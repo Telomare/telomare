@@ -46,9 +46,7 @@ rhs 103 xs = RFst <$> atom xs
 rhs 104 xs = RSnd <$> atom xs
 rhs 105 (i:xs) | i < fromIntegral (length allPrims) =
   RPrim (allPrims !! fromIntegral i) <$> atom (take 2 xs) <*> atom (drop 2 xs)
-rhs 106 (i:xs) = do
-  args <- atoms xs
-  pure (RCall (fromIntegral i) args (map (const Nothing) args))
+rhs 106 (i:xs) = RCall (fromIntegral i) <$> atoms xs
 rhs k _ = Left ("invalid instruction " ++ show k)
 
 block :: [Stmt] -> [Record] -> Either String (Block,[Record])
@@ -81,7 +79,7 @@ decodeProgram v
       unless (IM.notMember k defs && length params == fromIntegral n &&
               validOrder && all (<= 0x10ffff) name) (Left "invalid instance header")
       (body,ys) <- block [] rest
-      let inst = Inst k (map (chr . fromIntegral) name) pos (map reg params) body Nothing (i==0) (i==1) False
+      let inst = Inst k (map (chr . fromIntegral) name) pos (map reg params) body
       program (IM.insert k inst defs) ys
     program defs ((pos,109,[]):rest) = do
       (body,ys) <- block [] rest
@@ -89,7 +87,7 @@ decodeProgram v
       let validate args b@(Block ss _) = do
             unless (freeVarsBlock b `S.isSubsetOf` S.fromList args) (Left "unbound register")
             mapM_ check ss
-          check (SLet _ (RCall i args _)) =
+          check (SLet _ (RCall i args)) =
             unless (fmap (length . instParams) (IM.lookup i defs) == Just (length args)) (Left "bad call")
           check (SLet _ (RIf _ (Block a _) (Block b _))) = mapM_ check (a ++ b)
           check _ = pure ()

@@ -1,4 +1,4 @@
--- expect-error: must satisfy its annotation
+-- expect-error: 96
 even x = x % 2 == 0
 step (_, (s, i)) =
   let n = spine i
