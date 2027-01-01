@@ -1,0 +1,13 @@
+import Map
+rnd x = (x * 48271 + 11) % 2147483647
+noise n x decreasing n
+noise n x = if n == 0 then [] else x : noise (n-1) (rnd x)
+hits m a xs = case xs of
+  [] -> a
+  x:rest -> hits m (a + fromMaybe 0 (lookupMap compare x m)) rest
+many k m xs decreasing k
+many k m xs = if k == 0 then 0 else (many (k-1) m xs + hits m 0 xs)
+step (_, (s,i)) =
+  let xs = noise (readNat 0 i) 7
+      m = foldl (\t k -> insertMap compare k k t) emptyMap xs
+  in (s,many 6 m xs)

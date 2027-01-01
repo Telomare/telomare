@@ -1,0 +1,6 @@
+
+spinny a n decreasing n
+spinny a n = if n == 0 then a else spinny (a + n % 7) (n-1)
+nest m n decreasing m
+nest m n = if m == 0 then 0 else (nest (m-1) n + spinny m n)
+step (_, (s,i)) = (s,nest (readNat 0 i) 5)

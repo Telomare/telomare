@@ -1,0 +1,8 @@
+next x = (x * 48271 + 11) % 2147483647
+low n x a decreasing n
+low n x a = if n == 0 then a else low (n-1) (next x) (a + x % 7)
+high n x a decreasing n
+high n x a = if n == 0 then a else high (n-1) (next x) (a * 3 % 1009 + x)
+step (_, (s,i)) = let n = readNat 0 i
+                      a = low n 7 0
+                  in (s,(a,high n 7 a))

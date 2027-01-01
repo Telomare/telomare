@@ -77,6 +77,7 @@ step, object file, time forecast or parallelism forecast.
   [termination](proofs/termination.md) and [native code](proofs/native-recursion.md)
 - [Benchmarks](bench/native/README.md) and the [history](docs/history.md) of
   experiments and decisions
+- [Can performance be deterministic?](docs/performance-model.md) A research report
 
 ## Migrating from newlang
 

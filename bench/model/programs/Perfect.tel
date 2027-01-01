@@ -1,0 +1,8 @@
+
+grow d decreasing d
+grow d = if d == 0 then emptyTree else treeCons (grow (d-1)) (grow (d-1))
+count (PackFix []) = 0
+count (PackFix (x:xs)) = 1 + count x + count (PackFix xs)
+many m t decreasing m
+many m t = if m == 0 then 0 else (many (m-1) t + count (firstTree t))
+step (_, (s,i)) = (s,many 10 (grow (readNat 0 i)))

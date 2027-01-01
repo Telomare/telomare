@@ -1,0 +1,4 @@
+
+grow n x decreasing n
+grow n x = if n == 0 then x else grow (n-1) (x*3+n)
+step (_, (s,i)) = (s,grow (readNat 0 i) 1 % 1000003)

@@ -1,0 +1,12 @@
+gen n x decreasing n
+gen n x = if n == 0 then [] else x : gen (n-1) ((x * 48271 + 11) % 2147483647)
+low xs a = case xs of
+  [] -> a
+  x:r -> low r (a + x % 7)
+high xs a = case xs of
+  [] -> a
+  x:r -> high r (a * 3 % 1009 + x)
+step (_, (s,i)) = let n = readNat 0 i
+                      xs = gen n 7
+                      a = low (gen n 7) 0
+                  in (s,(a,high xs a))
