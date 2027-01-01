@@ -1,6 +1,6 @@
 -- Each stage consumes one element and can skip it, emit a new element or
 -- update an accumulator or return a result. Only a complete row advances every cursor.
-export (Pattern, Supply, FunctionOrigin, Original, Fused, Projected, originKey, renameOrigin, highest, projectedId, reuseProjection, projectRoutine, routineId, formals, initial, nextId, describe, fuse, drain, pending, retained, branch, collect)
+export (Pattern, Supply, FunctionOrigin, Original, Fused, Projected, originKey, renameOrigin, routineId, formals, initial, nextId, skipTo, describe, fuse, drain, retained, reach, branch, collect)
 import Bulk
 import Executable
 import IR
@@ -512,11 +512,12 @@ lower pos i j fresh params (Cursor xs x t input) others item out =
 -- A component adds its own entries in front of those it shares with others.
 data Known = Known (Map (List Nat) Nat) (Map Nat Pattern)
 data Supply = Supply Nat Known Known
-                     (List (FunctionOrigin,Body Nat,List (Nat,Nat)),List (Nat,Nat,Nat)) (List (Nat,Nat))
+                     (List (FunctionOrigin,Body Nat,List (Nat,Nat))) (List (Nat,Nat))
 unknown = Known emptyMap emptyMap
 nextId (Supply n _ _ _ _) = n
-initial n = Supply n unknown unknown ([],[]) []
-drain (Supply n shared own (defs,_) kept) = (reverse defs,Supply n shared own ([],[]) kept)
+initial n = Supply n unknown unknown [] []
+skipTo n (Supply _ shared own defs kept) = Supply n shared own defs kept
+drain (Supply n shared own defs kept) = (reverse defs,Supply n shared own [] kept)
 
 routineFor key (Known shared _) (Known own _) = case lookupMap (compareList compare) key own of
   Just i -> Just i
@@ -531,7 +532,7 @@ enter key i (Known cache stages) = Known (insertMap (compareList compare) key i 
 -- A range is larger than any arena could fill. All routines of a later
 -- wave have higher numbers.
 reach = 4294967296
-branch (Supply n shared _ _ _) k = Supply (n + k*reach) shared unknown ([],[]) []
+branch (Supply n shared _ _ _) k = Supply (n + k*reach) shared unknown [] []
 collect count (Supply start shared own batch kept) branches =
   let join (Supply n (Known cache stages) _ _ found) (Supply _ _ (Known keys walks) _ more) =
         let known = Known (foldMapEntries (insertMap (compareList compare)) cache keys)
@@ -539,48 +540,13 @@ collect count (Supply start shared own batch kept) branches =
         in Supply n known own batch (append more found)
   in foldl join (Supply (start + count*reach) shared own batch kept) branches
 
--- Keep the reserved IDs but withhold the new cache entries until
--- each dependency has established its final calling convention.
-pending (Supply _ shared own _ kept) (Supply n _ _ (defs,links) _) =
-  (reverse defs,links,Supply n shared own ([],[]) kept)
-
 retained (Supply _ _ _ _ kept) = reverse kept
 
-generate pos i j make (Supply n shared (Known cache stages) (defs,links) kept) = case make () of
+generate pos i j make (Supply n shared (Known cache stages) defs kept) = case make () of
   (params,primary,others,item,out) ->
     let loop = lower pos i j n params primary others item out
         stage = Walk params primary others item out
-    in (n,Supply (n+1) shared (Known cache (insertMap compare n stage stages)) (loop:defs,links) kept)
-
--- Result variants share the fresh ID supply and emission order with
--- loops, but have a separate cache namespace and no cursor pattern.
-projectedId source layout (Supply _ shared own _ _) = routineFor (1:source:layout) shared own
-
--- A committed result variant either accepts the current inputs (1)
--- or needs a further selection at the call site (2).
-reuseProjection plan (Projected i _ j layout) (Supply n shared own batch kept) =
-  let keep = Supply n shared own batch kept
-  in case plan j i of
-    Nothing -> keep
-    Just direct ->
-      let key = (if direct then 1 else 2):j:layout
-      in Supply n shared (enter key i own) batch kept
-reuseProjection _ _ supply = supply
-
--- A link reserves a temporary call target for this batch. The caller
--- will apply its pending argument selection exactly once, just as for
--- a new routine. No function is emitted for the temporary ID.
-projectRoutine source params layout make (Supply n shared own (defs,links) kept) =
-  let updated = enter (1:source:layout) n own
-      finish emitted batch = Just (Right (emitted,Supply (n+1) shared updated batch kept))
-  in case routineFor (2:source:layout) shared own of
-    Just target -> finish Nothing (defs,(n,source,target):links)
-    Nothing -> case make n of
-      Nothing -> Nothing
-      Just (body,[]) ->
-        let def = (Projected n params source layout,body,[])
-        in finish (Just body) (def:defs,links)
-      Just (_,requests) -> Just (Left requests)
+    in (n,Supply (n+1) shared (Known cache (insertMap compare n stage stages)) (loop:defs) kept)
 
 -- The same mapper can feed either side of the same zip.
 intern pos i j slot make (Supply n shared own defs kept) =

@@ -284,7 +284,7 @@ queryChecks run = do
   coupled <- variants "fst p+snd p" "fst (stats n)"
   escaped <- variants "fst p+1" "let p = stats n in (fst p,p)"
   large <- variants ("fst p" ++ concat (replicate 65 "+n")) "fst (stats n)"
-  unless (null large) (fail "duplicated a large routine to select a field")
+  unless (length large == 1) (fail "refused to select a field of a large routine")
   unless (length layouts == 2 && head layouts /= last layouts && null coupled && null escaped)
     (fail ("unexpected result variants " ++ show (layouts,coupled,escaped)))
   let forwarded result = do
@@ -296,9 +296,10 @@ queryChecks run = do
            "step ((_,n),(s,_)) = (s," ++ result ++ ")"])
         pure [v | (128,v) <- report]
   chain <- forwarded "(fst (outer 2 n),fst (wrap 1 n),fst (stats n))"
-  rejected <- forwarded "fst (if n < 3 then outer 2 n else bad n)"
-  unless (length chain == 3 && null rejected)
-    (fail ("expected shared dependencies and rollback on incompatible exits " ++ show (chain,rejected)))
+  -- Only one arm can do without the second field. The other projects.
+  mixed <- forwarded "fst (if n < 3 then outer 2 n else bad n)"
+  unless (length chain == 3 && length mixed == 3)
+    (fail ("expected shared dependencies and one narrow arm " ++ show (chain,mixed)))
   -- Neither caller depends on the other, so both make what they need.
   peers <- rows 18 (unlines
     ["stats 0 = (0,1)", "stats n = let p = stats (n-1) in (fst p+1,snd p+1)",
@@ -330,13 +331,12 @@ queryChecks run = do
   adaptedLayout <- joint "(fst (change 1 (n,2)),use 2 (change 1 (n+1,3)))"
   whole <- joint "let p = stats n in (use 2 p,p)"
   let chain = iterate (\x -> "change 1 (" ++ x ++ ")") "stats n"
-  deep <- joint ("use 2 (" ++ chain !! 12 ++ ")")
-  unless (deep == (2,2)) (fail ("expected two variants and two narrowed routines " ++ show deep))
+  -- The number of variants doesn't depend on the number of calls.
+  deep <- mapM (\k -> joint ("use 2 (" ++ chain !! k ++ ")")) [12,600]
+  unless (deep == [(2,2),(2,2)]) (fail ("expected two variants and two narrowed routines " ++ show deep))
   let counts = map fst [viaCall,sameLayout,adaptedLayout,whole]
   unless (counts == [1,1,1,0]) (fail ("unexpected producer variants " ++ show counts))
-  -- The first large selection fits. The next needs a helper before
-  -- its wrapper can be priced. Neither may survive rejection, and
-  -- the final small selection must still see the remaining budget.
+  -- The size of one routine does not decide whether others are selected.
   let additions = concat (replicate 48 "+1")
   partialBatch <- rows 18 (unlines
     ["use 0 p = fst p", "use k p = use (k-1) p",
@@ -345,9 +345,43 @@ queryChecks run = do
      "wrap 0 p = helper 1 p", "wrap k p = wrap (k-1) (fst p" ++ additions ++ ",snd p)",
      "small 0 = (1,1)", "small k = let p = small (k-1) in (fst p+1,snd p+1)",
      "step ((_,n),(s,_)) = (s,(use 2 (big 1 (n,3)),use 2 (wrap 1 (n,3)),use 2 (small n)))"])
-  unless (length [() | (128,_) <- partialBatch] == 2 &&
-          length [() | (129,_) <- partialBatch] == 2)
-    (fail ("unexpected variants after an over-budget wrapper " ++ show partialBatch))
+  unless (length [() | (128,_) <- partialBatch] == 4 &&
+          length [() | (129,_) <- partialBatch] == 4)
+    (fail ("expected independent selections " ++ show partialBatch))
+  -- One goal can lead to any number of others, and their order is
+  -- irrelevant, even if the account runs out. Each selection from `heavy` copies the
+  -- whole product, so a hundred of them are too many. The fields of `light`
+  -- share nothing and their variants are small.
+  let stats = ["fib 0 = 1", "fib 1 = 1", "fib n = fib (n-1) + fib (n-2)",
+               "stats 0 = (1,1)", "stats k = let p = stats (k-1) in (fst p+1,snd p+fib k)"]
+      balanced _ [x] = x
+      balanced op xs = let (a,b) = splitAt (length xs `div` 2) xs
+                       in "(" ++ balanced op a ++ op ++ balanced op b ++ ")"
+      field k i x | k == (1::Int) = x
+                  | i < h = field h i ("fst (" ++ x ++ ")")
+                  | otherwise = field (k-h) (i-h) ("snd (" ++ x ++ ")")
+        where h = k `div` 2
+      orders functions others = forM [others ++ ["fst (stats n)"],"fst (stats n)" : others] $ \xs -> do
+        report <- rows 18 (unlines (stats ++ functions ++ ["step ((_,n),(s,_)) = (s," ++ balanced "+" xs ++ ")"]))
+        pure (length [() | (128,_) <- report])
+      count = show :: Int -> String
+      record k shared = ["conf 0 n = let c = n" ++ concat ["*(n+" ++ count i ++ ")" | i <- [1..shared]] ++
+                           " in " ++ balanced "," ["(c+" ++ count i ++ ")" | i <- [1..k]],
+                         "conf k n = conf (k-1) (n+1)"]
+      fields k = [field k i "conf 1 n" | i <- [0..k-1]]
+  separate <- orders (concat [["f" ++ count i ++ " 0 x = (x+" ++ count i ++ ",x+1)",
+                               "f" ++ count i ++ " k x = f" ++ count i ++ " (k-1) x"] | i <- [1..1100]])
+                     ["fst (f" ++ count i ++ " 1 n)" | i <- [1..1100]]
+  light <- orders (record 150 0) (fields 150)
+  heavy <- orders (record 100 350) (fields 100)
+  unless ([separate,light,heavy] == [[1101,1101],[151,151],[1,1]])
+    (fail ("selection depends on the order " ++ show (separate,light,heavy)))
+  linked <- rows 18 (unlines
+    (["f0 0 x = (x+2,x+1)", "f0 k x = f0 (k-1) x"] ++
+     concat [["f" ++ count i ++ " 0 x = f" ++ count (i-1) ++ " 1 x",
+              "f" ++ count i ++ " k x = f" ++ count i ++ " (k-1) x"] | i <- [1..1099]] ++
+     ["step ((_,n),(s,_)) = (s,fst (f1099 1 n))"]))
+  unless (length [() | (128,_) <- linked] == 1100) (fail "gave up on a long chain of goals")
   kept <- rows 18 (unlines
     ["fib 0 = 1", "fib 1 = 1", "fib n = fib (n-1) + fib (n-2)",
      "items [] = []", "items (x:xs) = fib x : items xs",
@@ -2225,8 +2259,14 @@ forecastChecks run = do
   let changes = iterate (\x -> "change 1 (" ++ x ++ ")") "stats n"
   argumentCase "reach the producer through twelve pending calls" (pipeline ++ changePair)
     ("use 2 (" ++ changes !! 12 ++ ")") [(longInput,"33","(69, 1, 16, 1)")]
-  argumentCase "reuse a small variant beyond the old visit limit" (pipeline ++ changePair)
+  argumentCase "reach the producer through 128 pending calls" (pipeline ++ changePair)
     ("use 2 (" ++ changes !! 128 ++ ")") [(longInput,"265","(417, 1, 16, 1)")]
+  -- One arm returns a value that exists already. Building a smaller copy
+  -- of it to match the pair in the other arm would only cost cells.
+  argumentCase "keep an existing value whole at a decision"
+    ["build 0 n = (n,(n+1,n+2))","build k n = let p = build (k-1) n in (snd (snd p),(fst p,fst (snd p)))"]
+    "let p = if n < 3 then (n,(n+3,n+4)) else build 1 n in (fst p,snd (snd p),snd (snd p))"
+    [(longInput,"(10, 9, 9)","(15, 1, 22, 7)")]
   -- Each stage is also used whole. Keep the retained code and caller
   -- identical while varying how much work specialization can remove.
   let stages = [("stage" ++ show i,show (i+1)) | i <- [0..3 :: Int]]
@@ -2239,9 +2279,9 @@ forecastChecks run = do
       batchCase name dropped value cost = argumentCase name
         (forwardedPair ++ concatMap (stageDefs 20 dropped) stages)
         ("(" ++ intercalate "," (concatMap calls stages) ++ ")") [(longInput,value,cost)]
-  batchCase "retain three affordable selections in a four-stage batch" 0
-    "(29, (31, 12), 49, (51, 12), 69, (71, 12), 89, 91, 12)" "(55, 0, 33, 18)"
-  batchCase "credit removed bindings in the same batch" 20
+  batchCase "select a field from each of four stages" 0
+    "(29, (31, 12), 49, (51, 12), 69, (71, 12), 89, 91, 12)" "(55, 0, 31, 16)"
+  batchCase "drop the work behind a field in each stage" 20
     "(29, (31, 32), 49, (51, 32), 69, (71, 32), 89, 91, 32)" "(55, 0, 31, 16)"
   let prefix = take 3 stages
       wrapper = ["wrap 0 p = change 1 p",
@@ -2250,39 +2290,38 @@ forecastChecks run = do
       producerCall = "use 2 (stats n)"
       ordered name terms expected = argumentCase name
         (pipeline ++ concatMap (stageDefs 23 0) prefix)
-        ("(" ++ intercalate "," terms ++ ")") [(longInput,expected,"(66, 1, 30, 15)")]
+        ("(" ++ intercalate "," terms ++ ")") [(longInput,expected,"(66, 1, 28, 13)")]
   ordered "keep a producer that eliminates a recursive call" (producerCall : stageCalls)
     "(9, 32, (34, 12), 55, (57, 12), 78, 80, 12)"
-  ordered "make room for a late producer under the same budget" (stageCalls ++ [producerCall])
+  ordered "select the same fields in any order" (stageCalls ++ [producerCall])
     "(32, (34, 12), 55, (57, 12), 78, (80, 12), 9)"
-  -- All four requests remove calls. Two self-calls in opposite arms
-  -- still execute at most once per iteration of the cheap routine.
+  -- Dropped fields can also contain calls.
   let pricedStages = concat (zipWith (\width -> stageWith width "cheap 1 (snd p)") [24,23,23] prefix)
       competing name update terms expected = argumentCase name
         (pipeline ++ ["cheap 0 x = x","cheap k x = " ++ update] ++ pricedStages)
-        ("(" ++ intercalate "," terms ++ ")") [(longInput,expected,"(78, 1, 30, 15)")]
+        ("(" ++ intercalate "," terms ++ ")") [(longInput,expected,"(75, 1, 28, 13)")]
       linearCall = "cheap (k-1) (x*2)"
       late = stageCalls ++ [producerCall]
       lateResult = "(33, (35, 24), 55, (57, 24), 78, (80, 24), 9)"
-  competing "retain early branching call savings" linearCall (producerCall : stageCalls)
+  competing "drop calls in three stages and a producer" linearCall (producerCall : stageCalls)
     "(9, 33, (35, 24), 55, (57, 24), 78, 80, 24)"
-  competing "prefer branching recursion over linear calls" linearCall late lateResult
-  competing "count mutually exclusive calls on separate paths"
+  competing "drop the same calls in any order" linearCall late lateResult
+  competing "drop calls in opposite arms"
     ("if x < 3 then cheap (k-1) (x+2) else " ++ linearCall) late lateResult
   let shared name extra value cost = argumentCase name
         (pipeline ++ concatMap (stageDefs 24 0) prefix)
         ("(" ++ intercalate "," (stageCalls ++ extra) ++ ")") [(longInput,value,cost)]
-  shared "retry a choice without retaining provisional targets"
+  shared "narrow both arms of a choice"
     ["use 2 (if n < 4 then stats n else stats (n+1))"]
-    "(33, (35, 12), 57, (59, 12), 81, (83, 12), 10)" "(68, 1, 30, 15)"
-  shared "charge a shared producer only once on retry"
+    "(33, (35, 12), 57, (59, 12), 81, (83, 12), 10)" "(68, 1, 28, 13)"
+  shared "share a producer between two consumers"
     [producerCall,"use 1 (stats (n+2))"]
-    "(33, (35, 12), 57, (59, 12), 81, (83, 12), 9, 11)" "(91, 1, 31, 16)"
-  argumentCase "reuse a helper requested by a rejected wrapper"
+    "(33, (35, 12), 57, (59, 12), 81, (83, 12), 9, 11)" "(91, 1, 29, 14)"
+  argumentCase "share a helper with a wrapper that needs it"
     (pipeline ++ concatMap (stageDefs 20 0) prefix ++ changePair ++ wrapper)
     ("(" ++ intercalate "," (concatMap calls prefix) ++
      ",use 2 (wrap 1 (n,3)),use 2 (change 1 (n+5,4)),use 2 (stats n))")
-    [(longInput,"(29, (31, 12), 49, (51, 12), 69, (71, 12), 58, 15, 9)","(83, 1, 33, 18)")]
+    [(longInput,"(29, (31, 12), 49, (51, 12), 69, (71, 12), 58, 15, 9)","(83, 1, 30, 15)")]
   argumentCase "compose two selections on a nested argument"
     (forwardedPair ++ changePair ++
      ["outer 0 p = use 2 (change 1 (fst (fst p),snd (snd p)))",
@@ -2313,7 +2352,7 @@ forecastChecks run = do
     ["stats 0 = ((1,1),2)",
      "stats k = let p = stats (k-1) in ((fst (fst p)+1,snd (fst p)+fib k),snd p+2)",
      "use 0 p = fst (fst p) + snd p","use k p = use (k-1) p"]
-    "use 2 (stats n)" [(longInput,"27","(33, 1, 26, 11)")]
+    "use 2 (stats n)" [(longInput,"27","(33, 1, 25, 10)")]
   argumentCase "consumer shares an escaping pair" pipeline "let p = stats n in (use 2 p,p)"
     [("[1,2,3,4]","(5, 5, 12)","(57, 8, 18, 7)")]
   -- Combining consumers first leaves a single edge for producer fusion.

@@ -131,13 +131,12 @@ projection adds `(producer,0,127,[loop])`. Selecting fields of a function
 result adds `(source,0,128,[routine])` once per generated routine. Two
 callers selecting the same fields can share a routine if its input
 fields are available from the source's current arguments. The compiler
-adapts each call as needed. Temporary call targets use IDs but produce
-no rows, so routine IDs can have gaps. A wrapper can
+adapts each call as needed. A wrapper can
 request another routine for its callee. These rows appear in dependency
 order. Local decisions do not need a routine of their own.
 Row `(routine,0,129,slots)` lists the zero-based argument positions
 that now carry selected fields or zero for an unused argument. A slot
-appears once even if successive worklist visits narrow it further.
+appears once.
 The routine ID and arity stay the same. Readers that handle request 18
 must accept these rows and rules before upgrading BuildMain.
 

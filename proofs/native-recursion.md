@@ -101,108 +101,88 @@ count splits into two calls and an addition. Splitting a nonzero-seeded
 count the same way would charge the seed twice. The inserted calls
 consume existing operands and undergo no further splitting in this pass.
 
-### Selecting result fields
+### Selecting fields
 
-For each register, join the projection paths that can be observed
-in the suffix and either arm. A whole-value use includes every path.
-At a projection, prepend its side to the paths of its result. Since
-definitions dominate uses, a reverse traversal sees every use before
-the corresponding definition. Both children demanded in full are
-equivalent to one whole-value demand.
+This is the argument for [Layouts](../self-host/Layouts.tel). A **layout** is a
+finite tree with leaves `Whole` and `Absent`. It says how a tree `v` is
+represented:
 
-At each exit, match every internal node of the demand against a
-dominating pair constructor. Keep a whole subtree unchanged. Keep
-both selected children in order if both are needed, or return the
-only selected child directly. By induction on the demand tree each
-observed path then returns the same operand when its projections at
-unary nodes become copies. A returning decision must admit this
-construction in both arms. The unchanged test picks the same arm.
-An opaque exit cannot justify removing a constructor.
+* `Whole` represents `v` by itself and `Absent` by anything, in practice zero;
+* `Fields l Absent` represents `v` by the representation of `fst v` under `l`,
+  and `Fields Absent r` by that of `snd v` under `r`;
+* any other `Fields l r` is the pair of both.
 
-For a recursive routine, first select the exits and remove dead
-bindings. A direct tail return can forward the compact result.
-For each other surviving self call, require that the selected paths
-cover all its remaining observations. For example, computing
-`(fst p + snd p, snd p + 1)` still needs both fields of the recursive
-result `p` even when the caller reads only the first. Reject that
-variant. Otherwise induction on the certified decreasing calls gives
-the same observed operands for each update. Arguments are unchanged
-and no new recursive edge is introduced. This argument applies to a
-single recursive function. Members of mutual groups are never offered
-as candidates for new result layouts.
+`Fields Whole Whole` does not occur. It would forget whether `v` was zero or
+`(0,0)`, since both have two zero projections. A need for both whole children is
+therefore strengthened to `Whole`, which asks for `v` itself. Joining needs may
+always ask for more. In the other direction, a value is only given the layout
+`Whole` because its children are whole if a pair was built from them in the same
+body, and then it is that pair.
 
-For calls to other functions, induct in component order. A direct
-return can forward the requested layout from a previously verified
-component. In a computed return, each callee supplies the layout
-determined by its surviving uses. These layouts may differ from
-the enclosing result layout. In either case the induction hypothesis
-and the path argument above preserve each observed operand.
+Layout `x` **covers** `y` if it keeps every path that `y` keeps. A value under
+`x` can then be converted to `y` by projections and new pairs, by induction on
+`y`. This never has to rebuild a whole value, since only `Whole` covers `Whole`.
 
-A provisional rewrite may use a source ID in place of a missing
-variant. Such a rewrite records the dependency and cannot be emitted.
-Only a rewrite with no pending requests can publish its body. Each
-retry reads the current cache and takes its recursive target from
-the current supply, so IDs consumed by dependencies cannot alias it.
-Both arms must succeed before a decision can use a compact layout.
-On failure the original supply still contains every definition
-referenced before the attempt.
+**Claim.** Let an answer map the goal `(f, w)` to a routine `g` with result
+layout `r` and argument layouts `a1..an`. Then `r` covers `w`, and if `g` gets
+`f`'s arguments represented under `a1..an`, it returns `f`'s result
+represented under `r`.
 
-### Selecting argument fields
+*Induction.* An answer depends on answers for routines that `f` calls. Apart from
+direct self-calls these are in earlier components, because members of mutual
+groups have no answers other than themselves. So the claim can be proved by
+induction on components, and for self-calls by induction on the certified
+decreasing calls. Evaluation of the arguments that remain is unchanged, so no
+call gets a larger rank.
 
-Relate each original parameter to its compact value by the same
-projection paths as for results. No observations are allowed of an
-absent parameter, so zero suffices. At each call the compiler inserts
-projections and pair constructors to produce the chosen layout. Local
-simplification preserves these values. If an input is opaque the
-projections can remain in the caller.
+*One body.* Give each register a layout as follows. An argument and the result
+of a call have the layout from the answer, or the assumed one for a self-call.
+A value that leaves a decision has the layout that the backward walk computed
+for it. A projection has the matching part of its operand's layout, a pair the
+parts of its operands, a copy that of its operand, and any other operation is
+whole. The backward walk joins the needs of all uses, and it turns a need for a
+register into needs for the operands of its definition. By induction from the
+last use to the first, the layout of every register covers each of its uses.
+So every conversion that [the emitter](../self-host/Layouts.tel) inserts
+exists, and by induction along a run each register represents the value it had
+before. Tests and primitives need their operands whole, so they see the same
+values and take the same arms. A binding without any use is dropped. This is
+safe because every operation and every accepted call terminates without an
+effect.
 
-For a recursive call, inspect the body with the proposed layouts
-applied to its arguments. Ignore an operand that forwards the same
-parameter in the same position. During analysis only, a constant
-stands in for that operand. It is used only as an argument of an
-opaque call, so it cannot influence a test or a retained computation.
-At emission the forwarded operand already satisfies the relation.
-An argument passed to a different position must supply the receiving
-position's layout, even when its original position has no other uses.
+*Assumptions.* A self-call may use an assumption only if it holds in the end.
+The last round checks that the assumed result covers what all self-calls want
+and what the exits return, and that the assumed arguments cover what the body
+needs, including the arguments of its self-calls. If a round fails, the next one
+starts over with larger layouts and discards its code. The variants it asked
+for are correct by themselves and are removed if nobody calls them. Stopping
+early is safe. The whole result with whole arguments always satisfies the
+check. If the result grew from `w` to `r`, the goal `(f, w)` takes the answer of
+`(f, r)`, which covers `r` and so `w`.
 
-Join all observed paths into the proposed layouts and repeat. Accept
-only when the layouts cover all reads, including reads introduced by
-packing the recursive arguments. By induction on the original certified
-calls, the same tests select the same arms, the compact arguments are
-related to the original next arguments, and the returned value agrees.
-The proof uses coverage only, so stopping early and keeping the original
-calling convention is safe. Processing components in dependency order
-establishes the same relation for calls across components.
+*Termination.* Each step of the solver passes on one unit less depth. A chain
+of nested goals visits each routine once, so its depth is at most the size of
+all bodies plus a constant for the rounds of each. A goal that grew
+needs one more step. The rounds only ever enlarge the assumptions, and those
+at which `(f, w)` stopped are also a solution for `(f, r)`. So we expect that
+`(f, r)` does not grow again. We have checked this on the compiler and 12,000 random
+programs but not proved it. If the depth ever ran out, the solver would answer
+with the original routine or raise a flag. With the flag, the compiler
+reports an internal error instead of using the result.
 
-### Propagating demand between calls
+*Limits.* Refusing a goal is always safe, since the original routine answers
+it. A goal pays for the size of its routine before it is settled, and settling
+takes at most ten walks over that body. The payments of one attempt are
+bounded, so its work is too. An attempt is only accepted if the variants of each routine have at most
+16,384 bindings more than the routine. That bounds the new code by a multiple
+of the number of routines. There are at most nine attempts, because the last
+refuses every goal.
 
-The inserted argument projections are ordinary uses for result
-selection. Join all of them with the existing uses of each register,
-including any whole-value use. The result proof applies to the callee
-with its current argument layout. A new variant starts with that same
-layout. Its callers need further conversion only if the variant
-subsequently narrows its arguments. Probes of recursive argument
-layouts cannot publish variants. Only the final rewrite can do so.
-
-Compare a source selection S and a completed variant selection T in
-the same coordinates. Variants created before the worklist start from
-the original parameters, so use both cumulative selections. Variants
-created during the worklist inherit the completed source layout, so
-use Whole for S and only the variant's subsequent changes for T.
-
-Require S to cover T in every slot. Mutual coverage allows a direct
-call. Otherwise compute R = `relative S T` so that packing by S and
-then R gives the same value as packing by T. For Whole use T directly.
-An absent target needs only zero. At a unary node in S, coverage
-forces T to ignore the same missing side. Recurse on the retained
-side without projecting again. At a binary node both children are
-available, so apply the induction hypothesis on each side and pack
-the selected results. Two unchanged children can keep their pair.
-This proves the claim by induction on S. For example, if S retains
-the outer pair of selected leaves and T needs only the right leaf,
-take the second field of the compact pair exactly once. Passing the
-pair directly would give the callee a pair where it expects a leaf.
-If coverage fails, leave the ordinary specialization path available.
+*Order.* An answer is a function of the goal, the answers of earlier waves and
+the set of refused routines. So the set of goals that a component reaches does
+not depend on the order in which it asks. Neither do the sum of the payments
+and the code of each routine, which are all that decides about another
+attempt. An attempt that stops early for lack of payments stops in any order.
 
 ### Components in one wave
 
@@ -224,106 +204,6 @@ and code agree, after renaming callees that were already merged and
 giving their self-calls a common name. Then both compute the same function
 with the same calling convention. Definitions come in the order of waves
 and, within a component, after their callees. One pass is enough for that reason.
-
-### Local demand worklist
-
-Before a visit, let `b` be the next free routine ID in its range. Every
-existing target it can reach has an ID below `b`. The visit applies the outstanding input
-conversions to its calls. Any new variants are derived from completed
-bodies, so their calls to older targets also use the current layouts.
-Only the requesting caller and the new definitions can reference the
-fresh IDs. Reserve those IDs and keep the new cache entries private
-until each definition is complete. This excludes a forward reference
-to a pending sibling through the cache.
-
-Process the new definitions in dependency order, then revisit their
-caller. Each of these tasks starts at `b`, ignoring input conversions
-on older IDs. Its own recursive edges are handled by the local coverage
-proof. New dependencies introduced during a retry obey the same
-invariant with a new starting ID. A completed group therefore cannot
-need another visit. Later callers start at zero and apply the full
-selection for each callee.
-
-To compose two selections, follow the second through the retained
-paths of the first. A unary node in the first selection has disappeared
-from the representation, so descend through it without consuming a
-projection. At a binary node descend on both corresponding sides.
-Induction on the first selection gives the same value as applying both
-selections in order. A fresh variant inherits its source's completed
-selection at creation.
-
-When reuse requires conversion, reserve a fresh ID for calls in the
-batch and record its relative selection and completed destination.
-The fresh ID is at least `b` even when its destination is older.
-The same visit that adapts arguments replaces the ID by the destination.
-A retry therefore skips that edge. A batch containing only such links
-still schedules a retry. No link needs a routine body or a report row.
-
-Every recursive worklist step consumes one unit for the visit plus
-a nonnegative charge for new definitions. For a variant of size V
-from a source of size S, the charge is V + max(0, V − max(0, S − V)).
-It lies between V and 2V. Consequently the sum of sizes admitted by
-one worklist is at most its initial allowance. This bounds newly
-admitted bodies at the time of selection. It does not bound the code
-inserted by subsequent argument adaptation or the cost of examining a
-tentative batch.
-
-Reserve one unit for the visit. Carry the remaining limit, amount
-spent and routine supply through the rewrite together. At each call,
-the supply contains every target used by earlier successful requests.
-Resolving the new request extends that supply privately. Every new
-definition increases the tentative amount by its charge. Cache hits
-and links add no definitions. A successful resolution therefore
-preserves the limit and returns targets for all of its dependencies.
-
-If a charge would exceed the limit or a dependency fails, keep the
-original call and the state at the start of that request. Earlier
-calls cannot refer to IDs allocated later. All tentative cache entries,
-links, definitions and charges disappear together, so a later request
-may safely reuse those IDs. A helper shared with an earlier successful
-request remains in the starting supply and keeps its original charge.
-The same argument applies if a decision discards a tentative rewrite
-of one arm when the other arm fails.
-
-Result selection can redirect an invocation or delete its binding.
-It preserves the binding ID on redirection. New pair bindings use fresh
-IDs and local simplification introduces no new calls. Comparing the
-surviving invocation IDs with the original sites therefore identifies
-the dropped calls even when recursive edges now target a fresh routine.
-
-For each dropped call to a published routine, bound the number of
-direct self-calls on one path through its body. A yield has none.
-A binding contributes one exactly when it calls the routine itself.
-At a decision, execution chooses one arm and then continues in the
-suffix. The larger arm count plus the suffix count is an upper bound
-by induction, even when some combinations of choices are infeasible.
-This distinguishes potentially branching recursion from a single
-recursive call per path. It gives no bound on the depth of recursion.
-
-Track two priorities, eliminating calls to potentially branching
-routines and eliminating any calls. For each, a rejected request can
-leave the minimum missed cost M. Restore the supply and accepted
-charges on failure of either arm, preserving only those minima.
-Neither contains a reference to a discarded definition. Let L be
-the allowance after paying for the visit, S the accepted charges
-and P the portion of S spent below a given priority. If
-L − S < M ≤ L − S + P, cap lower-priority spending at L − S + P − M
-on the second attempt. Use the highest eligible priority. Both
-attempts check the same total limit L. The second attempt resolves
-dependencies anew because sharing may have changed their cost.
-
-Both attempts start with the same task, input table and supply. Select
-the rewritten body, table, spending and supply from one attempt
-together, before publishing anything. Each attempt satisfies the
-argument and result invariants independently. The comparison of static
-call counts therefore affects only profitability. There is at most one
-extra attempt per visit, and the recursive worklist charges the selected
-attempt and one visit as before.
-
-At exhaustion, finish the pending tasks in dependency order with an
-empty result table and cache. This finite traversal cannot create new
-dependencies and still applies every outstanding conversion. Compute
-recurrence facts only when committing each finished group.
 
 ### Maps, filters and left folds
 

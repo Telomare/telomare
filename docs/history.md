@@ -563,6 +563,78 @@ small spine lengths instead ran out of the 24,000-step budget on
 
 ## Native code
 
+### A table instead of visits
+
+Selecting fields of arguments and results used a worklist. A visit to a caller
+moved a need through one pending call, asked for new variants and queued the
+caller again. The work had to be bounded, so each caller had 128 visits plus
+up to 128 for its size. New variants were charged to the same account.
+
+The account caused trouble for as long as it existed. The
+[log](../bench/native/EXPERIMENTS.md#local-demand-worklist) has one section
+each for reusing variants, charging by size, accepting requests one by one,
+making room for late requests and ranking them by the calls they eliminate.
+Every fix moved the point where a program fell off the cliff. At `51a4742` a
+chain of 240 calls took 767 debits and one of 245 took 115,362.
+
+[Layouts](optimizer.md#goals-and-answers) asks a question once per routine
+and layout instead of once per call. Its answer includes the argument
+layouts, which lets one backward walk do what took a visit per call. Charges,
+priorities, retries, links and conversions between two generations of
+layouts all became unnecessary. The compiler is 150 lines shorter and the
+correctness argument 120.
+
+| | Worklist | Table |
+| --- | ---: | ---: |
+| Chain of 245 calls, debits | 115,362 | 782 |
+| Chain of 1,000 calls, debits | not tried | 3,047 |
+| Chain of 1,000 calls, seconds to compile | 0.24 | 0.10 |
+| Compiler builds itself, million debits | 1,372 | 1,353 |
+| Compiler, bytes of machine code | 15,610,537 | 15,202,219 |
+
+Of 31 [small programs](../bench/model/programs.txt) 26 kept their code. The
+other five take the same debits, fewer cells and up to 10% fewer instructions.
+We also compared the outputs of 30,000 random programs on nested pairs under both
+compilers and found no difference. In 5,000 of them the new compiler had
+tiny limits, so that it often had to start over.
+
+Two attempts were wrong in instructive ways.
+
+* The first version converted each projection to the layout its uses needed.
+  Debits and cells were as good as now, but the programs with a `Map` ran up to
+  18% more instructions and took up to 30% more cycles. The meter does not see
+  projections. Now a value keeps its layout until a call, a result or a decision
+  has to agree on one.
+* Before fusion, a variant of `map` that returns only the head looked like a
+  gain. It kept fusion from computing the head inside the one arm that used it.
+
+A review then found that the table still had cliffs, because it kept two
+cutoffs from the worklist: 64 bindings per variant and 1,024 variants
+per component.
+
+| | Cutoffs | Limits per routine |
+| --- | ---: | ---: |
+| `stats` with `fst p+...+2`, 64 bindings, debits | 46 | 46 |
+| The same with `+1+1` for `+2`, debits | 114,626 | 46 |
+| `stats` before 1,024 other selections, debits | 6,190 | 6,190 |
+| `stats` after them, debits | 120,770 | 6,190 |
+| Code from 46 lines in which goals double at each level, bytes | 11,412,597 | 78,496 |
+
+The last one was possible because a request checked the number of variants
+before it settled the goals below it. We tried three replacements.
+
+* *Charge each goal the size of its source.* This refused 200 selections from a
+  record whose variants were tiny. The program with all variants was smaller
+  than the one without.
+* *Charge the new code to the component, and drop the dearest goals if it is too
+  much.* This is independent of the order. But 600 cheap goals on one routine
+  used up the account and a slightly dearer goal on `stats` was dropped for it.
+* *Give each routine its own share, and compare it after a complete search.*
+  Now other routines have no influence, except through the bound on
+  the search. We kept this one.
+
+The [remaining cliff](optimizer.md#limits) is a budget for code.
+
 ### Frames and registers
 
 The following measurements compare the self-hosted compiler sources

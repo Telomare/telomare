@@ -52,155 +52,133 @@ this representation and produces `Body Site`. Only the latter carries
 captures, offers and joins. Each change in evaluation order computes
 the live sets for the new order.
 
-[Demand](../self-host/Demand.tel) first analyzes results between local
-simplification and loop fusion. It follows projections backwards from their uses.
-Each register needs either its whole value or a tree of selected
-fields. At this stage tests, arguments and escaping results need the whole operand.
-Joining uses across arms produces a single layout for the shared
-definition. A pair with one live child becomes that child, so a
-projection at the caller can become an alias. The analysis writes the demand next to the
-name of each binding, so it can follow the parts of a decision in parallel.
+[Layouts](../self-host/Layouts.tel) decides which parts of each value to
+build. A layout is a tree of the fields that are used. A pair with one live
+field is represented by that field, so a projection of it becomes an alias. For
+example, in
 
-Local simplification already handles a projection of a visible pair.
-Demand can also change both exits of a decision or generate a routine
-for a previously processed singleton component. Calls with compatible
-inputs can reuse a routine for the same selection of fields. The original remains
-available to whole-value callers. After dropping unused computations,
-every remaining recursive call must be able to use the same layout.
-If an update needs a discarded field, or an exit hides a required
-constructor, the caller keeps the original layout. To limit duplicated
-code, a variant may contain at most 64 bindings and decisions in total,
-counting both arms before final alias elimination. Local decisions
-do not duplicate a function and have no such cap. See the
-[correctness argument](../proofs/native-recursion.md#selecting-result-fields).
+```haskell
+stats 0 = (1,1)
+stats k = let p = stats (k-1) in (fst p+1,snd p+fib k)
+use 0 p = fst p
+use k p = use (k-1) p
+step (_, (s,i)) = (s,use 2 (stats (readNat 0 i)))
+```
 
-When a wrapper returns another call directly, that call needs exactly
-the wrapper's requested layout. When the wrapper builds a new pair,
-simplification first drops unused fields. A backwards walk then
-determines what the remaining computations need from their callees.
-For example, selecting the second field of `(snd p,fst p+2)` only
-needs the first field of `p`.
+`use` only looks at the first field of its argument. So the step wants only
+the first field from `stats`, and a variant of `stats` that returns a number
+never calls `fib`.
 
-The compiler keeps pending requests for function and layout pairs.
-It retries a caller after its dependencies enter the cache. Each root
-request allows 128 visits including retries and cache hits. An
-unsupported dependency or an exhausted budget discards the tentative
-definitions and leaves the original call intact. A direct recursive
-callback would need a termination argument spanning both the call
-chain and each walk over a fresh body. The pending list makes the
-work bound explicit and allows sibling requests to share results.
+### Goals and answers
 
-After fusion and result specialization, the compiler chooses one
-argument layout per eligible routine. It visits callees first, so a
-wrapper that just forwards a parameter can inherit the callee's demand.
-This also lets a result variant use fewer input fields than its source.
-Unused arguments take zero in their existing slots. A single selected
-child goes directly into its slot. Two selected children share a pair.
-The existing simplifier removes projections of known pairs, including
-the work that computed discarded fields. The decision rewrite can do
-the same when a caller builds the argument in different branches.
+A **goal** is a routine together with the layout its caller wants. The
+**answer** names a routine, the layout it returns and the layout it takes for
+each argument. The returned layout covers the wanted one. It can have more
+fields, or be the whole value if the original routine serves the call.
 
-The analysis starts with no demand on recursive arguments. It adds
-fields needed to build the next iteration's arguments until the layout
-supplies every read. An unchanged argument in the same slot already
-has that layout. Swapping slots can require additional fields. If eight
-rounds do not establish coverage, the original arguments stay intact.
-Builtins, mutual groups and routines with hidden initializers retain
-their input conventions. Their calls to earlier components still use
-the selected layouts. The compiler computes the final recurrence facts
-after this pass so the step and forecasts share the same executable
-body. See [argument layout safety](../proofs/native-recursion.md#selecting-argument-fields).
+A walk goes backwards through a body. It turns the uses of a register into
+needs for the operands that define it. At a call it looks up the answer, and
+the argument layouts are needs like any other. So one pass carries a need
+through any number of pending calls:
 
-Selecting argument fields can expose another opportunity to select
-result fields. For example, if `use` reads only the first field of
-its second argument, the call `use 2 (stats n)` introduces a projection
-of `stats n`. The compiler runs result selection on those projections,
-including ones in recursive updates once their argument layout is
-established. It can then eliminate the work producing the second field
-inside `stats`. A whole-value use of the same register still keeps both
-fields.
+| Expression | Needed from it |
+| --- | --- |
+| `use 2 (change 1 (stats n))` | whole |
+| `change 1 (stats n)` | first field, since `use` takes only that |
+| `stats n` | first field, since that variant of `change` takes only that |
 
-Both passes generate routines. Each component numbers them from a range
-of its own and adds them to a private cache in front of the shared one.
-After the wave the compiler publishes them for later waves. Two components
-in one wave can therefore make the same routine. At the end the compiler
-keeps the first of several routines with the same origin and code, redirects
-calls to the others, and closes the gaps in the numbering.
+Answers are stored, and equal goals share one. The work and the size of the
+code therefore depend on the number of *different* goals. An earlier design
+retried the caller for each call and stopped after a number of visits, which
+made long programs suddenly [much slower](history.md#a-table-instead-of-visits).
 
-New result variants may in turn use fewer input fields. The compiler
-visits the components in waves again, since they now include generated
-routines, and gives each one a local worklist. When a visit generates routines, it puts those routines ahead
-of the requesting caller. Each task records the first fresh ID from
-that visit. The generated bodies and the returning caller already use
-the layouts of older targets. Applying only changes from that ID onward
-prevents projecting an argument twice. The compiler composes successive
-selections for callers that have yet to run.
+An unknown goal is settled by walking the body of its routine, which can raise
+further goals. Only direct self-calls lead back to a goal in progress. They
+start with the assumption that the result is just what the caller wants and
+that no argument is used. Each round adds what the body turned out to need,
+until the assumptions cover everything. A layout for a list could grow
+forever, so after eight rounds the arguments stay whole and the caller gets
+the original result. If the result had to grow, the answer is that of the goal
+with the larger layout. An answer therefore follows from its goal alone,
+whatever was asked before.
 
-A completed result variant can serve another caller even if it now
-takes fewer fields than its source. For example, selecting the first
-result of `change k (x,y) = (x+2,y+1)` can leave a routine taking only
-`k` and `x`. A later caller with a pair must pass its first field.
-The compiler computes this selection relative to the source's current
-arguments, skipping projections already performed. Equal layouts allow
-a direct call. If the source lacks a required field, the compiler
-tries a new specialization.
+### Keeping what exists
 
-Each component and the entry block pay for their own worklist.
-Start with 128 units plus one per binding or decision in the caller,
-up to 256 units total. Charge one per visit, including retries that
-only adapt calls. This bounds repeated scans even for very large
-callers. The earlier 128-request limit for resolving dependencies of
-one result selection still applies independently.
+Only three places have to agree on a layout: arguments of a call, the result of
+a routine, and a value that leaves a decision. All other registers keep the
+layout of their operands, even if they have fields that nobody reads. When a
+value reaches one of the three places its layout is converted. This is free for
+a pair built nearby, since the pair disappears. Another value has to be
+projected, and it needs a new pair if two fields are left.
 
-Charge each new definition for its size and for the portion of that
-size that remains after crediting eliminated bindings. For instance,
-a 20-binding variant of a 25-binding source costs 35 units, while the
-same size variant of a 40-binding source costs 20. Count both arms
-and use the simplified result before further argument narrowing.
-This estimates static work removed. It cannot predict which arm runs
-or how many times the caller will execute. Reusing an existing routine
-adds no definition charge.
+A second walk goes forwards through the actual layouts to avoid that.
 
-Consider calls in the order of the rewrite. Each call spends from the
-remaining allowance only when its whole request succeeds, including
-all new dependencies. For example, a wrapper may request a helper
-before its own cost is known. If the wrapper is too expensive, discard
-the provisional helper and its charge. A later call can still select
-that helper directly. Definitions already requested successfully in
-the same visit remain available. This also makes a cache hit free
-even when the last successful request spent all the available credit.
+* If an exit of a routine returns an existing value, the variant returns all
+  of that value. Often this means the whole result, and there is no variant.
+* If one arm of a decision returns an existing value, the decision stays whole.
 
-The first pass visits requests in rewrite order. For each newly
-generated definition, compare the original and surviving `Invoke`
-binding IDs. Redirecting a call to a variant preserves its ID. Only
-a missing site counts as an eliminated call. Sum the savings across
-new dependencies. Reusing a cached definition earns no further credit.
+Neither cost is visible in debits. Converting every projection at once made
+`insertMap` run 14% more instructions for the same debits.
 
-Give priority to eliminating calls to branching recursive routines.
-[Executable](../self-host/Executable.tel) supplies the same test for
-fusion and specialization. Add consecutive self-calls, take the larger
-count across a decision's arms, then add calls in the shared suffix.
-A maximum greater than one signals branching recursion. Two calls in
-mutually exclusive arms can still represent a linear loop. An unknown
-callee earns ordinary call credit.
+### Limits
 
-When the budget is tight, try to make room for the cheapest missed
-request that eliminates a call to a branching routine. If that cannot
-be done, try the cheapest missed request that eliminates any call.
-In either case lower the ceiling for requests below that priority
-and retry the visit at most once under the original total limit.
-Compare attempts first by the number of calls removed to branching
-routines and then by total calls removed. Keep the first on a tie.
+A variant drops work or allocation, but it can also add code. Two
+limits apply to a component or the entry block:
 
-These are static estimates. The test ignores argument sizes and the
-frequency of each branch. Requests within each class still compete in
-rewrite order. See the [ordering experiment](../bench/native/EXPERIMENTS.md#prioritizing-call-elimination)
-and [competing recursive calls](../bench/native/EXPERIMENTS.md#competing-recursive-calls).
+* **Code.** The variants of one routine may have 16,384 bindings more than the
+  routine itself, counting decisions as one and 16 for each variant. If they
+  need more, the component keeps the original and none of the variants.
+* **Search.** All goals together may visit 4,194,304 bindings more than one walk
+  over every routine. If they need more, the component selects nothing.
 
-At the worklist limit, finish pending tasks with result generation
-disabled and apply outstanding argument changes. The eight local
-checks for recursive arguments still apply separately. See the
-[comparison with whole batches](../bench/native/EXPERIMENTS.md#choosing-specializations-individually).
+The code limit is only compared with a finished search. If a routine is over
+it, the component starts again without that routine. So within the search
+limit, neither the order of the goals nor the variants of *other* routines
+matter. For example, take a program that selects the first field of `stats` and also a hundred fields of
+
+```haskell
+conf 0 n = let c = n*(n+1)*(n+2)*... in (c+1,(c+2,(c+3,...)))
+```
+
+Each variant of `conf` copies the whole product. With 300 factors the hundred
+variants would add 3.3 MB, so `conf` stays as it is. `stats` still loses its
+`fib`, wherever it occurs. If the fields of `conf` share nothing, each variant is small and
+all of them are made.
+
+The compiler itself comes nowhere near the limits. A budget of 1,024 or
+1,048,576 bindings per routine gives the same machine code. But programs can
+cross them, and that still changes performance suddenly. If `conf` also had a field with
+`fib 20` that nobody reads, 20 selections would take 61 debits and 30 would take
+1,313,551. The report does not say when this happens.
+
+There is no estimate of what a variant saves. That needs
+[alternatives with costs](performance-model.md#what-to-do-in-order). A user's
+size limit would then replace the first constant.
+
+Builtins, members of mutual groups and routines with hidden initializers keep
+their arguments and results. Their bodies still use the answers for other
+routines.
+
+### Two passes
+
+The passes run in [waves](../self-host/Waves.tel), so a routine has the
+answers of everything it calls. Variants made in the same wave are private.
+Two components can therefore make the same one. At the end the compiler keeps
+the first of several routines with the same origin and code, redirects calls
+to the others, and closes the gaps in the numbering.
+
+* **Before fusion** only results are selected and all arguments stay whole. A
+  loop with a single result can then absorb its producer. A routine that can
+  return an empty list keeps its result, because
+  [fusion](#fusing-maps-zips-filters-prefixes-and-left-folds) can compute the
+  head of a list right where it is used.
+* **After fusion** each eligible routine takes only the arguments it uses.
+  An unused argument is passed as zero. Results are selected again, since
+  smaller arguments expose more goals.
+
+Recurrence facts are computed after the second pass, so the step and its
+forecasts share the same body. See the
+[correctness argument](../proofs/native-recursion.md#selecting-fields).
 
 [ValueFacts](../self-host/ValueFacts.tel) keeps canonical operands,
 known pairs and a short list of reusable projections and arithmetic

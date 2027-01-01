@@ -1,0 +1,357 @@
+-- Choose which parts of every value to build. A layout says what the
+-- consumers of a value look at. A missing branch takes no space, and a pair
+-- with one live child is represented by that child.
+export (Answer, Table, State, resultsOnly, noAnswers, publish, within, narrow, narrowRoutine, merge, inputChanges)
+import Executable
+import Fusion
+import IR
+import Map
+import Order
+
+data Layout = Absent | Whole | Fields Layout Layout
+fields Whole Whole = Whole
+fields a b = Fields a b
+
+join Whole _ = Whole
+join _ Whole = Whole
+join Absent b = b
+join a Absent = a
+join (Fields a b) (Fields c d) = fields (join a c) (join b d)
+
+-- Does a value with the first layout supply all of the second?
+covers _ Absent = True
+covers Whole _ = True
+covers (Fields x y) (Fields a b) = covers x a && covers y b
+covers _ _ = False
+absent Absent = True
+absent _ = False
+partial Whole = False
+partial _ = True
+
+-- Prefix encoding distinguishes e.g. the first field of the second
+-- child from the second field of the first child.
+encode Absent rest = 0:rest
+encode Whole rest = 1:rest
+encode (Fields a b) rest = 2:encode a (encode b rest)
+
+-- A goal is a routine and the layout its caller wants. The answer names a
+-- routine, the layout that it returns, which covers the wanted one, and the
+-- layouts that it takes. No list of arguments means that all are whole.
+-- Equal goals have one answer, so the work and the code depend on how many
+-- different goals a program has and not on how many calls it makes.
+data Answer = Answer Nat Layout (List Layout)
+data Source = Source (List Nat) (Body Nat) Nat
+
+-- The bodies that callers can specialize, and the answers of earlier waves.
+-- A table starts all arguments at the same layout. Whole keeps them as they
+-- are, while Absent takes only what the body turns out to need.
+data Table = Table Layout Nat (Map Nat Source) (Map (List Nat) Answer)
+-- The flag turns false if a walk ran out of depth, which would be a bug.
+data State = State Bool Account Nat (Map (List Nat) Answer) (List (FunctionOrigin,Body Nat,List (Nat,Nat)))
+
+-- The routines that are not to be copied, the bindings that the search may
+-- still visit, and the new code for each routine so far.
+data Account = Account (Map Nat ()) (Maybe Nat) (Map Nat Nat)
+visit j cost state = case state of
+  State ok (Account refused left code) next own defs -> case left of
+    Nothing -> (False,state)
+    Just n -> if memberMap compare j refused then (False,state)
+              else (not (n < cost),State ok (Account refused (if n < cost then Nothing else Just (n-cost)) code) next own defs)
+
+key j layout = j:encode layout []
+recall (Table _ _ _ shared) (State _ _ _ own _) k = case lookupMap (compareList compare) k own of
+  Just a -> Just a
+  Nothing -> lookupMap (compareList compare) k shared
+remember k a (State ok account next own defs) = State ok account next (insertMap (compareList compare) k a own) defs
+whole table state j = fromMaybe (Answer j Whole []) (recall table state (key j Whole))
+
+-- The depth of a walk is at most the size of all bodies, since a routine
+-- can call itself but no other caller of it. A step for each round, one for
+-- the request and one if its result grows come on top.
+bindings (Yield _) = 0
+bindings (Bind _ _ rest) = 1 + bindings rest
+bindings (Decide _ _ a b rest) = 1 + bindings a + bindings b + bindings rest
+size body = 16 + bindings body
+resultsOnly = Table Whole 0 emptyMap emptyMap
+noAnswers = Table Absent 0 emptyMap emptyMap
+publish (Table start depth bodies shared) j params body =
+  let cost = size body in Table start (depth + cost) (insertMap compare j (Source params body cost) bodies) shared
+merge (Table start depth bodies shared) own =
+  Table start depth bodies (foldMapEntries (insertMap (compareList compare)) shared own)
+
+-- What we assume about the routine whose body we walk: its number, the
+-- layouts of its result and arguments, and the decisions that stay whole.
+data Self = Self Nat Layout (List Layout) (Map Nat ())
+-- What a walk found for a register: the layout that its uses need or that a
+-- call returns, and for a call the layouts of the arguments.
+data Note = Note Nat Layout (List Layout)
+
+need Absent _ live = live
+need part (Register i) live = insertMapWith compare join i part live
+need _ _ live = live
+needs [] args live = foldr (need Whole) live args
+needs shapes args live = foldr (\(shape,a) m -> need shape a m) live (zip shapes args)
+
+-- Walk backwards, turning the uses of each result into needs for the
+-- operands. Computations that nobody needs disappear. The third component
+-- collects what recursive calls want of the routine's own result.
+walk fuel _ _ _ _ _ decreasing fuel
+walk 0 _ _ _ _ (State _ account next own defs) = (Yield zero,emptyMap,Absent,State False account next own defs)
+walk _ _ _ part (Yield a) state = (Yield a,need part a emptyMap,Absent,state)
+walk fuel table self part (Bind i op rest) state =
+  case walk (fuel-1) table self part rest state of
+    (body,after,grow,s) -> case lookupMap compare i after of
+      Nothing -> (body,after,grow,s)
+      Just want ->
+        let live = deleteMap compare i after
+            keep got next = (Bind (Note i got []) op body,next,grow,s)
+        in case op of
+          Project side a -> keep want (need (if side then Fields Absent want else Fields want Absent) a live)
+          Copy a -> keep want (need want a live)
+          PairOf a b -> keep want (case want of
+            Fields l r -> need l a (need r b live)
+            _ -> need Whole a (need Whole b live))
+          Invoke p j args -> case request (fuel-1) table self j want s of
+            (Answer k got shapes,u) ->
+              (Bind (Note i got shapes) (Invoke p k args) body,needs shapes args live,
+               case self of Self me _ _ _ -> if j == me then join grow want else grow,u)
+          _ -> keep Whole (foldr (need Whole) live (reads op))
+walk fuel table self part (Decide i test a b rest) state =
+  case walk (fuel-1) table self part rest state of
+    (body,after,grow,s) -> case lookupMap compare i after of
+      Nothing -> (body,after,grow,s)
+      Just used ->
+        let want = case self of Self _ _ _ kept -> if memberMap compare i kept then Whole else used
+        in case walk (fuel-1) table self want a s of
+          (yes,x,g,t) -> case walk (fuel-1) table self want b t of
+            (no,y,h,u) ->
+              let live = unionMapWith compare join (unionMapWith compare join x y) (deleteMap compare i after)
+              in (Decide (Note i want []) test yes no body,need Whole test live,join grow (join g h),u)
+
+-- The answer depends on the goal alone and never on what was asked before.
+-- If a selected result has to grow, the goal has the answer of the larger one.
+request fuel _ _ _ _ _ decreasing fuel
+request 0 _ _ j _ state = (Answer j Whole [],state)
+request fuel table (Self me result shapes kept) j want state =
+  let k = key j want
+      original = whole table state j
+  in if j == me then (Answer j result shapes,state) else case want of
+    Whole -> (original,state)
+    _ -> case (recall table state k,table) of
+      (Just a,_) -> (a,state)
+      (_,Table start _ bodies _) -> case lookupMap compare j bodies of
+        Nothing -> (original,state)
+        Just (Source params body cost) -> case visit j cost state of
+          (False,s) -> (original,s)
+          (_,paid) -> case settle (fuel-1) table j params body want (map (\_ -> start) params) emptyMap 8 paid of
+            (Nothing,s) -> (original,remember k original s)
+            (Just (got,inputs,notes),s) ->
+              if not (equalBy (==) (key j got) k) then case request (fuel-1) table (Self me result shapes kept) j got s of
+                (a,u) -> (a,remember k a u)
+              else case s of
+                State ok (Account refused left code) n own defs ->
+                  let a = Answer n got inputs
+                      body = emit params inputs got notes
+                      named = mapCalls (\p t args -> Invoke p (if t == j then n else t) args) body
+                      def = (Projected n params j (encode got []),named,[])
+                      account = Account refused left (insertMapWith compare (+) j (size body) code)
+                  in (a,remember k a (State ok account (n+1) own (def:defs)))
+
+-- Assume layouts for the result and arguments of a routine and grow them
+-- until they supply everything that its own calls and exits need. Layouts
+-- of a list or a tree could grow forever, so after eight rounds all
+-- arguments are whole and a selection of the result is given up.
+settle fuel _ _ _ _ _ _ _ _ _ decreasing fuel
+settle 0 _ _ _ _ _ _ _ _ (State _ account next own defs) = (Nothing,State False account next own defs)
+settle fuel table j params body result inputs kept rounds state =
+  case walk (fuel-1) table (Self j result inputs kept) result body state of
+    (notes,live,grow,s) ->
+      let start = known params inputs
+          wanted = map (\i -> fromMaybe Absent (lookupMap compare i live)) params
+          plain = mapSize start == 0 && not (partial result || selective notes)
+      in case if plain then (result,kept) else inspect table (Caller result) start notes (join result grow,kept) of
+       (more,clashes) ->
+        let again r xs n = settle (fuel-1) table j params body r xs clashes n s
+        in if covers result more then
+             if all id (zipWith covers inputs wanted) && (rounds == 0 || mapSize clashes == mapSize kept)
+             then (Just (result,inputs,notes),s)
+             else if rounds == 0 then again result (map (\_ -> Whole) params) 0
+             else again result (zipWith join inputs wanted) (rounds-1)
+           else if not (partial more) || rounds == 0 then (Nothing,s)
+           else again more (zipWith join inputs wanted) (rounds-1)
+
+-- Only results, arguments and values that leave a decision have a layout
+-- that others rely on. Anything else keeps the one of its operands. A pair
+-- built in this body also remembers its children.
+data Shape = Shape Layout (Maybe (Atom,Atom))
+shapeOf shapes (Register i) = fromMaybe (Shape Whole Nothing) (lookupMap compare i shapes)
+shapeOf _ _ = Shape Whole Nothing
+layoutOf shapes a = case shapeOf shapes a of Shape layout _ -> layout
+note i shape shapes = insertMap compare i shape shapes
+fixed i layout shapes = if partial layout then note i (Shape layout Nothing) shapes else shapes
+known params inputs = foldl (\m (i,layout) -> fixed i layout m) emptyMap (zip params inputs)
+
+view True (Fields Absent r) = (r,True)
+view False (Fields l Absent) = (l,True)
+view side (Fields l r) = (if side then r else l,False)
+view _ have = (have,False)
+bound i got op shapes = case op of
+  Copy a -> note i (shapeOf shapes a) shapes
+  Project side a -> case shapeOf shapes a of
+    Shape _ (Just (x,y)) -> note i (shapeOf shapes (if side then y else x)) shapes
+    Shape have _ -> fixed i (fst (view side have)) shapes
+  PairOf a b ->
+    let part want x = if absent want then Absent else layoutOf shapes x
+        layout = case got of
+          Fields l r -> fields (part l a) (part r b)
+          _ -> Whole
+    in note i (Shape layout (Just (a,b))) shapes
+  _ -> fixed i got shapes
+
+-- What an exit can supply without taking an existing value apart. Before
+-- fusion leave a routine that returns an empty list alone. Selecting the
+-- head is better done by a loop that computes it where it is used.
+supplied _ _ Whole _ = Whole
+supplied _ _ Absent _ = Absent
+supplied _ (Table Whole _ _ _) _ (Constant _) = Whole
+supplied _ _ want (Constant _) = want
+supplied shapes table (Fields l r) a = case shapeOf shapes a of
+  Shape _ (Just (x,y)) -> fields (supplied shapes table l x) (supplied shapes table r y)
+  Shape have _ -> if covers (Fields l r) have then Fields l r else have
+
+-- One arm of a decision may build a pair while the other returns a value
+-- that exists already. Taking that apart just to build a smaller pair costs
+-- more than it saves.
+two l r = not (absent l || absent r)
+repacks _ Absent = False
+repacks _ Whole = False
+repacks (Fields Absent r) (Fields _ y) = repacks r y
+repacks (Fields l Absent) (Fields x _) = repacks l x
+repacks (Fields l r) (Fields x y) = not (covers x l && covers y r) && (two x y || repacks l x || repacks r y)
+repacks have (Fields x y) = two x y || repacks have x || repacks have y
+rebuilt _ _ (Constant _) = False
+rebuilt _ Absent _ = False
+rebuilt _ Whole _ = False
+rebuilt shapes (Fields l r) a = case shapeOf shapes a of
+  Shape _ (Just (x,y)) -> rebuilt shapes l x || rebuilt shapes r y
+  Shape have _ -> repacks have (Fields l r)
+
+-- Follow the actual layouts forwards. Join what the exits supply, and
+-- collect the decisions that would take a value apart. A decision that is
+-- returned directly has the same consumer as the block around it.
+data Consumer = Caller Layout | Decision Nat Layout
+inspect table (Caller want) shapes (Yield a) (more,clashes) = (join more (supplied shapes table want a),clashes)
+inspect _ (Decision i want) shapes (Yield a) (more,clashes) =
+  (more,if rebuilt shapes want a then insertMap compare i () clashes else clashes)
+inspect table consumer shapes (Bind (Note i got _) op rest) found =
+  inspect table consumer (bound i got op shapes) rest found
+inspect table consumer shapes (Decide (Note i got _) _ a b rest) found =
+  let arm = inspect table (if final i rest then consumer else Decision i got) shapes
+  in inspect table consumer (fixed i got shapes) rest (arm b (arm a found))
+
+-- Convert a value from the layout it has to the one its consumer expects.
+-- The caller keeps the new bindings, latest first.
+child side (Constant n) = Copy (Constant (if side then n-1 else 0))
+child side a = Project side a
+bind op (n,steps) = (Register n,(n+1,(n,op):steps))
+convert _ Absent _ state = (zero,state)
+convert _ Whole a state = (a,state)
+convert have (Fields x y) a state =
+  let part side want s = case view side have of
+        (layout,unary) -> if unary then convert layout want a s
+                         else case bind (child side a) s of (v,t) -> convert layout want v t
+  in if covers (Fields x y) have then (a,state) else case (x,y) of
+    (Absent,_) -> part True y state
+    (_,Absent) -> part False x state
+    _ -> case part False x state of
+      (u,s) -> case part True y s of
+        (v,t) -> bind (PairOf u v) t
+supply _ Absent _ state = (zero,state)
+supply _ Whole a state = (a,state)
+supply shapes (Fields l r) a state = case shapeOf shapes a of
+  Shape _ (Just (x,y)) -> case (l,r) of
+    (Absent,_) -> supply shapes r y state
+    (_,Absent) -> supply shapes l x state
+    _ -> if covers (Fields l r) (layoutOf shapes a) then (a,state) else case supply shapes l x state of
+      (u,s) -> case supply shapes r y s of
+        (v,t) -> bind (PairOf u v) t
+  Shape have _ -> convert have (Fields l r) a state
+
+operands _ [] args state = (args,state)
+operands _ _ [] state = ([],state)
+operands shapes (layout:layouts) (a:args) state = case supply shapes layout a state of
+  (x,s) -> case operands shapes layouts args s of
+    (xs,t) -> (x:xs,t)
+operation shapes got layouts op state = case op of
+  Project side a -> (if snd (view side (layoutOf shapes a)) then Copy a else child side a,state)
+  PairOf a b -> (case got of
+    Fields Absent _ -> Copy b
+    Fields _ Absent -> Copy a
+    _ -> op,state)
+  Invoke p j args -> case operands shapes layouts args state of (xs,s) -> (Invoke p j xs,s)
+  _ -> (op,state)
+
+prefix steps body = foldl (\b (i,op) -> Bind i op b) body steps
+write shapes part (Yield a) n = case supply shapes part a (n,[]) of
+  (x,(m,steps)) -> (prefix steps (Yield x),m)
+write shapes part (Bind (Note i got layouts) op rest) n = case operation shapes got layouts op (n,[]) of
+  (x,(m,steps)) -> case write (bound i got op shapes) part rest m of
+    (body,k) -> (prefix steps (Bind i x body),k)
+write shapes part (Decide (Note i got _) test a b rest) n = case write shapes got a n of
+  (yes,m) -> case write shapes got b m of
+    (no,k) -> case write (fixed i got shapes) part rest k of
+      (body,l) -> (Decide i test yes no body,l)
+
+highest n (Yield _) = n
+highest n (Bind (Note i _ _) _ rest) = highest (max n i) rest
+highest n (Decide (Note i _ _) _ a b rest) = highest (highest (highest (max n i) a) b) rest
+emit params inputs result notes =
+  let fresh = 1 + foldl max (highest 0 notes) params
+  in simplifyLocal (fst (write (known params inputs) result notes fresh))
+
+-- Most bodies keep every value whole. Leave their code alone.
+selects (Note _ got layouts) = partial got || any partial layouts
+selective (Yield _) = False
+selective (Bind i _ rest) = selects i || selective rest
+selective (Decide i _ a b rest) = selects i || selective a || selective b || selective rest
+rewrite params inputs body notes =
+  if any partial inputs || selective notes then emit params inputs Whole notes else body
+
+-- Find the answers for a component. The variants of one routine may add 16,384
+-- bindings to its size. A routine that needs more is not worth copying, so
+-- start over without it. Only finished searches are compared, which makes
+-- the order of the goals irrelevant. A search may visit four million
+-- bindings more than one walk over everything. Beyond that nothing is selected.
+within table next run = case table of
+  Table _ depth _ _ -> attempts 8 (Just (4194304+depth)) emptyMap table next run
+attempts n _ _ _ _ _ decreasing n
+attempts n search refused table next run =
+  case (run (State True (Account refused search emptyMap) next emptyMap []),table) of
+    ((x,State ok (Account _ left code) m own defs),Table _ _ bodies _) ->
+      let large (j,total) = maybe False (\(Source _ _ cost) -> 16384 + cost < total) (lookupMap compare j bodies)
+          more = filter large (mapEntries code)
+      in if n == 0 || isNothing search || (isJust left && null more) then (x,(ok,m,own,reverse defs))
+         else attempts (n-1) (if n == 1 then Nothing else bindMaybe left (\_ -> search))
+                (foldl (\r (j,_) -> insertMap compare j () r) refused more) table next run
+
+-- The entry, members of mutual groups and routines with hidden
+-- initializers keep their own calling convention.
+narrow table params body state = case table of
+  Table _ depth _ _ -> case settle (depth + size body) table 0 [] body Whole [] emptyMap 8 state of
+    (Just (_,_,notes),s) -> (rewrite params [] body notes,s)
+    (_,s) -> (body,s)
+
+-- Every other routine takes the parts that its whole result needs.
+narrowRoutine table j params body state = case table of
+  Table start depth _ _ ->
+    case settle (depth + size body) table j params body Whole (map (\_ -> start) params) emptyMap 8 state of
+      (Just (_,inputs,notes),s) ->
+        (rewrite params inputs body notes,remember (key j Whole) (Answer j Whole inputs) s)
+      (_,s) -> (body,s)
+
+-- Which arguments of each routine carry selected fields or nothing.
+inputChanges (Table _ _ _ shared) =
+  let row _ (Answer i _ layouts) rows =
+        let slots = map fst (filter (compose partial snd) (zip (indices (length layouts)) layouts))
+        in if null slots then rows else insertMap compare i slots rows
+  in foldMapEntries row emptyMap shared

@@ -4,11 +4,11 @@
 -- which facts will be available to callers.
 export (Function, Optimized, optimize)
 import Bundle
-import Demand
 import Executable
 import IR
 import Fusion
 import Graph
+import Layouts
 import Map
 import Order
 import Ranks
@@ -25,15 +25,15 @@ prepare rules fuel inst =
 
 -- What callers may use: a summary, a loop to fuse with, and a body whose
 -- result can be narrowed. Only a routine without peers has them.
-data Shared = Shared (Map Nat Rule) (Map Nat Pattern) (Map Nat (List Nat,Body Nat))
+data Shared = Shared (Map Nat Rule) (Map Nat Pattern) Table
 data Exports = Private | Exports Instance (Body Nat) (Maybe Rule) (Maybe Pattern)
-nothingShared = Shared emptyMap emptyMap emptyMap
+nothingShared = Shared emptyMap emptyMap resultsOnly
 
-publish (Shared rules facts table) (Exports inst body summary pattern) =
+share (Shared rules facts table) (Exports inst body summary pattern) =
   let self = instanceId inst
       put entry known = maybe known (\x -> insertMap compare self x known) entry
-  in Shared (put summary rules) (put pattern facts) (publishResult self (parameters inst) body table)
-publish shared Private = shared
+  in Shared (put summary rules) (put pattern facts) (if self < 2 then table else publish table self (parameters inst) body)
+share shared Private = shared
 
 exports [(inst,body)] =
   let params = parameters inst
@@ -45,30 +45,44 @@ exports [(inst,body)] =
   in ([member],Exports inst body summary (describe inst body summary))
 exports members = (map (\(inst,body) -> (Original inst,body,[])) members,Private)
 
-rewriteBody table facts params body supply = case projectResults table params body supply of
-  (trimmed,s) -> fuse facts params trimmed s
+-- Select results before fusing, since a loop with one result can absorb
+-- its producer. New routines come before the group that asked for them.
+selectResults table members supply =
+  let select (done,s) (params,body) = case narrow table params body s of
+        (code,t) -> ((params,code):done,t)
+  in case within table (nextId supply) (\s -> foldl select ([],s) members) of
+    (done,(ok,next,own,routines)) ->
+        if ok then Right (reverse done,own,routines,skipTo next supply)
+        else broken "Optimize.selectResults"
 
-rewriteMembers _ _ [] supply = ([],supply)
-rewriteMembers table facts ((inst,body):rest) supply = case rewriteBody table facts (parameters inst) body supply of
-  (loop,s) -> case rewriteMembers table facts rest s of
-    (more,u) -> ((inst,loop):more,u)
+fuseMembers _ [] supply = ([],supply)
+fuseMembers facts ((params,body):rest) supply = case fuse facts params body supply of
+  (loop,s) -> case fuseMembers facts rest s of
+    (more,u) -> (loop:more,u)
 
--- Generated routines come before the group that asked for them.
-improve fuel (Shared rules facts table) supply group =
-  let finish members = case rewriteMembers table facts members supply of
-        (bodies,s) -> case (exports bodies,drain s) of
-          ((optimized,shared),(routines,u)) -> (append (map singleton routines) [optimized],shared,u)
-  in mapRight finish (traverseEither (prepare rules fuel) group)
+rewriteBodies (Shared _ facts table) members supply =
+  mapRight (\(selected,own,routines,s) -> case fuseMembers facts selected s of
+    (bodies,u) -> case drain u of
+      (loops,t) -> (bodies,own,append routines loops,t)) (selectResults table members supply)
+
+improve fuel shared supply group = case shared of
+  Shared rules _ _ -> case traverseEither (prepare rules fuel) group of
+    Left e -> Left e
+    Right members ->
+      mapRight (\(bodies,own,routines,s) -> case exports (zip (map fst members) bodies) of
+        (optimized,exported) -> (append (map singleton routines) [optimized],exported,s,own))
+        (rewriteBodies shared (map (first parameters) members) supply)
 
 improveWaves _ _ shared supply done [] = Right (shared,supply,concat (reverse done))
 improveWaves fuel count shared supply done (wave:rest) =
   let run (i,group) = improve fuel shared (branch supply i) group
+      add (Shared rules facts table) (_,exported,_,own) = share (Shared rules facts (merge table own)) exported
   in case sequenceEither (map run wave) of
     Left e -> Left e
     Right results ->
-      let known = foldl publish shared (map (\(_,exported,_) -> exported) results)
-          next = collect count supply (map (\(_,_,s) -> s) results)
-          groups = concatMap (\(found,_,_) -> found) results
+      let known = foldl add shared results
+          next = collect count supply (map (\(_,_,s,_) -> s) results)
+          groups = concatMap (\(found,_,_,_) -> found) results
       in improveWaves fuel count known next (groups:done) rest
 
 -- Only calls outside proofs survive erasure. Use those same edges for
@@ -97,99 +111,71 @@ optimize fuel certified = case inspectCertified certified of
 optimizeEntry fuel instances main =
   let rows = executableGroups instances main
       self = 1 + foldl max 1 (map instanceId instances)
-      finish shared supply groups body = case shared of
-        Shared rules facts table -> case rewriteBody table facts [0,1,2,3] body supply of
-          (entry,s) -> case drain s of
-            (routines,u) -> case adaptAll (nextId u) (append groups (map singleton routines)) entry of
-              (defs,root,inputs) -> case renumber self defs root inputs (retained u) of
-                (functions,final,changes) -> (functions,rules,final,changes)
+      finish shared supply groups body = case rewriteBodies shared [([0,1,2,3],body)] supply of
+        Left e -> Left e
+        Right (bodies,_,routines,u) ->
+          let entry = foldr const body bodies
+          in case adaptAll (nextId u) (append groups (map singleton routines)) entry of
+            Left e -> Left e
+            Right (defs,root,inputs) -> case renumber self defs root inputs (retained u) of
+              (functions,final,changes) -> Right (functions,case shared of Shared rules _ _ -> rules,final,changes)
   in case improveWaves fuel (length rows) nothingShared (initial (self+1)) [] (waves compare rows) of
     Left e -> Left e
     Right (shared,supply,groups) -> case shared of
-      Shared rules _ _ -> mapRight (finish shared supply groups) (entryBody rules fuel main)
+      Shared rules _ _ -> bindRight (entryBody rules fuel main) (finish shared supply groups)
 
--- Each task is paired with the first routine ID whose argument
--- changes it still needs. Generated bodies already use older layouts.
+-- The routines of one component, or the entry block.
 data Task = Members (List (FunctionOrigin,Body Nat,List (Nat,Nat))) | Entry (Body Nat)
 
-adaptGroup _ _ _ [] supply = ([],supply)
-adaptGroup first inputs results ((inst,body,seeds):rest) supply =
-  let params = append (formals inst) (map fst seeds)
-  in case adaptCalls first inputs results params body supply of
-    (updated,s) -> case adaptGroup first inputs results rest s of
-      (more,u) -> ((inst,updated,seeds):more,u)
+-- Builtins keep the calling convention that the runtime expects.
+adapt table (Entry body) state = case narrow table [0,1,2,3] body state of
+  (root,s) -> (([],Just root),s)
+adapt table (Members group) state = case group of
+  [(inst,body,[])] -> if routineId inst < 2 then adaptMembers table group state else
+    case narrowRoutine table (routineId inst) (formals inst) body state of
+      (code,s) -> (([(inst,code,[])],Nothing),s)
+  _ -> adaptMembers table group state
+adaptMembers table group state =
+  let member (done,s) (inst,body,seeds) =
+        case narrow table (append (formals inst) (map fst seeds)) body s of
+          (code,u) -> ((inst,code,seeds):done,u)
+  in case foldl member ([],state) group of
+    (done,s) -> ((reverse done,Nothing),s)
 
-visit first inputs results (Entry body) supply =
-  case adaptCalls first inputs results [0,1,2,3] body supply of
-    (root,s) -> (Entry root,inputs,s)
-visit first inputs results (Members group) supply =
-  case adaptGroup first inputs results group supply of
-    ([(inst,body,[])],s) ->
-      case inputRoutine inputs results (routineId inst) (formals inst) body s of
-        (updated,next,u) -> (Members [(inst,updated,[])],next,u)
-    (members,s) -> (Members members,inputs,s)
-
-commit base (Entry body) (inputs,results,supply,done,_) = (inputs,results,supply,done,Just body)
-commit base (Members [(inst,body,[])]) (inputs,results,supply,done,entry) =
-  let known = publishResult (routineId inst) (formals inst) body results
-      s = reuseProjection (reusePlan base inputs) inst supply
-  in (inputs,known,s,[(inst,body,[])]:done,entry)
-commit base (Members members) (inputs,results,supply,done,entry) =
-  (inputs,results,supply,members:done,entry)
-
--- At the limit keep completed work. Apply outstanding argument
--- changes in order, with neither result templates nor cached targets
--- available to introduce further dependencies.
-complete base (inputs,results,supply,done,entry) (first,task) =
-  case prioritize 0 (initial (nextId supply)) (visit first inputs emptyMap task) of
-    (updated,next,_,_) -> commit base updated (next,results,supply,done,entry)
-
--- Only this caller and the new batch can reference a fresh ID.
--- Finish dependencies in emission order before retrying their caller.
-work _ _ [] state = state
-work 0 base tasks state = foldl (complete base) state tasks
-work fuel base ((first,task):rest) (inputs,results,supply,done,entry) =
-  let start = nextId supply
-      child routine = (start,Members [routine])
-  in case prioritize (fuel-1) supply (visit first inputs results task) of
-    (updated,next,spent,s) -> case pending supply s of
-      ([],[],u) -> work (fuel-1) base rest (commit base updated (next,results,u,done,entry))
-      (defs,links,u) ->
-        let todo = append (map child defs) ((start,updated):rest)
-        in work (fuel-1-spent) base todo (addLinks base next links,results,u,done,entry)
-
--- One unit per visit covers retries even when all calls reuse code.
--- Scale the allowance with the caller, but bound repeated scans of
--- very large bodies. Each original component pays for its own variants.
-taskSize (Entry body) = bindings body
-taskSize (Members group) = foldl (\n (_,body,_) -> n + bindings body) 0 group
-process base state task = work (128 + min 128 (taskSize task)) base [(0,task)] state
-
-share own known (inst,_,_) = case lookupMap compare (routineId inst) own of
-  Just x -> insertMap compare (routineId inst) x known
-  Nothing -> known
-
--- Groups in one wave start from the same layouts. The entry has no
--- callers, so it takes part as another group.
-adaptWaves _ _ (inputs,_,_,done,root) [] = (concat (reverse done),root,inputs)
-adaptWaves base count (inputs,results,supply,done,root) (wave:rest) =
-  let run (i,task) = process base (inputs,results,branch supply i,[],Nothing) task
-      finished = map run wave
-      add (is,rs,entry) (i,r,_,groups,found) =
-        let members = concat groups
-        in (foldl (share i) is members,foldl (share r) rs members,if isJust found then found else entry)
-  in case foldl add (inputs,results,root) finished of
-    (is,rs,entry) ->
-      let next = collect count supply (map (\(_,_,s,_,_) -> s) finished)
-          groups = concatMap (\(_,_,_,found,_) -> reverse found) finished
-      in adaptWaves base count (is,rs,next,groups:done,entry) rest
+-- Groups in one wave start from the same answers. The entry has no
+-- callers, so it takes part as another group. New routines come before
+-- the group that asked for them.
+adaptWaves _ _ table done root [] = Right (concat (reverse done),root,table)
+adaptWaves count base table done root (wave:rest) =
+  let results = map (\(i,task) -> within table (base+i*reach) (adapt table task)) wave
+      add (known,groups,entry) ((members,found),(_,_,own,defs)) =
+        (merge known own,
+         append (map singleton defs) (if null members then [] else [members]):groups,
+         if isJust found then found else entry)
+  in if not (all (\(_,(ok,_,_,_)) -> ok) results) then broken "Optimize.adaptWaves" else
+     case foldl add (table,[],root) results of
+       (known,groups,entry) -> adaptWaves count (base+count*reach) known (append groups done) entry rest
 
 adaptAll base groups entry =
   let ids = map (\(inst,_,_) -> routineId inst)
       uses = concatMap (\(_,body,_) -> mapKeys (bodyCalls body))
       rows = append (map (\g -> (Members g,ids g,uses g)) groups) [(Entry entry,[],mapKeys (bodyCalls entry))]
-  in case adaptWaves base (length rows) (emptyMap,emptyMap,initial base,[],Nothing) (waves compare rows) of
-    (defs,root,inputs) -> (defs,fromMaybe entry root,inputs)
+      source known group = case group of
+        [(inst,body,[])] -> if routineId inst < 2 then known else publish known (routineId inst) (formals inst) body
+        _ -> known
+      table = foldl source noAnswers groups
+      adapted = adaptWaves (length rows) base table [] Nothing (waves compare rows)
+  in mapRight (\(defs,root,known) -> (called base (fromMaybe entry root) defs,fromMaybe entry root,inputChanges known)) adapted
+
+-- A first guess at a recursive layout can leave new routines that nobody
+-- calls. Callees come first, so one backwards walk finds the others.
+called base entry groups =
+  let live = foldl (\m j -> insertMap compare j () m)
+      keep group (needed,kept) =
+        if any (\(inst,_,_) -> routineId inst < base || memberMap compare (routineId inst) needed) group
+        then (foldl (\m (_,body,_) -> live m (mapKeys (bodyCalls body))) needed group,group:kept)
+        else (needed,kept)
+  in snd (foldr keep (live emptyMap (0:1:mapKeys (bodyCalls entry)),[]) groups)
 
 -- Two groups that ask for the same routine in one wave both make it. Keep
 -- the first of several that ended up with the same code. Callees come before
@@ -230,5 +216,6 @@ renumber self defs entry inputs kept = case unify self defs of
         group [member] = [finish True member]
         group members = map (finish False) members
         pair (i,j) = (get i,get j)
-        changes = filter (\(i,_) -> not (memberMap compare i names)) (inputChanges inputs)
+        present = mapFromList compare (map (\(inst,_,_) -> (routineId inst,())) (concat groups))
+        changes = filter (\(i,_) -> memberMap compare i present) (mapEntries inputs)
     in (map group groups,rename entry,(map pair kept,map (\(i,slots) -> (get i,slots)) changes))
