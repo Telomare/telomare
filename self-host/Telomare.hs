@@ -120,6 +120,7 @@ optimizationFile choice path = fmap (fmap fst) $ request choice 18 path $ \_ rep
   where
     explain v = case (fst (row v), map spineLen (fromListV (snd (row v)))) of
       (123,[n]) -> Right ("Shared definitions  " ++ show n)
+      (130,[]) -> Right "Call overhead       none, since equal code is not shared"
       (130,[pace]) -> Right ("Call overhead       at most 1/" ++ show pace ++
         " of the replaced code, more if it has " ++ show (4*pace*pace) ++ " times the operations of a call")
       (125,[target]) -> Right ("Fused #" ++ show (spineLen (fstV v)) ++

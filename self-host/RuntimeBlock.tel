@@ -8,8 +8,9 @@ import Map
 -- The suffix needs its result and these other registers. Operands
 -- used only to produce the result are absent from this set.
 -- The first call of a group offers all the others, which join in reverse
--- order. So the forks are nested and every prefix of a group is a group.
-data Phase = Serial | Spawn (List (Nat,List Atom)) | Sync
+-- order. So the forks are nested and every suffix of a group is a group.
+-- It keeps the registers that the offered arguments read.
+data Phase = Serial | Spawn (List (Nat,List Atom)) (Map Nat ()) | Sync
 data Site = SiteOf Nat (Map Nat ()) Phase
 -- A binding or a choice whose arms are already scheduled. A choice has
 -- the registers that the arms need.
@@ -31,18 +32,21 @@ entering (Decide (SiteOf _ saved _) test yes no _) =
   use test (unionMap compare (unionMap compare (entering yes) (entering no)) saved)
 choice i test yes no = Choice i test yes no (unionMap compare (entering yes) (entering no))
 
--- Find the next loop and the calls that it already offers. An existing
--- group is a hard boundary for a call that can't join it.
+-- The group that a call would make with the calls it already offers.
+offered wanted phase (Invoke _ target args) =
+  if not (wanted target) then Nothing else case phase of
+    Spawn offers read -> Just ((target,args):offers,foldr use read args)
+    _ -> Just ([(target,args)],foldr use emptyMap args)
+offered _ _ _ = Nothing
+
+-- Find the next loop. An existing group is a hard boundary for a call that
+-- can't join it. Only look further if there is no answer yet, since a block
+-- can have many calls.
 candidate wanted body gap = case body of
-  Bind (SiteOf i _ phase) op rest ->
-    let skip = candidate wanted rest (Plain i op:gap)
-        found offers = case op of
-          Invoke _ target args -> if wanted target then Just (i,op,append offers [(target,args)],rest,gap) else skip
-          _ -> skip
-    in case phase of
-      Serial -> found []
-      Spawn offers -> found offers
-      Sync -> Nothing
+  Bind (SiteOf _ _ Sync) _ _ -> Nothing
+  Bind (SiteOf i _ phase) op rest -> case offered wanted phase op of
+    Just group -> Just ((i,op),group,rest,gap)
+    Nothing -> candidate wanted rest (Plain i op:gap)
   Decide (SiteOf i _ _) test yes no rest -> candidate wanted rest (choice i test yes no:gap)
   _ -> Nothing
 
@@ -64,12 +68,12 @@ quick loops (Plain _ op) = operation loops op
 quick loops (Choice _ _ yes no _) = loopFree loops yes && loopFree loops no
 schedule wanted loops i (Invoke pos j xs) rest = if not (wanted j) then Nothing else case candidate wanted rest [] of
   Nothing -> Nothing
-  Just (v,op,offers,body,gap) ->
-    case foldl split (foldr use emptyMap (concatMap snd offers),[],[]) gap of
+  Just ((v,op),(offers,read),body,gap) ->
+    case foldl split (read,[],[]) gap of
       (needed,early,late) ->
         if memberMap compare i needed then Nothing else
         let right = place Sync (Plain v op) (foldr (place Serial) (body,entering body) (dropWhile (quick loops) late))
-            left = place (Spawn offers) (Plain i (Invoke pos j xs)) (foldr (place Serial) right (takeWhile (quick loops) late))
+            left = place (Spawn offers read) (Plain i (Invoke pos j xs)) (foldr (place Serial) right (takeWhile (quick loops) late))
         in Just (foldr (place Serial) left early)
 schedule _ _ _ _ _ = Nothing
 

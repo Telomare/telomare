@@ -372,6 +372,9 @@ on the groups. The portable path keeps its old order.
 The two arms of a choice and the code after it need nothing from each other,
 so the pass schedules all three at once.
 
+A group keeps its offers and the registers that their arguments read. A call that joins only adds its
+own, so the work grows with the number of calls and not with its square.
+
 [Machine](../self-host/Machine.tel) emits the forks before the first
 call. Every other call becomes a choice between a joined result and the ordinary call,
 with a marker at the common continuation. The parent still evaluates the

@@ -168,7 +168,7 @@ leaves _ _ = Nothing
 
 -- The first suspension saves the second argument. The second saves
 -- the first result.
-paired (SiteOf x first (Spawn [_])) (SiteOf _ second Sync) (Register y) =
+paired (SiteOf x first (Spawn [_] _)) (SiteOf _ second Sync) (Register y) =
   mapSize first == 1 && memberMap compare y first &&
   mapSize second == 1 && memberMap compare x second
 paired _ _ _ = False

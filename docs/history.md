@@ -653,9 +653,9 @@ expansions after optimization.
 
 | Compiler built by itself | Before | After |
 | --- | ---: | ---: |
-| Machine code, bytes | 15,202,219 | 7,741,615 |
+| Machine code, bytes | 15,202,219 | 7,718,915 |
 | Time to compile the same sources | 11.7 s | 10.9 s |
-| The same, million debits | 1,347 | 1,301 |
+| The same, million debits | 1,347 | 1,300 |
 | Time to only check them | 3.87 s | 3.88 s |
 | The same, million debits | 763 | 766 |
 
@@ -718,6 +718,45 @@ forecasts gave the exact debits, except for one program that is too large for th
 sharing added 0.03% to the debits and made the longest paths 2.2% shorter. None took 1.3 times the
 debits and at least 200 more. The longest path of a few grew by more than that, up to 1.76 times.
 We also ran the script on a compiler that shares everything it can, without looking at the cost.
+
+#### A smaller step can be faster
+
+At first we claimed that `--max-size` gives up as little speed as it has to, because `p` bounds what
+the calls cost. A review found a counterexample. A function chooses between four long sums and a short one,
+and it is used twice.
+
+| Limit, bytes | Step, bytes | `p` | Shared | Instructions, sums | Instructions, short path |
+| ---: | ---: | ---: | --- | ---: | ---: |
+| 8,540 | 8,540 | 8 | each sum | 787 | 181 |
+| 8,539 | 7,335 | 4 | the whole function | 715 | 205 |
+
+With `p = 8` the cheap path rules out sharing the whole function, so each sum becomes a call. With `p = 4` one call
+replaces them all. Neither step is faster for every input, so a bound per region can't put the
+steps in order. We kept the order as a preference and dropped the claim.
+
+The same review found that dead code took part in sharing. A recursion that nobody called anymore
+contained a sum that the step also used. Sharing it made the step larger, 1,904 bytes instead of 1,853, and
+then the recursion was thrown away. Now the optimizer removes such routines before anything is shared, and
+later passes don't have to ask which code will count.
+
+Three tests of `native-cost` then failed. It has a predictor that only computes what the step needs, and it
+used the general one for a step without any solved recursion. In these tests the only such recursion was
+a dead one. The exception had no benefit, so we removed it. In 91 programs the bounds are the same and the
+forecasts are 9% smaller.
+
+The third finding was about compile time. Each call that joined a group walked through all the others. These
+are million debits for optimizing and scheduling a block with that many independent calls.
+
+| Calls | Pairs | Groups, first version | Groups |
+| ---: | ---: | ---: | ---: |
+| 512 | 8.1 | 10.6 | 8.2 |
+| 1,024 | 11.5 | 20.9 | 11.4 |
+| 2,048 | 21.4 | 58.1 | 20.4 |
+
+Emitting the code of 1,024 calls costs more than that, 109 instead of 93 million. All results are
+alive at once there, and the emitter walks over the live slots at each decision and call. Each join is a
+decision, and a group has twice as many as pairs. We left that alone, because it takes hundreds of
+live values in one block to notice.
 
 ### Frames and registers
 

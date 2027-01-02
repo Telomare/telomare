@@ -95,7 +95,7 @@ fork self target item slots (Bind (SiteOf output _ _) (Invoke p j args) more) =
       -- The head is dead after the call, so its register is free.
       rebuilt = Bind (SiteOf item emptyMap Serial) result (Yield (Register item))
       joined = Bind (SiteOf item (insertMap compare output () emptyMap) Sync) (Invoke p target inputs) rebuilt
-  in Bind (SiteOf output needed (Spawn [(target,inputs)])) (Invoke p j args) joined
+  in Bind (SiteOf output needed (Spawn [(target,inputs)] needed)) (Invoke p j args) joined
 fork self target item slots (Bind _ _ more) = fork self target item slots more
 fork self target item slots (Decide _ _ _ _ more) = fork self target item slots more
 fork _ _ _ _ other = other

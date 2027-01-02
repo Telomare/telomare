@@ -358,11 +358,16 @@ implementations by their cost.
    go away later, which is a quarter of the time the compiler takes to compile itself.
    Any other choice that hides or exposes code should follow the same rule.
 4. **Let users limit the size of a program.** **Done.** `--max-size` goes through
-   [eight settings](optimizer.md#limiting-the-size) of one number that trades size for speed. It takes the fastest that
+   [eight settings](optimizer.md#limiting-the-size) of one number that trades size for speed. It takes the first that
    fits, or fails with the smallest size there is. The compiler can go from 7.7 to 5.3 MB for 3% more
    instructions. The eight sizes are all there is to choose from. A finer choice would decide for each piece of
    code, but the steps are only 1 to 10% apart. This limit is the only one so far that the compiler
    can act on. Debits and memory depend on the input, so a limit on them needs the forecasts.
+   So does the question which step is the fastest. The settings are only
+   [ordered by a rule of thumb](history.md#a-smaller-step-can-be-faster). [BuildMain](../self-host/BuildMain.tel) keeps
+   three parts separate: candidates that compute the same, a limit that rules some of them out, and a
+   preference. The next step is to let users name typical inputs. Then the forecasts of the
+   candidates can replace the preference.
 5. **Write the (max, +) algebra as a Telomare module** and derive span, stack
    and peak from it. The simplest version only replaces existing analyses.
    Stop if it does not remove more lines and proof than it adds.

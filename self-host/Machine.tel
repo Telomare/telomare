@@ -83,12 +83,12 @@ projected _ _ _ _ _ = Nothing
 -- continuations still run, even when a worker supplies a value.
 signal event (Value x) = Value (Before event x)
 signal event (Transfer x) = Transfer (Signal event x)
-begin (Spawn offers) group env (body,labels) =
-  let offer (j,args) =
+begin (Spawn offers _) group env (body,labels) =
+  let offer inner (j,args) =
         let internal = isJust (lookup j group)
             target = if internal && length group > 1 then 0 else entryKey j
-        in signal (Offer target internal (map (get env) args))
-  in (foldr offer body offers,labels)
+        in signal (Offer target internal (map (get env) args)) inner
+  in (foldl offer body offers,labels)
 begin _ _ _ result = result
 end Sync body = signal Joined body
 end _ body = body

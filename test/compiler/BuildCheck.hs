@@ -1835,6 +1835,22 @@ forecastChecks run = do
     unless (length sizes > 2 && map show (take 1 (reverse sizes)) == [fewest]) (fail (show (sizes,fewest)))
     unlimited <- run (limitSize 0 (nativeBundle "Root" [("Root",source)] [("Prelude","")]))
     unless (fstV unlimited == N 1) (fail "accepted an empty limit")
+  -- A recursion that only dead code calls has the same expansions as the
+  -- rest. They are not in the program, so they cannot make sharing pay.
+  check "dead code and sharing" $ do
+    let program end = unlines ["f n = n" ++ concat (replicate 32 "+1"),"g 0 n = f n","g k n = g (k-1) n",
+                               "step ((s,n),_) = (s,f n + " ++ end ++ ")"]
+        ask limit end = run (maybe id limitSize limit (nativeBundle "Root" [("Root",program end)] [("Prelude","")]))
+    live <- ask Nothing "1"
+    dead <- ask Nothing "fst (1,g n n)"
+    unless (isZero (fstV live) && live == dead) (fail "dead code changed the step")
+    size <- either fail (pure . sum . fmap (BS.length . elfText)) (decodeNative "nl_main" live)
+    limited <- ask (Just size) "fst (1,g n n)"
+    unless (limited == live) (fail "rejected a limit that the step meets")
+    refused <- ask (Just (size-1)) "fst (1,g n n)"
+    case map row (drop 1 (fromListV (sndV refused))) of
+      (85,fewest):_ | decodeText fewest == show size -> pure ()
+      _ -> fail (diagnostic refused)
   suspended "shared decision" (sharingProgram "+1") "3"
     [("1","46"),("5","50"),("11","156")] (Just (replicate 3 "(2, 0, 4, 1)"))
   -- Equal expansions read different registers. A repeated operand must
@@ -1863,10 +1879,10 @@ forecastChecks run = do
     ["(3, 0, 5, 1)","(3, 0, 4, 1)"]
   simplified "known pair" 0 "60" (padded ++
     ["pair x y = PackFix [x,y]","step (_,(s,i)) = (s,f (pair i i) + f (pair i s))"]) (results "118" "394") steps
-  simplified "count of a tree" 1 "60" (walk ++
+  simplified "count of a tree" 0 "60" (walk ++
     ["f a b = " ++ long "a+b","sum (PackFix []) = 0","sum (PackFix (x:xs)) = f (sum x) (sum (PackFix xs))",
      "step ((m,n),(s,i)) = (s,sum i + f m n)"]) (results "406" "4546")
-    ["(2, 0, 5, 1)","(2, 0, 4, 1)"]
+    steps
   simplified "one count" 0 "400" (list ++
     ["count [] = 0","count (_:xs) = 1 + count xs","f xs = " ++ long "count xs",
      "g 0 a b = f a*f b + f a","g n a b = g (n-1) b a",

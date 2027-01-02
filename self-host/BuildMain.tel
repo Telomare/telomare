@@ -16,30 +16,39 @@ import X86
 -- if either emission fails. The length counts rows in the first reply.
 paired code forecast = (0,0,14,[length code]):append code forecast
 
--- From fast to small. Every step back allows calls of shared code to add
--- more to the code that they replace.
-paces = [8,7,6,5,4,3,2,1]
+-- Three questions stay apart here. The candidates are programs that compute the
+-- same step. A limit decides which of them are allowed, and their order says
+-- which one to prefer.
+-- The order is a rule of thumb. A lower pace lets calls add more to the code
+-- that they replace. But sharing a large region can undo calls inside it,
+-- so a smaller program can be faster for some inputs. Without sharing a program is
+-- hardly ever smaller, but trying it last means that sharing is never the
+-- reason why a limit fails.
+candidates = append (map Just [8,7,6,5,4,3,2,1]) [Nothing]
 
 -- A word of code has a leading one in front of its bytes. The first number
 -- of a routine is the size of its frame.
 bytesIn n x = if x < 256 then n else bytesIn (n+1) (x/256)
 codeSize code = foldl (\n (_,_,tag,payload) -> if tag == 11 then foldl bytesIn n (drop 1 payload) else n) 0 code
 
--- Plan the fastest step that stays within a limit. Nothing else depends
--- on the pace, so a forecast describes the step that the same limit gives.
-fit _ _ [] least = Left (Invalid atStart 85 (showNat (fromMaybe 0 least)))
-fit make limit (pace:rest) least =
+-- The size that breaks the limit, if there is one. Without a limit there is
+-- nothing to measure.
+excess Nothing _ = Right Nothing
+excess (Just most) (plan,_,_,_) = mapRight (\code ->
+  let n = codeSize code in if n <= most then Nothing else Just n) (emitPlan plan)
+
+-- Take the first candidate that is allowed. Nothing else depends on the
+-- pace, so a forecast describes the step that the same limit gives.
+choose _ _ [] least = Left (Invalid atStart 85 (showNat (fromMaybe 0 least)))
+choose make check (pace:rest) least =
   let planned = make pace
-  in case limit of
+  in bindRight (check planned) (\found -> case found of
     Nothing -> Right (pace,planned)
-    Just most -> case planned of
-      (plan,_,_,_) -> bindRight (emitPlan plan) (\code ->
-        let n = codeSize code
-        in if n <= most then Right (pace,planned) else fit make limit rest (Just (maybe n (min n) least)))
+    Just n -> choose make check rest (Just (maybe n (min n) least)))
 
 build summarize limit fuel program use =
   bindRight (optimize fuel program) (\optimized ->
-    bindRight (fit (\pace -> nativePlan summarize pace optimized) limit paces Nothing) use)
+    bindRight (choose (\pace -> nativePlan summarize pace optimized) (excess limit) candidates Nothing) use)
 resources emit limit fuel program =
   build closedSchedule limit fuel program (\(_,(plan,schedules,_,_)) -> emit schedules plan)
 

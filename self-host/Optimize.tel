@@ -122,7 +122,7 @@ optimizeEntry fuel spans instances main =
           in case adaptAll (nextId u) (append groups (map singleton routines)) entry of
             Left e -> Left e
             Right (defs,root,inputs) ->
-              Right (case shared of Shared rules _ _ -> (rules,main),(self,spans,unify self defs),(root,inputs,retained u))
+              Right (case shared of Shared rules _ _ -> (rules,main),(self,spans),settle root (inputs,retained u) (unify self defs))
   in case improveWaves fuel (length rows) nothingShared (initial (self+1)) [] (waves compare rows) of
     Left e -> Left e
     Right (shared,supply,groups) -> case shared of
@@ -167,14 +167,15 @@ adaptAll base groups entry =
         _ -> known
       table = foldl source noAnswers groups
       adapted = adaptWaves (length rows) base table [] Nothing (waves compare rows)
-  in mapRight (\(defs,root,known) -> (called base (fromMaybe entry root) defs,fromMaybe entry root,inputChanges known)) adapted
+  in mapRight (\(defs,root,known) -> (defs,fromMaybe entry root,inputChanges known)) adapted
 
--- A first guess at a recursive layout can leave new routines that nobody
--- calls. Callees come first, so one backwards walk finds the others.
-called base entry groups =
+-- Optimizing can remove the last call of a routine, and a first guess at a
+-- recursive layout can leave new routines that nobody calls. Callees come
+-- first, so one backwards walk finds the others.
+called entry groups =
   let live = foldl (\m j -> insertMap compare j () m)
       keep group (needed,kept) =
-        if any (\(inst,_,_) -> routineId inst < base || memberMap compare (routineId inst) needed) group
+        if any (\(inst,_,_) -> memberMap compare (routineId inst) needed) group
         then (foldl (\m (_,body,_) -> live m (mapKeys (bodyCalls body))) needed group,group:kept)
         else (needed,kept)
   in snd (foldr keep (live emptyMap (mapKeys (bodyCalls entry)),[]) groups)
@@ -201,19 +202,27 @@ unify self defs =
   in case foldl visit ([],emptyMap,emptyMap) defs of
     (kept,_,names) -> (reverse kept,names)
 
--- Share code, then close the gaps between the ranges. The order of the
--- numbers stays.
-arrange pace ((rules,source),(self,(top,expanded),(distinct,names)),(main,inputs,kept)) =
+-- From here on the program is complete. Every call has its final target and
+-- the entry reaches every routine, so nothing that follows has to ask which
+-- code will count.
+settle root (inputs,kept) (distinct,names) =
   let final j = fromMaybe j (lookupMap compare j names)
       named = mapCalls (\p j args -> Invoke p (final j) args)
-      free = 1 + foldl max self (concatMap (map (\(inst,_,_) -> routineId inst)) distinct)
-  in case shareExpansions pace free expanded top (map (map (\(d,body,seeds) -> (d,named body,seeds))) distinct) (named main) of
+      entry = named root
+      groups = called entry (map (map (\(d,body,seeds) -> (renameOrigin final d,named body,seeds))) distinct)
+      present = mapFromList compare (map (\(d,_,_) -> (routineId d,())) (concat groups))
+  in (groups,entry,filter (\(i,_) -> memberMap compare i present) (mapEntries inputs),map (\(i,j) -> (final i,final j)) kept)
+
+-- Without a pace every expansion stays. Otherwise share code. Then close
+-- the gaps between the ranges. The order of the numbers stays.
+arrange pace ((rules,source),(self,(top,expanded)),(whole,main,inputs,kept)) =
+  let free = 1 + foldl max self (concatMap (map (\(d,_,_) -> routineId d)) whole)
+  in case maybe (whole,main) (\p -> shareExpansions p free expanded top whole main) pace of
    (groups,entry) ->
     let made = filter (\i -> i > self) (concatMap (map (\(inst,_,_) -> routineId inst)) groups)
         sorted = mapKeys (mapFromList compare (map (\i -> (i,())) made))
         table = mapFromList compare (zip sorted (range self (self + length sorted)))
-        get i = if i < self then i else
-          let j = fromMaybe i (lookupMap compare i names) in fromMaybe j (lookupMap compare j table)
+        get i = if i < self then i else fromMaybe i (lookupMap compare i table)
         rename body = if null made then body else mapCalls (\p j args -> Invoke p (get j) args) body
         finish recurrence (inst,body,seeds) =
           let d = renameOrigin get inst
@@ -222,7 +231,4 @@ arrange pace ((rules,source),(self,(top,expanded),(distinct,names)),(main,inputs
           in Optimized d code (if recurrence then analyze (routineId d) params code else Nothing) seeds
         group [member] = [finish True member]
         group members = map (finish False) members
-        pair (i,j) = (get i,get j)
-        present = mapFromList compare (map (\(inst,_,_) -> (routineId inst,())) (concat groups))
-        changes = filter (\(i,_) -> memberMap compare i present) (mapEntries inputs)
-    in (map group groups,rules,rename entry,(source,map pair kept,map (\(i,slots) -> (get i,slots)) changes))
+    in (map group groups,rules,rename entry,(source,map (\(i,j) -> (get i,get j)) kept,map (first get) inputs))

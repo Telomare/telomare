@@ -173,15 +173,11 @@ finish inherited =
       answer = Fan (fs (fs First)) (Fan (inc (time First)) (Fan (words First) memory))
   in \result -> Seq (Fan result (Fan (Seq boundary inherited) split)) answer
 
-predictPeak [] plan = forecast plan
 predictPeak facts (NativePlan defs original) = case original of
-  Framed Boundary (Finish x) -> case prepare defs facts of
-    (known,helpers) ->
-      if mapSize known == 0 then forecast (NativePlan defs original) else
-      case resources x of
-        (tree,live) ->
-          let result = described (render bind decide (price known) (length boundaryFields) tree)
-              merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
-          in NativePlan (append peakHelpers (append merge (reverse helpers)))
-               (Framed Boundary (Finish (finish (reserve (Just live)) result)))
+  Framed Boundary (Finish x) -> case (prepare defs facts,resources x) of
+    ((known,helpers),(tree,live)) ->
+      let result = described (render bind decide (price known) (length boundaryFields) tree)
+          merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
+      in NativePlan (append peakHelpers (append merge (reverse helpers)))
+           (Framed Boundary (Finish (finish (reserve (Just live)) result)))
   _ -> forecast (NativePlan defs original)

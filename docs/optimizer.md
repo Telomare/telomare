@@ -489,7 +489,8 @@ use. The passes above need them too. Afterwards most of these expansions are equ
 [Expansions](../self-host/Expansions.tel) keeps one copy and turns the others
 into calls.
 
-It runs after all the other passes, and that is the point. What a call hides cannot
+It runs after all the other passes, and that is the point. By then the program only has routines that
+the entry still reaches, so dead code has no influence on what is shared. What a call hides cannot
 matter anymore, so **sharing can only cost the calls themselves**. We tried to share
 first and to predict what the other passes would need. That was faster to compile,
 but [the predictions were wrong](history.md#sharing-expansions-instead-of-decisions) again and again.
@@ -544,25 +545,35 @@ telomare compile app.tel --max-size 16000
 telomare optimizations app.tel --max-size 16000
 ```
 
-The compiler tries `p` from 8 to 1 and takes the first step that fits. So it
-gives up as little speed as it has to. If even `p = 1` is too large, compiling fails and the error states the
+The compiler tries `p` from 8 to 1, and finally the program without any sharing. It takes
+the first step that fits. If none does, compiling fails and the error states the
 smallest size it found. The second command prints the value of `p`. The same limit gives the same step for
 every kind of output. So a forecast with this option describes the step that was compiled
 with it. In `telomare build` the limit applies to the `.step` file only.
+
+**This order is a rule of thumb. It doesn't find the fastest step that fits.** A smaller `p`
+lets each call add more to the code it replaces, so steps usually get slower. But sharing one large region
+can replace several calls inside it. In [one example](history.md#a-smaller-step-can-be-faster) the step with
+`p = 4` is smaller and runs fewer instructions for one input, and more for another. Which step is faster
+depends on the input. To compare two limits for yours, compile a
+[forecast](execution.md) with each of them.
+
+The program without sharing was never the smallest in 150 random programs. It comes last so that
+sharing can't be the reason why a limit fails.
 
 The program is optimized once. Each further value of `p` only repeats sharing and emitting the code.
 For the compiler itself that takes 3 s instead of the 11 s of a build. These are its sizes:
 
 | `p` | Code, bytes | Debits | Instructions |
 | ---: | ---: | ---: | ---: |
-| 8 | 7,741,615 | +0.5% | +0.1% |
-| 7 | 7,640,890 | +0.5% | +0.1% |
-| 6 | 7,237,007 | +0.6% | +0.1% |
-| 5 | 6,591,119 | +6.8% | +1.4% |
-| 4 | 6,235,901 | +7.1% | +1.4% |
-| 3 | 5,872,223 | +8.3% | +1.6% |
-| 2 | 5,566,637 | +11.5% | +2.1% |
-| 1 | 5,298,881 | +17.9% | +3.1% |
+| 8 | 7,718,915 | +0.5% | +0.1% |
+| 7 | 7,618,166 | +0.5% | +0.1% |
+| 6 | 7,216,046 | +0.6% | +0.1% |
+| 5 | 6,578,293 | +6.8% | +1.4% |
+| 4 | 6,224,154 | +7.1% | +1.4% |
+| 3 | 5,863,832 | +8.3% | +1.6% |
+| 2 | 5,557,954 | +11.5% | +2.1% |
+| 1 | 5,288,752 | +17.9% | +3.1% |
 
 Debits and instructions are for checking its own sources, compared with no sharing. Small programs often have
 nothing to share, and then their size is fixed. Of 31 test programs only the four that use `Map` can be made smaller.
