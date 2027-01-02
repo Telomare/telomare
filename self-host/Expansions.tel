@@ -1,0 +1,229 @@
+-- Turn equal expansions into calls. The specializer expands a definition
+-- that isn't recursive at every use. Proofs and optimizations need the facts
+-- around each of them, but afterwards many end up with the same code.
+-- Nothing looks across these calls any more, so all that they can cost is
+-- the call itself.
+export (shareExpansions)
+import Bundle
+import Executable
+import Fusion
+import IR
+import Map
+import Order
+import Tokens
+
+-- The work on the cheapest path, the number of bindings and decisions, and a
+-- number that equal code has in common. An operation is a unit of work and a
+-- loop is eight.
+data Weight = Weight Nat Nat Nat
+nothing = Weight 0 0 0
+weigh (Weight w n h) (Weight v m k) = Weight (w+v) (n+m) (h+k)
+stamp xs = let h = foldl (\k x -> (k*31 + x) % 1000003) 7 xs in h*h
+
+-- A call costs a few instructions and some for each argument. Let it add at
+-- most one part in pace to the cheapest path, unless the code is so large
+-- that copies of it matter more.
+worth pace (Weight least size _) inputs =
+  let call = 3 + inputs
+  in pace*call <= least || 4*pace*pace*call <= size
+
+-- A region is the code that is left of an expansion, and its result. The
+-- site names its routine and the registers it had.
+data Code = Done | Step Nat Operation Code | Split Nat Atom Code Atom Code Atom Code
+          | Region (List Nat) Nat Weight Code Code
+onto rest Done = rest
+onto rest (Step i op more) = Step i op (onto rest more)
+onto rest (Split i t a x b y more) = Split i t a x b y (onto rest more)
+onto rest (Region site out weight body more) = Region site out weight body (onto rest more)
+
+-- An open region starts at its first register and has a result, the
+-- registers that are live behind it and the others that are used there.
+data Frame = Frame Nat (List Nat) Nat (Map Nat ()) (List Nat) Bool Weight Code
+data State = State (List (Nat,Nat)) (Map Nat ()) Frame (List Frame)
+bottom = Frame 0 [] 0 emptyMap [] False nothing Done
+
+-- A region with several results would need a pair. A call from it to its own
+-- component would make a loop of two functions. A region that consists
+-- of another one adds nothing, and most of them are too small.
+only (Region _ _ _ _ Done) = True
+only _ = False
+escapes outside out i = i /= out && memberMap compare i outside
+merge pace (Frame _ site out _ others own weight body) (Frame lo above result outside more loops total rest) =
+  let code = if own || nonempty others || not (worth pace weight 0) || only body then onto rest body else Region site out weight body rest
+  in Frame lo above result outside (append (filter (escapes outside result) (out:others)) more)
+           (own || loops) (weigh weight total) code
+
+-- Walk backwards. The spans come latest first, and of two with the same end
+-- the outer one first. Optimization removes bindings, adds some with higher numbers
+-- and may move them. So the spans are only a hint where a region could be.
+close pace i spans live top [] = State spans live top []
+close pace i spans live (Frame lo site out outside others own weight code) (next:rest) =
+  let top = Frame lo site out outside others own weight code
+  in if lo > i then close pace i spans live (merge pace top next) rest else State spans live top (next:rest)
+open _ _ [] live top rest = State [] live top rest
+open name i ((lo,hi):spans) live top rest =
+  if lo > i then open name i spans live top rest
+  else if hi > i then open name i spans live (Frame lo [name,lo,hi] i live [] False nothing Done) (top:rest)
+  else State ((lo,hi):spans) live top rest
+enter pace name i (State spans live top rest) = case close pace i spans live top rest of
+  State more now frame frames -> open name i more now frame frames
+push i own weight make spans live (State _ _ (Frame lo site out outside others loops total code) rest) =
+  let more = if escapes outside out i then i:others else others
+  in State spans live (Frame lo site out outside more (own || loops) (weigh weight total) (make code)) rest
+finish pace (State spans live top rest) = case foldl (merge pace) top rest of
+  Frame _ _ _ _ _ own weight code -> (code,(spans,live,own,weight))
+
+literal (Constant n) = n+1
+literal _ = 0
+operationStamp op = stamp ((case op of
+  Copy _ -> 0
+  PairOf _ _ -> 1
+  Project side _ -> if side then 2 else 3
+  Primitive p _ _ -> 4 + primitiveCode p
+  Invoke _ j _ -> 16 + j
+  Abstract _ _ -> 12):map literal (reads op))
+
+-- The name is the routine's and own recognizes its component.
+scan pace _ _ spans (Yield a) = (State spans (use a emptyMap) bottom [],a)
+scan pace name own spans (Bind i op rest) = case scan pace name own spans rest of
+  (after,a) -> case enter pace name i after of
+    State later live frame frames ->
+      let price = case op of
+            Invoke _ _ _ -> 8
+            _ -> 1
+          back = case op of
+            Invoke _ j _ -> own j
+            _ -> False
+      in (push i back (Weight price 1 (operationStamp op)) (Step i op) later
+               (foldr use (deleteMap compare i live) (reads op)) (State later live frame frames),a)
+scan pace name own spans (Decide i test yes no rest) = case scan pace name own spans rest of
+  (after,a) -> case enter pace name i after of
+    State later live frame frames -> case regions pace name own later no of
+      ((n,y),(between,needed,p,Weight w k h)) -> case regions pace name own between yes of
+        ((m,x),(before,wanted,q,Weight v l g)) ->
+          let inside = unionMap compare (unionMap compare wanted needed) (deleteMap compare i live)
+              weight = Weight (1 + min v w) (1+k+l) (g + h + stamp [13,literal x,literal y])
+          in (push i (p || q) weight (Split i test m x n y) before
+                   (use test inside) (State before live frame frames),a)
+regions pace name own spans body = case scan pace name own spans body of
+  (state,a) -> case finish pace state of (code,found) -> ((code,a),found)
+
+-- Two regions are equal if their registers correspond one to one. Their
+-- numbers don't matter, since erased proofs leave gaps. The inputs are
+-- the registers that neither side binds, in order of their first use.
+data Match = Match (Map Nat Nat) (Map Nat Nat) (List (Nat,Nat))
+pairUp i j (Match there back inputs) = Match (insertMap compare i j there) (insertMap compare j i back) inputs
+bound Nothing _ = Nothing
+bound (Just match) (i,j) = Just (pairUp i j match)
+atoms Nothing _ = Nothing
+atoms (Just match) (Constant a,Constant b) = if a == b then Just match else Nothing
+atoms (Just (Match there back inputs)) (Register i,Register j) = case lookupMap compare i there of
+  Just k -> if k == j then Just (Match there back inputs) else Nothing
+  Nothing -> if memberMap compare j back then Nothing
+             else Just (pairUp i j (Match there back ((i,j):inputs)))
+atoms _ _ = Nothing
+alike (Copy _) (Copy _) = True
+alike (PairOf _ _) (PairOf _ _) = True
+alike (Project s _) (Project t _) = if s then t else not t
+alike (Primitive p _ _) (Primitive q _ _) = primitiveCode p == primitiveCode q
+alike (Invoke _ i _) (Invoke _ j _) = i == j
+alike _ _ = False
+-- Pairs of constructors in one case would be shorter, but then the compiler
+-- cannot tell that both sides get smaller.
+agree x y found = case x of
+  Done -> (case y of
+    Done -> found
+    _ -> Nothing)
+  Step i op more -> (case y of
+    Step j other rest ->
+      if not (alike op other) then Nothing else
+      agree more rest (foldl bound (foldl atoms found (zip (reads op) (reads other))) [(i,j)])
+    _ -> Nothing)
+  Split i s a u b v more -> (case y of
+    Split j t c w d z rest ->
+      let yes = foldl atoms (agree a c (foldl atoms found [(s,t)])) [(u,w)]
+          no = foldl atoms (agree b d yes) [(v,z)]
+      in agree more rest (foldl bound no [(i,j)])
+    _ -> Nothing)
+  Region _ _ _ body more -> (case y of
+    Region _ _ _ other rest -> agree more rest (agree body other found)
+    _ -> Nothing)
+
+-- The first region of each kind represents it. Count the others, and do not
+-- look inside them, since their code goes away.
+bySite = compareList compare
+data Row = Row (List Nat) Nat Code
+data Groups = Groups (Map Nat (List Row)) (Map (List Nat) (List Nat,List Nat)) (Map (List Nat) (List Nat))
+partner _ _ [] = Nothing
+partner out body (Row site result other:rest) =
+  case atoms (agree other body (Just (Match emptyMap emptyMap []))) (Register result,Register out) of
+    Just (Match _ _ pairs) -> Just (site,reverse pairs)
+    Nothing -> partner out body rest
+
+gather pace groups code = case code of
+  Done -> groups
+  Step _ _ rest -> gather pace groups rest
+  Split _ _ a _ b _ rest -> gather pace (gather pace (gather pace groups a) b) rest
+  Region at out weight body rest -> gather pace (case groups of
+    Groups seen uses shared ->
+      let key = case weight of Weight _ _ h -> h
+          known = fromMaybe [] (lookupMap compare key seen)
+          inside = gather pace groups body
+      in case partner out body known of
+        Nothing -> case inside of
+          Groups now u s -> Groups (insertMap compare key (Row at out body:fromMaybe [] (lookupMap compare key now)) now) u s
+        Just (site,pairs) ->
+          if worth pace weight (length pairs)
+          then Groups seen (insertMap bySite at (site,map snd pairs) uses) (insertMap bySite site (map fst pairs) shared)
+          else inside) rest
+
+data Names = Names (Map (List Nat) (List Nat,List Nat)) (Map (List Nat) (List Nat)) (Map (List Nat) Nat)
+write names code end = case code of
+  Done -> end
+  Step i op more -> Bind i op (write names more end)
+  Split i test a x b y more ->
+    Decide i test (write names a (Yield x)) (write names b (Yield y)) (write names more end)
+  Region at out _ body more -> case names of
+    Names uses shared ids ->
+      let call site args = Bind out (Invoke atStart (fromMaybe 0 (lookupMap bySite site ids)) (map Register args))
+          rest = write names more end
+      in case (lookupMap bySite at uses,lookupMap bySite at shared) of
+        (Just (site,args),_) -> call site args rest
+        (_,Just inputs) -> call at inputs rest
+        _ -> write names body rest
+
+-- Each definition only calls earlier ones. Collect them latest first.
+definitions names defs code = case code of
+  Done -> defs
+  Step _ _ more -> definitions names defs more
+  Split _ _ a _ b _ more -> definitions names (definitions names (definitions names defs a) b) more
+  Region at out _ body more -> case names of
+    Names uses shared ids -> definitions names (if memberMap bySite at uses then defs else
+      let inner = definitions names defs body
+      in case lookupMap bySite at shared of
+        Just inputs ->
+          (Outlined (fromMaybe 0 (lookupMap bySite at ids)) inputs,write names body (Yield (Register out)),[]):inner
+        Nothing -> inner) more
+
+-- Groups come callees first. New definitions come before the group that has
+-- the first expansion. A copy with fewer results has the registers of the original.
+shareExpansions pace base spans top groups entry =
+  let source d = case d of
+        Projected _ _ j _ -> j
+        _ -> routineId d
+      spansOf d = fromMaybe [] (lookupMap compare (source d) spans)
+      regional group =
+        let own j = any (\(d,_,_) -> routineId d == j) group
+        in map (\(d,body,seeds) -> ((d,seeds),fst (regions pace (routineId d) own (spansOf d) body))) group
+      sliced = map regional groups
+      final = fst (regions pace base (\_ -> False) top entry)
+      found = foldl (\g (_,(code,_)) -> gather pace g code) (Groups emptyMap emptyMap emptyMap)
+                    (append (concat sliced) [((Outlined 0 [],[]),final)])
+  in case found of
+    Groups _ uses shared ->
+      let names = Names uses shared (mapFromList bySite (zip (mapKeys shared) (range base (base + mapSize shared))))
+          made codes = map singleton (reverse (foldl (definitions names) [] codes))
+          rebuild ((d,seeds),(code,a)) = (d,write names code (Yield a),seeds)
+          member group = append (made (map (\(_,(code,_)) -> code) group)) [map rebuild group]
+      in case final of
+        (code,a) -> (append (concatMap member sliced) (made [code]),write names code (Yield a))

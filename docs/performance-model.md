@@ -6,7 +6,8 @@
 
 This is a research report from December 2026. The table of goals from
 [section 2](#a-table-of-goals) has since been
-[implemented](history.md#a-table-instead-of-visits) with one answer per goal. The
+[implemented](history.md#a-table-instead-of-visits) with one answer per goal, and the
+compiler [shares expansions](history.md#sharing-expansions-instead-of-decisions) by cost. The
 measurements describe the compiler before that. A review of the first version
 found errors in the machine model and in the search, which are corrected here. The goal it examines: a user sets limits on compile time, binary
 size, memory and speed, and the compiler searches for a program within them or
@@ -343,32 +344,42 @@ implementations by their cost.
    builds itself with 1.4% fewer debits. The table has one answer per goal. It copies a
    routine whenever its [share of code](optimizer.md#limits) allows, without
    knowing what the copy saves.
-2. **Give each goal two answers**, the original routine and the variant. An
-   answer lists the goals it relies on, the definitions it needs and its cost in
-   debits. Choose with a limit on the size of the program, counting each
-   definition once. This would replace the constant share. The programs in the
-   review are the first tests, and
-   for small programs the choice must agree with enumeration. Stop if costs that
-   depend on the input leave most choices undecided.
-3. **Make the search stop at any time**, with a program that fits, a lower
-   bound and a statement of whether the choice is optimal. Its own limit is
-   counted in debits, so that it is reproducible. This is where users see limits
-   instead of flags.
-4. **Write the (max, +) algebra as a Telomare module** and derive span, stack
+2. **Choose between implementations by cost.** **Done, for a different choice.**
+   We wanted to give each goal two answers, the original routine and the variant. But
+   taking all variants or none [hardly makes a difference](history.md#sharing-expansions-instead-of-decisions).
+   What does is whether an expansion is copied or shared. This halved the
+   compiler's code. Sharing costs at most one call for each piece of code, and the work on the
+   cheapest path of this code bounds the relative cost of that call for every input.
+3. **Compare programs after optimization.** **Done for sharing.** First we shared before the
+   other passes and predicted what they would need. Two reviews found
+   inputs where that turned 1 debit into 40,019 and 114,627. Now every expansion is
+   optimized in its place, and [sharing comes last](optimizer.md#sharing-expansions). Nothing has to be
+   predicted, which makes the bound in step 2 hold. It means optimizing copies that
+   go away later, which is a quarter of the time the compiler takes to compile itself.
+   Any other choice that hides or exposes code should follow the same rule.
+4. **Let users limit the size of a program.** **Done.** `--max-size` goes through
+   [eight settings](optimizer.md#limiting-the-size) of one number that trades size for speed. It takes the fastest that
+   fits, or fails with the smallest size there is. The compiler can go from 7.7 to 5.3 MB for 3% more
+   instructions. The eight sizes are all there is to choose from. A finer choice would decide for each piece of
+   code, but the steps are only 1 to 10% apart. This limit is the only one so far that the compiler
+   can act on. Debits and memory depend on the input, so a limit on them needs the forecasts.
+5. **Write the (max, +) algebra as a Telomare module** and derive span, stack
    and peak from it. The simplest version only replaces existing analyses.
    Stop if it does not remove more lines and proof than it adds.
-5. **Add more alternatives**: sharing, fusion and offered calls, with limits on
-   memory and workers.
-6. **Count the beat in `native-span`.** Its numbers change for everyone who
+6. **Add more alternatives**: sharing of values, fusion and offered calls, with
+   limits on memory and workers. This needs the general search from section 3,
+   which can stop at any time and states a lower bound. Its own limit is counted
+   in debits, so that it is reproducible.
+7. **Count the beat in `native-span`.** Its numbers change for everyone who
    reads them. Drop the idea if the new bound still misses measured speedups on
    `Fib`, `MapFib` and `FibBatches` by more than 2x.
-7. **Divide by literal constants without `DIV`.** Keep the debits as they are,
+8. **Divide by literal constants without `DIV`.** Keep the debits as they are,
    so budgets do not move.
-8. **Try a copying collector.** It needs exact roots and space for the copies,
+9. **Try a copying collector.** It needs exact roots and space for the copies,
    and pointers held by C hosts would move. That makes it the most expensive
    change. First measure how much of the self-build's 40% it could recover.
 
-Leave a cycle model for the target out of the compiler until step 5 works on
+Leave a cycle model for the target out of the compiler until step 6 works on
 debits, cells and span. At that point it is another matrix and not another
 analysis.
 

@@ -1,9 +1,10 @@
 -- Between certification and scheduling, a site is just the name bound
 -- by the expression. Decisions return one value to a shared suffix.
-export (Body, Yield, Bind, Decide, callsOnPath, branchingRecursion, sourceCalls, bodyCalls, mapCalls, digest, final, reads, use, simplifyLocal, simplify, entryBody)
+export (Body, Yield, Bind, Decide, callsOnPath, branchingRecursion, sourceCalls, bodyCalls, mapCalls, digest, final, reads, use, simplifyLocal, simplify, entryBody, executable)
 import Bundle
 import IR
 import Map
+import Recursion
 import TreeFold
 import TreeSize
 import ValueFacts
@@ -137,3 +138,20 @@ simplifyWith sizes params rules fuel (Block xs a) =
 
 simplify = simplifyWith emptyMap
 entryBody = simplifyWith boundarySizes [0,1,2,3]
+
+-- Drop proofs and unused bindings, so that they can't influence anything
+-- later. Equality of trees is a loop like any other. Turn it into a
+-- call before anybody counts calls.
+explicit (Primitive Same a b) = Invoke atStart 1 [a,b]
+explicit op = op
+strip (PackFix stmt) (rest,live) = case stmt of
+  Assign i op -> if not (memberMap compare i live) then (rest,live) else
+    (embed (Assign i (explicit op)):rest,foldr use (deleteMap compare i live) (reads op))
+  Choose i test yes a no b -> if not (memberMap compare i live) then (rest,live) else
+    case foldr strip ([],use a emptyMap) yes of
+      (xs,wanted) -> case foldr strip ([],use b emptyMap) no of
+        (ys,needed) ->
+          let inside = unionMap compare (unionMap compare wanted needed) (deleteMap compare i live)
+          in (embed (Choose i test xs a ys b):rest,use test inside)
+  _ -> (rest,live)
+executable (Block xs a) = Block (fst (foldr strip ([],use a emptyMap) xs)) a

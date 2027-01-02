@@ -1,6 +1,6 @@
 -- Each stage consumes one element and can skip it, emit a new element or
 -- update an accumulator or return a result. Only a complete row advances every cursor.
-export (Pattern, Supply, FunctionOrigin, Original, Fused, Projected, originKey, renameOrigin, routineId, formals, initial, nextId, skipTo, describe, fuse, drain, retained, reach, branch, collect)
+export (Pattern, Supply, FunctionOrigin, Original, Fused, Projected, Outlined, originKey, renameOrigin, routineId, formals, initial, nextId, skipTo, describe, fuse, drain, retained, reach, branch, collect)
 import Bulk
 import Executable
 import IR
@@ -14,8 +14,9 @@ import ValueFacts
 -- Only source routines have certified blocks. A generated loop records
 -- its ordered source routines and its own public calling convention.
 data FunctionOrigin = Original Instance | Fused Nat (List Nat) Nat (List Nat)
-                    | Projected Nat (List Nat) Nat (List Nat)
+                    | Projected Nat (List Nat) Nat (List Nat) | Outlined Nat (List Nat)
 routineId (Projected i _ _ _) = i
+routineId (Outlined i _) = i
 routineId (Original inst) = instanceId inst
 routineId (Fused i _ _ _) = i
 -- What a generated routine computes. Source routines have no key.
@@ -24,8 +25,10 @@ originKey (Projected _ params j layout) = 2:j:length params:append params layout
 originKey _ = []
 renameOrigin get (Projected i params j layout) = Projected (get i) params (get j) layout
 renameOrigin get (Fused i params j js) = Fused (get i) params (get j) (map get js)
+renameOrigin get (Outlined i params) = Outlined (get i) params
 renameOrigin _ d = d
 formals (Projected _ params _ _) = params
+formals (Outlined _ params) = params
 formals (Original inst) = parameters inst
 formals (Fused _ params _ _) = params
 

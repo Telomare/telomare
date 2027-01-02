@@ -9,7 +9,7 @@ import Map
 -- for each argument slot. The target evaluates each straight into its slot
 -- and never builds the spine. Use calls the other routines, whose only
 -- argument is the current environment.
-data Event = Offer Nat Bool (List Code) (List Code) | Joined
+data Event = Offer Nat Bool (List Code) | Joined
 data Counter = CountNodes | CountCells | StateCells | RecordReserve
 data Code = Pass | First | Second | Use Nat | Skip Nat | Account Counter | IsNumeral | IsWide
           | Before Event Code | Ready | Taken | Workers
@@ -101,13 +101,7 @@ callees (Uses _ called) = called
 leaves (Uses n _) = n
 hasCalls x = mapSize (callees (walkCode x noUses)) > 0
 
--- Between the passes a plan is one list of routines in dependency order,
--- with the entry last under the unused key 0. Keep the uses of each next to
--- it, so that it is walked once.
-measured (i,c) = (i,routineUses c,c)
-measure (NativePlan defs root) = map measured (append defs [(0,root)])
-withoutUses rows =
-  let plain (i,_,c) = (i,c)
-  in case reverse rows of
-    (_,_,root):defs -> NativePlan (reverse (map plain defs)) root
-    [] -> NativePlan [] (Straight BadCode)
+-- Lowering lists the routines in dependency order, the entry last.
+planOf rows = case reverse rows of
+  (_,root):defs -> NativePlan (reverse defs) root
+  [] -> NativePlan [] (Straight BadCode)

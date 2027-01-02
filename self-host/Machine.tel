@@ -38,15 +38,14 @@ opcode _ = 0
 
 effect env op =
   let arg = get env
-      apply j args = Enter (entryKey j) (fields (map arg args))
   in case op of
     Copy a -> arg a
     Project side a -> Seq (arg a) (if side then Second else First)
     PairOf a b -> Fan (arg a) (arg b)
-    Primitive Same a b -> apply 1 [a,b]
+    Primitive Same _ _ -> BadCode -- this is a call by now
     Primitive Numeral a _ -> Seq (arg a) IsNumeral
     Primitive p a b -> Seq (Fan (arg a) (arg b)) (Use (opcode p))
-    Invoke _ j args -> apply j args
+    Invoke _ j args -> Enter (entryKey j) (fields (map arg args))
     Abstract _ _ -> BadCode
 
 asValue (Value x) = x
@@ -80,15 +79,16 @@ projected env i (Primitive DivMod a b) (Project side (Register v)) after =
   else Nothing
 projected _ _ _ _ _ = Nothing
 
--- A fork brackets the same two calls as the sequential plan. Both
--- continuations still run, even when a worker supplies the second value.
+-- A fork brackets the same calls as the sequential plan. Their
+-- continuations still run, even when a worker supplies a value.
 signal event (Value x) = Value (Before event x)
 signal event (Transfer x) = Transfer (Signal event x)
-begin (Spawn j args local) group env (body,labels) =
-  let internal = isJust (lookup j group)
-      target = if internal && length group > 1 then 0 else entryKey j
-      event = Offer target internal (map (get env) args) (map (get env) local)
-  in (signal event body,labels)
+begin (Spawn offers) group env (body,labels) =
+  let offer (j,args) =
+        let internal = isJust (lookup j group)
+            target = if internal && length group > 1 then 0 else entryKey j
+        in signal (Offer target internal (map (get env) args))
+  in (foldr offer body offers,labels)
 begin _ _ _ result = result
 end Sync body = signal Joined body
 end _ body = body
@@ -175,18 +175,18 @@ select frame ((i,body):rest) = case frame of
 
 -- Time equations see direct calls before they become jumps. A map also
 -- needs the key of its outlined kernel, which takes an unused number.
-nativeGroup summarize unused key numbered members labels = case members of
+nativeGroup summarize loops unused key numbered members labels = case members of
   [Optimized d body recurrence initial] ->
     let i = routineId d
         params = append (formals d) (map fst initial)
         seeds = map snd initial
         facts kernel = maybe [] (\eq -> [(entryKey i,eq)]) (summarize kernel i params body recurrence seeds)
-    in case recognize i params body of
+    in case recognize loops i params body of
       Just (Each item slots kernel) ->
         let captures = item:slots
             callback = Framed (Arguments (length captures) []) (Finish (straight captures kernel))
             target = unused+i
-            loop = pieces [(i,0)] (Labels 1 []) (Optimized d (outline target item slots body) recurrence initial)
+            loop = pieces [(i,0)] (Labels 1 []) (Optimized d (outline i target item slots body) recurrence initial)
         in ((entryKey target,callback):regular key numbered loop seeds,facts (Just (entryKey target)))
       Nothing -> (regular key numbered labels seeds,facts Nothing)
   _ -> (regular key numbered labels [],[])
@@ -212,26 +212,39 @@ regular key numbered (Labels count blocks) initial =
       in [(entryKey (routineId d),Framed (input (arity d) (append initial label)) run)]
     _ -> (key,Framed (input (width+1) []) run):map wrap numbered
 
-scheduleMember (Optimized inst body recurrence initial) =
-  Optimized inst (scheduleBody body) recurrence initial
 origin (Optimized d _ _ _) = d
+members = map (compose routineId origin)
+
+-- The functions that can run a loop. Groups come callees first. Most of the
+-- others are code that several functions share.
+looping groups =
+  let add known group =
+        let ids = members group
+            repeats j = elem j ids || memberMap compare j known
+        in if any (\(Optimized _ body _ _) -> any repeats (mapKeys (bodyCalls body))) group
+           then foldl (\m i -> insertMap compare i () m) known ids else known
+  in foldl add (mapFromList compare [(0,()),(1,())]) groups
 
 -- The entry is a component as well. It gets the unused key 0.
-component _ (Left main) =
-  ([(0,Framed Boundary (Finish (straight [0,1,2,3] (scheduleBody main))))],[])
-component emit (Right group) =
+component _ loops (Left main) =
+  ([(0,Framed Boundary (Finish (straight [0,1,2,3] (scheduleBody (\_ -> False) loops main))))],[])
+component emit loops (Right group) =
   let n = length group
       numbered = zip (indices n) (map origin group)
       labels = map (\(i,m) -> (routineId m,i)) numbered
-      members = map scheduleMember group
-      first = foldr const 0 (map (compose routineId origin) group)
-  in emit (loopKey first) numbered members (foldl (pieces labels) (Labels n []) members)
+      ids = members group
+      schedule (Optimized d body recurrence initial) =
+        Optimized d (scheduleBody (\j -> elem j ids) loops body) recurrence initial
+      scheduled = map schedule group
+      first = foldr const 0 ids
+  in emit (loopKey first) numbered scheduled (foldl (pieces labels) (Labels n []) scheduled)
 
 -- The entry is last. It is often the longest.
-nativePlan summarize fuel certified =
-  let build (functions,rules,body,kept) =
-        let unused = 1 + foldl max 1 (map (compose routineId origin) (concat functions))
-            lower = component (nativeGroup summarize unused)
+nativePlan summarize pace optimized = case arrange pace optimized of
+  (functions,rules,body,kept) ->
+        let unused = 1 + foldl max 1 (members (concat functions))
+            known = looping functions
+            loops j = memberMap compare j known
+            lower = component (nativeGroup summarize loops unused) loops
             lowered = mapGroups lower (append (map Right functions) [Left body])
-        in (concatMap fst lowered,concatMap snd lowered,rules,(body,functions,kept))
-  in mapRight build (optimize fuel certified)
+        in (planOf (concatMap fst lowered),concatMap snd lowered,rules,(body,functions,kept))

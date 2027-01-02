@@ -80,7 +80,8 @@ invokeBody entering (Here owner env) (Binding p n ar bodies sig hdr) args later 
         let finish = if null post then rest else append post (Continue p later:rest)
             outstanding = if null post then later else []
             body = matching p home ar bodies args outstanding total
-        in stepOn (append pre (Do body:finish)) vs next plan rank
+            jobs = if entering then finish else Leave (counter next):finish
+        in stepOn (append pre (Do body:jobs)) vs next plan rank
 
 -- Section 10.4c. Count new peaks for the same lexical definition on
 -- this path, including re-entry through another definition. A callback
@@ -94,15 +95,15 @@ enter p name site depth (Growth path) =
     Just (peak,count) ->
       if depth > peak then update depth (count+1) else Right (Growth path)
 
-queue p name site (Flat key depth args _ template count) (Plan index pending path budget) =
+queue p name site (Flat key depth args _ template count) (Plan index pending path budget spans) =
   case lookupMap nameOrder key index of
-    Just i -> Right (i,args,Plan index pending path budget)
+    Just i -> Right (i,args,Plan index pending path budget spans)
     Nothing -> case enter p name site depth path of
       Left e -> Left e
       Right child ->
         let i = 2 + mapSize index
             more = Pending key p count template child:pending
-        in Right (i,args,Plan (insertMap nameOrder key i index) more path budget)
+        in Right (i,args,Plan (insertMap nameOrder key i index) more path budget spans)
 
 callback (PackFix (Closure _ _ _)) = True
 callback _ = False
@@ -116,11 +117,11 @@ homeOf owner _ env = Here owner env
 -- fold with a different callback need not be part of this cycle.
 -- Signatures have independent proof roots. A header additionally
 -- carries call-site obligations, which must stay on the ordinary path.
-expand (Plan index todo path (Trial keys left slots active)) (Flat key _ _ _ _ _)
+expand (Plan index todo path (Trial keys left slots active) spans) (Flat key _ _ _ _ _)
        (Binding _ _ ar ((pat,_):_) _ Nothing) args w rest =
   if elemBy sameText key keys && any callback args && shortInput (unpackParameters ar pat) args
   then let jobs = if active then rest else EndExpansion (counter w):rest
-           next = Plan index todo path (Trial keys (left-1) slots True)
+           next = Plan index todo path (Trial keys (left-1) slots True) spans
        in if left == 0 then outOf SpecializationWork else Right (Just (jobs,next))
   else Right Nothing
 expand _ _ _ _ _ _ = Right Nothing

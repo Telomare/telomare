@@ -161,10 +161,13 @@ move world (LocalGroups p local groups body args) rest vs w plan rank =
 move world (SaveLocal n p (Here owner env) groups body args) rest (v:vs) w plan rank =
   let local = Here owner ((n,v):env)
   in stepOn (LocalGroups p local groups body args:rest) vs w plan rank
-move _ (EndExpansion start) rest vs w (Plan index todo path (Trial keys left slots True)) rank =
+move _ (EndExpansion start) rest vs w (Plan index todo path (Trial keys left slots True) spans) rank =
   let used = counter w - start
   in if used > slots then outOf SpecializationWork
-     else stepOn rest vs w (Plan index todo path (Trial keys left (slots-used) False)) rank
+     else stepOn rest vs w (Plan index todo path (Trial keys left (slots-used) False) spans) rank
+move _ (Leave start) rest vs w (Plan index todo path budget spans) rank =
+  let end = counter w
+  in stepOn rest vs w (Plan index todo path budget (if end == start then spans else (start,end):spans)) rank
 move _ _ _ _ _ _ _ = broken "Specialize.move"
 
 execute _ _ (Machine [] [v] w plan rank) = Right (v,w,plan,rank)
@@ -192,7 +195,7 @@ instanceBody world budget (Pending _ p count (PackFix (Closure (Code owner ref _
   in case instantiate ref args (Writer count []) of
     Left e -> Left e
     Right (name,d,startWriter) ->
-      let start = invokeBody True home d args [] [] [] startWriter (Plan emptyMap [] path budget) Nothing
+      let start = invokeBody True home d args [] [] [] startWriter (startPlan path budget) Nothing
           finish (v,next,found,rank) =
             mapRight (\a -> Expanded name p count (Block (statements next) a) rank (counter next) found) (runtime p v)
       in mapLeft (locate p name) (bindRight (bindRight start (execute world bodyWork)) finish)
@@ -230,9 +233,10 @@ moveStatement base names (PackFix x) =
     SetRank own xs a -> SetRank own (body xs) (atom a)
     Impossible p -> Impossible p)
 moveBlock base names (Block xs a) = Block (map (moveStatement base names) xs) (moveAtom base a)
-place (i,(base,names,Expanded name p count body rank _ _)) =
-  Instance i name p (range base (base+count)) (moveBlock base names body)
-           (fmapMaybe (moveBlock base names) rank)
+place (i,(base,names,Expanded name p count body rank _ (Plan _ _ _ _ spans))) =
+  (Instance i name p (range base (base+count)) (moveBlock base names body)
+            (fmapMaybe (moveBlock base names) rank),
+   map (\(lo,hi) -> (base+lo,base+hi)) spans)
 
 -- Account for one wave in order. Each body started with the whole budget,
 -- so the sum of what they used decides whether it was enough.
@@ -244,12 +248,12 @@ spend (Trial _ a s _) (Trial _ b t _) (Trial keys left slots _) =
 spend _ _ budget = Just budget
 
 settle _ [] base index wave budget done = Right (base,index,reverse wave,budget,done)
-settle start (Expanded name p count body rank size (Plan local found path used):rest) base index wave budget done =
+settle start (Expanded name p count body rank size (Plan local found path used spans):rest) base index wave budget done =
   case (link (reverse found) index wave [],spend start used budget) of
     (_,Nothing) -> Left (locate p name (Exhausted SpecializationWork))
     ((callees,more,next),Just left) ->
       let names = mapFromList compare (zip (range 2 (2+length callees)) callees)
-          row = (base,names,Expanded name p count body rank size (Plan local found path used))
+          row = (base,names,Expanded name p count body rank size (Plan local found path used spans))
       in settle start rest (base+size) more next left (row:done)
 
 -- Expand every known instance before numbering the ones they call. No body
@@ -271,8 +275,9 @@ drain world (_:fuel) base index (task:wave) budget done =
           else drain world fuel next more following left rows
 
 instances world base targets plan = case retry targets plan of
-  Plan index todo _ budget -> drain world bodyWork base index (reverse todo) budget []
+  Plan index todo _ budget _ -> drain world bodyWork base index (reverse todo) budget []
 
+spansOf (Plan _ _ _ _ spans) = spans
 runWith world p fn args writer targets =
   let root = Do (Use p fn args)
       machine = Machine [root] [] writer emptyPlan Nothing
@@ -280,8 +285,11 @@ runWith world p fn args writer targets =
     Left e -> Left e
     Right (v,w,plan,_) -> case runtime p v of
       Left e -> Left e
-      Right result -> mapRight (\(found,index) -> (Program (append kernel found) (Block (statements w) result),index))
-                               (instances world (counter w) targets plan)
+      Right result ->
+        let program (found,index) =
+              let spans = spansOf plan:append (map (const []) kernel) (map snd found)
+              in (Program (append kernel (map fst found)) (Block (statements w) result) spans,index)
+        in mapRight program (instances world (counter w) targets plan)
 
 runCall world p fn args start = mapRight fst (runWith world p fn args (Writer start []) [])
 
@@ -299,7 +307,7 @@ promise world owner (Binding p n ar rows sig hdr) args theorem w targets =
                   else Right next
       in case check of
         Left e -> Left e
-        Right final -> mapRight (\(found,index) -> (Program found (Block (statements final) zero),index))
+        Right final -> mapRight (\(found,index) -> (Program (map fst found) (Block (statements final) zero) [],index))
                                 (instances world (counter final) targets plan)
 
 specialize world targets = case global world atStart "step" of

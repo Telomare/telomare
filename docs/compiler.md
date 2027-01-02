@@ -34,6 +34,7 @@ A source file goes through these modules in order.
 
 Then [Optimize](../self-host/Optimize.tel) and
 [Fusion](../self-host/Fusion.tel) simplify the certified program,
+[Expansions](../self-host/Expansions.tel) turns equal expansions back into calls,
 [Machine](../self-host/Machine.tel) lowers it to a plan, and
 [X86](../self-host/X86.tel) or one of the forecasts emits code.
 [Queries](../self-host/Queries.tel) answers requests about a module without
@@ -100,7 +101,8 @@ hides a definition therefore no longer depends on which was checked first.
 Functions, dictionaries and partial applications are static. The
 [specializer](../self-host/Specialize.tel) evaluates every application to
 known code, so the program it produces has only first-order calls. A
-function that is not recursive is expanded where it is used. A recursive one
+function that is not recursive is expanded where it is used. Equal expansions
+become [one function again](optimizer.md#sharing-expansions) at the end. A recursive one
 becomes an instance, identified by its code and the layout of what it
 captures. The captured values become parameters.
 

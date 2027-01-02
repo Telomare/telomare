@@ -110,26 +110,23 @@ spanDefinitions limbs translate facts defs =
               let entry = guarded slow arity body
               in (key,entry):(helper,routine):(slow,original):prior
         in case lookupMap compare key candidates of
-          Just (SpineFold fold) -> if allowed [] target then
+          Just (SpineFold fold) ->
             let result x ticks most cells _ _ = Fan x (Fan ticks (Fan most cells))
             in case foldSummary helper limbs fold result of
               (arity,body,cells) -> (known,save arity body cells)
-            else skip
-          Just (BinarySum lags seeds size True) -> if allowed [] target then
+          Just (BinarySum lags seeds size True) ->
             let fast = binaryTrace helper lags (fst seeds) size
                 body = (Nothing,immediate (ReadSlot 0),fast)
                 table = binaryWindow lags seeds (Just limbs)
             in (insertMap compare key () known,save 1 body table)
-            else skip
-          Just (BothChildren rightFirst) -> if allowed [] target then
+          Just (BothChildren rightFirst) ->
             let result n ticks height most =
                   let path = plus (literal 2) (times (literal 2) height)
                   in Fan n (Fan (event ticks path n height) (Fan most nil))
             in (known,save 1 (treeSummary helper result) (treeShape rightFirst))
-            else skip
           Just (Additive calls) ->
             let keys = map fst calls
-            in if all (\i -> memberMap compare i known) keys && allowed keys target
+            in if all (\i -> memberMap compare i known) keys
                then (known,save 2 (repeatTrace slow helper) (widthGroups slow))
                else skip
           _ -> skip

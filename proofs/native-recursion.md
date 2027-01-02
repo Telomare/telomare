@@ -566,36 +566,50 @@ projection may remain in the caller only when it is independent of
 the eliminated result. No later use of that result is allowed. The
 source obligation for checked `head` is discharged before this pass.
 
-### Shared conditional expressions
+### Sharing expansions
 
-[Sharing](../self-host/Sharing.tel) operates on framed value
-expressions after verification. It visits bindings and decisions in
-preorder. Each candidate spans a contiguous interval. Removing nested
-intervals leaves disjoint replacements, so scanning and rewriting
-agree on the next position even when a whole subtree becomes a call.
-The positions of a function follow from the number of bindings and decisions
-in the ones before it, so each function can be scanned and rewritten alone.
-Arm sizes only guide the search. A match checks the operators, branch
-order, literals, callees and slot references. It excludes scheduler
-operations and reads of the implicit machine input.
+Proof statements are removed before the first executable pass. A backwards walk keeps the
+bindings that are needed, as in [simplification](#executable-transformations). It also
+turns each comparison of two trees into a call of the recursive function that does it.
+From here on every loop is entered through a call, so the components, costs and recurrences
+cannot miss one.
 
-Under `d` local bindings a slot below `d` still denotes the same local.
-A local must match the same local at the other occurrence. Free slots
-must correspond bijectively, so repeated references cannot become
-independent arguments or vice versa. Every other read names an input `i-d` at the extraction site. Pass each
-distinct input once, in order of first use, and replace its reads by
-`d` or `d+1` according to argument position. The right-hand side of a
-binding uses the old depth and its suffix uses the extended depth.
-Induction on the expression gives the same result for each occurrence,
-even when the actual slot values differ. Passing slots evaluates no
-branch early.
+[Expansions](../self-host/Expansions.tel) runs after all other optimizations. Its input is a
+program whose results and debits the arguments above already cover. The registers that the specializer recorded
+for an expansion are only hints, and nothing below relies on them.
 
-The helper is a single return inserted before its first caller. All
-its callees precede that caller in the original plan, and none of its
-code contains a recursive transfer. Thus the dependency order remains
-acyclic. A longer chain only takes [native stack](#records-of-pending-calls)
-in proportion to the number of routines. Execution and both resource
-forecasts consume the same final plan, including the additional entry debit.
+**Regions.** A region is a consecutive part of one block, from a binding or decision to a later
+one. The backwards walk checks that no register bound in it is used outside, except for
+the last one that is used at all. That is its result.
+
+**Equal code.** Two regions are equal if they have the same operations, callees, literals and order of
+arms, and a relation between their registers is one to one. The relation starts empty.
+Each binding adds its pair of registers. Every other pair of registers that are read at the
+same place is either in the relation already, or neither of them is and they are
+inputs, which adds them. So a repeated input is repeated in both. By induction
+over the code, both compute the same value from corresponding inputs. The
+first region is the body of the new function, and its inputs are the
+parameters. Arguments exist before the call and evaluating them costs nothing,
+so no arm is entered early.
+
+**Termination.** A region that calls into the recursive component of its
+own function stays in place. Suppose the new functions made a cycle. It goes through
+some new function `h`, a callee `g` of `h` and a chain of calls from `g` back to
+a function `f` that calls `h`. That call replaced a region in `f` with the
+same call of `g`, so the program already had the cycle from `f` through
+`g`. Then `g` is in the component of `f` and the region was not replaced. So recursion
+only happens in the components that existed before, with the same arguments.
+A chain of calls gets longer by at most the nesting depth of regions per call,
+which adds [native stack](#records-of-pending-calls) in proportion.
+
+**Cost.** A run takes the debits it took before, plus one for every call of a new function. No later pass
+removes a loop, so there is nothing else to lose. Every call replaces a region whose
+cheapest path [pays for it](../docs/optimizer.md#sharing-expansions), or a very large one. The scheduler
+may form other groups than before. It first [groups the calls](#independent-calls) inside the component
+and ignores all others. They are never in a region. The result of a region depends on all of its code, so a later call
+needs the region exactly if it needed some of that code. So these groups stay the same.
+Groups of other loops can change, since a region waits for all of its inputs. The longest path through a
+block is at most the sum of its loops, which bounds this by a constant for each program.
 
 ### Fixed frames and parallel assignment
 
@@ -1094,9 +1108,7 @@ large literal from expanding into a large generated frame.
 
 Before adding work in other components, each external call into the
 component costs `1 + V(n)`, including its function entry.
-Check the shared plan for added calls before using the
-equation, since an outlined helper would cost another entry. The closed
-formula adds no predictor debits. Each call of the rolling table costs
+The closed formula adds no predictor debits. Each call of the rolling table costs
 the predictor two plus the iteration count, including the helper entry
 and its final visit. Arithmetic on growing integers can still take time.
 
@@ -1266,8 +1278,16 @@ one debit per element for the entry to that routine. Operands that were
 computed before the call on the tail move into it. They are pure and have no
 cost of their own, so neither the result nor the debits change otherwise. The loop is otherwise
 a regular component with one tail call, and the element costs add up as
-above. Check both the loop and the routine for unaccounted helpers after
-sharing.
+above.
+
+A routine without recursion has a price too. Its
+[charge-only version](#composing-instruction-counts) runs the same decisions
+but needs no result. The arguments that this version reads are its required
+operands. It costs one debit for the entry plus the charges of the path taken.
+The entry block's frame holds the sizes of the state and the input next to them. No other
+frame does, so there the version has to count the nodes of its arguments.
+So a loop can contain calls of [shared definitions](#sharing-expansions) under the
+same rules as calls of a summarized component.
 
 ### Composing instruction counts
 
@@ -1277,7 +1297,7 @@ restricting equations to the final output call lost the shortcut even
 for `1 + fib n`. The [measurements](../bench/native/EXPERIMENTS.md#instruction-prediction)
 show both cases.
 
-After sharing, the step is a framed expression. Calls occur as bindings
+The step is a framed expression. Calls occur as bindings
 or results, with operands already evaluated. Fixed slot reads, projections,
 primitives and pair construction have zero debit. For each expression the
 backwards pass requests its whole value, only the state field of the step
@@ -1322,8 +1342,7 @@ for binary sums. Both need the value as well as the visit count.
 for a single-parameter component with cutoff two, two self-calls, two
 resumes and no external calls. The base returns the parameter, zero or
 one. The other arm only subtracts small constants from the parameter,
-makes the calls and adds their two distinct results. Check again after
-sharing for new calls. An equation for visits alone would also accept
+makes the calls and adds their two distinct results. An equation for visits alone would also accept
 a product or an arbitrarily large base constant. Neither would justify
 the following bound on result width.
 
@@ -1487,7 +1506,7 @@ cells inside the call. The caller pays for the output.
 
 #### Tree height and live frames
 
-For a tree count, require a zero base and a scheduled pair of calls
+For a tree count, require a zero base and a group of two calls
 on opposite immediate children. Start with the child results and one
 literal unit. Each addition consumes two distinct available operands
 and replaces them with its result. Require the last operand to be
@@ -1546,7 +1565,7 @@ caller charges the step entry as usual.
 
 Use the [visit equation](#countdown-equations) to prove one recursive
 edge per non-base visit, a unit decrease, cutoff one and no other
-calls. Recheck for added calls after sharing. A countdown subtracts
+calls. A countdown subtracts
 one from a numeral. A list traversal takes the right projection of
 any nonempty input. In either case the initial right-spine length
 `k` gives the exact number of transfers. Multiplication by one
@@ -1616,8 +1635,7 @@ Require the base to return the accumulator and the recursive arm to
 project both children of the tested cursor, add the head to the
 accumulator and tail-call itself with the tail and the sum. Check the
 operands and both destinations before lowering. The tail projection
-can run before, between or after the other two operations. Check again
-after sharing that the routine calls no helpers.
+can run before, between or after the other two operations.
 
 Guard the initial accumulator as a numeral and require it on the left
 of `extendTree`. This operation prepends one empty tree for each link
@@ -1742,7 +1760,7 @@ their sum. Require exactly the register passed to the next iteration
 to remain. Thus the partial sums partition the accumulator and all
 contributions, and the update is exactly `x + S` for a fixed sum `S`.
 Reusing a result twice or dropping the old accumulator fails this
-check. Recheck the callees after sharing.
+check.
 
 For zero iterations return the seed with two debits and zero body
 allocation. Otherwise group identical calls by callee and argument.
@@ -1771,24 +1789,31 @@ distinct calls and updates that violate the partition condition.
 
 ## Independent calls
 
-Consider two successive live invocations in a straight-line region.
-Start with the registers read by the second. Walk the intervening
+Consider a live invocation and the next group after it in the same block. A group is
+a first call that offers all the others, or just a single call.
+Start with the registers that the group's arguments read. Walk the intervening
 definitions backwards. On reaching a needed definition replace its
-register by its operands. By induction this gives the inputs to the
+register by its operands, or for a choice by everything that it reads from outside. By
+induction this gives the inputs to the
 selected slice at each cut. Registers have unique producers. If the
 first result is absent at the final cut, the selected definitions can
 run before the first invocation in their original relative order. The
 remaining definitions stay after the first invocation in their original
-order. They cannot define an operand of the moved slice. Purity and
+order, some of them behind the next call. They cannot define an operand of the moved slice,
+and they cannot read the result of that call, which came after them. Purity and
 termination justify this permutation. Recompute live sets for the changed
-bindings from the unchanged suffix. No choice, previously paired call or
-discarded invocation moves across the cut.
+bindings from the suffix.
+
+The first invocation now offers the calls that the next one offered, and then the next one itself.
+Their arguments exist at this point. They were available before the next call and don't depend on
+the first. Calls join in the reverse order of the offers, so the marks are nested like those of pairs
+inside each other. By induction over the group it is enough to look at one offer.
 
 The [machine](../self-host/Machine.tel) evaluates the first call
 locally. By the slice property, the recorded arguments equal the arguments
-the second call sees on the serial path. A worker starts with that vector
+that call sees on the serial path. A worker starts with that vector
 in fixed slots and a private continuation stack. Induct on the finite
-call tree. A successful worker returns the value the local second call
+call tree. A successful worker returns the value the local call
 would deliver to its continuation. The owner consumes the result once
 or drops the task and takes the original edge. It executes
 the same enclosing continuations in either case. A joining thread waits
@@ -1809,7 +1834,7 @@ and every other invocation. An ordinary call inside that function cannot
 lead back to this component by the component order.
 
 The new body replaces this computation by a call to a routine that contains
-it. The call is an ordinary scheduled pair with the recursive one, so
+it. The call forms an ordinary group with the recursive one, so
 [the argument above](#independent-calls) applies. The recursive call comes
 first in the serial order and its result is live across the other call. The
 element's register is free after that call has taken its arguments, so it
@@ -1879,7 +1904,7 @@ the longest lane even when the lanes have different ranks.
 
 Use the [binary sum check](#serial-peak-space) with three additional
 requirements. The rank must be an immediate numeral, the two calls
-must form a scheduled pair, and each suspension must save just one
+must form a group of their own, and each suspension must save just one
 field. The first saves the second argument and the second saves the
 first result. The ordinary recurrence handles every other case.
 
@@ -1909,13 +1934,12 @@ height is at most two words for each of the `D` pending visits.
 Use the [additive tail loop check](#additive-tail-loops) with a numeric
 seed `x` and an immediate counter `k`. Each contribution must come from
 a recognized binary sum with an immediate literal argument. Resolve
-these summaries in dependency order and reject added calls after
-sharing. This proves that all contributions are numerals independent
+these summaries in dependency order. This proves that all contributions are numerals independent
 of the loop arguments. The existing recurrence handles zero or one
 trip and all guard failures.
 
 Run the private recurrence on `(1,x)`. It uses the actual order and
-pairing chosen by the scheduler, even when the callees have unequal
+groups chosen by the scheduler, even when the callees have unequal
 spans. The sample supplies a result `x + S` and a trace that reduces to work
 `W`, span `P`, fork count `F` and depth `D`. Entry and the first visit
 contribute two serial debits. The remaining work and span include

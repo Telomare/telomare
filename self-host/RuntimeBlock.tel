@@ -1,55 +1,92 @@
 -- Scheduling consumes only executable code. Build live sets in the
 -- chosen order so a moved producer cannot leave stale captures behind.
-export (Site, SiteOf, Phase, Serial, Spawn, Sync, place, scheduleBody)
+export (Site, SiteOf, Phase, Serial, Spawn, Sync, Item, Plain, place, choice, scheduleBody)
 import Executable
 import IR
 import Map
 
 -- The suffix needs its result and these other registers. Operands
 -- used only to produce the result are absent from this set.
-data Phase = Serial | Spawn Nat (List Atom) (List Atom) | Sync
+-- The first call of a group offers all the others, which join in reverse
+-- order. So the forks are nested and every prefix of a group is a group.
+data Phase = Serial | Spawn (List (Nat,List Atom)) | Sync
 data Site = SiteOf Nat (Map Nat ()) Phase
--- Pair calls within one straight-line region. Walk backwards through
--- the intervening assignments to find just the second call's producers.
--- If this slice reaches the first result there is a true dependence.
--- A choice or an already scheduled pair is a hard boundary.
-candidate (Bind (SiteOf i live Serial) (Invoke p target args) body) gap =
-  Just (i,live,p,target,args,body,gap)
-candidate (Bind (SiteOf i _ Serial) op body) gap =
-  candidate body ((i,op):gap)
-candidate _ _ = Nothing
+-- A binding or a choice whose arms are already scheduled. A choice has
+-- the registers that the arms need.
+data Item = Plain Nat Operation | Choice Nat Atom (Body Site) (Body Site) (Map Nat ())
+name (Plain i _) = i
+name (Choice i _ _ _ _) = i
+needs (Plain _ op) live = foldr use live (reads op)
+needs (Choice _ test _ _ inside) live = use test (unionMap compare inside live)
+place phase item (body,live) =
+  let saved = deleteMap compare (name item) live
+  in (case item of
+        Plain i op -> Bind (SiteOf i saved phase) op body
+        Choice i test yes no _ -> Decide (SiteOf i saved Serial) test yes no body,needs item saved)
 
-split (needed,early,late) (i,op) =
-  if memberMap compare i needed
-  then (foldr use (deleteMap compare i needed) (reads op),(i,op):early,late)
-  else (needed,early,(i,op):late)
+-- What a scheduled block needs from outside.
+entering (Yield x) = use x emptyMap
+entering (Bind (SiteOf _ saved _) op _) = foldr use saved (reads op)
+entering (Decide (SiteOf _ saved _) test yes no _) =
+  use test (unionMap compare (unionMap compare (entering yes) (entering no)) saved)
+choice i test yes no = Choice i test yes no (unionMap compare (entering yes) (entering no))
 
-place phase (i,op) (body,live) =
-  let saved = deleteMap compare i live
-  in (Bind (SiteOf i saved phase) op body,foldr use saved (reads op))
+-- Find the next loop and the calls that it already offers. An existing
+-- group is a hard boundary for a call that can't join it.
+candidate wanted body gap = case body of
+  Bind (SiteOf i _ phase) op rest ->
+    let skip = candidate wanted rest (Plain i op:gap)
+        found offers = case op of
+          Invoke _ target args -> if wanted target then Just (i,op,append offers [(target,args)],rest,gap) else skip
+          _ -> skip
+    in case phase of
+      Serial -> found []
+      Spawn offers -> found offers
+      Sync -> Nothing
+  Decide (SiteOf i _ _) test yes no rest -> candidate wanted rest (choice i test yes no:gap)
+  _ -> Nothing
 
-schedule i (Invoke pos j xs) rest = case candidate rest [] of
+-- Walk backwards through the code in between to find the producers of all
+-- their arguments. If this slice needs the first result there is a true dependence.
+split (needed,early,late) item =
+  if memberMap compare (name item) needed
+  then (needs item (deleteMap compare (name item) needed),item:early,late)
+  else (needed,early,item:late)
+
+-- The parent runs what stays between two calls before it looks for the
+-- result of the second. So only leave operations there.
+operation loops (Invoke _ j _) = not (loops j)
+operation _ _ = True
+loopFree _ (Yield _) = True
+loopFree loops (Bind _ op rest) = operation loops op && loopFree loops rest
+loopFree loops (Decide _ _ yes no rest) = loopFree loops yes && loopFree loops no && loopFree loops rest
+quick loops (Plain _ op) = operation loops op
+quick loops (Choice _ _ yes no _) = loopFree loops yes && loopFree loops no
+schedule wanted loops i (Invoke pos j xs) rest = if not (wanted j) then Nothing else case candidate wanted rest [] of
   Nothing -> Nothing
-  Just (v,after,p,target,args,body,gap) ->
-    case foldl split (foldr use emptyMap args,[],[]) gap of
+  Just (v,op,offers,body,gap) ->
+    case foldl split (foldr use emptyMap (concatMap snd offers),[],[]) gap of
       (needed,early,late) ->
         if memberMap compare i needed then Nothing else
-        let right = place Sync (v,Invoke p target args) (body,after)
-            left = place (Spawn target args xs) (i,Invoke pos j xs) (foldr (place Serial) right late)
+        let right = place Sync (Plain v op) (foldr (place Serial) (body,entering body) (dropWhile (quick loops) late))
+            left = place (Spawn offers) (Plain i (Invoke pos j xs)) (foldr (place Serial) right (takeWhile (quick loops) late))
         in Just (foldr (place Serial) left early)
-schedule _ _ _ = Nothing
-
-placeCall i op (rest,live) = case schedule i op rest of
-  Just result -> result
-  Nothing -> place Serial (i,op) (rest,live)
+schedule _ _ _ _ _ = Nothing
 
 -- The arms of a choice and the code after it can be scheduled at once.
-prepare (Yield x) = (Yield x,use x emptyMap)
-prepare (Bind i op rest) = placeCall i op (prepare rest)
-prepare (Decide i test yes no rest) = case (prepare rest,(prepare yes,prepare no)) of
-  ((tailBody,live),((left,a),(right,b))) ->
-    let saved = deleteMap compare i live
-        before = unionMap compare (unionMap compare a b) saved
-    in (Decide (SiteOf i saved Serial) test left right tailBody,use test before)
+prepare _ _ _ (Yield x) = (Yield x,use x emptyMap)
+prepare view wanted loops (Bind site op more) = case prepare view wanted loops more of
+  (rest,live) -> case view site of
+    (i,Serial) -> fromMaybe (place Serial (Plain i op) (rest,live)) (schedule wanted loops i op rest)
+    (i,phase) -> place phase (Plain i op) (rest,live)
+prepare view wanted loops (Decide site test yes no rest) =
+ case (prepare view wanted loops rest,(prepare view wanted loops yes,prepare view wanted loops no)) of
+  (after,((left,a),(right,b))) ->
+    place Serial (Choice (fst (view site)) test left right (unionMap compare a b)) after
 
-scheduleBody body = fst (prepare body)
+-- Recursive calls come first, since a lost pair of them costs the parallelism
+-- of the whole recursion. Code without loops is never worth a task. So it
+-- makes no difference whether it is a call or not.
+scheduleBody own loops body =
+  let first = fst (prepare (\i -> (i,Serial)) own loops body)
+  in fst (prepare (\(SiteOf i _ phase) -> (i,phase)) loops loops first)

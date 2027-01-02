@@ -35,4 +35,4 @@ stream (_:fuel) ranks (StatementOf (PackFix x):todo) acc = case x of
   _ -> stream fuel ranks todo acc
 
 encode fuel certified = case inspectCertified certified of
-  (Program instances main,orders) -> stream fuel orders (foldr instructions (Entry:block main []) instances) []
+  (Program instances main _,orders) -> stream fuel orders (foldr instructions (Entry:block main []) instances) []

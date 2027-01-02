@@ -2,9 +2,10 @@
 -- layouts of the routines it calls, and those are all in earlier waves.
 -- The waves follow from the program alone, so scheduling never decides
 -- which facts will be available to callers.
-export (Function, Optimized, optimize)
+export (Function, Optimized, optimize, arrange)
 import Bundle
 import Executable
+import Expansions
 import IR
 import Fusion
 import Graph
@@ -32,7 +33,7 @@ nothingShared = Shared emptyMap emptyMap resultsOnly
 share (Shared rules facts table) (Exports inst body summary pattern) =
   let self = instanceId inst
       put entry known = maybe known (\x -> insertMap compare self x known) entry
-  in Shared (put summary rules) (put pattern facts) (if self < 2 then table else publish table self (parameters inst) body)
+  in Shared (put summary rules) (put pattern facts) (publish table self (parameters inst) body)
 share shared Private = shared
 
 exports [(inst,body)] =
@@ -85,13 +86,11 @@ improveWaves fuel count shared supply done (wave:rest) =
           groups = concatMap (\(found,_,_,_) -> found) results
       in improveWaves fuel count known next (groups:done) rest
 
--- Only calls outside proofs survive erasure. Use those same edges for
--- recursion, reachability and waves. Components come callees first, so
--- one backwards walk from the entry reaches every required component.
--- Include both kernel roots for primitives lowered without an Invoke.
+-- Use the calls that survive for recursion, reachability and waves.
+-- Components come callees first, so one backwards walk from the entry
+-- reaches every required component.
 executableGroups instances main =
-  let roots = setFromList compare (0:1:mapKeys (sourceCalls main))
-      row inst =
+  let row inst =
         let calls = mapKeys (sourceCalls (bodyOf inst))
         in ((inst,calls),instanceId inst,calls)
       keep component (needed,groups) =
@@ -103,12 +102,17 @@ executableGroups instances main =
                  more = foldr (insertSet compare) needed calls
              in (more,(group,ids,calls):groups)
            else (needed,groups)
-  in snd (foldr keep (roots,[]) (stronglyConnected compare (map row instances)))
+  in snd (foldr keep (setFromList compare (mapKeys (sourceCalls main)),[]) (stronglyConnected compare (map row instances)))
 
-optimize fuel certified = case inspectCertified certified of
-  (Program instances main,_) -> optimizeEntry fuel instances main
+-- The result still has every expansion in its place. Arranging it can be
+-- repeated with another pace, which is much less work than optimizing.
+optimize fuel certified = case fst (inspectCertified certified) of
+  Program instances main spans ->
+    let clean (Instance i n p params body _) = Instance i n p params (executable body) Nothing
+        expanded = mapFromList compare (zip (map instanceId instances) (drop 1 spans))
+    in optimizeEntry fuel (foldr const [] spans,expanded) (map clean instances) (executable main)
 
-optimizeEntry fuel instances main =
+optimizeEntry fuel spans instances main =
   let rows = executableGroups instances main
       self = 1 + foldl max 1 (map instanceId instances)
       finish shared supply groups body = case rewriteBodies shared [([0,1,2,3],body)] supply of
@@ -117,8 +121,8 @@ optimizeEntry fuel instances main =
           let entry = foldr const body bodies
           in case adaptAll (nextId u) (append groups (map singleton routines)) entry of
             Left e -> Left e
-            Right (defs,root,inputs) -> case renumber self defs root inputs (retained u) of
-              (functions,final,changes) -> Right (functions,case shared of Shared rules _ _ -> rules,final,changes)
+            Right (defs,root,inputs) ->
+              Right (case shared of Shared rules _ _ -> (rules,main),(self,spans,unify self defs),(root,inputs,retained u))
   in case improveWaves fuel (length rows) nothingShared (initial (self+1)) [] (waves compare rows) of
     Left e -> Left e
     Right (shared,supply,groups) -> case shared of
@@ -127,13 +131,11 @@ optimizeEntry fuel instances main =
 -- The routines of one component, or the entry block.
 data Task = Members (List (FunctionOrigin,Body Nat,List (Nat,Nat))) | Entry (Body Nat)
 
--- Builtins keep the calling convention that the runtime expects.
 adapt table (Entry body) state = case narrow table [0,1,2,3] body state of
   (root,s) -> (([],Just root),s)
 adapt table (Members group) state = case group of
-  [(inst,body,[])] -> if routineId inst < 2 then adaptMembers table group state else
-    case narrowRoutine table (routineId inst) (formals inst) body state of
-      (code,s) -> (([(inst,code,[])],Nothing),s)
+  [(inst,body,[])] -> case narrowRoutine table (routineId inst) (formals inst) body state of
+    (code,s) -> (([(inst,code,[])],Nothing),s)
   _ -> adaptMembers table group state
 adaptMembers table group state =
   let member (done,s) (inst,body,seeds) =
@@ -161,7 +163,7 @@ adaptAll base groups entry =
       uses = concatMap (\(_,body,_) -> mapKeys (bodyCalls body))
       rows = append (map (\g -> (Members g,ids g,uses g)) groups) [(Entry entry,[],mapKeys (bodyCalls entry))]
       source known group = case group of
-        [(inst,body,[])] -> if routineId inst < 2 then known else publish known (routineId inst) (formals inst) body
+        [(inst,body,[])] -> publish known (routineId inst) (formals inst) body
         _ -> known
       table = foldl source noAnswers groups
       adapted = adaptWaves (length rows) base table [] Nothing (waves compare rows)
@@ -175,7 +177,7 @@ called base entry groups =
         if any (\(inst,_,_) -> routineId inst < base || memberMap compare (routineId inst) needed) group
         then (foldl (\m (_,body,_) -> live m (mapKeys (bodyCalls body))) needed group,group:kept)
         else (needed,kept)
-  in snd (foldr keep (live emptyMap (0:1:mapKeys (bodyCalls entry)),[]) groups)
+  in snd (foldr keep (live emptyMap (mapKeys (bodyCalls entry)),[]) groups)
 
 -- Two groups that ask for the same routine in one wave both make it. Keep
 -- the first of several that ended up with the same code. Callees come before
@@ -199,9 +201,14 @@ unify self defs =
   in case foldl visit ([],emptyMap,emptyMap) defs of
     (kept,_,names) -> (reverse kept,names)
 
--- Close the gaps between the ranges. The order of the numbers stays.
-renumber self defs entry inputs kept = case unify self defs of
-  (groups,names) ->
+-- Share code, then close the gaps between the ranges. The order of the
+-- numbers stays.
+arrange pace ((rules,source),(self,(top,expanded),(distinct,names)),(main,inputs,kept)) =
+  let final j = fromMaybe j (lookupMap compare j names)
+      named = mapCalls (\p j args -> Invoke p (final j) args)
+      free = 1 + foldl max self (concatMap (map (\(inst,_,_) -> routineId inst)) distinct)
+  in case shareExpansions pace free expanded top (map (map (\(d,body,seeds) -> (d,named body,seeds))) distinct) (named main) of
+   (groups,entry) ->
     let made = filter (\i -> i > self) (concatMap (map (\(inst,_,_) -> routineId inst)) groups)
         sorted = mapKeys (mapFromList compare (map (\i -> (i,())) made))
         table = mapFromList compare (zip sorted (range self (self + length sorted)))
@@ -218,4 +225,4 @@ renumber self defs entry inputs kept = case unify self defs of
         pair (i,j) = (get i,get j)
         present = mapFromList compare (map (\(inst,_,_) -> (routineId inst,())) (concat groups))
         changes = filter (\(i,_) -> memberMap compare i present) (mapEntries inputs)
-    in (map group groups,rename entry,(map pair kept,map (\(i,slots) -> (get i,slots)) changes))
+    in (map group groups,rules,rename entry,(source,map pair kept,map (\(i,slots) -> (get i,slots)) changes))

@@ -3,7 +3,7 @@
 -- backwards for the live slots, dropping writes that nothing reads.
 -- Assign homes from the top, which fixes the size of every instruction.
 -- Finally write the bytes from the right.
-export (emitMeasured, emitPlan)
+export (emitPlan)
 import Bundle
 import MachineCode
 import Map
@@ -356,7 +356,7 @@ offer env locals target kind args =
     (Just i,Just xs) -> if length xs <= 16 && i < 67108864 then record i kind xs else nothing
     _ -> nothing
 notice env locals event = case event of
-  Offer target internal args _ -> case offer env locals target (if internal then 1 else 0) args of
+  Offer target internal args -> case offer env locals target (if internal then 1 else 0) args of
     Bytes _ _ -> enterFork
     work -> Rescue (join enterFork (Escape below)) work
   Joined -> nothing
@@ -944,24 +944,23 @@ assembleRoutine symbols code = case routine symbols code of
 data Job = Job Nat Routine
 jobOf uses = Job (leaves uses)
 reachable [] _ = []
-reachable ((i,uses,c):xs) live =
-  if memberMap compare i live then (i,jobOf uses c):reachable xs (unionMap compare (callees uses) live)
-  else reachable xs live
+reachable ((i,c):xs) live =
+  let uses = routineUses c
+  in if memberMap compare i live then (i,jobOf uses c):reachable xs (unionMap compare (callees uses) live)
+     else reachable xs live
 
 -- Number bodies before scheduling. Group similar amounts of work so
 -- that a single long job rarely holds up a batch of short ones. Put
 -- the rows back in number order before serializing the object.
 assembleOne env (i,Job _ c) = mapRight (\rows -> (i,rows)) (assembleRoutine env c)
-emitMeasured rows = case reverse rows of
-  [] -> broken "X86.emitMeasured"
-  (_,uses,root):defs ->
-    let called = reachable defs (callees uses)
-        numbers = map (\i -> i+1) (indices (length called))
-        env = mapFromList compare (zip (map fst called) numbers)
-        tasks = jobOf uses root:map snd called
-        bucket i (Job k c) = (k,[(i,Job k c)])
-        bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
-        ordered = concat (mapValues bySize)
-        object results = (0,0,10,[5,length tasks]):concat (mapValues (mapFromList compare results))
-    in mapRight object (sequenceEither (map (assembleOne env) ordered))
-emitPlan plan = emitMeasured (measure plan)
+emitPlan (NativePlan defs root) =
+  let uses = routineUses root
+      called = reachable (reverse defs) (callees uses)
+      numbers = map (\i -> i+1) (indices (length called))
+      env = mapFromList compare (zip (map fst called) numbers)
+      tasks = jobOf uses root:map snd called
+      bucket i (Job k c) = (k,[(i,Job k c)])
+      bySize = mapFromListWith compare append (zipWith bucket (0:numbers) tasks)
+      ordered = concat (mapValues bySize)
+      object results = (0,0,10,[5,length tasks]):concat (mapValues (mapFromList compare results))
+  in mapRight object (sequenceEither (map (assembleOne env) ordered))

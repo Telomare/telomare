@@ -3,6 +3,7 @@
 export (predictTime)
 import ForecastDemand
 import MachineCode
+import Map
 import NativeCost
 import NativeEquation
 
@@ -23,12 +24,12 @@ value StepResult (Fan state _) = state
 value StepResult x = fs x
 value _ x = x
 
-price known d want code =
+price frame known d want code =
   let keep tag x = Just (tag,ExactValue,x)
   in case code of
     Enter key args ->
       let shortcut = case want of
-            Charges -> estimate known d key args
+            Charges -> estimate frame known d key args
             _ -> Nothing
       in case shortcut of
         Just cost -> keep Equation cost
@@ -61,17 +62,29 @@ emit d packed plan code =
       let extract = Fan (value want First) (fs Second)
       in Charged (Seq (Seq x (Use key)) extract)
 
+-- The charges of a routine without recursion, and the arguments that
+-- they depend on.
+direct known (Framed (Arguments arity []) (Finish x)) = case analyze (price Unmeasured known) arity Charges x of
+  (tree,live) ->
+    let needs i = memberMap compare (arity-i) live
+        total = case render bind decide emit arity tree of
+          Free _ -> unit
+          Charged y -> plus unit (sn y)
+    in Just (arity,filter needs (indices arity),total)
+direct _ _ = Nothing
+
 predictTime facts (NativePlan defs entry) = case entry of
   Framed Boundary (Finish x) ->
     let folds = mapMaybe (\(i,(_,fast)) -> fmapMaybe (\s -> (i,s)) fast) facts
         bodies = meterDefinitions folds defs
-    in case prepare defs facts bodies of
+    in case prepare direct defs facts bodies of
       (known,helpers) ->
-        let tree = fst (analyze (price known) x)
-            root = render bind decide emit tree
+        let arity = length boundaryFields
+            tree = fst (analyze (price Measured known) arity StepResult x)
+            root = render bind decide emit arity tree
             finish = case root of
               Free state -> Fan state unit
               Charged y -> Seq y (Fan First (plus unit Second))
-            routines = append helpers bodies
+            routines = append bodies helpers
         in NativePlan routines (Framed Boundary (Finish finish))
   _ -> meter (NativePlan defs entry)

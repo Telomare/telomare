@@ -112,6 +112,7 @@ printf '2\n3\n5\n' | "$work/counter"
 
 The result is an executable by default, an object with `--emit obj` or a
 forecast with `--emit native-time`, `--emit native-cost` or `--emit native-span`.
+`--max-size BYTES` [limits the size](optimizer.md#limiting-the-size) of the code.
 
 The self-hosted [x86-64 emitter](../self-host/X86.tel) shares named machine
 definitions, including recursive groups. After verification, recursive

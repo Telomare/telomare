@@ -9,7 +9,6 @@ import IR
 import MachineCode
 import Map
 import ValueFacts
-import Verify
 
 reason (Just (TreeCount (c,l,r))) = [1,c,l,r]
 reason (Just (SpineCount seed stride)) = [2,seed,stride]
@@ -17,9 +16,19 @@ reason (Just (PreservesSpine index)) = [3,index]
 reason (Just (Concatenates i j)) = [4,i,j]
 reason Nothing = [0]
 
-changes rules caller block body =
+-- Sharing moves calls into a definition that several functions use. Count
+-- them as if each use still had its own copy.
+callsIn shared body =
+  let more calls (i,n) = case lookupMap compare i shared of
+        Just inner -> foldMapEntries (\j k m -> insertMapWith compare (+) j (n*k) m) calls inner
+        Nothing -> insertMapWith compare (+) i n calls
+  in foldl more emptyMap (mapEntries (bodyCalls body))
+sharedCalls known (Optimized (Outlined i _) body _ _) = insertMap compare i (callsIn known body) known
+sharedCalls known _ = known
+
+changes rules shared caller block body =
   let targets = sourceCalls block
-      remaining = bodyCalls body
+      remaining = callsIn shared body
       row (i,n) =
         let count = fromMaybe 0 (lookupMap compare i remaining)
             detail = count:reason (lookupMap compare i rules)
@@ -28,15 +37,15 @@ changes rules caller block body =
           Just j -> if count == n then [] else [(i,n,124,j:detail)]
   in concatMap row (mapEntries targets)
 
-optimizationReport certified rules (body,functions,(kept,inputs)) helpers =
-  case inspectCertified certified of
-    (Program _ entry,_) ->
-      let nested (Optimized (Original inst) block _ _) =
-            changes rules (Just (instanceId inst)) (bodyOf inst) block
-          nested (Optimized (Fused k _ i (j:more)) _ _ _) = [(i,j,125,k:more)]
-          nested (Optimized (Fused k _ i []) _ _ _) = [(i,0,127,[k])]
-          nested (Optimized (Projected k _ i _) _ _ _) = [(i,0,128,[k])]
-          compact (i,slots) = (i,0,129,slots)
-          batch (i,j) = (i,j,126,[])
-          rows = append (changes rules Nothing entry body) (concatMap (concatMap nested) functions)
-      in (0,0,123,[helpers]):append rows (append (map compact inputs) (map batch kept))
+optimizationReport pace rules (body,functions,(entry,kept,inputs)) =
+  let shared = foldl sharedCalls emptyMap (concat functions)
+      nested (Optimized (Original inst) block _ _) =
+        changes rules shared (Just (instanceId inst)) (bodyOf inst) block
+      nested (Optimized (Fused k _ i (j:more)) _ _ _) = [(i,j,125,k:more)]
+      nested (Optimized (Fused k _ i []) _ _ _) = [(i,0,127,[k])]
+      nested (Optimized (Projected k _ i _) _ _ _) = [(i,0,128,[k])]
+      nested _ = []
+      compact (i,slots) = (i,0,129,slots)
+      batch (i,j) = (i,j,126,[])
+      rows = append (changes rules shared Nothing entry body) (concatMap (concatMap nested) functions)
+  in (0,0,123,[mapSize shared]):(0,0,130,[pace]):append rows (append (map compact inputs) (map batch kept))

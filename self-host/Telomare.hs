@@ -34,11 +34,12 @@ import Surface.IR (ppProgram)
 type Compiled = Image
 type Files = [(String,String)]
 
--- Which compiler to run, and where to keep results between requests.
-data Settings = Settings { compiler :: Maybe Selection, store :: Maybe FilePath }
+-- Which compiler to run, where to keep results between requests, and how
+-- many bytes the step's code can have.
+data Settings = Settings { compiler :: Maybe Selection, store :: Maybe FilePath, maxSize :: Maybe Int }
 
 defaults :: Settings
-defaults = Settings Nothing Nothing
+defaults = Settings Nothing Nothing Nothing
 
 checkedReply :: Val -> Either String Val
 checkedReply reply
@@ -59,7 +60,8 @@ compilerFor settings report input = do
   pure reply
 
 ask :: Settings -> Val -> IO (Val,Bool)
-ask settings input = do
+ask settings source = do
+  let input = maybe id limitSize (maxSize settings) source
   choice <- choose (compiler settings)
   case store settings of
     Nothing -> (,False) <$> answer choice input zeroV
@@ -112,12 +114,14 @@ inspectFile :: FilePath -> IO (Either String String)
 inspectFile path = fmap (fmap fst) $ request defaults 9 path $ \_ ->
   fmap (ppProgram . executable) . decodeProgram
 
-optimizationFile :: FilePath -> IO (Either String String)
-optimizationFile path = fmap (fmap fst) $ request defaults 18 path $ \_ reply ->
+optimizationFile :: Settings -> FilePath -> IO (Either String String)
+optimizationFile choice path = fmap (fmap fst) $ request choice 18 path $ \_ reply ->
   unlines <$> traverse explain (fromListV (sndV reply))
   where
     explain v = case (fst (row v), map spineLen (fromListV (snd (row v)))) of
-      (123,[n]) -> Right ("Outlined helpers  " ++ show n)
+      (123,[n]) -> Right ("Shared definitions  " ++ show n)
+      (130,[pace]) -> Right ("Call overhead       at most 1/" ++ show pace ++
+        " of the replaced code, more if it has " ++ show (4*pace*pace) ++ " times the operations of a call")
       (125,[target]) -> Right ("Fused #" ++ show (spineLen (fstV v)) ++
         " into #" ++ show (spineLen (fstV (sndV v))) ++ " as loop #" ++ show target)
       (125,target:others) -> Right ("Fused folds #" ++ show (spineLen (fstV v)) ++

@@ -635,6 +635,90 @@ before it settled the goals below it. We tried three replacements.
 
 The [remaining cliff](optimizer.md#limits) is a budget for code.
 
+### Sharing expansions instead of decisions
+
+The plan was to choose between the original routine and its variants by cost,
+with a limit on the size of the program. First we checked how much there is to choose.
+Taking every variant or none gives the same code for 78 of 79
+programs, and the other one is both smaller and faster with its variant. In the
+compiler all variants together add 0.6% code and save 0.05% of the debits. A
+search would have nothing to decide.
+
+The choice that matters for size is another one. The specializer made 72,259
+expansions of nonrecursive definitions while building the compiler, and only
+about 3,600 of them differ. The old sharing pass ran on the lowered plan. It compared
+decisions with at most two inputs, and saved 6% of the code.
+[Expansions](optimizer.md#sharing-expansions) compares whole
+expansions after optimization.
+
+| Compiler built by itself | Before | After |
+| --- | ---: | ---: |
+| Machine code, bytes | 15,202,219 | 7,741,615 |
+| Time to compile the same sources | 11.7 s | 10.9 s |
+| The same, million debits | 1,347 | 1,301 |
+| Time to only check them | 3.87 s | 3.88 s |
+| The same, million debits | 763 | 766 |
+
+Checking runs the same work in both, so it shows that the code
+itself is as fast as before. Without sharing, the new sources give more than 16 MB.
+
+How much work should an expansion do before it becomes a call? An eighth of the work
+on its cheapest path gives up almost no speed. The same number also serves as a setting for
+[smaller code](optimizer.md#limiting-the-size), where the sizes are listed.
+
+**Why not before optimization?** The first version shared right after the proofs. There
+is less to optimize then, so the compiler compiled itself in 7.9 s. But a call also hides
+code from the optimizer, and sometimes that keeps it from removing a loop. We
+added one rule after another for code that has to stay in place. Two
+reviews and the random programs found these gaps:
+
+* Five folds in a shared definition were separated from the `map` that
+  produced their input, which took 50% more debits.
+* A function counts the nodes of a tree with a known size. Inline, that took
+  1 debit. With `+1+1` instead of `+2` it was long enough to be shared, and the step took 40,019.
+* The same happened again when the function called itself three times and one result was not used.
+  Our rule looked for two calls.
+* `f p = (if fst p then 1 else snd p)+...` doesn't need the second field if the first one
+  is known to be true. Shared, the argument `fib 21` was computed anyway: 114,627 debits
+  instead of 1. None of our rules were about such a fact.
+* `fst (q+1,...)` with a long second part looked expensive enough for a call,
+  although only the addition is left after simplification.
+* Equal code was recognized by the distance between registers. An assertion in one of two
+  definitions changed that, and so it decided whether they were shared.
+
+A rule can only list what the passes do today. When sharing comes last there is nothing
+to predict, and the module with the rules is gone. The examples above now
+cost 1 to 3 debits. The price is that the optimizer sees every copy, which takes
+3 s when the compiler builds itself.
+
+**Calls also matter to the scheduler.** This one was not in any review. The scheduler made
+pairs of neighboring calls. Two recursive calls
+with some arithmetic between them ran in parallel. When the arithmetic
+became a call, one of them was paired with that instead, and the longest path
+went from 23 to 4,095 debits. Ignoring calls without a loop fixed this example. But with three
+recursive calls, a pair leaves one out. A decision between them happened to keep the
+right two together, and sharing it took the path from 179 to 20,479. Now the scheduler makes
+[groups](native-backend.md#scheduling-independent-calls) of any size, and the path
+is 27 without sharing and 40 with it. This was a weakness without sharing as well: a loop between two
+recursive calls had a path of 8,703 and now has 133. The compiler itself takes 6.9 s with four workers,
+instead of 7.4 s with pairs and 7.9 s before sharing.
+
+**Forecasts were too low in two cases.** `native-time` got a version of every routine without
+recursion that only computes its debits. It assumed that the sizes of the state and
+the input are in the frame, which is only true in the entry block. And we
+had removed a check for calls that appear late, because we thought that only the
+old sharing pass made them. But `same` also became a call during lowering.
+Now it does so before anybody counts calls, and the frame's layout is
+an argument.
+
+Our tests missed most of this, because the random programs had no trees and we
+only compared their results and forecasts. [A script](../test/compiler/sharing.py) now
+compiles each program with and without sharing. In 1,000 programs the results and cells agreed, and all
+forecasts gave the exact debits, except for one program that is too large for the span forecast. In another 400
+sharing added 0.03% to the debits and made the longest paths 2.2% shorter. None took 1.3 times the
+debits and at least 200 more. The longest path of a few grew by more than that, up to 1.76 times.
+We also ran the script on a compiler that shares everything it can, without looking at the cost.
+
 ### Frames and registers
 
 The following measurements compare the self-hosted compiler sources

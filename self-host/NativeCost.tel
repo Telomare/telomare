@@ -43,7 +43,7 @@ mark n x = noCells x (Seq (literal n) (Use 28))
 totals peak a b = if peak then Seq (Fan a b) (Use 27) else
   Fan (Seq (Fan (fs a) (fs b)) (Use 27))
     (Fan (maximumOf (stacked a) (stacked b)) (plus (sn (sn a)) (sn (sn b))))
-notice (Offer _ _ _ _) = mark 1 Pass
+notice (Offer _ _ _) = mark 1 Pass
 notice Joined = mark 3 Pass
 
 -- Helpers precede user definitions (which start at 32). These calls and

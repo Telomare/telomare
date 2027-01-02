@@ -40,15 +40,15 @@ binder (SiteOf i _ _) = i
 serial (SiteOf i live _) = SiteOf i live Serial
 
 -- Leave cheap element expressions inline.
-work (Yield _) = False
-work (Bind _ (Invoke _ j _) more) = j > 1 || work more
-work (Bind _ _ more) = work more
-work (Decide _ _ a b more) = work a || work b || work more
+work _ (Yield _) = False
+work loops (Bind _ (Invoke _ j _) more) = (j > 1 && loops j) || work loops more
+work loops (Bind _ _ more) = work loops more
+work loops (Decide _ _ a b more) = work loops a || work loops b || work loops more
 
 -- To pair the call on the tail with the first call of the element, the
 -- scheduler moves the operands of the latter in front of both. They still
 -- belong to the element, so return them to the start of the kernel.
-loop self params xs item rest early (Bind (SiteOf output live _) (Invoke _ j args) more) =
+loop loops self params xs item rest early (Bind (SiteOf output live phase) (Invoke p j args) more) =
   let next i = Register (if i == xs then rest else i)
       valid i = i == item || (i /= xs && elem i params)
       finish element = case foldl (\later x -> place Serial x later) (element,live) early of
@@ -56,33 +56,38 @@ loop self params xs item rest early (Bind (SiteOf output live _) (Invoke _ j arg
           let slots = filter (\p -> memberMap compare p needed) params
           in if all valid (mapKeys needed) && length slots < 16
              then Just (Each item slots body) else Nothing
-  in if self == j && elem xs params && length args == length params &&
-        all id (zipWith sameAtom args (map next params)) && work more
+  in if self /= j then loop loops self params xs item rest (Plain output (Invoke p j args):early) more
+     else if elem xs params && length args == length params &&
+        all id (zipWith sameAtom args (map next params)) && work loops more
      then bindMaybe (kernel binder serial self output more) finish
      else Nothing
-loop self params xs item rest early (Bind (SiteOf i _ _) op more) =
-  loop self params xs item rest ((i,op):early) more
-loop _ _ _ _ _ _ _ = Nothing
+loop loops self params xs item rest early (Bind (SiteOf i _ _) op more) =
+  loop loops self params xs item rest (Plain i op:early) more
+loop loops self params xs item rest early (Decide (SiteOf i _ _) x a b more) =
+  if safe self i a && safe self i b
+  then loop loops self params xs item rest (choice i x a b:early) more else Nothing
+loop _ _ _ _ _ _ _ _ = Nothing
 
-fieldsOf self params xs (Bind (SiteOf x _ _) (Project False (Register i))
+fieldsOf loops self params xs (Bind (SiteOf x _ _) (Project False (Register i))
                          (Bind (SiteOf t _ _) (Project True (Register j)) more)) =
-  if i == xs && j == xs then loop self params xs x t [] more else Nothing
-fieldsOf _ _ _ _ = Nothing
+  if i == xs && j == xs then loop loops self params xs x t [] more else Nothing
+fieldsOf _ _ _ _ _ = Nothing
 
-choice self params xs test (Decide (SiteOf i _ _) (Register j) (Yield (Constant 0)) more (Yield (Register v))) =
-  if i == v && test == j then fieldsOf self params xs more else Nothing
-choice _ _ _ _ _ = Nothing
+guard loops self params xs test (Decide (SiteOf i _ _) (Register j) (Yield (Constant 0)) more (Yield (Register v))) =
+  if i == v && test == j then fieldsOf loops self params xs more else Nothing
+guard _ _ _ _ _ _ = Nothing
 
-recognize self params (Bind (SiteOf test _ _) (Primitive EqNat (Register xs) (Constant 0)) more) =
-  choice self params xs test more
-recognize _ _ _ = Nothing
+recognize loops self params (Bind (SiteOf test _ _) (Primitive EqNat (Register xs) (Constant 0)) more) =
+  guard loops self params xs test more
+recognize _ _ _ _ = Nothing
 
 -- Call the kernel as a routine of its own and fork it beside the call on
 -- the tail. The loop is then an ordinary recursive function. Every element
 -- waits on the fork stack while the loop walks to the end of the list, so
 -- any of them can become a task and a long one holds up nothing else.
 -- Operands that belong to the kernel are no longer computed here.
-fork target item slots (Bind (SiteOf output _ _) (Invoke p j args) _) =
+fork self target item slots (Bind (SiteOf output _ _) (Invoke p j args) more) =
+ if j /= self then fork self target item slots more else
   let captures = map Register slots
       inputs = Register item:captures
       result = PairOf (Register item) (Register output)
@@ -90,9 +95,10 @@ fork target item slots (Bind (SiteOf output _ _) (Invoke p j args) _) =
       -- The head is dead after the call, so its register is free.
       rebuilt = Bind (SiteOf item emptyMap Serial) result (Yield (Register item))
       joined = Bind (SiteOf item (insertMap compare output () emptyMap) Sync) (Invoke p target inputs) rebuilt
-  in Bind (SiteOf output needed (Spawn target inputs args)) (Invoke p j args) joined
-fork target item slots (Bind _ _ more) = fork target item slots more
-fork _ _ _ other = other
-outline target item slots (Bind test op (Decide site x yes (Bind first a (Bind second b more)) rest)) =
-  Bind test op (Decide site x yes (Bind first a (Bind second b (fork target item slots more))) rest)
-outline _ _ _ body = body
+  in Bind (SiteOf output needed (Spawn [(target,inputs)])) (Invoke p j args) joined
+fork self target item slots (Bind _ _ more) = fork self target item slots more
+fork self target item slots (Decide _ _ _ _ more) = fork self target item slots more
+fork _ _ _ _ other = other
+outline self target item slots (Bind test op (Decide site x yes (Bind first a (Bind second b more)) rest)) =
+  Bind test op (Decide site x yes (Bind first a (Bind second b (fork self target item slots more))) rest)
+outline _ _ _ _ body = body

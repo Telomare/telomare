@@ -23,7 +23,9 @@ data Statement r = Assign Nat Operation
 
 data Block = Block (List (Fix Statement)) Atom
 data Instance = Instance Nat (List Nat) Pos (List Nat) Block (Maybe Block)
-data Program = Program (List Instance) Block
+-- The third field lists the registers of each expansion, for the entry block
+-- and then for every instance. It is a hint that no proof relies on.
+data Program = Program (List Instance) Block (List (List (Nat,Nat)))
 
 truth = Constant 1
 zero = Constant 0

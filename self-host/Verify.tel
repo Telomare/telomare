@@ -264,9 +264,9 @@ data Pass = Start | Coverage | Entry
 collected results = mapRight (foldl (\rest ranks -> append ranks rest) []) (sequenceEither (map snd results))
 
 verifyPasses _ _ _ (_,results) [] = collected results
-verifyPasses nested facts (Program instances main) (guards,results) (pass:rest) =
+verifyPasses nested facts (Program instances main spans) (guards,results) (pass:rest) =
   let root = Instance (length instances) "step" atStart [] main Nothing
-      next state = verifyPasses nested facts (Program instances main) state rest
+      next state = verifyPasses nested facts (Program instances main spans) state rest
       prove checks task = (task,proveTask nested checks facts root task)
       attempt checks change old =
         let again (task,Right ranks) = if change && guarded (snd checks) root (fst task)
@@ -280,7 +280,7 @@ verifyPasses nested facts (Program instances main) (guards,results) (pass:rest) 
         next ([],map (prove (False,[])) (proofTasks groups))
     Coverage -> case collected results of
       Left (Invalid _ k _) ->
-        if (k == 92 || k == 94) && covered (Program instances main)
+        if (k == 92 || k == 94) && covered (Program instances main spans)
         then next (guards,attempt (True,guards) False results)
         else next (guards,results)
       _ -> next (guards,results)
@@ -307,7 +307,7 @@ verify program = verifyWith (initial [0,1,2,3]) program
 -- Only a cycle through another instance can hide descent through
 -- a callback. IDs may change on a retry, so retain specialization
 -- keys. Never transfer a rank or proof to the resulting program.
-targets (Program instances _) index =
+targets (Program instances _ _) index =
   let mutual (_:_:_) = True
       mutual _ = False
   in case proofGroups instances of
@@ -332,7 +332,7 @@ countStatement n (PackFix stmt) = case stmt of
   SetRank _ xs _ -> foldl countStatement (n+1) xs
   _ -> n+1
 countBlock n (Block xs _) = foldl countStatement (n+2) xs
-codeWork (Checked (Program instances main) _) =
+codeWork (Checked (Program instances main _) _) =
   workList (foldl (\n inst -> countBlock n (bodyOf inst)) (countBlock 0 main) instances)
 
 -- Prefer the established single-rank code, including the short-spine

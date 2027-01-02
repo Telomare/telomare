@@ -69,7 +69,8 @@ slice leaf d want code live =
       Nothing -> (Omitted,live)
       Just (tag,need,x) -> (ResultOf tag x,require d need x live)
 
-analyze leaf code = slice leaf (length boundaryFields) StepResult code emptyMap
+-- A routine starts with its arguments in the first slots.
+analyze leaf arity want code = slice leaf arity want code emptyMap
 
 -- Space and span charge every operation. A direct output may use a
 -- representation-only summary, but its inputs still have to be exact.
@@ -78,7 +79,7 @@ resource _ want code =
         Charges -> True
         _ -> False
   in Just (output,want,code)
-resources = analyze resource
+resources = analyze resource (length boundaryFields) StepResult
 
 -- One slot per source binding. A paid binding stores its report once,
 -- so all reads must project its value. Absolute levels are stable across
@@ -104,4 +105,4 @@ lower bind decide price d packed tree =
     Decision code p a b -> decide d packed code p (go a) (go b)
     ResultOf tag x -> price d packed tag x
 
-render bind decide price = lower bind decide price (length boundaryFields) emptyMap
+render bind decide price arity = lower bind decide price arity emptyMap

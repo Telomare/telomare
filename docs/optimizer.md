@@ -16,7 +16,7 @@ Use `telomare ir FILE.tel` to read the verified program and
 The numbers after `#` identify the same specializations in both views.
 The report counts static call sites across both arms for every entry
 target and each target whose count changed inside a function. It also counts
-the helpers introduced by sharing before unreachable code is removed.
+the definitions made by [sharing expansions](#sharing-expansions).
 
 [Optimize](../self-host/Optimize.tel) takes a certified program and
 groups functions by the calls that survive proof erasure. For example,
@@ -151,11 +151,10 @@ cross them, and that still changes performance suddenly. If `conf` also had a fi
 `fib 20` that nobody reads, 20 selections would take 61 debits and 30 would take
 1,313,551. The report does not say when this happens.
 
-There is no estimate of what a variant saves. That needs
-[alternatives with costs](performance-model.md#what-to-do-in-order). A user's
-size limit would then replace the first constant.
+There is no estimate of what a variant saves. For the programs we have it
+[would not change anything](performance-model.md#what-to-do-in-order).
 
-Builtins, members of mutual groups and routines with hidden initializers keep
+Members of mutual groups and routines with hidden initializers keep
 their arguments and results. Their bodies still use the answers for other
 routines.
 
@@ -481,3 +480,91 @@ needed. A late match can lose the benefit of parallel execution.
 Rebuild the compiler and regenerate steps, forecasts and instruction
 budgets together. The portable inspection format, public call arity,
 checkpoint encoding and host ABI are unchanged.
+
+## Sharing expansions
+
+The [specializer](compiler.md#specialization) expands a definition that isn't
+recursive wherever it is used, because the proofs need the facts around each
+use. The passes above need them too. Afterwards most of these expansions are equal.
+[Expansions](../self-host/Expansions.tel) keeps one copy and turns the others
+into calls.
+
+It runs after all the other passes, and that is the point. What a call hides cannot
+matter anymore, so **sharing can only cost the calls themselves**. We tried to share
+first and to predict what the other passes would need. That was faster to compile,
+but [the predictions were wrong](history.md#sharing-expansions-instead-of-decisions) again and again.
+
+The specializer records which registers each expansion got. The optimizer may have
+removed, moved or added code since, so this only says where to look. What is left between
+these registers can become a call if it has one result and doesn't call the recursive
+group it is in. Two such regions are equal if they have the same operations and their registers
+correspond one to one. Their numbers don't matter. Otherwise an assertion in one of
+them would, since it leaves a gap in the numbers when it is erased.
+
+A call costs a few instructions plus one or two per argument. A region
+with `k` arguments becomes a call in two cases:
+
+* **Every path through it does at least `p*(3+k)` units of work.** An operation
+  is one unit and a loop is eight. So the call adds about one part in `p` to this code at most,
+  whatever the input is. Shared code can contain calls of other shared code, and then each of them
+  adds its part.
+* **It has at least `4*p*p*(3+k)` operations and decisions.** Here a cheap
+  path can become slower by one call. Without this rule, a large function with a
+  cheap first case would be copied to all its callers.
+
+Usually `p` is 8. A [limit on the size](#limiting-the-size) makes it smaller.
+
+The call is visible in the meter as one debit, and the forecasts include it. Debits
+can grow by more than one part in `p`, because they don't count operations.
+
+There is one more cost when a program runs in parallel. If part of a region has to wait for
+something, a loop in the rest of it waits as well. This can make the longest path through a block
+longer, by a factor of at most the number of its loops. Recursive calls of the enclosing function are never part
+of a region, so a recursion stays as parallel as before.
+
+Two decisions in the backend also looked at calls. They now ask whether a call
+can reach a loop, so it makes no difference whether code is shared.
+[Scheduling](native-backend.md#scheduling-independent-calls) ignores calls without a loop, and a [map](../self-host/Bulk.tel) doesn't make a
+task out of it.
+
+`python3 test/compiler/sharing.py` checks all this. It compiles random
+programs with and without sharing, compares their results, debits, cells and longest
+parallel paths, and checks the forecasts.
+
+See the [measurements](history.md#sharing-expansions-instead-of-decisions) and the
+[correctness argument](../proofs/native-recursion.md#sharing-expansions).
+
+### Limiting the size
+
+`--max-size BYTES` limits the machine code of the step. This is the number that
+`telomare compile` prints. An executable also contains the runtime, which always has the same size.
+
+```sh
+telomare compile app.tel --max-size 16000
+telomare optimizations app.tel --max-size 16000
+```
+
+The compiler tries `p` from 8 to 1 and takes the first step that fits. So it
+gives up as little speed as it has to. If even `p = 1` is too large, compiling fails and the error states the
+smallest size it found. The second command prints the value of `p`. The same limit gives the same step for
+every kind of output. So a forecast with this option describes the step that was compiled
+with it. In `telomare build` the limit applies to the `.step` file only.
+
+The program is optimized once. Each further value of `p` only repeats sharing and emitting the code.
+For the compiler itself that takes 3 s instead of the 11 s of a build. These are its sizes:
+
+| `p` | Code, bytes | Debits | Instructions |
+| ---: | ---: | ---: | ---: |
+| 8 | 7,741,615 | +0.5% | +0.1% |
+| 7 | 7,640,890 | +0.5% | +0.1% |
+| 6 | 7,237,007 | +0.6% | +0.1% |
+| 5 | 6,591,119 | +6.8% | +1.4% |
+| 4 | 6,235,901 | +7.1% | +1.4% |
+| 3 | 5,872,223 | +8.3% | +1.6% |
+| 2 | 5,566,637 | +11.5% | +2.1% |
+| 1 | 5,298,881 | +17.9% | +3.1% |
+
+Debits and instructions are for checking its own sources, compared with no sharing. Small programs often have
+nothing to share, and then their size is fixed. Of 31 test programs only the four that use `Map` can be made smaller.
+Going further than `p = 1` is not worth it. Sharing everything saves 2% more code, and then
+the debits almost triple.

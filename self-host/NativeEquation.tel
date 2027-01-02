@@ -1,6 +1,6 @@
 -- Derive a visit count and describe the cost of one non-base visit.
--- Resolve calls in dependency order after sharing has chosen its helpers.
-export (Plan, Summary, summarize, prepare, estimate, closedSchedule, binaryWindow, forkDepth, allowed,
+-- Resolve calls in dependency order.
+export (Plan, Summary, summarize, prepare, Incoming, Measured, Unmeasured, estimate, closedSchedule, binaryWindow, forkDepth,
         Schedule, BinarySum, Additive, BothChildren, SpineFold, Arithmetic, guarded,
         Fold, Uniform, SumHeads, HeadMode, CarriedSum, FixedSeed, SeedArgument,
         Traversal, Countdown, RightSpine, Accumulation, Carry, OnReturn, Initialized)
@@ -168,7 +168,7 @@ leaves _ _ = Nothing
 
 -- The first suspension saves the second argument. The second saves
 -- the first result.
-paired (SiteOf x first (Spawn _ _ _)) (SiteOf _ second Sync) (Register y) =
+paired (SiteOf x first (Spawn [_])) (SiteOf _ second Sync) (Register y) =
   mapSize first == 1 && memberMap compare y first &&
   mapSize second == 1 && memberMap compare x second
 paired _ _ _ = False
@@ -267,8 +267,11 @@ closedSchedule _ _ _ _ _ _ = Nothing
 -- Count non-base invocations. The rolling window starts with zeroes,
 -- then A(n) = 1 + sum A(n-d). This works for any invariant price.
 data Trips = Stride Nat Nat | Table Nat Nat
-data Formula = Basic Trips Nat | Helper Nat
-data Summary = Summary Nat Measure (List Nat) Formula
+-- A routine without recursion can compute its own charges. It takes
+-- a dummy for each argument that they don't depend on.
+data Formula = Basic Trips Nat | Helper Nat | Direct Nat Nat (List Nat)
+-- The arguments of the formula. Only the first can need a measure.
+data Summary = Summary (List Nat) Measure Formula
 
 minus x 0 = x
 minus x n = Seq (Fan x (literal n)) (Use 1)
@@ -327,13 +330,17 @@ guarded key arity (measure,safe,fast) =
         _ -> Test safe fast (Seq (fields args) (Use key))
   in Framed (Listed arity []) (Finish (maybe body (\n -> LetSlot n body) measure))
 
-solve (Basic trips fixed) n _ = plus (literal 2) (times (literal fixed) (visits trips n))
-solve (Helper key) n args = Enter key (fields (n:args))
+solve (Basic trips fixed) args = plus (literal 2) (times (literal fixed) (visits trips (foldr const nil args)))
+solve (Helper key) args = Enter key (fields args)
+solve (Direct key arity slots) args =
+  Enter key (fields (map (\i -> fromMaybe nil (lookup i (zip slots args))) (indices arity)))
+onFirst f (x:xs) = f x:xs
+onFirst _ [] = []
 
 -- A term includes a single external function entry. Group equal uses
 -- by callee and demanded operands, preserving their charge multiplicity.
 -- The tag determines whether another word follows it in the map key.
-data Term = Term Formula Measure Source (List Source)
+data Term = Term Formula Measure (List Source)
 tag (Number n) = [0,n]
 tag (Stable i) = [1,i]
 tag Current = [2]
@@ -345,19 +352,19 @@ available _ = True
 constant (Number _) = True
 constant (Stable _) = True
 constant _ = False
-invariant (Term _ _ x xs) = all constant (x:xs)
+invariant (Term _ _ xs) = all constant xs
 varyingTerm = compose not (compose invariant snd)
-captures (Term _ _ x xs) =
+captures (Term _ _ xs) =
   let select (Stable i) = Just i
       select _ = Nothing
-  in mapMaybe select (x:xs)
+  in mapMaybe select xs
 
 resolve known (key,args) = case lookupMap compare key known of
   Nothing -> Nothing
-  Just (Summary i metric extra formula) ->
-    case traverseMaybe (\j -> atMay j args) (i:extra) of
-      Just (x:xs) -> if all available (x:xs)
-        then Just (key:concatMap tag (x:xs),(1,Term formula metric x xs))
+  Just (Summary slots metric formula) ->
+    case traverseMaybe (\j -> atMay j args) slots of
+      Just xs -> if all available xs
+        then Just (key:concatMap tag xs,(1,Term formula metric xs))
         else Nothing
       _ -> Nothing
 
@@ -369,12 +376,11 @@ load _ d Current = ReadSlot d
 load _ d Item = fs (ReadSlot d)
 load _ d Rest = sn (ReadSlot d)
 load _ _ Unknown = BadCode
-charge slots d (count,Term formula metric x xs) =
-  let get = load slots d
-      n = case metric of
-        Spine -> get x
-        Nodes -> sizeOf (get x)
-      amount = solve formula n (map get xs)
+charge slots d (count,Term formula metric xs) =
+  let rank x = case metric of
+        Spine -> x
+        Nodes -> sizeOf x
+      amount = solve formula (onFirst rank (map (load slots d) xs))
   in if count == 1 then amount else times (literal count) amount
 
 -- Only unit spine walks need a cursor. Accumulate varying prices
@@ -405,15 +411,6 @@ composed outlined fixed trips sumKey slots terms =
       helpers = if null varying then [] else [(sumKey,summation slots varying)]
   in (Framed (Arguments arity []) (Finish body),helpers)
 
--- Sharing may have inserted calls absent from the register equation.
--- For a map inspect the outlined kernel as well as its loop.
-allowed keys routine =
-  all (\key -> elem key keys) (mapKeys (callees (routineUses routine)))
-checked _ routine Nothing keys = allowed keys routine
-checked defs routine (Just callback) keys = case lookup callback defs of
-  Just kernel -> allowed [callback] routine && allowed keys kernel
-  Nothing -> False
-
 -- Keep generated keys above the metered plan and its fallbacks. Each component can
 -- introduce a window, a summation loop and a caller, in that order.
 schedule _ k d [] = Just (Stride k d,[])
@@ -421,30 +418,34 @@ schedule name k d ds =
   let width = foldl max d ds
   in if width > 16 then Nothing else Just (Table k name,[(name,window (d:ds) width)])
 
-prepare defs equations routines =
+prepare direct defs equations routines =
   let base = 1+foldl (\k entry -> max k (fst entry)) 31 routines
       facts = mapFromList compare equations
       merge (a,x) (b,_) = (a+b,x)
       add (known,helpers) (key,routine) = case lookupMap compare key facts of
-        Nothing -> (known,helpers)
+        Nothing -> case direct known routine of
+          Just (arity,slots,body) ->
+            let name = base+3*key
+            in (insertMap compare key (Summary slots Spine (Direct name arity slots)) known,
+                (name,Framed (Arguments arity []) (Finish body)):helpers)
+          Nothing -> (known,helpers)
         Just (Plan index (Equation metric k fixed d ds) kernel calls,_) ->
-          let save slots formula = insertMap compare key (Summary index metric slots formula) known
+          let save slots formula = insertMap compare key (Summary (index:slots) metric formula) known
               name = base+3*key
               cursor = case metric of
                 Spine -> k == 1 && d == 1 && null ds
                 Nodes -> False
-          in if not (checked defs routine kernel (map fst calls)) then (known,helpers)
-             else case (schedule name k d ds,traverseMaybe (resolve known) calls) of
-               (Just (trips,table),Just rows) ->
-                 let prior = append table helpers
-                     terms = mapValues (mapFromListWith (compareList compare) merge rows)
-                     uses = concatMap (compose captures snd) terms
-                     slots = mapKeys (mapFromList compare (map (\i -> (i,())) uses))
-                 in if null terms && isNothing kernel then (save [] (Basic trips fixed),prior)
-                    else if not cursor && any varyingTerm terms then (known,helpers)
-                    else case composed (isJust kernel) fixed trips (name+1) slots terms of
-                      (body,extra) -> (save slots (Helper (name+2)),(name+2,body):append extra prior)
-               _ -> (known,helpers)
+          in case (schedule name k d ds,traverseMaybe (resolve known) calls) of
+            (Just (trips,table),Just rows) ->
+              let prior = append table helpers
+                  terms = mapValues (mapFromListWith (compareList compare) merge rows)
+                  uses = concatMap (compose captures snd) terms
+                  slots = mapKeys (mapFromList compare (map (\i -> (i,())) uses))
+              in if null terms && isNothing kernel then (save [] (Basic trips fixed),prior)
+                 else if not cursor && any varyingTerm terms then (known,helpers)
+                 else case composed (isJust kernel) fixed trips (name+1) slots terms of
+                   (body,extra) -> (save slots (Helper (name+2)),(name+2,body):append extra prior)
+            _ -> (known,helpers)
   in case foldl add (emptyMap,[]) defs of
     (known,helpers) -> (known,reverse helpers)
 
@@ -452,16 +453,16 @@ argument 0 (Fan x _) = Just x
 argument n (Fan _ xs) = argument (n-1) xs
 argument _ _ = Nothing
 
--- Boundary slots hold [state size,input size,state,input]. Under any
--- number of lets, each payload's exact size is still two slots earlier.
--- An intermediate tree has no such guarantee. Count its logical nodes.
-rankOf _ Spine x = x
-rankOf d Nodes (ReadSlot i) =
+-- The entry holds [state size,input size,state,input]. Under any number
+-- of lets, each payload's exact size is still two slots earlier. Nothing is
+-- known about the arguments of other routines, so count their nodes.
+data Incoming = Measured | Unmeasured
+rankOf _ _ Spine x = x
+rankOf Measured d Nodes (ReadSlot i) =
   if i == d-2 || i == d-1 then ReadSlot (i-2) else sizeOf (ReadSlot i)
-rankOf _ Nodes x = sizeOf x
+rankOf _ _ Nodes x = sizeOf x
 
-estimate known d key args = case lookupMap compare key known of
-  Just (Summary index metric extra formula) -> case argument index args of
-    Just x -> fmapMaybe (solve formula (rankOf d metric x)) (traverseMaybe (\i -> argument i args) extra)
-    Nothing -> Nothing
+estimate frame known d key args = case lookupMap compare key known of
+  Just (Summary slots metric formula) ->
+    fmapMaybe (compose (solve formula) (onFirst (rankOf frame d metric))) (traverseMaybe (\i -> argument i args) slots)
   Nothing -> Nothing

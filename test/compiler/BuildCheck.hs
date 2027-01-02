@@ -247,7 +247,7 @@ queryChecks run = do
   decisions <- rows 18 (unlines
     ["walk (PackFix []) = 0","walk (PackFix (x:xs)) = 1 + walk x + walk (PackFix xs)",
      "step ((_,n),(s,i)) = (s,walk (if n == 0 then s else i))"])
-  unless (decisions == [(123,listV [N 0]),(122,listV (map N [0,1,1,1,1]))])
+  unless (decisions == [(123,listV [N 0]),(130,listV [N 8]),(122,listV (map N [0,1,1,1,1]))])
     (fail "missing selected tree optimization")
   nested <- rows 18 nestedCount
   unless (any (\(tag,v) -> tag == 124 && map spineLen (drop 1 (fromListV v)) == [0,3,1]) nested)
@@ -1171,14 +1171,17 @@ selectedTree expr =
   , "firstTree (PackFix []) = PackFix []", "firstTree (PackFix (x:_)) = x"
   , "step ((_,n),(s,i)) = (s,walk (if n == 2 then firstTree i else if n == 0 then s else i))" ]
 
--- The two expansions of mix see a predicate and a free argument
--- beneath a chain of local bindings. The outer branches differ.
-sharingProgram :: String -> String -> [String]
-sharingProgram other fallback =
-  let mix name lastTerm = name ++ " n s = if n > 4 then n" ++
-        concat (replicate 23 "+1") ++ lastTerm ++ " else " ++ fallback
+-- Two expansions of equal definitions in different branches. Every path
+-- through them does enough work to pay for a call.
+sharingProgram :: String -> [String]
+sharingProgram other =
+  let mix name lastTerm = name ++ " n s = if n > 4 then " ++ long "n" ++ lastTerm ++ " else " ++ long "s"
   in [mix "mix" "+1",mix "other" other,
       "step ((s,n),_) = if n < 8 then (s,mix n s) else (s,other n s + 100)"]
+
+-- Add 44 in as many steps.
+long :: String -> String
+long x = x ++ concat (replicate 44 "+1")
 
 -- The forecast visits the serial path. Check the trace independently
 -- against a linked step with different schedules and refusal thresholds.
@@ -1247,8 +1250,29 @@ parallelChecks run = do
     1600000 800035 "800036"
   credits "map lanes" ["work k [] = []","work k (x:xs) = f k x : work k xs"]
     800043 800043 "[100001, 100002, 100003, 100004, 100005, 100006, 100007, 100008]"
-  profile "shared decision" (unlines (sharingProgram "+1" "n")) "1\n5\n11\n"
+  profile "shared decision" (unlines (sharingProgram "+1")) "1\n5\n11\n"
     (unlines (replicate 3 "(2, 2, 0, 0, 1, 0, 4, 1)"))
+  -- Code between two recursive calls must not keep them apart, whether
+  -- it is a call to shared code or another loop.
+  let between first middle = unlines
+        [ "h a b = " ++ long "a*a+b*a+b", "g 0 a = a", "g n a = g (n-1) (a+1)", "f 0 a = a"
+        , "f n a = let x = f (n-1) a in let y = " ++ middle ++ " in let z = f (n-1) (a+1) in x + y % 7 + z"
+        , "step ((s,n),_) = (s," ++ first ++ "f n s)" ]
+  profile "shared code between calls" (between "h n s % 5 + " "h n a") "3\n10\n"
+    "(39, 13, 7, 3, 1, 15, 4, 1)\n(5119, 34, 1023, 10, 16383, 50, 4, 1)\n"
+  profile "loop between calls" (between "" "g 9 a") "3\n10\n"
+    "(108, 42, 7, 3, 1, 12, 4, 1)\n(15348, 133, 1023, 10, 32765, 40, 4, 1)\n"
+  -- All three recursive calls are offered at once. The choice waits for
+  -- the first one and has recursive calls itself.
+  let three first = unlines
+        [ "h a b = if a < 5 then " ++ long "a*a+b*a+b" ++ " else " ++ long "a*a+b", "f 0 a = a"
+        , "f n a = let x = f (n-1) a in let y = (if h n a % 2 == 1 then f (n-3) (x%5) else x) in " ++
+          "let z = f (n-1) (a+1) in let w = f (n-4) (a+2) in x + y + z + w"
+        , "step ((s,n),_) = (s," ++ first ++ "f n s)" ]
+  profile "three recursive calls" (three "") "3\n10\n"
+    "(58, 15, 14, 6, 1, 21, 4, 1)\n(14859, 232, 3796, 20, 32765, 70, 4, 1)\n"
+  profile "three calls and shared code" (three "h n s % 5 + ") "3\n10\n"
+    "(66, 19, 14, 6, 1, 21, 4, 1)\n(16758, 276, 3796, 20, 40956, 70, 4, 1)\n"
   profile "ordered map trace" (mapping "k") "0\n3\n4\n8\n9\n" (unlines
     ["(5, 5, 0, 0, 1, 0, 4, 1)", "(29, 18, 3, 3, 7, 9, 10, 7)",
      "(40, 22, 4, 4, 9, 12, 12, 9)", "(94, 38, 8, 8, 17, 24, 20, 17)",
@@ -1752,19 +1776,147 @@ forecastChecks run = do
     plain <- build "1 + f xs"
     checked <- build asserted
     unless (plain == checked) (fail "erased call changed the native build")
-  -- Same size, different literal. Same code, three inputs. Neither
-  -- should introduce a helper. The shared version charges one call.
-  forM_ [("+1","n",1),("+2","n",0),("+1","s",0)] $ \(term,arm,countBodies) -> check ("sharing " ++ term ++ " " ++ arm) $ do
-    _ :| bodies <- compile nativeBundle (unlines (sharingProgram term arm)) >>= decode
-    unless (length bodies == countBodies) (fail ("unexpected sharing for " ++ show (term,arm)))
-  suspended "shared decision" (sharingProgram "+1" "n") "3"
-    [("1","1"),("5","29"),("11","135")] (Just (replicate 3 "(2, 0, 4, 1)"))
-  -- Alpha-equivalent specializations read different free slots. A
-  -- repeated operand must agree at every use, including the fallback.
-  let shifted = take 1 (sharingProgram "+1" "n") ++
+  -- It must not count as another use of f either.
+  let walk = ["walk (PackFix []) = 0","walk (PackFix (x:xs)) = 1 + walk x + walk (PackFix xs)"]
+      padded = walk ++ ["f t = " ++ long "walk t"]
+  check "proof-only expansion" $ do
+    let build result = compile buildBundle (unlines (padded ++
+          ["g 0 t = f t","g n t = g (n-1) t","step ((_,n),(s,i)) = (s," ++ result ++ ")"]))
+          >>= either fail pure . decodeBuild
+    plain <- build "f i"
+    checked <- build "assert (\\_ -> g n i >= 0) (f i)"
+    unless (plain == checked) (fail "erased call changed what is shared")
+  -- Only share equal code, and only if every path pays for a call or the
+  -- code is very large. A call back to the enclosing loop has to stay there.
+  let optimizations program = do
+        reply <- run (requestFiles (N 18) "Root" [("Root",unlines program)] [("Prelude","")])
+        unless (isZero (fstV reply)) (fail (diagnostic reply))
+        pure (map row (fromListV (sndV reply)))
+      helpers name count program = check ("sharing " ++ name) $ do
+        rows <- optimizations program
+        unless (take 1 rows == [(123,listV [N count])]) (fail (name ++ show (take 1 rows)))
+      wide k = "f n s = if n > 4 then n else s" ++ concat (replicate k "+1")
+      twice = "step ((s,n),_) = (s,f n s*f s n)"
+  helpers "equal" 1 (sharingProgram "+1")
+  helpers "literal" 0 (sharingProgram "+2")
+  helpers "cheap path" 0 [wide 100,twice]
+  helpers "large code" 1 [wide 2000,twice]
+  helpers "own loop" 0
+    ["f g n m = let k = g n in " ++ long "k*m","walk 0 = 1","walk n = f walk (n-1) n + f walk (n-1) (n*n)",
+     "step ((_,n),(s,_)) = (s,walk n)"]
+  -- A limit makes the step smaller until nothing is left to share. Each
+  -- version gives the same answers, and a forecast describes its own version.
+  check "size limit" $ do
+    let source = unlines
+          [ "f n s = if n > 4 then n + s else " ++ long "n*s"
+          , "g n s = if n > s then n" ++ concat (replicate 18 "+1") ++ " else " ++ long "s*s+n"
+          , "step ((s,n),_) = (s,f n s*f s n + f (n+1) s*g n s + g s n*g (n+1) s + g n 3)" ]
+        inputs = ["0","3","9"]
+        ask request limit = run (maybe id limitSize limit (request "Root" [("Root",source)] [("Prelude","")]))
+        answers (root :| others) use = linked root others $ \execute -> do
+          (status,out,err) <- execute ["--state","2"] (unlines inputs)
+          unless (status == ExitSuccess && null err) (fail err)
+          use out
+        shrink limit = do
+          reply <- ask nativeBundle limit
+          if isZero (fstV reply) then do
+              code <- either fail pure (decodeNative "nl_main" reply)
+              let size = sum (fmap (BS.length . elfText) code)
+              unless (maybe True (size <=) limit) (fail (show (size,limit)))
+              cost <- ask forecastBundle limit >>= either fail pure . decodeNative "nl_main"
+              answers cost (checkDispatch code "2" inputs)
+              answers code $ \out -> unless (out == "5177\n4858\n4589\n") (fail out)
+              (sizes,fewest) <- shrink (Just (size-1))
+              pure (size:sizes,fewest)
+          else case map row (drop 1 (fromListV (sndV reply))) of
+              (85,fewest):_ -> pure ([],decodeText fewest)
+              _ -> fail (diagnostic reply)
+    (sizes,fewest) <- shrink Nothing
+    unless (length sizes > 2 && map show (take 1 (reverse sizes)) == [fewest]) (fail (show (sizes,fewest)))
+    unlimited <- run (limitSize 0 (nativeBundle "Root" [("Root",source)] [("Prelude","")]))
+    unless (fstV unlimited == N 1) (fail "accepted an empty limit")
+  suspended "shared decision" (sharingProgram "+1") "3"
+    [("1","46"),("5","50"),("11","156")] (Just (replicate 3 "(2, 0, 4, 1)"))
+  -- Equal expansions read different registers. A repeated operand must
+  -- agree at every use.
+  let shifted = take 1 (sharingProgram "+1") ++
         ["step ((s,n),_) = if n < 8 then (s,mix n s) else (s,mix s n + 100)"]
   suspended "renamed arguments" shifted "3"
-    [("1","1"),("5","29"),("11","102")] (Just (replicate 3 "(2, 0, 4, 1)"))
+    [("1","46"),("5","50"),("11","155")] (Just (replicate 3 "(2, 0, 4, 1)"))
+  -- The instruction forecast skips a result that only the output uses, but
+  -- not a loop whose result selects a path in the shared code.
+  suspended "loop in shared code"
+    ["fib n = if n < 2 then n else fib (n-1) + fib (n-2)",
+     "f n s = if fib n > 4 then fib (s+3) + " ++ long "n" ++ " else " ++ long "n*s",
+     "step ((s,n),_) = (s,f n s + f (n+1) s)"] "60"
+    [("1","94"),("4","106"),("5","109")] Nothing
+  -- Some loops go away if the function around them knows enough about
+  -- their argument. Sharing must not hide that. It may only add the calls
+  -- to the code that is still equal afterwards.
+  let simplified name count cells program samples reports = do
+        helpers name count program
+        suspended name program cells samples (Just reports)
+      results a b = [("[7]",a),("100",b)]
+      steps = ["(1, 0, 5, 1)","(1, 0, 4, 1)"]
+      list = ["upto 0 = []","upto n = n:upto (n-1)"]
+  simplified "known size" 1 "60" (padded ++ ["step (_,(s,i)) = (s,f i + f s)"]) (results "98" "190")
+    ["(3, 0, 5, 1)","(3, 0, 4, 1)"]
+  simplified "known pair" 0 "60" (padded ++
+    ["pair x y = PackFix [x,y]","step (_,(s,i)) = (s,f (pair i i) + f (pair i s))"]) (results "118" "394") steps
+  simplified "count of a tree" 1 "60" (walk ++
+    ["f a b = " ++ long "a+b","sum (PackFix []) = 0","sum (PackFix (x:xs)) = f (sum x) (sum (PackFix xs))",
+     "step ((m,n),(s,i)) = (s,sum i + f m n)"]) (results "406" "4546")
+    ["(2, 0, 5, 1)","(2, 0, 4, 1)"]
+  simplified "one count" 0 "400" (list ++
+    ["count [] = 0","count (_:xs) = 1 + count xs","f xs = " ++ long "count xs",
+     "g 0 a b = f a*f b + f a","g n a b = g (n-1) b a",
+     "step ((s,n),_) = (s,g n (upto s) (upto n))"]) (results "2438" "6670")
+    ["(49, 16, 15, 11)","(417, 200, 106, 103)"]
+  -- The unused products disappear, and then count is a plain count.
+  simplified "small after simplification" 0 "400" (list ++
+    ["f q = fst (q+1," ++ intercalate "*" (replicate 40 "q") ++ ")",
+     "count [] = 0","count (_:xs) = f (count xs)","g 0 xs = count xs*count xs","g n xs = g (n-1) xs",
+     "step ((s,n),_) = (s,g 2 (upto n) + f s)"]) (results "67" "10003")
+    ["(33, 16, 13, 9)","(309, 200, 104, 101)"]
+  -- Only one of the recursive calls is used, and that makes it a count.
+  simplified "redundant recursion" 1 "60"
+    ["walk (PackFix []) = 0","walk (PackFix (x:xs)) = 1 + fst (walk x,walk x) + walk (PackFix xs)",
+     "f t = " ++ long "walk t","step (_,(s,i)) = (s,f i + f s)"] (results "98" "190")
+    ["(3, 0, 5, 1)","(3, 0, 4, 1)"]
+  -- A known flag makes an expensive argument unnecessary. An assertion in
+  -- one of the definitions doesn't make a difference.
+  let flagged f g =
+        ["fib n = if n < 2 then n else fib (n-1) + fib (n-2)","pick p = if fst p then 1 else snd p",
+         "f p = " ++ f,"g p = " ++ g,"step ((s,n),_) = (s,f (True,fib n) + g (True,fib (n+1)))"]
+      picks = long "pick p"
+      asserted = long "assert (\\x -> x >= 0) (pick p)"
+  simplified "unused argument" 1 "60" (flagged picks picks) [("20","90")] ["(3, 0, 4, 1)"]
+  check "sharing ignores proofs" $ do
+    let build f g = compile buildBundle (unlines (flagged f g)) >>= either fail pure . decodeBuild
+    plain <- build picks picks
+    forM_ [(asserted,picks),(picks,asserted),(asserted,asserted)] $ \(f,g) -> do
+      checked <- build f g
+      unless (plain == checked) (fail "an assertion changed the code")
+  -- Nothing is known about these trees. The forecast has to count their
+  -- nodes, since only the entry block has the sizes in its frame.
+  let unknown = padded ++ [
+        "grow 0 a b = (a,b)","grow n a b = case grow (n-1) b a of (x,y) -> (PackFix [x,y],x)",
+        "step ((_,n),(s,i)) = (s,case grow 2 s i of (a,b) -> f a * f b)"]
+  helpers "unknown size" 1 unknown
+  suspended "unknown size" unknown "60" (results "3360" "22496")
+    (Just ["(125, 8, 12, 8)","(861, 8, 11, 8)"])
+  -- Equality of trees is a loop, although it looks like an operation.
+  suspended "equality in a loop"
+    ["go 0 x = same x x","go n x = go (n-1) x","step ((_,n),(s,i)) = (s,go n i)"] "60"
+    (results "1" "1") (Just ["(37, 4, 5, 1)","(405, 3, 4, 1)"])
+  -- A loop can only absorb its producer in the same function.
+  check "sharing keeps fusion" $ do
+    rows <- optimizations
+      ["sum k a [] = a","sum k a (x:xs) = sum k (a*k+x) xs",
+       "add n [] = []","add n (x:xs) = (x+n) : add n xs",
+       "total xs = sum 1 0 xs*sum 2 1 xs + " ++ long "sum 3 2 xs*sum 5 3 xs",
+       "step ((_,n),(s,_)) = (s,total (add n [1,2,3]) + total (add (n*n) [4,5,6]))"]
+    unless (any ((==125) . fst) rows && take 1 rows == [(123,listV [N 0])]) (fail (show rows))
   -- Two shared levels give 4 + 9*walk i. The retained checkpoint
   -- still contains both pairs. Check projection order independently.
   let edited expr node =

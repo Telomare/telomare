@@ -180,6 +180,7 @@ entryStore dir = do
   build ["build [miss]"]
   build ["build [cached]"]
   compile [] ["compile [miss]"]
+  compile ["--max-size","100000"] ["compile [miss]"]
   compile ["--emit","native-cost"] ["compile [miss]"]
   paired <- forecast (dir </> "Incremental.cost")
   single <- forecast (dir </> "Incremental.native-cost")
@@ -753,6 +754,8 @@ compilerTests dir = do
   bad ["check",source,"--compiler",exe ++ ".core"] "requires a native executable"
   bad ["check",source,"--compiler-cells","1"] "requires --compiler"
   bad ["build","old.core"] "expected a .tel"
+  bad ["check",source,"--max-size","100"] "unknown option --max-size"
+  bad ["compile",source,"--max-size","0"] "--max-size requires an integer from 1"
   forM_ ["--backend","--model","--seed","--proof-opt","--checked"] $ \flag ->
     bad ["stream",source,flag] ("unknown option " ++ flag)
 
@@ -768,6 +771,8 @@ sourceTests dir = do
   writeFile file "import Shared\nstep ((s,n),_) = (s+1,if n > 1 then scale n + s else n)\n"
   check ["check",file] "" ExitSuccess "ok\n" []
   check ["stream",file] "0\n4\n5\n" ExitSuccess "0\n13\n17\n" []
+  check ["stream",file,"--max-size","100000"] "4\n" ExitSuccess "12\n" []
+  check ["stream",file,"--max-size","1"] "4\n" failed "" ["Client:2:1 (85) cannot stay within --max-size. Fewest possible bytes:"]
   -- Name the module, position and diagnostic for each kind of rejection.
   -- An unproved precondition points at the callee's definition, so leave
   -- its position open here.

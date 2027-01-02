@@ -167,7 +167,7 @@ dictionary theories (i,t,ty) =
       -- The inner selector fixes the sort of the single variable.
       supported = all (compose carrierMethod snd) ops || all (compose layerMethod snd) ops
   in if supported then Just (map entry ops,rules) else Nothing
-byEquations theories args inputs (Program [] (Block xs _)) =
+byEquations theories args inputs (Program [] (Block xs _) _) =
   case traverseMaybe (dictionary theories) (mapMaybe (witness theories) args) of
     Just (d:ds) ->
       let methods = concatMap fst (d:ds)

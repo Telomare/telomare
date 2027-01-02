@@ -1,5 +1,5 @@
 module Options (Program(..), BindLang(..), EmitKind(..), streamOptions, buildOptions,
-                bindgenOptions, bootstrapOptions, compileOptions, testOptions, checkOptions) where
+                bindgenOptions, bootstrapOptions, compileOptions, testOptions, checkOptions, reportOptions) where
 
 import CompilerHost (Selection(..), maxCells)
 import Data.List (isPrefixOf)
@@ -39,7 +39,8 @@ programOptions switches params args = do
   if takeExtension file /= ".tel" then Left "expected a .tel source file" else pure ()
   selected <- selection opts
   if lookup "--store" opts == Just "" then Left "empty store directory" else pure ()
-  pure (Program file (Settings selected (lookup "--store" opts)),opts)
+  size <- optionalLimit opts "--max-size" 1 maxBound
+  pure (Program file (Settings selected (lookup "--store" opts) size),opts)
 
 compilerParams :: [String]
 compilerParams = ["--compiler","--compiler-cells"]
@@ -54,37 +55,44 @@ selection opts = do
     (Nothing,Nothing) -> pure Nothing
     _ -> Left "--compiler-cells requires --compiler with a native executable"
 
+-- Only steps have a size.
+stepOptions :: [String] -> [String] -> [String] -> Either String (Program,Options)
+stepOptions switches params = programOptions switches ("--max-size":params)
+
+reportOptions :: [String] -> Either String Program
+reportOptions = fmap fst . stepOptions [] []
+
 checkOptions :: [String] -> Either String Program
 checkOptions = fmap fst . programOptions [] []
 
 testOptions :: [String] -> Either String Program
 testOptions args = do
-  (Program file (Settings selected dir),opts) <- programOptions ["--no-cache"] [] args
+  (Program file (Settings selected dir _),opts) <- programOptions ["--no-cache"] [] args
   let cache = fromMaybe ".telomare/store" dir
-  pure (Program file (Settings selected (if lookup "--no-cache" opts == Nothing then Just cache else Nothing)))
+  pure (Program file (Settings selected (if lookup "--no-cache" opts == Nothing then Just cache else Nothing) Nothing))
 
 -- Build the native compiler here, or in the user's cache by default.
 bootstrapOptions :: [String] -> Either String (Settings,Maybe FilePath)
 bootstrapOptions args = do
   (_,opts) <- options [] ("-o":compilerParams) ("BuildMain":args)
   selected <- selection opts
-  pure (Settings (maybe (Just Embedded) Just selected) Nothing,lookup "-o" opts)
+  pure (Settings (maybe (Just Embedded) Just selected) Nothing Nothing,lookup "-o" opts)
 
 buildOptions :: [String] -> Either String (Program,Maybe FilePath)
 buildOptions args = do
-  (input, opts) <- programOptions [] ["-o"] args
+  (input, opts) <- stepOptions [] ["-o"] args
   pure (input,lookup "-o" opts)
 
 -- The same host parses and enforces limits for stream and standalone
 -- executables. Keep compiler options out of the application's arguments.
 streamOptions :: [String] -> Either String (Program,[String])
 streamOptions args = do
-  (input,opts) <- programOptions ["--parallel-stats"]
+  (input,opts) <- stepOptions ["--parallel-stats"]
     ["--state","--jobs","--cells","--stack","--bank-words","--input-bytes","--parse-slots",
      "--output-bytes","--instructions"] args
   let forward (key,value)
         | key == "--parallel-stats" = [key]
-        | key `elem` ["--compiler","--compiler-cells","--store"] = []
+        | key `elem` ["--compiler","--compiler-cells","--store","--max-size"] = []
         | otherwise = [key,value]
   pure (input,concatMap forward (reverse opts))
 
@@ -100,7 +108,7 @@ bindgenOptions args = do
 
 compileOptions :: [String] -> Either String (Program, EmitKind, Maybe FilePath, Maybe String)
 compileOptions args = do
-  (file, opts) <- programOptions [] ["--emit", "-o", "--name"] args
+  (file, opts) <- stepOptions [] ["--emit", "-o", "--name"] args
   emit <- case lookup "--emit" opts of
     Nothing -> Right EmitExe
     Just "exe" -> Right EmitExe

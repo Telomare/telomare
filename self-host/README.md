@@ -85,6 +85,8 @@ To block merges on failures, require both check names in the branch rules.
 The input is `(request, entryName, [(origin, moduleName, source)])`.
 FrontMain accepts request 2 for inspection. BuildMain accepts 3 to check
 a module, including a library without a step. Success returns `(0,[])`.
+A list `[request,bytes]` instead of a request number [limits the size](../docs/optimizer.md#limiting-the-size)
+of the step. If that is impossible, the reply has tag 85 and the smallest size as text.
 Names and source text are lists of Unicode scalar values. Origin 0
 means a sibling and 1 means a shipped module. Include the named entry
 among the siblings and Prelude among the shipped modules. A sibling
@@ -108,7 +110,9 @@ Tag 91 identifies a callback that keeps growing during recursive
 specialization. Its payload names the called function.
 
 Request 18 reports [native optimizations](../docs/optimizer.md).
-Row `(0,0,123,[helpers])` precedes one `(instance,before,122,after:rule)`
+Row `(0,0,123,[shared])` gives the number of
+[shared definitions](../docs/optimizer.md#sharing-expansions) and `(0,0,130,[p])` the setting
+that decided which code to share. They precede one `(instance,before,122,after:rule)`
 per direct target of the entry block. A change inside another function
 adds `(instance,before,124,caller:after:rule)`. Counts are static and
 argument indices start at zero. The rules are `[0]` for no

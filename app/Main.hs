@@ -43,6 +43,8 @@ usage = unlines
   , ""
   , "  check, build, compile, stream and test accept --store DIR to reuse results and"
   , "  --compiler PATH|embedded [--compiler-cells N] to choose a trusted compiler."
+  , "  build, compile, stream and optimizations accept --max-size BYTES to limit the code"
+  , "  of the step. The compiler makes calls of repeated code until it fits, or fails."
   ]
 
 orDie :: Either String a -> IO a
@@ -159,6 +161,8 @@ command args = case args of
     forM_ defs $ \(Definition name digest refs) -> do
       putStrLn (name ++ " #" ++ digest)
       forM_ refs $ \(n,d) -> putStrLn ("  -> " ++ n ++ " #" ++ d)
-  ["optimizations",file] -> optimizationFile file >>= orDie >>= putStr
+  "optimizations" : rest -> do
+    Program file choice <- orDie (reportOptions rest)
+    optimizationFile choice file >>= orDie >>= putStr
   ["ir",file] -> inspectFile file >>= orDie >>= putStr
   _ -> die usage

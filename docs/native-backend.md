@@ -17,22 +17,6 @@ termination during checking. The loop itself does no rank computation.
 See the [nested recursion argument](../proofs/termination.md#nested-recursion)
 for the treatment of inner resets.
 
-[Sharing](../self-host/Sharing.tel) extracts repeated conditional
-expressions from that plan. It runs once before the choice of native
-execution, cost or span. This keeps the verifier's view of inlined
-functions intact and charges the generated calls in both forecasts.
-The pass compares decisions with at least 20 bindings and tests. It
-uses arm sizes to shortlist matches, then checks the entire expression
-up to a consistent renaming of at most two free input slots. A single
-surviving occurrence stays inline. Delaying this choice until after
-proof preserves the caller facts needed by the
-[positive divisor example](../bench/native/EXPERIMENTS.md#where-automatic-sharing-could-help). It can skip a match to limit
-search work. Only these comparisons go through the functions in order.
-Collecting the decisions of a function doesn't depend on the others. Neither
-does rewriting it, because the comparisons fix the numbers of all extracted
-functions first. Both are maps. See the [measurements](../bench/native/EXPERIMENTS.md#integrated-native-sharing)
-and the [slot argument](../proofs/native-recursion.md#shared-conditional-expressions).
-
 The native path follows projections through known pairs before the
 backward liveness pass. This lets it drop the boundary tuple when
 `step` immediately destructures it. A pair that escapes still gets built.
@@ -137,7 +121,7 @@ for its invariants and limitations. A budget belongs to one executable.
 Recalculate it after compiling the application again.
 
 [ForecastDemand](../self-host/ForecastDemand.tel) walks a framed step
-backwards after sharing. It distinguishes three uses of a local. The
+backwards. It distinguishes three uses of a local. The
 forecast may need only its charges, its exact value, or a value whose
 cells may survive in the successor. A single set of live slots would
 conflate the last two uses. For example, an input that selects a branch
@@ -156,9 +140,9 @@ checks the scheduled body for the required frame layout. Both the predictor and 
 [Descent](../self-host/Descent.tel) to identify projections and constant
 decrements. The predictor keeps the side of each projection to distinguish a
 [list traversal from a full tree walk](../proofs/native-recursion.md#structural-recursion).
-After sharing, it checks for added calls and resolves
-[nested calls](../proofs/native-recursion.md#nested-calls) in dependency
-order. A summary records the measure and extra parameters needed to
+It resolves [nested calls](../proofs/native-recursion.md#nested-calls) in
+dependency order. A routine without recursion gets a second version that computes
+only its debits, so a shared definition can be priced inside a loop. A summary records the measure and extra parameters needed to
 predict one call. [NativeTime](../self-host/NativeTime.tel) can use
 an equation at one call site and the ordinary
 recurrence at another, even for calls to the same function.
@@ -273,7 +257,7 @@ The compiler reserves two sets of four temporary register numbers per assignment
 the highest original binder in either arm. If the scan exhausts its fuel,
 lowering skips the optimization. Backwards liveness removes pairs used
 only by the fold and retains those returned as state. Replacing calls before
-fork pairing also removes both halves of any scheduling event that would
+scheduling also removes both halves of any scheduling event that would
 have involved the fold. The ordinary function remains available elsewhere.
 
 For a remaining tree count, [NativeTree](../self-host/NativeTree.tel) generates
@@ -371,24 +355,32 @@ available. [Pipeline](../self-host/Pipeline.tel) tries the split schedule
 first and retains the ordinary definition as a fallback if verification
 fails. Each candidate gets fresh specialization and proof results.
 
-[RuntimeBlock](../self-host/RuntimeBlock.tel) pairs adjacent live
-calls inside a straight-line block. It slices backwards from the second
-call's arguments through any intervening assignments. A slice that needs
-the first result rules out the pair. Otherwise its producers move before
-the first call and the pass rebuilds liveness for the new order. It stops
-at branches and existing pairs. The portable path keeps its old order.
+[RuntimeBlock](../self-host/RuntimeBlock.tel) looks for calls in one block
+that don't depend on each other. The first call of such a group offers all the others, so
+idle workers can start with any of them. The joins come in reverse order, which makes
+this a fork inside a fork. Going backwards through a block, a call joins the next group if none
+of the group's arguments need its result. The code that computes these arguments moves in front
+of the call. Other operations and cheap decisions stay where they are. Another loop
+moves behind the next call of the group, because the parent would have to run it before
+it can use the result.
+
+Recursive calls of the same component are grouped first. If two of them were in different groups,
+the whole recursion could become serial. Then the other calls that can
+reach a loop may join. A call that can't is treated like any operation, because it is never worth
+a task. So [shared code](optimizer.md#sharing-expansions) without a loop has no influence
+on the groups. The portable path keeps its old order.
 The two arms of a choice and the code after it need nothing from each other,
 so the pass schedules all three at once.
 
-[Machine](../self-host/Machine.tel) emits a fork before the first
-call, a choice between a joined result and the ordinary second call,
-and a marker at the common continuation. The parent still evaluates the
-second call's arguments or saves its continuation. In a worker the host
+[Machine](../self-host/Machine.tel) emits the forks before the first
+call. Every other call becomes a choice between a joined result and the ordinary call,
+with a marker at the common continuation. The parent still evaluates the
+call's arguments or saves its continuation. In a worker the host
 copies the arguments to the first slots of the frame, exactly where a
 direct call puts them. A detached recursive call starts with an empty stack.
-This keeps both continuations and the observable state on the parent.
+This keeps the continuations and the observable state on the parent.
 
-A fork only records whether its second call is a detached transfer to
+A fork only records whether its call is a detached transfer to
 the same recursive group. The debit clock needs no other hint. It turns
 the oldest waiting fork into a task, so a loop that offers one call per
 iteration can hand out all of them, and no credits are divided up front.
@@ -414,18 +406,18 @@ set of tasks does not depend on timing.
 [Bulk](../self-host/Bulk.tel) recognizes a second form of independence
 after specialization and verification. In a single-function recursive
 group it looks for the empty-list case and a single recursive call on
-the tail with unchanged parameters. The remaining computation must build
+the tail with unchanged parameters. It doesn't matter if the source has other calls first. The remaining computation must build
 one result from the head and invariant parameters and prepend it to the
 recursive result. A second recursive call, a use of the tail in the
 element computation or a changing accumulator rules this out. Simple
-expressions without a non-builtin call keep the ordinary lowering.
+expressions without a loop keep the ordinary lowering.
 
 The native plan gives the element computation its own framed routine.
 The map stays an ordinary recursive function. It forks that routine for the
 head, calls itself on the tail, then joins and prepends the result. Any
 element can thus become a task, and a long one doesn't delay the others.
-RuntimeBlock may already have paired the call on the tail with the first call
-of the element. It then moved the operands of that call in front of both.
+RuntimeBlock may already have grouped the call on the tail with calls
+of the element. It then moved their operands in front of the group.
 Bulk returns them to the start of the element's routine.
 Each element keeps a frame on the continuation stack until the walk reaches
 the end of the list. All forecasts treat the map like any other recursion.

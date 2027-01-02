@@ -92,24 +92,19 @@ prepare defs facts =
               _ -> Nothing
         in case lookupMap compare key candidates of
           Just (BinarySum lags (a,b) size _) ->
-            if allowed [] target then
-              save 1 (binary (name+1) lags a size) ((name+1,binaryWindow lags (a,b) Nothing):helpers)
-            else skip
-          Just (BothChildren rightFirst) -> if allowed [] target then
+            save 1 (binary (name+1) lags a size) ((name+1,binaryWindow lags (a,b) Nothing):helpers)
+          Just (BothChildren rightFirst) ->
             let result n ticks height most = report n ticks most nil nil nil
             in save 1 (treeSummary (name+1) result) ((name+1,treeShape rightFirst):helpers)
-            else skip
-          Just (SpineFold fold) -> if allowed [] target then
-            case foldSummary (name+1) limbs fold report of
-              (arity,body,cells) -> save arity body ((name+1,cells):helpers)
-            else skip
+          Just (SpineFold fold) -> case foldSummary (name+1) limbs fold report of
+            (arity,body,cells) -> save arity body ((name+1,cells):helpers)
           Just (Arithmetic rank) -> case immediateLoop rank target of
             Just safe ->
               let entry = (name,guarded key 2 (arithmetic rank safe))
               in (insertMap compare key (OutputOnly name) known,entry:prior)
             Nothing -> skip
           Just (Additive calls) -> case traverseMaybe resolve calls of
-            Just xs -> if allowed (map fst calls) target then save 2 (accumulate xs) helpers else skip
+            Just xs -> save 2 (accumulate xs) helpers
             Nothing -> skip
           _ -> skip
   in foldl add (emptyMap,[]) defs
@@ -185,7 +180,7 @@ predictPeak facts (NativePlan defs original) = case original of
       if mapSize known == 0 then forecast (NativePlan defs original) else
       case resources x of
         (tree,live) ->
-          let result = described (render bind decide (price known) tree)
+          let result = described (render bind decide (price known) (length boundaryFields) tree)
               merge = [(30,combine (fs Second)),(31,combine (plus (fs First) (fs Second)))]
           in NativePlan (append peakHelpers (append merge (reverse helpers)))
                (Framed Boundary (Finish (finish (reserve (Just live)) result)))

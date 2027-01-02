@@ -1,34 +1,56 @@
+import Bundle
 import Machine
 import MachineCode
 import Output
 import OptimizationReport
+import Optimize
 import NativeCost
 import NativeEquation
 import NativePeak
 import NativeTime
 import Pipeline
-import Sharing
 import SourceRequest
 import X86
 
--- Both replies come from the same shared plan. Fail the entire build
+-- Both replies come from the same plan. Fail the entire build
 -- if either emission fails. The length counts rows in the first reply.
 paired code forecast = (0,0,14,[length code]):append code forecast
 
-resources emit fuel program = case nativePlan closedSchedule fuel program of
-  Left e -> Left e
-  Right (original,schedules,_,_) -> emit schedules (withoutUses (share original))
+-- From fast to small. Every step back allows calls of shared code to add
+-- more to the code that they replace.
+paces = [8,7,6,5,4,3,2,1]
 
-generate 14 fuel program = encode fuel program
-generate 9 fuel program = encode fuel program
-generate 8 fuel program = resources (\facts plan -> bindRight (emitPlan plan) (\code -> mapRight (paired code) (emitPlan (predictPeak facts plan)))) fuel program
-generate 5 fuel program = resources (\facts plan -> emitPlan (predictPeak facts plan)) fuel program
-generate 6 fuel program = resources (\facts plan -> emitPlan (profile facts plan)) fuel program
-generate target fuel program = case nativePlan (summarize (target == 7)) fuel program of
-  Left e -> Left e
-  Right (original,equations,rules,body) ->
-    let plan = share original
-    in if target == 18 then Right (optimizationReport program rules body (length plan - length original))
-       else if target == 7 then emitPlan (predictTime equations (withoutUses plan)) else emitMeasured plan
+-- A word of code has a leading one in front of its bytes. The first number
+-- of a routine is the size of its frame.
+bytesIn n x = if x < 256 then n else bytesIn (n+1) (x/256)
+codeSize code = foldl (\n (_,_,tag,payload) -> if tag == 11 then foldl bytesIn n (drop 1 payload) else n) 0 code
 
-step (_,(state,input)) = (0,requestBuild (\target -> compileBundle (generate target) target state) input)
+-- Plan the fastest step that stays within a limit. Nothing else depends
+-- on the pace, so a forecast describes the step that the same limit gives.
+fit _ _ [] least = Left (Invalid atStart 85 (showNat (fromMaybe 0 least)))
+fit make limit (pace:rest) least =
+  let planned = make pace
+  in case limit of
+    Nothing -> Right (pace,planned)
+    Just most -> case planned of
+      (plan,_,_,_) -> bindRight (emitPlan plan) (\code ->
+        let n = codeSize code
+        in if n <= most then Right (pace,planned) else fit make limit rest (Just (maybe n (min n) least)))
+
+build summarize limit fuel program use =
+  bindRight (optimize fuel program) (\optimized ->
+    bindRight (fit (\pace -> nativePlan summarize pace optimized) limit paces Nothing) use)
+resources emit limit fuel program =
+  build closedSchedule limit fuel program (\(_,(plan,schedules,_,_)) -> emit schedules plan)
+
+generate 14 _ fuel program = encode fuel program
+generate 9 _ fuel program = encode fuel program
+generate 8 limit fuel program = resources (\facts plan -> bindRight (emitPlan plan) (\code -> mapRight (paired code) (emitPlan (predictPeak facts plan)))) limit fuel program
+generate 5 limit fuel program = resources (\facts plan -> emitPlan (predictPeak facts plan)) limit fuel program
+generate 6 limit fuel program = resources (\facts plan -> emitPlan (profile facts plan)) limit fuel program
+generate target limit fuel program =
+  build (summarize (target == 7)) limit fuel program (\(pace,(plan,equations,rules,body)) ->
+    if target == 18 then Right (optimizationReport pace rules body)
+    else emitPlan (if target == 7 then predictTime equations plan else plan))
+
+step (_,(state,input)) = (0,requestBuild (\target limit -> compileBundle (generate target limit) target state) input)

@@ -1,6 +1,6 @@
 -- Host framing only. Sibling selection and traversal of the import graph
 -- happen in the compiled Telomare step.
-module SourceBundle (requestFiles, selectedTests, bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
+module SourceBundle (requestFiles, limitSize, selectedTests, bundle, buildBundle, checkBundle, nativeBundle, forecastBundle, spanBundle, timeBundle, libraryFiles, readSources, diagnostic, row, decodeText) where
 
 import Control.Exception (try)
 import Control.Monad (filterM, forM)
@@ -37,6 +37,10 @@ requestFiles version name siblings libraries = pairV version (pairV (text name) 
   where
     files = map (file 0) siblings ++ map (file 1) libraries
     file k (n,src) = pairV (N k) (pairV (text n) (text src))
+
+-- Ask for a step whose code takes at most this many bytes.
+limitSize :: Int -> Val -> Val
+limitSize bytes input = pairV (listV [fstV input,N (fromIntegral bytes)]) (sndV input)
 
 libraryFiles :: [(String,String)]
 libraryFiles = ("Prelude",preludeSource) : filter ((/= "Prelude") . fst) bundledSources
@@ -125,6 +129,7 @@ description k = case k of
   82 -> "no tests found"
   83 -> "missing or private wire type"
   84 -> "unsupported wire type"
+  85 -> "cannot stay within --max-size. Fewest possible bytes:"
   89 -> "cyclic measure"
   90 -> "cannot bound recursion. Pass a smaller argument or state a decreasing measure"
   91 -> "callback keeps growing during recursive specialization (spec 10.4c)"

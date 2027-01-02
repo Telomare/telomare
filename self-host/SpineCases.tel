@@ -123,5 +123,5 @@ close fuel instances table (p:paths) = case advance instances table paths p of
 
 -- Bound the search itself. Unused sibling files must not buy more
 -- iterations for the very same specialized program.
-covered (Program instances main) =
+covered (Program instances main _) =
   close 24000 instances emptyMap [start [] [] main]

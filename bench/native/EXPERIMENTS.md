@@ -2011,8 +2011,9 @@ from decoding a smaller input, a step absent in the real compiler.
 
 ### Integrated native sharing
 
-The [Telomare pass](../../self-host/Sharing.tel) keeps the two-input
-cap and searches at decisions. The offline experiment considered
+This pass has since been [replaced](../../docs/history.md#sharing-expansions-instead-of-decisions).
+It kept the limit of two
+inputs and searched at decisions. The offline experiment considered
 every suffix of a binding sequence. Searching only decisions retained
 about 62% of the removable nodes in that experiment, with around
 5,700 candidates instead of 147,000. For the integrated search we
